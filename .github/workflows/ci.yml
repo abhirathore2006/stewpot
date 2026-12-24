@@ -34,16 +34,15 @@ jobs:
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
 
-  # Windows has no sandbox backend yet (SBX-7); build and test, but do not block on it.
+  # Windows has no sandbox backend yet (SBX-7), but policy, protocol and engine behaviour
+  # must hold there too.
   windows:
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --locked
-      # Report every failing suite, not just the first, while Windows support matures.
       - run: cargo test --workspace --locked --no-fail-fast
 
   msrv:
