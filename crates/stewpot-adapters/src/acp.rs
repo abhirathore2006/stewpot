@@ -980,7 +980,9 @@ mod tests {
         let u = m.map(&ev(EventKind::ToolRequested { tool: "core.edit".into(), input: json!({"path": "a.txt"}), client_side: false }, Some("c1")));
         assert_eq!(u[0]["sessionUpdate"], "tool_call");
         assert_eq!(u[0]["kind"], "edit");
-        assert_eq!(u[0]["locations"][0]["path"], "/ws/a.txt");
+        // Paths are native: `/ws\a.txt` on Windows.
+        let expected = std::path::Path::new("/ws").join("a.txt").display().to_string();
+        assert_eq!(u[0]["locations"][0]["path"], expected.as_str());
         let change = FileChange { path: "/ws/a.txt".into(), hash_before: Some("h".into()), hash_after: Some("h2".into()), diff: "@@ -1 +1 @@\n-a\n+b\n".into() };
         let u = m.map(&ev(EventKind::FileChanged { change }, Some("c1")));
         assert_eq!(u[0]["content"][0]["type"], "diff");
