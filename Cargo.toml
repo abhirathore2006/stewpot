@@ -20,17 +20,22 @@ stewpot-sandbox = { path = "crates/stewpot-sandbox" }
 stewpot-server = { path = "crates/stewpot-server" }
 stewpot-mcp = { path = "crates/stewpot-mcp" }
 stewpot-cli = { path = "crates/stewpot-cli" }
+stewpot-adapters = { path = "crates/stewpot-adapters" }
 stewpot = { path = "crates/stewpot" }
 
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
+bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "5"
 fd-lock = "4"
 futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 jsonschema = { version = "0.18", default-features = false }
 proptest = "1"
 rand = "0.8"
@@ -45,6 +50,7 @@ tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
 tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 tokio-tungstenite = "0.24"
 tokio-util = "0.7"
 toml = "0.8"

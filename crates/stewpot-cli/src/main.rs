@@ -97,6 +97,25 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TokenCmd,
     },
+    /// Serve the Agent Client Protocol on stdio, for editors such as Zed.
+    Acp {
+        /// Mode for new sessions (plan, manual or auto).
+        #[arg(long, value_parser = run::parse_mode)]
+        mode: Option<Mode>,
+        /// Model for new sessions.
+        #[arg(long)]
+        model: Option<String>,
+        /// Accept auto mode without a sandbox (SBX-7).
+        #[arg(long)]
+        acknowledge_no_sandbox: bool,
+    },
+    /// Run the long-lived service: schedules, timers, and optionally remote transports.
+    Service(ServiceArgs),
+    /// Install and manage plugins (skills, command tools, hooks, MCP servers).
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
     /// Check the installation: sandbox, providers, config.
     Doctor,
     /// Print the protocol JSON Schema.
@@ -126,6 +145,63 @@ struct ServeArgs {
     /// Extra Host header value accepted (repeatable).
     #[arg(long = "allow-host")]
     allow_hosts: Vec<String>,
+}
+
+#[derive(Args)]
+struct ServiceArgs {
+    /// Also serve WebSocket clients on this address (token required).
+    #[arg(long)]
+    ws: Option<std::net::SocketAddr>,
+    /// Serve the A2A adapter (token required).
+    #[arg(long)]
+    a2a: bool,
+    /// Serve the AG-UI adapter (token required).
+    #[arg(long)]
+    ag_ui: bool,
+    /// Address for the A2A and AG-UI adapters.
+    #[arg(long, default_value = "127.0.0.1:7342")]
+    adapter_bind: std::net::SocketAddr,
+    /// Workspace for sessions the adapters create.
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    /// Mode for adapter sessions.
+    #[arg(long, value_parser = run::parse_mode)]
+    mode: Option<Mode>,
+    /// Accept auto mode without a sandbox for adapter sessions (SBX-7).
+    #[arg(long)]
+    acknowledge_no_sandbox: bool,
+    /// TLS certificate chain (PEM), for non-loopback binds.
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// TLS private key (PEM).
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Install a plugin from a local folder containing stewpot-plugin.toml.
+    Install {
+        /// Plugin folder.
+        path: PathBuf,
+    },
+    /// List installed plugins.
+    List,
+    /// Enable a plugin.
+    Enable {
+        /// Plugin name.
+        name: String,
+    },
+    /// Disable a plugin without removing it.
+    Disable {
+        /// Plugin name.
+        name: String,
+    },
+    /// Remove a plugin.
+    Uninstall {
+        /// Plugin name.
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -252,6 +328,19 @@ async fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         }
         Cmd::Explain { tool, input, mode, workspace } => run::explain(&common, tool, input, mode, workspace).await,
         Cmd::Token { cmd } => token(&common, cmd),
+        Cmd::Plugin { cmd } => plugin(&common, cmd),
+        Cmd::Acp { mode, model, acknowledge_no_sandbox } => {
+            let engine = setup::engine(&common, None)?;
+            let cfg = stewpot_adapters::AcpConfig {
+                operator_enabled: true,
+                session: stewpot_adapters::SessionDefaults { mode, model, acknowledge_no_sandbox, ..Default::default() },
+                ..Default::default()
+            };
+            stewpot_adapters::serve_acp_stdio(engine.clone(), cfg).await;
+            engine.shutdown().await;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Service(a) => service(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Doctor => doctor(&common),
         Cmd::Schema => {
             println!("{}", serde_json::to_string_pretty(&stewpot_protocol::schema::document())?);
@@ -343,6 +432,92 @@ fn token(common: &Common, cmd: TokenCmd) -> Result<std::process::ExitCode> {
             } else {
                 println!("{id} was already revoked");
             }
+        }
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
+    let engine = setup::engine_ext(common, None, true)?;
+    let cfg = setup::engine_config(common)?;
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let issuer = std::sync::Arc::new(stewpot_auth::TokenIssuer::open(&cfg.data_dir)?);
+    let tls = match (&a.tls_cert, &a.tls_key) {
+        (Some(c), Some(k)) => Some(stewpot_server::load_tls_config(c, k)?),
+        _ => None,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    if let Some(bind) = a.ws {
+        let ws = stewpot_server::WsConfig { bind, tls: tls.clone(), ..Default::default() };
+        let server = stewpot_server::WsServer::bind(engine.clone(), issuer.clone(), ws).await?;
+        eprintln!("websocket on {}", server.local_addr());
+        tasks.spawn(server.run());
+    }
+    if a.a2a || a.ag_ui {
+        let workspace = match a.workspace {
+            Some(w) => std::path::absolute(w)?,
+            None => bail!("--a2a and --ag-ui need --workspace: remote callers cannot choose one"),
+        };
+        let http = stewpot_adapters::HttpAdapterConfig {
+            bind: a.adapter_bind,
+            tls,
+            session: stewpot_adapters::SessionDefaults {
+                workspace: Some(workspace),
+                mode: a.mode,
+                acknowledge_no_sandbox: a.acknowledge_no_sandbox,
+                ..Default::default()
+            },
+            a2a: a.a2a.then(|| stewpot_adapters::A2aOptions { operator_enabled: true, ..Default::default() }),
+            ag_ui: a.ag_ui.then(|| stewpot_adapters::AgUiOptions { operator_enabled: true, ..Default::default() }),
+            ..Default::default()
+        };
+        let server = stewpot_adapters::AdapterHttpServer::bind(engine.clone(), issuer.clone(), http).await?;
+        eprintln!("adapters on {}", server.base_url());
+        tasks.spawn(server.serve());
+    }
+    eprintln!("stewpot service running (schedules and timers active); Ctrl-C to stop");
+    let _ = tokio::signal::ctrl_c().await;
+    tasks.abort_all();
+    engine.shutdown().await;
+    Ok(())
+}
+
+fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
+    let mut cfg = setup::engine_config(common)?;
+    cfg.providers = Default::default();
+    let engine = stewpot_core::Engine::new(cfg)?;
+    match cmd {
+        PluginCmd::Install { path } => {
+            let r = engine.plugin_install(&std::path::absolute(path)?).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("installed {} {} ({})", r.name, r.version, &r.hash[..12.min(r.hash.len())]);
+            println!("It loads in new sessions that use user config. Review its capabilities with `stewpot plugin list`.");
+        }
+        PluginCmd::List => {
+            let all = engine.plugin_list();
+            if all.is_empty() {
+                println!("no plugins installed");
+            }
+            for r in all {
+                println!(
+                    "{:<20} {:<10} {:<8} {}",
+                    r.name,
+                    r.version,
+                    if r.enabled { "enabled" } else { "disabled" },
+                    r.description
+                );
+            }
+        }
+        PluginCmd::Enable { name } => {
+            engine.plugin_set_enabled(&name, true).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("enabled {name}");
+        }
+        PluginCmd::Disable { name } => {
+            engine.plugin_set_enabled(&name, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("disabled {name}");
+        }
+        PluginCmd::Uninstall { name } => {
+            engine.plugin_uninstall(&name).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("uninstalled {name}");
         }
     }
     Ok(std::process::ExitCode::SUCCESS)

@@ -59,7 +59,13 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
 
 /// A fully wired engine. `reviewer_model` overrides the reviewer for auto mode.
 pub fn engine(common: &Common, reviewer_model: Option<String>) -> Result<Engine> {
+    engine_ext(common, reviewer_model, false)
+}
+
+/// [`engine`], optionally as the long-lived service that runs schedules and timers.
+pub fn engine_ext(common: &Common, reviewer_model: Option<String>, service: bool) -> Result<Engine> {
     let mut cfg = engine_config(common)?;
+    cfg.service = service;
     cfg.providers = providers(common)?;
     cfg.sandbox = stewpot_sandbox::detect();
     if let Some(model) = reviewer_model.or_else(|| cfg.providers.default_model()) {

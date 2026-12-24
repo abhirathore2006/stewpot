@@ -91,6 +91,19 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Log tampering | Events are SHA-256 hash-chained; a torn tail is truncated on open and a broken chain is reported as corrupt. A single-writer lock prevents two processes writing one session. |
 | Destroyed work | Files are checkpointed before edits; `session/rewind` restores them into a fork. |
 
+### Ecosystem and long-running features
+
+| Threat | Mitigation |
+|---|---|
+| A skill smuggles in permissions | Skills are text only: they grant nothing, and imported or plugin skills are marked untrusted. A skill file changed after session start is refused. |
+| A plugin widens access | Plugins are hash-pinned at install, must fit their declared capabilities, cannot add allow rules, change mode or widen the sandbox, and are skipped if their hash changes. |
+| Command tools inject shell syntax | Declarative tools are argv arrays with whole-argument placeholders; no shell is involved, and `-`-prefixed values are refused by default. |
+| Memory poisons later sessions | Memory entries are labelled with the provenance that produced them and injected as data. Secrets are scrubbed on write. |
+| A subagent escapes its parent | Child policy is derived with `derive_child`, keeps the parent's deny rules, gets the stricter mode and a subset of tools, never client tools. Depth and count are capped. |
+| Sessions message each other into a loop | Same-owner only, hop limit 4, 50 messages per session, content labelled untrusted. |
+| A schedule runs with more power than its creator | Auto and dangerous schedules need `change_mode` and an enforcing sandbox. The creator's scopes are stored with the schedule. |
+| Adapter HTTP endpoints (A2A, AG-UI) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
+
 ## Known holes and limits
 
 These are accepted for now and listed so nobody relies on protection that does not exist.
@@ -103,6 +116,10 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
 - **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
 - **Token agent binding** is verified at the transport but not yet passed to the engine.
+- **Plugin hooks run unsandboxed**, like all hooks; the program allowlist and hash pin are the only gate.
+- **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
+- **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met). Time zones are UTC or fixed offsets only.
+- **Adapter protocol details** (ACP field names, A2A 1.0 method names, AG-UI version) were written without conformance kits and may drift from the published specs.
 - **Release signing, pinned SBOMs (CSEC-16) and fuzzing beyond property tests (CSEC-17)** are not in place yet.
 
 ## Review checklist for protocol changes (CSEC-18)

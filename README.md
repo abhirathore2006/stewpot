@@ -32,6 +32,9 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
+| `stewpot service [--ws addr] [--a2a] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
+| `stewpot acp` | Agent Client Protocol on stdio, for editors such as Zed. |
+| `stewpot plugin install <dir>` | Install a plugin bundling skills, command tools, hooks and MCP servers. |
 
 ## SDKs
 
@@ -88,6 +91,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP) and shared-instance broker |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
+| `crates/stewpot-adapters` | ACP (stdio), A2A and AG-UI (HTTP) adapters over the public engine API |
 | `crates/stewpot-cli` | The `stewpot` binary |
 | `crates/stewpot` | Rust SDK |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
@@ -101,9 +105,9 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | M1 core loop: sessions, tools, sandbox, providers, resume, replay | Done |
 | M2 SDKs: TypeScript, Python, Rust, codegen | Done |
 | M3 safe autonomy: auto-mode reviewer, hooks, budgets, checkpoints | Done |
-| M4 ecosystem: skills, memory, declarative tools, plugins | In progress |
-| M5 long-running agents: subagents, tasks, timers, schedules, messaging | In progress |
-| M6 reach: ACP, A2A, AG-UI adapters | In progress |
+| M4 ecosystem: skills, memory, declarative tools, plugins | Done |
+| M5 long-running agents: subagents, tasks, timers, schedules, messaging | Done |
+| M6 reach: ACP, A2A, AG-UI adapters | Done |
 
 ## Development
 
