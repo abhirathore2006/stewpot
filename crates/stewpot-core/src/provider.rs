@@ -1,0 +1,252 @@
+//! The `ModelProvider` interface (MDL-1) and the retrying, falling-back wrapper (MDL-3).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use stewpot_protocol::{Message, StopReason, Usage};
+use tokio::sync::mpsc;
+
+/// A tool as offered to the model. `name` is already in wire form (see [`wire_name`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDef {
+    /// Wire name, matching `^[a-zA-Z0-9_-]{1,64}$`.
+    pub name: String,
+    /// Description.
+    pub description: String,
+    /// Input JSON Schema.
+    pub input_schema: serde_json::Value,
+}
+
+/// Turn a namespaced tool name (`core.read`) into the form model APIs accept (`core__read`).
+pub fn wire_name(name: &str) -> String {
+    let s: String = name
+        .replace('.', "__")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    s.chars().take(64).collect()
+}
+
+/// One request to a model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelRequest {
+    /// Model name, without the provider prefix.
+    pub model: String,
+    /// System prompt. Kept stable so the prefix stays cacheable (MDL-5).
+    pub system: String,
+    /// Conversation.
+    pub messages: Vec<Message>,
+    /// Tools offered.
+    pub tools: Vec<ToolDef>,
+    /// Output token limit.
+    pub max_tokens: u32,
+    /// Sampling temperature.
+    pub temperature: Option<f32>,
+    /// Reasoning budget in tokens, for providers that support it.
+    pub thinking_budget: Option<u32>,
+}
+
+/// A complete model reply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelResponse {
+    /// The assistant message.
+    pub message: Message,
+    /// Why it stopped.
+    pub stop_reason: StopReason,
+    /// Usage, with cost filled in when the price is known.
+    pub usage: Usage,
+    /// Model that answered.
+    pub model: String,
+}
+
+/// A streamed fragment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StreamDelta {
+    /// Answer text.
+    Text(String),
+    /// Reasoning text.
+    Thinking(String),
+}
+
+/// Where providers send streamed fragments.
+pub type DeltaSink = mpsc::UnboundedSender<StreamDelta>;
+
+/// Kind of provider error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderErrorKind {
+    /// Network or server error; retry.
+    Transient,
+    /// Rate limited; retry after a wait.
+    RateLimited,
+    /// Bad or missing credentials.
+    Auth,
+    /// The request was invalid.
+    InvalidRequest,
+    /// The context is too long for the model.
+    ContextTooLong,
+    /// Anything else.
+    Other,
+}
+
+/// A provider error.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{kind:?}: {message}")]
+pub struct ProviderError {
+    /// Kind.
+    pub kind: ProviderErrorKind,
+    /// Message, never containing credentials.
+    pub message: String,
+    /// Suggested wait.
+    pub retry_after: Option<Duration>,
+}
+
+impl ProviderError {
+    /// Build an error.
+    pub fn new(kind: ProviderErrorKind, message: impl Into<String>) -> Self {
+        ProviderError { kind, message: message.into(), retry_after: None }
+    }
+
+    /// Whether retrying can help.
+    pub fn retryable(&self) -> bool {
+        matches!(self.kind, ProviderErrorKind::Transient | ProviderErrorKind::RateLimited)
+    }
+}
+
+/// A model API.
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    /// Provider ID, such as `anthropic`, `openai` or `fake`.
+    fn id(&self) -> &str;
+
+    /// Run one request, streaming fragments to `deltas`, and return the full reply.
+    async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError>;
+}
+
+/// Providers by ID, and resolution of `provider/model` strings.
+#[derive(Clone, Default)]
+pub struct ProviderRegistry {
+    providers: HashMap<String, Arc<dyn ModelProvider>>,
+    default_provider: Option<String>,
+    default_model: Option<String>,
+}
+
+impl ProviderRegistry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a provider. The first one added becomes the default.
+    pub fn add(&mut self, p: Arc<dyn ModelProvider>) {
+        let id = p.id().to_string();
+        if self.default_provider.is_none() {
+            self.default_provider = Some(id.clone());
+        }
+        self.providers.insert(id, p);
+    }
+
+    /// Set the default provider and model.
+    pub fn set_default(&mut self, provider: &str, model: &str) {
+        self.default_provider = Some(provider.into());
+        self.default_model = Some(model.into());
+    }
+
+    /// Default model string, as `provider/model`.
+    pub fn default_model(&self) -> Option<String> {
+        match (&self.default_provider, &self.default_model) {
+            (Some(p), Some(m)) => Some(format!("{p}/{m}")),
+            _ => None,
+        }
+    }
+
+    /// Resolve `provider/model` or a bare model name to a provider and model.
+    pub fn resolve(&self, spec: &str) -> Option<(Arc<dyn ModelProvider>, String)> {
+        if let Some((p, m)) = spec.split_once('/') {
+            if let Some(prov) = self.providers.get(p) {
+                return Some((prov.clone(), m.to_string()));
+            }
+        }
+        let p = self.default_provider.as_ref()?;
+        Some((self.providers.get(p)?.clone(), spec.to_string()))
+    }
+
+    /// Provider IDs.
+    pub fn ids(&self) -> Vec<String> {
+        let mut v: Vec<_> = self.providers.keys().cloned().collect();
+        v.sort();
+        v
+    }
+}
+
+/// Retries transient errors with exponential backoff, then tries each fallback in
+/// order (MDL-3).
+pub struct RetryingProvider {
+    chain: Vec<(Arc<dyn ModelProvider>, String)>,
+    max_retries: u32,
+    base_delay: Duration,
+}
+
+impl RetryingProvider {
+    /// A chain: the primary first, then fallbacks.
+    pub fn new(chain: Vec<(Arc<dyn ModelProvider>, String)>) -> Self {
+        RetryingProvider { chain, max_retries: 3, base_delay: Duration::from_millis(500) }
+    }
+
+    /// Set retry count and base delay.
+    pub fn with_retries(mut self, max_retries: u32, base_delay: Duration) -> Self {
+        self.max_retries = max_retries;
+        self.base_delay = base_delay;
+        self
+    }
+
+    /// Run the request through the chain.
+    pub async fn complete(
+        &self,
+        req: &ModelRequest,
+        deltas: &DeltaSink,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<ModelResponse, ProviderError> {
+        let mut last = ProviderError::new(ProviderErrorKind::Other, "no provider configured");
+        for (provider, model) in &self.chain {
+            let mut r = req.clone();
+            r.model = model.clone();
+            for attempt in 0..=self.max_retries {
+                let result = tokio::select! {
+                    res = provider.complete(&r, deltas) => res,
+                    _ = cancel.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Other, "interrupted")),
+                };
+                match result {
+                    Ok(resp) => return Ok(resp),
+                    Err(e) if e.retryable() && attempt < self.max_retries => {
+                        let wait = e.retry_after.unwrap_or(self.base_delay * 2u32.pow(attempt));
+                        tracing::warn!(provider = provider.id(), attempt, "retrying after {e}");
+                        tokio::select! {
+                            _ = tokio::time::sleep(wait) => {}
+                            _ = cancel.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Other, "interrupted")),
+                        }
+                    }
+                    Err(e) => {
+                        last = e;
+                        break;
+                    }
+                }
+            }
+            // Any failure of one provider, after its retries, moves on to the next.
+        }
+        Err(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_names() {
+        assert_eq!(wire_name("core.read"), "core__read");
+        assert_eq!(wire_name("mcp.git hub.x"), "mcp__git_hub__x");
+        assert!(wire_name(&"a".repeat(100)).len() <= 64);
+    }
+}

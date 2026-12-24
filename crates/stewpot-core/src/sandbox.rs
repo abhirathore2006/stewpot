@@ -1,0 +1,333 @@
+//! The `Sandbox` interface (SBX-1) and the process runner every subprocess goes through.
+//!
+//! A backend rewrites a command so it runs confined to a profile. The runner then
+//! starts it in its own process group with an allowlisted environment (SEC-3),
+//! enforces the timeout by killing the whole tree (TMR-2), and caps output (SBX-6).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// Network access for a sandboxed command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkAccess {
+    /// No network.
+    None,
+    /// Only these hosts, through a filtering proxy (SBX-5).
+    Hosts(Vec<String>),
+    /// Any host.
+    Any,
+}
+
+/// CPU, memory, time and output limits (SBX-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceLimits {
+    /// CPU seconds.
+    pub cpu_secs: Option<u64>,
+    /// Address-space bytes.
+    pub memory_bytes: Option<u64>,
+    /// Wall-clock timeout.
+    pub wall: Duration,
+    /// Bytes of output kept.
+    pub max_output: usize,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        ResourceLimits {
+            cpu_secs: None,
+            memory_bytes: None,
+            wall: Duration::from_secs(120),
+            max_output: 256 * 1024,
+        }
+    }
+}
+
+/// What a sandboxed command may touch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxProfile {
+    /// Readable roots. Empty means the whole file system is readable, minus `deny_paths`.
+    pub read_roots: Vec<PathBuf>,
+    /// Writable roots (SBX-3: the workspace and the scratch root by default).
+    pub write_roots: Vec<PathBuf>,
+    /// Paths neither readable nor writable, from the deny list (POL-5).
+    pub deny_paths: Vec<PathBuf>,
+    /// Network access.
+    pub network: NetworkAccess,
+    /// Limits.
+    pub limits: ResourceLimits,
+}
+
+/// A command to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// Program.
+    pub program: String,
+    /// Arguments.
+    pub args: Vec<String>,
+    /// Working directory.
+    pub cwd: PathBuf,
+    /// The complete environment. Nothing is inherited (SEC-3).
+    pub env: BTreeMap<String, String>,
+    /// Bytes written to stdin, then closed.
+    pub stdin: Option<Vec<u8>>,
+}
+
+/// A sandbox error.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("sandbox: {0}")]
+pub struct SandboxError(pub String);
+
+/// An isolation backend.
+pub trait Sandbox: Send + Sync {
+    /// Backend name: `none`, `seatbelt`, `bubblewrap`, `container`, …
+    fn name(&self) -> &str;
+
+    /// True when this backend actually confines commands. `none` returns false.
+    fn is_enforcing(&self) -> bool;
+
+    /// Rewrite `cmd` so it runs confined to `profile`.
+    fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError>;
+}
+
+/// The `none` backend: runs commands as they are and says so (SBX-7).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoSandbox;
+
+impl Sandbox for NoSandbox {
+    fn name(&self) -> &str {
+        "none"
+    }
+    fn is_enforcing(&self) -> bool {
+        false
+    }
+    fn wrap(&self, cmd: CommandSpec, _profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        Ok(cmd)
+    }
+}
+
+/// Environment variables passed to subprocesses by default (SEC-3).
+pub const DEFAULT_ENV_ALLOWLIST: &[&str] = &[
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ",
+    "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+];
+
+/// Build an environment from the current process, keeping only allowlisted names.
+pub fn allowlisted_env(extra_allowed: &[String]) -> BTreeMap<String, String> {
+    std::env::vars()
+        .filter(|(k, _)| DEFAULT_ENV_ALLOWLIST.contains(&k.as_str()) || extra_allowed.iter().any(|a| a == k))
+        .collect()
+}
+
+/// What a command produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// Exit code, if it exited normally.
+    pub status: Option<i32>,
+    /// Captured stdout and stderr, interleaved in arrival order, capped.
+    pub output: String,
+    /// True when output passed the cap and was cut.
+    pub truncated: bool,
+    /// Total bytes produced.
+    pub total_bytes: usize,
+    /// True when the wall-clock limit passed and the tree was killed.
+    pub timed_out: bool,
+    /// True when cancelled.
+    pub cancelled: bool,
+}
+
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    // The child leads its own process group, so a negative PID reaches every descendant.
+    // SAFETY: libc::kill has no memory-safety preconditions.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_tree(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Run a command to completion, enforcing the profile's limits.
+///
+/// Output chunks are also sent to `chunks` as they arrive, when given.
+pub async fn run_command(
+    cmd: &CommandSpec,
+    limits: &ResourceLimits,
+    cancel: &CancellationToken,
+    chunks: Option<mpsc::UnboundedSender<String>>,
+) -> std::io::Result<ExecOutput> {
+    let mut c = tokio::process::Command::new(&cmd.program);
+    c.args(&cmd.args)
+        .current_dir(&cmd.cwd)
+        .env_clear()
+        .envs(&cmd.env)
+        .stdin(if cmd.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        c.process_group(0);
+        let cpu = limits.cpu_secs;
+        let mem = limits.memory_bytes;
+        if cpu.is_some() || mem.is_some() {
+            // SAFETY: setrlimit is async-signal-safe and touches no Rust state.
+            unsafe {
+                c.pre_exec(move || {
+                    if let Some(s) = cpu {
+                        let r = libc::rlimit { rlim_cur: s as libc::rlim_t, rlim_max: s as libc::rlim_t };
+                        libc::setrlimit(libc::RLIMIT_CPU, &r);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Some(b) = mem {
+                        let r = libc::rlimit { rlim_cur: b as libc::rlim_t, rlim_max: b as libc::rlim_t };
+                        libc::setrlimit(libc::RLIMIT_AS, &r);
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = mem;
+                    Ok(())
+                });
+            }
+        }
+    }
+    let mut child = c.spawn()?;
+    let pid = child.id().unwrap_or(0);
+
+    if let (Some(input), Some(mut stdin)) = (cmd.stdin.clone(), child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+        });
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+                   child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)]
+        .into_iter()
+        .flatten()
+    {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut s = stream;
+            let mut buf = vec![0u8; 8192];
+            loop {
+                match s.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    drop(tx);
+
+    let mut out = ExecOutput::default();
+    let mut kept: Vec<u8> = Vec::new();
+    let deadline = tokio::time::sleep(limits.wall);
+    tokio::pin!(deadline);
+    let mut streams_done = false;
+    let status = loop {
+        tokio::select! {
+            chunk = rx.recv(), if !streams_done => match chunk {
+                Some(bytes) => {
+                    out.total_bytes += bytes.len();
+                    if let Some(tx) = &chunks {
+                        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                    let room = limits.max_output.saturating_sub(kept.len());
+                    if room < bytes.len() {
+                        out.truncated = true;
+                    }
+                    kept.extend_from_slice(&bytes[..room.min(bytes.len())]);
+                }
+                None => streams_done = true,
+            },
+            st = child.wait(), if streams_done => break st.ok().and_then(|s| s.code()),
+            _ = &mut deadline => {
+                kill_tree(pid);
+                let _ = child.wait().await;
+                out.timed_out = true;
+                break None;
+            }
+            _ = cancel.cancelled() => {
+                kill_tree(pid);
+                let _ = child.wait().await;
+                out.cancelled = true;
+                break None;
+            }
+        }
+    };
+    // Reap anything still in the group (STB-11).
+    kill_tree(pid);
+    out.status = status;
+    out.output = String::from_utf8_lossy(&kept).into_owned();
+    Ok(out)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> CommandSpec {
+        CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            env: allowlisted_env(&[]),
+            stdin: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_and_captures() {
+        let out = run_command(&sh("echo hi; echo err >&2; exit 3"), &ResourceLimits::default(), &CancellationToken::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(out.status, Some(3));
+        assert!(out.output.contains("hi") && out.output.contains("err"));
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_tree() {
+        let limits = ResourceLimits { wall: Duration::from_millis(300), ..Default::default() };
+        let start = std::time::Instant::now();
+        let out = run_command(&sh("sleep 30 & sleep 30; echo never"), &limits, &CancellationToken::new(), None)
+            .await
+            .unwrap();
+        assert!(out.timed_out);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!out.output.contains("never"));
+    }
+
+    #[tokio::test]
+    async fn caps_output() {
+        let limits = ResourceLimits { max_output: 100, ..Default::default() };
+        let out = run_command(&sh("yes x | head -c 10000"), &limits, &CancellationToken::new(), None).await.unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.output.len(), 100);
+        assert_eq!(out.total_bytes, 10000);
+    }
+
+    #[tokio::test]
+    async fn environment_is_not_inherited() {
+        std::env::set_var("STEWPOT_TEST_SECRET", "hunter2");
+        let out = run_command(&sh("echo ${STEWPOT_TEST_SECRET:-unset}"), &ResourceLimits::default(), &CancellationToken::new(), None)
+            .await
+            .unwrap();
+        assert!(out.output.contains("unset"));
+    }
+}

@@ -1,0 +1,313 @@
+//! The `Tool` interface, the context tools reach the world through, and the
+//! conversion from capability declarations to policy capabilities.
+//!
+//! Every tool, built-in or not, is a spec, a planner and an executor. The planner
+//! resolves what a call will touch so the policy pipeline can decide it before it
+//! runs. The executor gets a [`ToolContext`], which checks each file access against
+//! the approved action and runs every subprocess through the sandbox (TOOL-5).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use stewpot_policy as policy;
+use stewpot_protocol::{CapabilityDecl, Effect, FileChange, ToolSpec};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::paths::{normalize, to_policy_path};
+use crate::sandbox::{run_command, CommandSpec, ExecOutput, Sandbox, SandboxProfile};
+use crate::secrets::SecretsBroker;
+
+/// The environment a planner resolves paths against.
+#[derive(Clone, Debug)]
+pub struct PlanEnv {
+    /// Workspace root, canonical.
+    pub workspace: PathBuf,
+    /// Scratch root, canonical.
+    pub scratch: PathBuf,
+    /// Home directory.
+    pub home: PathBuf,
+}
+
+impl PlanEnv {
+    /// Resolve a path from tool input: relative paths are relative to the workspace,
+    /// `scratch:` or `scratch/` prefixes go to the scratch root, `~/` to home.
+    /// Symlinks in existing ancestors are resolved, so `..` and links cannot escape a check.
+    pub fn resolve(&self, p: &str) -> PathBuf {
+        let raw = if let Some(rest) = p.strip_prefix("scratch:") {
+            self.scratch.join(rest.trim_start_matches('/'))
+        } else if let Some(rest) = p.strip_prefix("~/") {
+            self.home.join(rest)
+        } else {
+            let pb = PathBuf::from(p);
+            if pb.is_absolute() {
+                pb
+            } else {
+                self.workspace.join(pb)
+            }
+        };
+        normalize(&raw)
+    }
+}
+
+/// What a call will touch, resolved before it runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallPlan {
+    /// Paths read.
+    pub reads: Vec<PathBuf>,
+    /// Paths written.
+    pub writes: Vec<PathBuf>,
+    /// Hosts contacted.
+    pub hosts: Vec<String>,
+    /// Shell pipelines, each a list of argv stages, nested shells included.
+    pub pipelines: Vec<Vec<Vec<String>>>,
+    /// Effect of this particular call.
+    pub effect: Option<Effect>,
+    /// One-line summary for approval prompts.
+    pub summary: String,
+    /// MCP server and tool, for MCP calls.
+    pub mcp: Option<(String, String)>,
+}
+
+/// A tool error.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum ToolError {
+    /// The input did not match the schema.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    /// Access outside the approved action.
+    #[error("access denied: {0}")]
+    Denied(String),
+    /// The tool failed.
+    #[error("{0}")]
+    Failed(String),
+    /// Timed out.
+    #[error("timed out")]
+    Timeout,
+    /// Cancelled.
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// What a tool returns.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolResult {
+    /// Text for the model.
+    pub output: String,
+    /// True when the call failed in a way the model should see as an error.
+    pub is_error: bool,
+    /// Files changed (TOOL-4).
+    pub changes: Vec<FileChange>,
+    /// Task ID, for long-running tools.
+    pub task_id: Option<String>,
+}
+
+impl ToolResult {
+    /// A plain successful result.
+    pub fn ok(output: impl Into<String>) -> Self {
+        ToolResult { output: output.into(), ..Default::default() }
+    }
+
+    /// An error result the model should see.
+    pub fn error(output: impl Into<String>) -> Self {
+        ToolResult { output: output.into(), is_error: true, ..Default::default() }
+    }
+}
+
+/// A tool.
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// Its spec.
+    fn spec(&self) -> ToolSpec;
+
+    /// Resolve what a call will touch.
+    fn plan(&self, input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError>;
+
+    /// Run an approved call.
+    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError>;
+}
+
+/// The only way a running tool reaches files, processes and secrets (TOOL-5).
+#[derive(Clone)]
+pub struct ToolContext {
+    /// Call ID.
+    pub call_id: String,
+    /// Planning environment.
+    pub env: PlanEnv,
+    /// The action the pipeline approved.
+    pub approved: policy::Action,
+    /// Sandbox backend.
+    pub sandbox: Arc<dyn Sandbox>,
+    /// Profile narrowed to the tool's declaration (SBX-4).
+    pub profile: SandboxProfile,
+    /// Cancellation for interrupts.
+    pub cancel: CancellationToken,
+    /// Streamed output.
+    pub output: Option<mpsc::UnboundedSender<String>>,
+    /// Secrets broker.
+    pub secrets: Arc<dyn SecretsBroker>,
+    /// Secret names the tool declared.
+    pub declared_secrets: Vec<String>,
+    /// Environment variables subprocesses may inherit.
+    pub env_allow: Vec<String>,
+}
+
+impl ToolContext {
+    fn approved_contains(list: &[String], p: &Path) -> bool {
+        let s = to_policy_path(p);
+        list.iter().any(|x| x == &s || policy::is_under(x, &s))
+    }
+
+    /// Check that `p` was approved for reading.
+    pub fn check_read(&self, p: &Path) -> Result<(), ToolError> {
+        if Self::approved_contains(&self.approved.reads, p) || Self::approved_contains(&self.approved.writes, p) {
+            Ok(())
+        } else {
+            Err(ToolError::Denied(format!("read of {} was not approved", p.display())))
+        }
+    }
+
+    /// Check that `p` was approved for writing.
+    pub fn check_write(&self, p: &Path) -> Result<(), ToolError> {
+        if Self::approved_contains(&self.approved.writes, p) {
+            Ok(())
+        } else {
+            Err(ToolError::Denied(format!("write to {} was not approved", p.display())))
+        }
+    }
+
+    /// Read a file the call was approved to read.
+    pub async fn read_file(&self, p: &Path) -> Result<Vec<u8>, ToolError> {
+        self.check_read(p)?;
+        tokio::fs::read(p).await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
+    }
+
+    /// Write a file the call was approved to write.
+    pub async fn write_file(&self, p: &Path, data: &[u8]) -> Result<(), ToolError> {
+        self.check_write(p)?;
+        if let Some(parent) = p.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| ToolError::Failed(e.to_string()))?;
+        }
+        tokio::fs::write(p, data).await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
+    }
+
+    /// Get a declared secret by name (SEC-1). The value never enters the model context.
+    pub fn secret(&self, name: &str) -> Result<String, ToolError> {
+        if !self.declared_secrets.iter().any(|s| s == name) {
+            return Err(ToolError::Denied(format!("secret {name} was not declared")));
+        }
+        self.secrets.get(name).ok_or_else(|| ToolError::Failed(format!("secret {name} is not available")))
+    }
+
+    /// Run a command through the sandbox, with the profile's limits.
+    pub async fn run(&self, mut cmd: CommandSpec) -> Result<ExecOutput, ToolError> {
+        if self.approved.pipelines.is_empty() {
+            return Err(ToolError::Denied("process execution was not approved".into()));
+        }
+        if cmd.env.is_empty() {
+            cmd.env = crate::sandbox::allowlisted_env(&self.env_allow);
+        }
+        let wrapped = self.sandbox.wrap(cmd, &self.profile).map_err(|e| ToolError::Failed(e.to_string()))?;
+        run_command(&wrapped, &self.profile.limits, &self.cancel, self.output.clone())
+            .await
+            .map_err(|e| ToolError::Failed(format!("could not start process: {e}")))
+    }
+
+    /// Timeout for this call.
+    pub fn timeout(&self) -> Duration {
+        self.profile.limits.wall
+    }
+}
+
+/// Expand one path scope from a declaration into policy patterns.
+pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
+    let ws = to_policy_path(&env.workspace);
+    let scratch = to_policy_path(&env.scratch);
+    let home = to_policy_path(&env.home);
+    let has_glob = |s: &str| s.contains('*') || s.contains('?');
+    let (base, rest) = if scope == "workspace" {
+        return policy::PathPattern::Under(ws);
+    } else if scope == "scratch" {
+        return policy::PathPattern::Under(scratch);
+    } else if scope == "/" || scope == "*" {
+        return policy::PathPattern::Under("/".into());
+    } else if let Some(r) = scope.strip_prefix("workspace/") {
+        (ws, r.to_string())
+    } else if let Some(r) = scope.strip_prefix("scratch/") {
+        (scratch, r.to_string())
+    } else if let Some(r) = scope.strip_prefix("~/") {
+        (home, r.to_string())
+    } else {
+        return if has_glob(scope) {
+            policy::PathPattern::Glob(scope.into())
+        } else {
+            policy::PathPattern::Under(scope.trim_end_matches('/').into())
+        };
+    };
+    let joined = format!("{}/{}", base.trim_end_matches('/'), rest);
+    if has_glob(&joined) {
+        policy::PathPattern::Glob(joined)
+    } else {
+        policy::PathPattern::Under(joined.trim_end_matches('/').into())
+    }
+}
+
+/// Expand one host scope.
+pub fn expand_host_scope(scope: &str) -> policy::HostPattern {
+    if scope == "*" {
+        policy::HostPattern::Any
+    } else if let Some(d) = scope.strip_prefix("*.") {
+        policy::HostPattern::Domain(d.into())
+    } else {
+        policy::HostPattern::Exact(scope.into())
+    }
+}
+
+/// Turn a declaration into the capabilities the policy pipeline checks.
+pub fn policy_capabilities(decl: &CapabilityDecl, env: &PlanEnv) -> policy::Capabilities {
+    policy::Capabilities {
+        fs_read: decl.fs_read.iter().map(|s| expand_path_scope(s, env)).collect(),
+        fs_write: decl.fs_write.iter().map(|s| expand_path_scope(s, env)).collect(),
+        network: decl.network.iter().map(|s| expand_host_scope(s)).collect(),
+        exec: decl.exec.allowed,
+        max_effect: to_policy_effect(decl.effect),
+    }
+}
+
+/// Protocol effect to policy effect.
+pub fn to_policy_effect(e: Effect) -> policy::Effect {
+    match e {
+        Effect::ReadOnly => policy::Effect::ReadOnly,
+        Effect::Mutating => policy::Effect::Mutating,
+        Effect::Destructive => policy::Effect::Destructive,
+    }
+}
+
+/// Build the policy action for a planned call.
+pub fn to_action(call_id: &str, tool: &str, plan: &CallPlan, decl: &CapabilityDecl) -> policy::Action {
+    policy::Action {
+        call_id: call_id.into(),
+        tool: tool.into(),
+        pipelines: plan.pipelines.clone(),
+        reads: plan.reads.iter().map(|p| to_policy_path(p)).collect(),
+        writes: plan.writes.iter().map(|p| to_policy_path(p)).collect(),
+        hosts: plan.hosts.clone(),
+        mcp: plan.mcp.as_ref().map(|(s, t)| policy::McpTarget { server: s.clone(), tool: t.clone() }),
+        effect: to_policy_effect(plan.effect.unwrap_or(decl.effect)),
+    }
+}
+
+/// Validate input against a tool's JSON Schema.
+pub fn validate_input(schema: &Value, input: &Value) -> Result<(), ToolError> {
+    let compiled = jsonschema::JSONSchema::compile(schema)
+        .map_err(|e| ToolError::InvalidInput(format!("tool schema is invalid: {e}")))?;
+    let result = compiled.validate(input);
+    if let Err(errors) = result {
+        let msgs: Vec<String> = errors.take(3).map(|e| format!("{} at {}", e, e.instance_path)).collect();
+        return Err(ToolError::InvalidInput(msgs.join("; ")));
+    }
+    Ok(())
+}

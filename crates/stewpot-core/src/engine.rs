@@ -1,0 +1,177 @@
+//! The engine: the public API every transport, SDK and the CLI calls (P-1, SDK-2).
+//!
+//! A transport authenticates a client, builds a [`ClientCtx`] holding its scopes,
+//! and passes each request to [`Engine::handle`]. The engine checks the scope the
+//! method needs, then dispatches. Events reach the client as `event` notifications
+//! on its outbound channel.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+use stewpot_policy as policy;
+use stewpot_protocol::{
+    grants, method_info, ClientCapabilities, ErrorCode, InitializeParams, InitializeResult, Notification, RpcError, Scope,
+    ServerInfo, SessionId,
+};
+use tokio::sync::mpsc;
+
+use crate::interfaces::{McpConnector, MemoryStore, TelemetrySink};
+use crate::provider::ProviderRegistry;
+use crate::reviewer::ActionReviewer;
+use crate::sandbox::{NoSandbox, Sandbox};
+use crate::secrets::{EnvSecrets, SecretsBroker};
+use crate::tool::Tool;
+
+/// Engine configuration.
+#[derive(Clone)]
+pub struct EngineConfig {
+    /// State directory: sessions, tokens, audit (`~/.stewpot`).
+    pub data_dir: PathBuf,
+    /// Scratchpad root, outside any workspace (SCR-1).
+    pub scratch_dir: PathBuf,
+    /// Home directory, for `~/` expansion and default deny rules.
+    pub home: PathBuf,
+    /// Model providers.
+    pub providers: ProviderRegistry,
+    /// Sandbox backend.
+    pub sandbox: Arc<dyn Sandbox>,
+    /// Secrets broker.
+    pub secrets: Arc<dyn SecretsBroker>,
+    /// Reviewer for auto mode. Without one, auto mode escalates to the user.
+    pub reviewer: Option<Arc<dyn ActionReviewer>>,
+    /// MCP connector.
+    pub mcp: Option<Arc<dyn McpConnector>>,
+    /// Memory store.
+    pub memory: Option<Arc<dyn MemoryStore>>,
+    /// Telemetry sinks.
+    pub telemetry: Vec<Arc<dyn TelemetrySink>>,
+    /// Extra tools every session may enable by name.
+    pub extra_tools: Vec<Arc<dyn Tool>>,
+    /// Administrator deny rules; apply to every session, SDK ones included (SDK-19).
+    pub admin_deny: Vec<policy::Rule>,
+    /// Release channel.
+    pub channel: String,
+    /// Default timeout for approval requests.
+    pub approval_timeout: std::time::Duration,
+}
+
+impl EngineConfig {
+    /// Defaults rooted at the user's home directory.
+    pub fn from_home() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let scratch = dirs::cache_dir().unwrap_or_else(|| home.join(".cache")).join("stewpot").join("scratch");
+        EngineConfig {
+            data_dir: home.join(".stewpot"),
+            scratch_dir: scratch,
+            home,
+            providers: ProviderRegistry::new(),
+            sandbox: Arc::new(NoSandbox),
+            secrets: Arc::new(EnvSecrets::new()),
+            reviewer: None,
+            mcp: None,
+            memory: None,
+            telemetry: vec![],
+            extra_tools: vec![],
+            admin_deny: vec![],
+            channel: "nightly".into(),
+            approval_timeout: std::time::Duration::from_secs(300),
+        }
+    }
+}
+
+/// An authenticated client connection.
+#[derive(Clone, Debug)]
+pub struct ClientCtx {
+    /// Connection ID, recorded on every event the client causes (CSEC-14).
+    pub client_id: String,
+    /// Owner the token belongs to. Sessions of other owners are invisible (CSEC-12).
+    pub owner: String,
+    /// Scopes the token grants.
+    pub scopes: Vec<Scope>,
+    /// Sessions the token is bound to; `None` means every session of the owner (CSEC-7).
+    pub sessions: Option<Vec<SessionId>>,
+    /// What the client said it can do.
+    pub capabilities: ClientCapabilities,
+    /// Where notifications go.
+    pub outbound: mpsc::UnboundedSender<Notification>,
+}
+
+impl ClientCtx {
+    /// True when the client may see this session at all.
+    pub fn may_see(&self, owner: &str, id: &SessionId) -> bool {
+        owner == self.owner && self.sessions.as_ref().map_or(true, |s| s.contains(id))
+    }
+
+    /// True when the client holds `scope`.
+    pub fn has(&self, scope: Scope) -> bool {
+        grants(&self.scopes, scope)
+    }
+}
+
+/// The engine.
+#[derive(Clone)]
+pub struct Engine {
+    pub(crate) inner: Arc<crate::runtime::Runtime>,
+}
+
+impl Engine {
+    /// Start an engine. Creates the state directories.
+    pub fn new(cfg: EngineConfig) -> anyhow::Result<Self> {
+        Ok(Engine { inner: crate::runtime::Runtime::start(cfg)? })
+    }
+
+    /// The configuration.
+    pub fn config(&self) -> &EngineConfig {
+        &self.inner.cfg
+    }
+
+    /// Answer `initialize` for an already-authenticated client (PROTO-3).
+    pub fn initialize(&self, client: &ClientCtx, params: &InitializeParams) -> Result<InitializeResult, RpcError> {
+        let version = stewpot_protocol::negotiate_version(&params.protocol_version).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::VersionMismatch,
+                format!("client speaks {}, core speaks {}", params.protocol_version, stewpot_protocol::PROTOCOL_VERSION),
+            )
+        })?;
+        let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
+        Ok(InitializeResult {
+            protocol_version: version,
+            server: ServerInfo {
+                name: "stewpot".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                channel: self.inner.cfg.channel.clone(),
+            },
+            scopes: client.scopes.clone(),
+            flags,
+            methods: stewpot_protocol::METHODS
+                .iter()
+                .filter(|m| m.scope.map_or(true, |s| client.has(s)))
+                .map(|m| m.name.to_string())
+                .collect(),
+            client_id: client.client_id.clone(),
+        })
+    }
+
+    /// Handle one request. Checks the method's scope, then dispatches.
+    pub async fn handle(&self, client: &ClientCtx, method: &str, params: Value) -> Result<Value, RpcError> {
+        let info = method_info(method)
+            .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}")))?;
+        if let Some(scope) = info.scope {
+            if !client.has(scope) {
+                return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
+            }
+        }
+        crate::dispatch::dispatch(&self.inner, client, method, params).await
+    }
+
+    /// Drop a client's subscriptions when it disconnects.
+    pub fn disconnect(&self, client_id: &str) {
+        self.inner.drop_client(client_id);
+    }
+
+    /// Stop every session cleanly.
+    pub async fn shutdown(&self) {
+        self.inner.shutdown().await;
+    }
+}

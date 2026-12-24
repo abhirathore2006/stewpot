@@ -1,0 +1,99 @@
+//! The remaining extension interfaces (Extension interfaces table).
+//!
+//! `ModelProvider`, `Tool`, `Sandbox`, `ActionReviewer` and `SecretsBroker` live in
+//! their own modules. Built-in implementations use these same traits (P-3).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use stewpot_protocol::{Event, McpServerInfo, McpServerSpec, Message, SessionId};
+
+use crate::tool::Tool;
+
+/// One memory entry.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryEntry {
+    /// ID (file stem for the file store).
+    pub id: String,
+    /// `user`, `project` or `session`.
+    pub scope: String,
+    /// Text.
+    pub text: String,
+    /// Where it came from, such as `user` or `tool:web` (MEM-5).
+    pub origin: String,
+    /// Creation time.
+    pub created_at: String,
+}
+
+/// Where cross-session memory is kept (MEM-1).
+#[async_trait]
+pub trait MemoryStore: Send + Sync {
+    /// Add an entry.
+    async fn write(&self, entry: MemoryEntry) -> anyhow::Result<()>;
+    /// List entries in a scope.
+    async fn list(&self, scope: &str) -> anyhow::Result<Vec<MemoryEntry>>;
+    /// Search entries.
+    async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MemoryEntry>>;
+    /// Delete an entry.
+    async fn delete(&self, scope: &str, id: &str) -> anyhow::Result<bool>;
+}
+
+/// Compaction and retrieval (CTX-2).
+#[async_trait]
+pub trait ContextStrategy: Send + Sync {
+    /// Estimated token count of a context.
+    fn estimate_tokens(&self, system: &str, messages: &[Message]) -> u64;
+    /// True when the context should be compacted.
+    fn should_compact(&self, estimated: u64, window: u64) -> bool;
+}
+
+/// Where traces, metrics and logs go (TEL-1).
+pub trait TelemetrySink: Send + Sync {
+    /// Record an event. Sinks derive spans and metrics from the log (P-4).
+    fn record(&self, event: &Event);
+}
+
+/// A discovered skill (SKL-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillInfo {
+    /// Name from frontmatter.
+    pub name: String,
+    /// Description from frontmatter.
+    pub description: String,
+    /// Origin, such as `local:/path` or `mcp:server`.
+    pub origin: String,
+    /// Content hash of SKILL.md (SKL-6).
+    pub hash: String,
+    /// Absolute path of the skill folder, for local skills.
+    pub path: Option<String>,
+    /// Frontmatter fields this build does not know, preserved (SKL-4).
+    pub extra_fields: Vec<String>,
+}
+
+/// Where skills are discovered (SKL-3).
+#[async_trait]
+pub trait SkillSource: Send + Sync {
+    /// Source name.
+    fn name(&self) -> &str;
+    /// List skills.
+    async fn list(&self) -> anyhow::Result<Vec<SkillInfo>>;
+    /// Load a skill's body.
+    async fn load(&self, name: &str) -> anyhow::Result<String>;
+}
+
+/// Connects MCP servers for a session and lists them (MCP-21 to MCP-33).
+#[async_trait]
+pub trait McpConnector: Send + Sync {
+    /// Connect a server for a session and return its tools, already wrapped.
+    async fn connect(&self, spec: &McpServerSpec, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>>;
+    /// Detach a session from all servers.
+    async fn detach(&self, session: &SessionId);
+    /// Servers visible to an owner.
+    fn list(&self, owner: &str) -> Vec<McpServerInfo>;
+}
+
+/// Extra policy checks that can only tighten (Extension interfaces: PermissionPolicy).
+pub trait PermissionPolicy: Send + Sync {
+    /// Return a reason to reject, or `None`.
+    fn check(&self, action: &stewpot_policy::Action) -> Option<String>;
+}
