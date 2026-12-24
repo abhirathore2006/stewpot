@@ -58,6 +58,8 @@ async fn stdio_handshake_list_and_call() {
     assert!(matches!(client.call_tool("echo", json!({}), &CallOptions::default()).await, Err(McpError::Closed(_))));
 }
 
+// Windows spells it `Path` and adds required system variables.
+#[cfg(unix)]
 #[tokio::test]
 async fn stdio_environment_is_allowlisted() {
     // Cargo sets CARGO_PKG_NAME for test processes; the server must not inherit it.

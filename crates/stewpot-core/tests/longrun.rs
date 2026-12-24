@@ -325,6 +325,8 @@ async fn background_subagent_reports_later() {
 
 // ------------------------------------------------------------------ background tasks
 
+// Uses POSIX shell commands (sleep, echo).
+#[cfg(unix)]
 #[tokio::test]
 async fn background_shell_task_reports_at_next_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,6 +364,8 @@ async fn background_shell_task_reports_at_next_turn() {
     assert_eq!(list.tasks.len(), 1);
 }
 
+// Uses POSIX shell commands (sleep, echo).
+#[cfg(unix)]
 #[tokio::test]
 async fn task_cancel_kills_the_command() {
     let dir = tempfile::tempdir().unwrap();

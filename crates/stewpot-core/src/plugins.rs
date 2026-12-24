@@ -670,7 +670,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         assert_eq!(out.command_tools.len(), 1);
         assert_eq!(out.command_tools[0].name, "plugin.kit.find");
         assert_eq!(out.hooks.len(), 1);
-        assert!(out.hooks[0].command.contains("plugins/kit"));
+        assert!(out.hooks[0].command.replace('\\', "/").contains("plugins/kit"));
         assert!(out.items.iter().any(|i| i.kind == "hook" && i.origin == "plugin:kit"));
         assert!(out.skill_dirs.iter().any(|(o, _)| o == "plugin:kit"));
 

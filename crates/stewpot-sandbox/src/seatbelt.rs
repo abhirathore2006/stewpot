@@ -313,7 +313,8 @@ impl Sandbox for SeatbeltSandbox {
     }
 }
 
-#[cfg(test)]
+// Profile tests use POSIX paths; these backends only run on macOS and Linux.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;

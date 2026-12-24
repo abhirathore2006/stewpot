@@ -262,7 +262,11 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         (home, r.to_string())
     } else {
         return if has_glob(scope) {
-            policy::PathPattern::Glob(scope.into())
+            policy::PathPattern::Glob(scope.replace('\\', "/"))
+        } else if std::path::Path::new(scope).is_absolute() {
+            // Canonical form, like the paths tools report: `\\?\C:\x` becomes `C:/x`, and
+            // `/var/x` becomes `/private/var/x` on macOS, so user rules match.
+            policy::PathPattern::Under(to_policy_path(&crate::paths::normalize(std::path::Path::new(scope))))
         } else {
             policy::PathPattern::Under(scope.trim_end_matches('/').into())
         };
@@ -330,4 +334,31 @@ pub fn validate_input(schema: &Value, input: &Value) -> Result<(), ToolError> {
         return Err(ToolError::InvalidInput(msgs.join("; ")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(dir: &std::path::Path) -> PlanEnv {
+        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf() }
+    }
+
+    #[test]
+    fn literal_rule_paths_use_the_canonical_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let canonical = to_policy_path(&normalize(&real));
+        // A rule naming the folder by any spelling matches the canonical paths tools report.
+        let p = expand_path_scope(&real.display().to_string(), &env(dir.path()));
+        assert_eq!(p, policy::PathPattern::Under(canonical.clone()));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let p = expand_path_scope(&link.display().to_string(), &env(dir.path()));
+            assert_eq!(p, policy::PathPattern::Under(canonical));
+        }
+    }
 }
