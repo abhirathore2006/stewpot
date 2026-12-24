@@ -156,10 +156,11 @@ impl EventLog {
         let path = dir.join("events.jsonl");
         let (existing, verified_len) = scan(&path)?;
         // Cut a torn tail away by truncating to the verified events.
-        let file = OpenOptions::new().create(true).append(true).read(true).open(&path)?;
-        if file.metadata()?.len() != verified_len {
-            file.set_len(verified_len)?;
+        // Truncate through a write handle: Windows refuses set_len on an append-only handle.
+        if std::fs::metadata(&path).map(|m| m.len() != verified_len).unwrap_or(false) {
+            OpenOptions::new().write(true).open(&path)?.set_len(verified_len)?;
         }
+        let file = OpenOptions::new().create(true).append(true).read(true).open(&path)?;
         let (next_seq, last_hash) = existing
             .last()
             .map(|e| (e.seq + 1, e.hash.clone().unwrap_or_default()))

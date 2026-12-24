@@ -18,7 +18,8 @@ pub fn ensure(root: &Path) -> std::io::Result<()> {
 /// Resolve a path relative to the scratch root, refusing anything that escapes it.
 pub fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);
-    if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_))) {
+    // `has_root` also catches `/x` and `\\x` on Windows, which are not "absolute" there.
+    if p.is_absolute() || p.has_root() || p.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir)) {
         return None;
     }
     Some(root.join(p))
