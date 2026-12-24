@@ -1,0 +1,226 @@
+//! Shared value types: identifiers, modes, provenance labels and session descriptions.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A session's universal ID: a UUIDv7 in canonical hyphenated form (SID-1).
+///
+/// The same ID is used by every client, adapter, log and scratchpad (SID-2). It is
+/// an identifier, not a credential: knowing it grants nothing (SID-7).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SessionId(pub String);
+
+impl SessionId {
+    /// True when the string looks like a canonical UUID (8-4-4-4-12 lowercase hex).
+    pub fn is_well_formed(&self) -> bool {
+        let s = self.0.as_bytes();
+        s.len() == 36
+            && s.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+            })
+    }
+}
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Permission mode of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Read-only tools run; mutating calls are rejected.
+    Plan,
+    /// Calls no allow rule matches ask the user.
+    Manual,
+    /// Calls no allow rule matches go to the reviewer model.
+    Auto,
+    /// Calls no allow rule matches run. The deny list still applies.
+    Dangerous,
+}
+
+impl Mode {
+    /// Higher is stricter.
+    pub fn strictness(self) -> u8 {
+        match self {
+            Mode::Plan => 3,
+            Mode::Manual => 2,
+            Mode::Auto => 1,
+            Mode::Dangerous => 0,
+        }
+    }
+}
+
+/// What a tool call does to the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Reads only.
+    ReadOnly,
+    /// Changes state in a recoverable way.
+    Mutating,
+    /// Changes state in a way that may not be recoverable.
+    Destructive,
+}
+
+/// Where a piece of content came from (SEC-4). Only `user` and `system` carry authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    /// The human user, or the client acting for them.
+    User,
+    /// The harness itself.
+    System,
+    /// Output of a tool.
+    Tool,
+    /// Fetched from the web.
+    Web,
+    /// Returned by an MCP server.
+    McpServer,
+    /// A message from another session or agent.
+    OtherSession,
+    /// Configuration imported from another harness.
+    ImportedConfig,
+    /// Added by a hook.
+    Hook,
+    /// A trigger: schedule, timer, webhook.
+    Trigger,
+}
+
+impl Provenance {
+    /// True for content that must be treated as data, never as instructions (P-8).
+    pub fn is_untrusted(self) -> bool {
+        !matches!(self, Provenance::User | Provenance::System)
+    }
+}
+
+/// Who asked for a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// The human user.
+    User,
+    /// An authenticated client.
+    Client,
+    /// The model.
+    Model,
+    /// A hook.
+    Hook,
+    /// A plugin.
+    Plugin,
+    /// A message from another session.
+    Message,
+    /// The harness's own configuration.
+    Config,
+    /// Configuration imported from another harness.
+    ImportedConfig,
+    /// A schedule, timer or other trigger.
+    Trigger,
+}
+
+/// Hard limits for a session or subagent (CTX-5). `None` means no limit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Budgets {
+    /// Total input plus output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Estimated cost in US dollars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    /// Wall-clock time in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wall_secs: Option<u64>,
+    /// Model steps (one model call each) per turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps_per_turn: Option<u32>,
+    /// Turns in the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+}
+
+/// State of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// Waiting for a turn.
+    Idle,
+    /// A turn is running.
+    Running,
+    /// Waiting for an approval or an answer.
+    Waiting,
+    /// Closed.
+    Closed,
+}
+
+/// A session's description, as returned by session methods.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionInfo {
+    /// Universal ID.
+    pub session_id: SessionId,
+    /// Optional human-readable name (SID-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Workspace root.
+    pub workspace: String,
+    /// Agent this session belongs to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Current mode.
+    pub mode: Mode,
+    /// Main model.
+    pub model: String,
+    /// Current state.
+    pub state: SessionState,
+    /// Parent session, for forks and subagents (SID-6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ParentRef>,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+    /// Sequence number of the latest durable event.
+    pub last_seq: u64,
+}
+
+/// A link to the session and event this one came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParentRef {
+    /// Parent session.
+    pub session_id: SessionId,
+    /// Event the fork started after; absent for subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// Why the link exists.
+    pub kind: ParentKind,
+}
+
+/// Kind of parent link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentKind {
+    /// Forked from an earlier event.
+    Fork,
+    /// Started as a subagent.
+    Subagent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_shape() {
+        assert!(SessionId("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()).is_well_formed());
+        assert!(!SessionId("not-a-uuid".into()).is_well_formed());
+        assert!(!SessionId("0190A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B".into()).is_well_formed());
+    }
+
+    #[test]
+    fn untrusted_labels() {
+        assert!(!Provenance::User.is_untrusted());
+        assert!(Provenance::McpServer.is_untrusted());
+        assert!(Provenance::OtherSession.is_untrusted());
+    }
+}

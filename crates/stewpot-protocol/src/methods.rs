@@ -1,0 +1,892 @@
+//! Methods: parameters, results, required scopes and flags.
+//!
+//! Each method is a type implementing [`Method`], and [`METHODS`] lists them all
+//! so transports can check scopes and flags before dispatch, and the schema
+//! generator can describe them.
+
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
+use crate::flags::{FlagDef, FlagSetting, FlagState};
+use crate::scope::Scope;
+use crate::tools::ToolSpec;
+use crate::types::{Budgets, Effect, Mode, SessionId, SessionInfo};
+
+/// A protocol method.
+pub trait Method {
+    /// Wire name.
+    const NAME: &'static str;
+    /// Scope a client needs to call it.
+    const SCOPE: Option<Scope>;
+    /// Parameters.
+    type Params: Serialize + DeserializeOwned + JsonSchema;
+    /// Result.
+    type Result: Serialize + DeserializeOwned + JsonSchema;
+}
+
+/// An empty result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Empty {}
+
+macro_rules! methods {
+    ($( $ty:ident = $name:literal, $scope:expr, $params:ty => $result:ty; )*) => {
+        $(
+            #[doc = concat!("The `", $name, "` method.")]
+            pub struct $ty;
+            impl Method for $ty {
+                const NAME: &'static str = $name;
+                const SCOPE: Option<Scope> = $scope;
+                type Params = $params;
+                type Result = $result;
+            }
+        )*
+
+        /// Static description of a method.
+        #[derive(Clone, Copy, Debug)]
+        pub struct MethodInfo {
+            /// Wire name.
+            pub name: &'static str,
+            /// Required scope; `None` for methods callable before authentication.
+            pub scope: Option<Scope>,
+            /// Rust name of the parameter type.
+            pub params: &'static str,
+            /// Rust name of the result type.
+            pub result: &'static str,
+        }
+
+        /// Every method.
+        pub const METHODS: &[MethodInfo] = &[
+            $( MethodInfo { name: $name, scope: $scope, params: stringify!($params), result: stringify!($result) }, )*
+        ];
+
+        /// Add every method's parameter and result schema to a generator, keyed by method name.
+        pub fn method_schemas(gen: &mut schemars::SchemaGenerator) -> serde_json::Map<String, serde_json::Value> {
+            let mut out = serde_json::Map::new();
+            $(
+                out.insert($name.into(), serde_json::json!({
+                    "params": gen.subschema_for::<$params>(),
+                    "result": gen.subschema_for::<$result>(),
+                    "scope": $scope.map(|s: Scope| s.as_str()),
+                }));
+            )*
+            out
+        }
+    };
+}
+
+/// Look up a method by name.
+pub fn method_info(name: &str) -> Option<&'static MethodInfo> {
+    METHODS.iter().find(|m| m.name == name)
+}
+
+// ------------------------------------------------------------------ connect
+
+/// What a client can do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientCapabilities {
+    /// UI payload formats the client can render (`a2ui`, `mcp-apps`).
+    #[serde(default)]
+    pub ui_formats: Vec<String>,
+    /// True when the client will answer approval requests.
+    #[serde(default)]
+    pub approvals: bool,
+    /// True when the client may register client-side tools.
+    #[serde(default)]
+    pub client_tools: bool,
+}
+
+/// Client name and version.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientInfo {
+    /// Name.
+    pub name: String,
+    /// Version.
+    pub version: String,
+}
+
+/// `initialize` parameters (PROTO-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InitializeParams {
+    /// Protocol version the client speaks.
+    pub protocol_version: String,
+    /// Client identity.
+    pub client: ClientInfo,
+    /// Client capabilities.
+    #[serde(default)]
+    pub capabilities: ClientCapabilities,
+    /// Bearer token, for transports that do not carry one in a header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// Server identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerInfo {
+    /// Name: `stewpot`.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Release channel: `stable`, `beta` or `nightly` (FLG-11).
+    pub channel: String,
+}
+
+/// `initialize` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InitializeResult {
+    /// Negotiated protocol version.
+    pub protocol_version: String,
+    /// Server identity.
+    pub server: ServerInfo,
+    /// Scopes this client holds.
+    pub scopes: Vec<Scope>,
+    /// Feature flags and their default values (FLG-8).
+    pub flags: Vec<FlagState>,
+    /// Methods available to this client.
+    pub methods: Vec<String>,
+    /// Client ID assigned to this connection.
+    pub client_id: String,
+}
+
+// ------------------------------------------------------------------ sessions
+
+/// A configuration source a session may load. SDK sessions load none unless
+/// named (SDK-15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConfigSource {
+    /// The user's config file.
+    User,
+    /// The workspace's `.stewpot/` config, subject to project trust.
+    Project,
+    /// A named folder or repository: its config, MCP server file and skills.
+    Folder {
+        /// Absolute path.
+        path: String,
+    },
+    /// Another harness's files found in the workspace (XH-1).
+    Import {
+        /// Ecosystem: `agents`, `claude`, `codex` or `cursor`.
+        ecosystem: String,
+    },
+}
+
+/// A rule as clients write it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RuleSpec {
+    /// Rule ID.
+    pub id: String,
+    /// What it matches.
+    #[serde(flatten)]
+    pub matcher: MatcherSpec,
+}
+
+/// A rule's condition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "match", rename_all = "snake_case")]
+pub enum MatcherSpec {
+    /// Tool name glob.
+    Tool {
+        /// Glob.
+        tool: String,
+    },
+    /// A command, after shell parsing.
+    Command {
+        /// Program glob.
+        program: String,
+        /// Argument globs that must each match some argument.
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    /// A path read or written. Globs; `workspace/` and `~/` prefixes are expanded.
+    Path {
+        /// Glob.
+        path: String,
+    },
+    /// A path read.
+    Read {
+        /// Glob.
+        path: String,
+    },
+    /// A path written.
+    Write {
+        /// Glob.
+        path: String,
+    },
+    /// A host; `*.domain` matches subdomains.
+    Host {
+        /// Host pattern.
+        host: String,
+    },
+    /// An MCP server and tool.
+    Mcp {
+        /// Server glob.
+        server: String,
+        /// Tool glob.
+        #[serde(default = "star")]
+        tool: String,
+    },
+}
+
+fn star() -> String {
+    "*".into()
+}
+
+/// `session/create` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionCreateParams {
+    /// Workspace root, absolute.
+    pub workspace: String,
+    /// Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Model, as `provider/model` or a bare model name for the default provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Extra system prompt text appended to the built-in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// Built-in tools to enable, by name. Defaults to all four roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    /// Configuration sources to load. Empty means none (SDK-15).
+    #[serde(default)]
+    pub config_sources: Vec<ConfigSource>,
+    /// Extra deny rules.
+    #[serde(default)]
+    pub deny: Vec<RuleSpec>,
+    /// Extra allow rules.
+    #[serde(default)]
+    pub allow: Vec<RuleSpec>,
+    /// Flag settings (SDK session option).
+    #[serde(default)]
+    pub flags: Vec<FlagSetting>,
+    /// Budgets.
+    #[serde(default)]
+    pub budgets: Budgets,
+    /// Human-readable name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Agent this session belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// MCP servers to connect, by name from loaded config, plus inline definitions.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerSpec>,
+    /// Acknowledge that no sandbox backend is available (SBX-7).
+    #[serde(default)]
+    pub acknowledge_no_sandbox: bool,
+}
+
+/// An MCP server definition (MCP-10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpServerSpec {
+    /// Name used in tool names and rules.
+    pub name: String,
+    /// Command for stdio servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Arguments for stdio servers.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables passed to a stdio server.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// URL for Streamable HTTP servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Tools to expose; empty means all.
+    #[serde(default)]
+    pub enabled_tools: Vec<String>,
+    /// Trust level: `untrusted` (default) or `trusted`.
+    #[serde(default = "untrusted")]
+    pub trust: String,
+    /// `shared` or `per_session` (MCP-22).
+    #[serde(default = "shared")]
+    pub instance: String,
+}
+
+fn untrusted() -> String {
+    "untrusted".into()
+}
+fn shared() -> String {
+    "shared".into()
+}
+
+/// Parameters naming one session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRef {
+    /// Session ID.
+    pub session_id: SessionId,
+}
+
+/// `session/resume` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionResumeParams {
+    /// Session ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// Or a name that resolves to it (SID-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Confirm dangerous mode again (SID-11). Needs the change_mode scope.
+    #[serde(default)]
+    pub confirm_dangerous: bool,
+}
+
+/// `session/fork` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionForkParams {
+    /// Session to fork.
+    pub session_id: SessionId,
+    /// Fork after this event; defaults to the latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_seq: Option<u64>,
+}
+
+/// `session/list` parameters (SID-12).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionListParams {
+    /// Only sessions in this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Only sessions of this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Created at or after this time, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Created before this time, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// `session/list` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionListResult {
+    /// Matching sessions the client may see.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// `session/rewind` parameters (STB-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRewindParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Checkpoint to restore.
+    pub checkpoint_id: String,
+}
+
+/// `session/rewind` result: files are restored in place and the conversation
+/// continues in a fork taken just before the checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRewindResult {
+    /// Files restored.
+    pub files: Vec<String>,
+    /// The fork holding the rewound conversation.
+    pub session: SessionInfo,
+}
+
+// ------------------------------------------------------------------ turns
+
+/// `turn/send` parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnSendParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// User message.
+    pub text: String,
+    /// JSON Schema the final answer must match (SDK-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
+    /// Idempotency key (PROTO-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+/// `turn/send` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnSendResult {
+    /// Turn ID.
+    pub turn_id: String,
+}
+
+/// `turn/steer` parameters (PROTO-6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnSteerParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Message queued for the next step boundary.
+    pub text: String,
+}
+
+// ------------------------------------------------------------------ events
+
+/// `events/subscribe` parameters (PROTO-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsSubscribeParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// First sequence number to send; 1 replays everything.
+    #[serde(default = "one")]
+    pub from_seq: u64,
+}
+
+fn one() -> u64 {
+    1
+}
+
+/// `events/subscribe` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsSubscribeResult {
+    /// Subscription ID carried by each `event` notification.
+    pub subscription: String,
+}
+
+/// `events/read` parameters: fetch stored events without subscribing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsReadParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// First sequence number.
+    #[serde(default = "one")]
+    pub from_seq: u64,
+    /// Most events to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+}
+
+/// `events/read` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsReadResult {
+    /// Events, in order.
+    pub events: Vec<Event>,
+}
+
+// ------------------------------------------------------------------ approvals
+
+/// `approval/respond` parameters (CSEC-8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalRespondParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Request being answered.
+    pub request_id: String,
+    /// Answer.
+    pub decision: ApprovalDecision,
+}
+
+/// `question/respond` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuestionRespondParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Request being answered.
+    pub request_id: String,
+    /// Answer.
+    pub answer: String,
+}
+
+// ------------------------------------------------------------------ tools
+
+/// `tool/register` parameters: a client-side tool (SDK-4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolRegisterParams {
+    /// Session the tool belongs to.
+    pub session_id: SessionId,
+    /// The tool. Its `kind` is forced to `client`.
+    pub spec: ToolSpec,
+}
+
+/// `tool/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolListResult {
+    /// Tools active in the session.
+    pub tools: Vec<ToolSpec>,
+}
+
+/// `tool/result` parameters: the result of a client-side tool call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolResultParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Call ID from `tool.requested`.
+    pub call_id: String,
+    /// Output text.
+    pub output: String,
+    /// True when the call failed.
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+// ------------------------------------------------------------------ policy
+
+/// `mode/set` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModeSetParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// New mode.
+    pub mode: Mode,
+}
+
+/// `policy/get` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicyGetResult {
+    /// Mode.
+    pub mode: Mode,
+    /// Deny rule IDs, with their layer.
+    pub deny: Vec<String>,
+    /// Allow rule IDs, with their layer.
+    pub allow: Vec<String>,
+    /// Active sandbox backend.
+    pub sandbox: String,
+}
+
+/// A hypothetical call for `policy/explain` (POL-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicyExplainParams {
+    /// Session whose policy to use.
+    pub session_id: SessionId,
+    /// Tool name.
+    pub tool: String,
+    /// Tool input.
+    pub input: serde_json::Value,
+}
+
+/// `policy/explain` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicyExplainResult {
+    /// What would happen.
+    pub decision: DecisionKind,
+    /// What would decide it.
+    pub source: DecisionSource,
+    /// Deciding rule, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Reason.
+    pub reason: String,
+    /// The effect the call was planned with.
+    pub effect: Effect,
+}
+
+// ------------------------------------------------------------------ config
+
+/// `config/explain` result (TOOL-14, XH-12).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigExplainResult {
+    /// Each loaded item and its origin.
+    pub items: Vec<ConfigItem>,
+    /// Each skipped item and why.
+    pub skipped: Vec<ConfigItem>,
+}
+
+/// One configuration item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigItem {
+    /// Kind: `rule`, `tool`, `hook`, `mcp_server`, `skill`, `instructions`, `flag`.
+    pub kind: String,
+    /// Name.
+    pub name: String,
+    /// Where it came from.
+    pub origin: String,
+    /// Why it was skipped or which one won.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `config/get` result: the caller's own configuration only (SDK-17).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigGetResult {
+    /// Sources the session loaded.
+    pub sources: Vec<ConfigSource>,
+    /// Mode.
+    pub mode: Option<Mode>,
+    /// Model.
+    pub model: Option<String>,
+    /// Flags.
+    pub flags: Vec<FlagState>,
+    /// Budgets.
+    pub budgets: Budgets,
+}
+
+/// `flags/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FlagsListResult {
+    /// Registry.
+    pub flags: Vec<FlagDef>,
+}
+
+// ------------------------------------------------------------------ tasks
+
+/// Parameters naming one task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskRef {
+    /// Session.
+    pub session_id: SessionId,
+    /// Task.
+    pub task_id: String,
+}
+
+/// `task/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskListResult {
+    /// Tasks.
+    pub tasks: Vec<TaskInfo>,
+}
+
+// ------------------------------------------------------------------ messaging
+
+/// `message/send` parameters (MSG-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageSendParams {
+    /// Sending session, or absent for a message from the client itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SessionId>,
+    /// Recipient session.
+    pub to: SessionId,
+    /// Text.
+    pub text: String,
+    /// Message ID for de-duplication; generated when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+/// `message/send` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageSendResult {
+    /// Message ID.
+    pub message_id: String,
+}
+
+// ------------------------------------------------------------------ scratch
+
+/// `scratch/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScratchListResult {
+    /// Absolute path of the scratch root.
+    pub root: String,
+    /// Files, relative to the root.
+    pub files: Vec<String>,
+}
+
+/// `scratch/read` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScratchReadParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Path relative to the scratch root.
+    pub path: String,
+}
+
+/// `scratch/read` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScratchReadResult {
+    /// File content as UTF-8, lossily decoded.
+    pub content: String,
+}
+
+// ------------------------------------------------------------------ timers and schedules
+
+/// `timer/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TimerListResult {
+    /// Timers.
+    pub timers: Vec<TimerInfo>,
+}
+
+/// A timer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimerInfo {
+    /// Timer ID.
+    pub timer_id: String,
+    /// When it fires, RFC 3339.
+    pub fires_at: String,
+    /// Note.
+    pub note: String,
+}
+
+/// `timer/cancel` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimerCancelParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Timer.
+    pub timer_id: String,
+}
+
+/// A schedule (SCH-1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleSpec {
+    /// Name.
+    pub name: String,
+    /// `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
+    pub when: String,
+    /// IANA time zone for cron expressions.
+    #[serde(default = "utc")]
+    pub time_zone: String,
+    /// Complete instruction sent as the turn (SCH-4).
+    pub prompt: String,
+    /// Workspace for new sessions.
+    pub workspace: String,
+    /// Resume this named session instead of starting a fresh one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// Mode for runs; never looser than its creator's (SCH-7).
+    #[serde(default = "manual")]
+    pub mode: Mode,
+    /// Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).
+    #[serde(default = "run_once")]
+    pub missed: String,
+    /// Overlap policy: `skip`, `queue` or `replace`.
+    #[serde(default = "skip")]
+    pub overlap: String,
+    /// Model for runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+fn utc() -> String {
+    "UTC".into()
+}
+fn manual() -> Mode {
+    Mode::Manual
+}
+fn run_once() -> String {
+    "run_once".into()
+}
+fn skip() -> String {
+    "skip".into()
+}
+
+/// A schedule and its state (SCH-9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleInfo {
+    /// Definition.
+    pub spec: ScheduleSpec,
+    /// Next fire time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_fire: Option<String>,
+    /// Recent runs, newest first.
+    #[serde(default)]
+    pub history: Vec<ScheduleRun>,
+    /// Who created it.
+    pub created_by: String,
+}
+
+/// One run of a schedule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleRun {
+    /// When it fired.
+    pub at: String,
+    /// Session that ran it.
+    pub session_id: SessionId,
+    /// `ok`, `failed` or `skipped`.
+    pub outcome: String,
+}
+
+/// Parameters naming one schedule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleRef {
+    /// Name.
+    pub name: String,
+}
+
+/// `schedule/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleListResult {
+    /// Schedules.
+    pub schedules: Vec<ScheduleInfo>,
+}
+
+// ------------------------------------------------------------------ MCP servers
+
+/// One MCP server, as `mcp/list` shows it (MCP-33).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpServerInfo {
+    /// Name.
+    pub name: String,
+    /// Scope it was defined at.
+    pub scope: String,
+    /// `shared` or `per_session`.
+    pub instance: String,
+    /// `running`, `stopped`, `failed`.
+    pub state: String,
+    /// Sessions attached.
+    pub sessions: u32,
+}
+
+/// `mcp/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpListResult {
+    /// Servers the client may see.
+    pub servers: Vec<McpServerInfo>,
+}
+
+methods! {
+    Initialize = "initialize", None, InitializeParams => InitializeResult;
+    SessionCreate = "session/create", Some(Scope::SendTurns), SessionCreateParams => SessionInfo;
+    SessionResume = "session/resume", Some(Scope::SendTurns), SessionResumeParams => SessionInfo;
+    SessionFork = "session/fork", Some(Scope::SendTurns), SessionForkParams => SessionInfo;
+    SessionList = "session/list", Some(Scope::ReadEvents), SessionListParams => SessionListResult;
+    SessionGet = "session/get", Some(Scope::ReadEvents), SessionRef => SessionInfo;
+    SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
+    SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
+    TurnSend = "turn/send", Some(Scope::SendTurns), TurnSendParams => TurnSendResult;
+    TurnInterrupt = "turn/interrupt", Some(Scope::SendTurns), SessionRef => Empty;
+    TurnSteer = "turn/steer", Some(Scope::SendTurns), TurnSteerParams => Empty;
+    EventsSubscribe = "events/subscribe", Some(Scope::ReadEvents), EventsSubscribeParams => EventsSubscribeResult;
+    EventsRead = "events/read", Some(Scope::ReadEvents), EventsReadParams => EventsReadResult;
+    ApprovalRespond = "approval/respond", Some(Scope::AnswerApprovals), ApprovalRespondParams => Empty;
+    QuestionRespond = "question/respond", Some(Scope::AnswerApprovals), QuestionRespondParams => Empty;
+    ToolRegister = "tool/register", Some(Scope::ManageConfig), ToolRegisterParams => Empty;
+    ToolList = "tool/list", Some(Scope::ReadEvents), SessionRef => ToolListResult;
+    ToolResult = "tool/result", Some(Scope::SendTurns), ToolResultParams => Empty;
+    ModeSet = "mode/set", Some(Scope::SendTurns), ModeSetParams => SessionInfo;
+    PolicyGet = "policy/get", Some(Scope::ReadEvents), SessionRef => PolicyGetResult;
+    PolicyExplain = "policy/explain", Some(Scope::ReadEvents), PolicyExplainParams => PolicyExplainResult;
+    ConfigGet = "config/get", Some(Scope::ManageConfig), SessionRef => ConfigGetResult;
+    ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
+    FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
+    TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;
+    TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;
+    TaskCancel = "task/cancel", Some(Scope::SendTurns), TaskRef => Empty;
+    MessageSend = "message/send", Some(Scope::SendTurns), MessageSendParams => MessageSendResult;
+    ScratchList = "scratch/list", Some(Scope::ReadEvents), SessionRef => ScratchListResult;
+    ScratchRead = "scratch/read", Some(Scope::ReadEvents), ScratchReadParams => ScratchReadResult;
+    TimerList = "timer/list", Some(Scope::ReadEvents), SessionRef => TimerListResult;
+    TimerCancel = "timer/cancel", Some(Scope::ManageSchedules), TimerCancelParams => Empty;
+    ScheduleCreate = "schedule/create", Some(Scope::ManageSchedules), ScheduleSpec => ScheduleInfo;
+    ScheduleList = "schedule/list", Some(Scope::ReadEvents), Empty => ScheduleListResult;
+    ScheduleUpdate = "schedule/update", Some(Scope::ManageSchedules), ScheduleSpec => ScheduleInfo;
+    ScheduleDelete = "schedule/delete", Some(Scope::ManageSchedules), ScheduleRef => Empty;
+    ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
+    McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique_and_only_initialize_is_open() {
+        let mut names: Vec<_> = METHODS.iter().map(|m| m.name).collect();
+        names.sort();
+        let len = names.len();
+        names.dedup();
+        assert_eq!(names.len(), len);
+        for m in METHODS {
+            assert_eq!(m.scope.is_none(), m.name == "initialize", "{}", m.name);
+        }
+    }
+
+    #[test]
+    fn rule_spec_wire_form() {
+        let r: RuleSpec = serde_json::from_value(serde_json::json!({
+            "id": "no-curl", "match": "command", "program": "curl"
+        }))
+        .unwrap();
+        assert_eq!(r.matcher, MatcherSpec::Command { program: "curl".into(), args: vec![] });
+    }
+}

@@ -1,0 +1,162 @@
+//! Matching primitives: globs, path patterns and host patterns.
+//!
+//! Paths are expected in resolved, absolute, forward-slash form (`/home/u/x` or
+//! `C:/Users/u/x`). Resolving symlinks and relative segments is the host's job;
+//! this crate rejects any path that is not already clean (see [`is_clean_abs`]).
+
+/// Glob match with `*` (any run of characters, including `/`) and `?` (one character).
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// True when `path` is absolute and has no empty, `.` or `..` segment.
+pub fn is_clean_abs(path: &str) -> bool {
+    let rest = if let Some(r) = path.strip_prefix('/') {
+        r
+    } else {
+        // Windows drive form: `C:/...`
+        let mut chars = path.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(d), Some(':'), Some('/')) if d.is_ascii_alphabetic() => &path[3..],
+            _ => return false,
+        }
+    };
+    if path.contains('\\') || path.contains('\0') {
+        return false;
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    rest.trim_end_matches('/')
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// True when `path` is `dir` itself or lies beneath it, compared by whole segments.
+pub fn is_under(dir: &str, path: &str) -> bool {
+    let d = dir.trim_end_matches('/');
+    if d.is_empty() {
+        return path.starts_with('/');
+    }
+    path == d || (path.starts_with(d) && path[d.len()..].starts_with('/'))
+}
+
+/// A pattern over resolved absolute paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathPattern {
+    /// Exactly this path.
+    Exact(String),
+    /// This directory and everything beneath it.
+    Under(String),
+    /// A glob over the whole path.
+    Glob(String),
+}
+
+impl PathPattern {
+    /// Whether `path` matches this pattern.
+    pub fn matches(&self, path: &str) -> bool {
+        match self {
+            PathPattern::Exact(p) => p == path,
+            PathPattern::Under(d) => is_under(d, path),
+            PathPattern::Glob(g) => glob_match(g, path),
+        }
+    }
+}
+
+/// A pattern over host names. Matching ignores case and a trailing dot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostPattern {
+    /// Every host.
+    Any,
+    /// Exactly this host.
+    Exact(String),
+    /// This domain and all of its subdomains.
+    Domain(String),
+}
+
+fn norm_host(h: &str) -> String {
+    h.trim_end_matches('.').to_ascii_lowercase()
+}
+
+impl HostPattern {
+    /// Whether `host` matches this pattern.
+    pub fn matches(&self, host: &str) -> bool {
+        let h = norm_host(host);
+        match self {
+            HostPattern::Any => true,
+            HostPattern::Exact(e) => norm_host(e) == h,
+            HostPattern::Domain(d) => {
+                let d = norm_host(d);
+                h == d || h.ends_with(&format!(".{d}"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob_match("*", ""));
+        assert!(glob_match("r?", "rm"));
+        assert!(glob_match("/ws/*.rs", "/ws/src/a.rs"));
+        assert!(!glob_match("/ws/*.rs", "/ws/a.txt"));
+        assert!(glob_match("a*b*c", "aXXbYYc"));
+        assert!(!glob_match("abc", "abcd"));
+    }
+
+    #[test]
+    fn clean_paths() {
+        assert!(is_clean_abs("/"));
+        assert!(is_clean_abs("/ws/a.txt"));
+        assert!(is_clean_abs("C:/Users/u"));
+        assert!(!is_clean_abs("ws/a.txt"));
+        assert!(!is_clean_abs("/ws/../etc/passwd"));
+        assert!(!is_clean_abs("/ws/./a"));
+        assert!(!is_clean_abs("/ws//a"));
+        assert!(!is_clean_abs("C:\\Users\\u"));
+    }
+
+    #[test]
+    fn under_uses_whole_segments() {
+        assert!(is_under("/ws", "/ws"));
+        assert!(is_under("/ws", "/ws/a"));
+        assert!(is_under("/ws/", "/ws/a"));
+        assert!(!is_under("/ws", "/wsx/a"));
+        assert!(is_under("/", "/anything"));
+    }
+
+    #[test]
+    fn hosts() {
+        assert!(HostPattern::Domain("example.com".into()).matches("API.Example.com."));
+        assert!(HostPattern::Domain("example.com".into()).matches("example.com"));
+        assert!(!HostPattern::Domain("example.com".into()).matches("badexample.com"));
+        assert!(!HostPattern::Exact("example.com".into()).matches("api.example.com"));
+    }
+}

@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license-file = "LICENSE-PENDING.md"
+repository = "https://github.com/abhirathore2006/stewpot"
+publish = false
+
+[workspace.dependencies]
+stewpot-policy = { path = "crates/stewpot-policy" }
+stewpot-protocol = { path = "crates/stewpot-protocol" }
+stewpot-auth = { path = "crates/stewpot-auth" }
+stewpot-core = { path = "crates/stewpot-core" }
+stewpot-providers = { path = "crates/stewpot-providers" }
+stewpot-sandbox = { path = "crates/stewpot-sandbox" }
+stewpot-server = { path = "crates/stewpot-server" }
+stewpot-mcp = { path = "crates/stewpot-mcp" }
+stewpot = { path = "crates/stewpot" }
+
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "5"
+fd-lock = "4"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+jsonschema = { version = "0.18", default-features = false }
+proptest = "1"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+similar = "2"
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+tokio-util = "0.7"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[profile.release]
+lto = "thin"
+strip = true

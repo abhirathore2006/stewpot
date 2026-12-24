@@ -1,0 +1,4721 @@
+{
+  "$defs": {
+    "ApprovalDecision": {
+      "description": "An answer to an approval request (POL-9).",
+      "oneOf": [
+        {
+          "const": "allow_once",
+          "description": "Allow this call only.",
+          "type": "string"
+        },
+        {
+          "const": "allow_session",
+          "description": "Allow matching calls for the rest of the session.",
+          "type": "string"
+        },
+        {
+          "const": "reject",
+          "description": "Reject.",
+          "type": "string"
+        }
+      ]
+    },
+    "ApprovalRespondParams": {
+      "description": "`approval/respond` parameters (CSEC-8).",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ApprovalDecision",
+          "description": "Answer."
+        },
+        "request_id": {
+          "description": "Request being answered.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "Budgets": {
+      "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
+      "properties": {
+        "max_cost_usd": {
+          "description": "Estimated cost in US dollars.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_steps_per_turn": {
+          "description": "Model steps (one model call each) per turn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "description": "Total input plus output tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_turns": {
+          "description": "Turns in the session.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_wall_secs": {
+          "description": "Wall-clock time in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CapabilityDecl": {
+      "description": "A tool's capability declaration. The core and the sandbox enforce it (P-7).\n\nPath scopes are strings: `workspace`, `scratch`, `workspace/<glob>`, an absolute\npath, an absolute glob, or `~/<path>`. Host scopes are a host name, `*.domain`,\nor `*` for any host.",
+      "properties": {
+        "effect": {
+          "$ref": "#/$defs/Effect",
+          "description": "Most severe effect."
+        },
+        "exec": {
+          "$ref": "#/$defs/ExecDecl",
+          "default": {
+            "allowed": false
+          },
+          "description": "Process execution."
+        },
+        "fs_read": {
+          "default": [],
+          "description": "Path scopes it may read.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fs_write": {
+          "default": [],
+          "description": "Path scopes it may write.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "idempotent": {
+          "default": false,
+          "description": "Safe to retry after a failure.",
+          "type": "boolean"
+        },
+        "long_running": {
+          "default": false,
+          "description": "Returns a task handle instead of blocking the turn.",
+          "type": "boolean"
+        },
+        "max_output": {
+          "description": "Largest output in bytes before truncation.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "network": {
+          "default": [],
+          "description": "Hosts it may contact. Empty means none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "parallel": {
+          "default": false,
+          "description": "Safe to run alongside other calls.",
+          "type": "boolean"
+        },
+        "secrets": {
+          "description": "Named credentials it needs from the secrets broker.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeout_ms": {
+          "description": "Timeout in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "effect"
+      ],
+      "type": "object"
+    },
+    "ClientCapabilities": {
+      "description": "What a client can do.",
+      "properties": {
+        "approvals": {
+          "default": false,
+          "description": "True when the client will answer approval requests.",
+          "type": "boolean"
+        },
+        "client_tools": {
+          "default": false,
+          "description": "True when the client may register client-side tools.",
+          "type": "boolean"
+        },
+        "ui_formats": {
+          "default": [],
+          "description": "UI payload formats the client can render (`a2ui`, `mcp-apps`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ClientInfo": {
+      "description": "Client name and version.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ConfigExplainResult": {
+      "description": "`config/explain` result (TOOL-14, XH-12).",
+      "properties": {
+        "items": {
+          "description": "Each loaded item and its origin.",
+          "items": {
+            "$ref": "#/$defs/ConfigItem"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "Each skipped item and why.",
+          "items": {
+            "$ref": "#/$defs/ConfigItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "ConfigGetResult": {
+      "description": "`config/get` result: the caller's own configuration only (SDK-17).",
+      "properties": {
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "description": "Budgets."
+        },
+        "flags": {
+          "description": "Flags.",
+          "items": {
+            "$ref": "#/$defs/FlagState"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mode."
+        },
+        "model": {
+          "description": "Model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "description": "Sources the session loaded.",
+          "items": {
+            "$ref": "#/$defs/ConfigSource"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources",
+        "flags",
+        "budgets"
+      ],
+      "type": "object"
+    },
+    "ConfigItem": {
+      "description": "One configuration item.",
+      "properties": {
+        "kind": {
+          "description": "Kind: `rule`, `tool`, `hook`, `mcp_server`, `skill`, `instructions`, `flag`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it was skipped or which one won.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "Where it came from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "ConfigSource": {
+      "description": "A configuration source a session may load. SDK sessions load none unless\nnamed (SDK-15).",
+      "oneOf": [
+        {
+          "description": "The user's config file.",
+          "properties": {
+            "kind": {
+              "const": "user",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The workspace's `.stewpot/` config, subject to project trust.",
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A named folder or repository: its config, MCP server file and skills.",
+          "properties": {
+            "kind": {
+              "const": "folder",
+              "type": "string"
+            },
+            "path": {
+              "description": "Absolute path.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another harness's files found in the workspace (XH-1).",
+          "properties": {
+            "ecosystem": {
+              "description": "Ecosystem: `agents`, `claude`, `codex` or `cursor`.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "import",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "ecosystem"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContentBlock": {
+      "description": "One block of a message.",
+      "oneOf": [
+        {
+          "description": "Plain text.",
+          "properties": {
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model asks to call a tool.",
+          "properties": {
+            "id": {
+              "description": "Call ID, unique within the session.",
+              "type": "string"
+            },
+            "input": {
+              "description": "Input matching the tool's schema."
+            },
+            "name": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The result of a tool call, returned to the model.",
+          "properties": {
+            "content": {
+              "description": "Result text.",
+              "type": "string"
+            },
+            "is_error": {
+              "default": false,
+              "description": "True when the call failed or was rejected.",
+              "type": "boolean"
+            },
+            "tool_use_id": {
+              "description": "ID of the `tool_use` block this answers.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_use_id",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reasoning content, kept so it can be passed back to providers that need it.",
+          "properties": {
+            "signature": {
+              "description": "Provider signature, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "thinking": {
+              "description": "Reasoning text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "thinking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "thinking"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image, base64-encoded.",
+          "properties": {
+            "data": {
+              "description": "Base64 data.",
+              "type": "string"
+            },
+            "media_type": {
+              "description": "MIME type, such as `image/png`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionKind": {
+      "description": "How a policy decision came out.",
+      "oneOf": [
+        {
+          "const": "approved",
+          "description": "May run.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "Must not run.",
+          "type": "string"
+        },
+        {
+          "const": "needs_user",
+          "description": "Waiting for the user.",
+          "type": "string"
+        },
+        {
+          "const": "needs_review",
+          "description": "Waiting for the reviewer model.",
+          "type": "string"
+        }
+      ]
+    },
+    "DecisionSource": {
+      "description": "What decided a call (POL-19).",
+      "oneOf": [
+        {
+          "const": "deny_rule",
+          "description": "A deny rule.",
+          "type": "string"
+        },
+        {
+          "const": "capability_check",
+          "description": "The capability check.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A hook.",
+          "type": "string"
+        },
+        {
+          "const": "allow_rule",
+          "description": "An allow rule.",
+          "type": "string"
+        },
+        {
+          "const": "plan_mode",
+          "description": "Plan mode.",
+          "type": "string"
+        },
+        {
+          "const": "static_check",
+          "description": "A static danger check.",
+          "type": "string"
+        },
+        {
+          "const": "read_only_auto",
+          "description": "Auto mode let a read-only call through.",
+          "type": "string"
+        },
+        {
+          "const": "reviewer",
+          "description": "The reviewer model.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "The user.",
+          "type": "string"
+        },
+        {
+          "const": "dangerous_mode",
+          "description": "Dangerous mode.",
+          "type": "string"
+        }
+      ]
+    },
+    "Effect": {
+      "description": "What a tool call does to the world.",
+      "oneOf": [
+        {
+          "const": "read_only",
+          "description": "Reads only.",
+          "type": "string"
+        },
+        {
+          "const": "mutating",
+          "description": "Changes state in a recoverable way.",
+          "type": "string"
+        },
+        {
+          "const": "destructive",
+          "description": "Changes state in a way that may not be recoverable.",
+          "type": "string"
+        }
+      ]
+    },
+    "Empty": {
+      "description": "An empty result.",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Stable error codes.",
+      "oneOf": [
+        {
+          "const": "parse_error",
+          "description": "The message was not valid JSON.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_request",
+          "description": "The message was not a valid JSON-RPC request, or broke a size, depth or rate limit.",
+          "type": "string"
+        },
+        {
+          "const": "method_not_found",
+          "description": "No such method, or it is behind a flag that is off.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_params",
+          "description": "Parameters did not match the schema.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "An internal error.",
+          "type": "string"
+        },
+        {
+          "const": "unauthenticated",
+          "description": "No valid credentials were presented.",
+          "type": "string"
+        },
+        {
+          "const": "forbidden",
+          "description": "The credentials lack the scope this call needs.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "The session, task or other object does not exist or is not visible to this client.",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "The object is in a state that does not allow this call.",
+          "type": "string"
+        },
+        {
+          "const": "rate_limited",
+          "description": "Too many requests.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "A deadline passed.",
+          "type": "string"
+        },
+        {
+          "const": "version_mismatch",
+          "description": "The protocol versions are incompatible.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "A dependency (provider, MCP server, sandbox) is unavailable.",
+          "type": "string"
+        },
+        {
+          "const": "budget_exceeded",
+          "description": "A budget was exhausted.",
+          "type": "string"
+        },
+        {
+          "const": "policy_rejected",
+          "description": "Policy rejected the call.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorData": {
+      "description": "The `data` member of a JSON-RPC error.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Stable code."
+        },
+        "retry_after_ms": {
+          "description": "Suggested wait before retrying, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retryable": {
+          "description": "Whether a retry can succeed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "Event": {
+      "description": "The envelope every event carries.",
+      "oneOf": [
+        {
+          "description": "The session was created or resumed.",
+          "properties": {
+            "budgets": {
+              "$ref": "#/$defs/Budgets",
+              "description": "Budgets."
+            },
+            "flags": {
+              "description": "Resolved feature flags (FLG-7).",
+              "items": {
+                "$ref": "#/$defs/FlagState"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode",
+              "description": "Mode."
+            },
+            "model": {
+              "description": "Main model.",
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ParentRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Parent link for forks and subagents."
+            },
+            "resumed": {
+              "default": false,
+              "description": "True when this event records a resume rather than a creation.",
+              "type": "boolean"
+            },
+            "sandbox": {
+              "description": "Name of the active sandbox backend, or `none` (SBX-7).",
+              "type": "string"
+            },
+            "system_prompt": {
+              "description": "System prompt for the main model.",
+              "type": "string"
+            },
+            "tools": {
+              "description": "Tools available to the model.",
+              "items": {
+                "$ref": "#/$defs/ToolSpec"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "session.started",
+              "type": "string"
+            },
+            "workspace": {
+              "description": "Workspace root.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "workspace",
+            "mode",
+            "model",
+            "system_prompt",
+            "tools",
+            "flags",
+            "budgets",
+            "sandbox"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn started with a user message.",
+          "properties": {
+            "output_schema": {
+              "description": "JSON Schema the final answer must match (SDK-7)."
+            },
+            "text": {
+              "description": "The message text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "turn.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Input added to a running turn at a step boundary: a steer message, a\ndelivered message, a task completion or a fired timer.",
+          "properties": {
+            "text": {
+              "description": "The text, as shown to the model.",
+              "type": "string"
+            },
+            "type": {
+              "const": "input.added",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn ended.",
+          "properties": {
+            "reason": {
+              "description": "Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`.",
+              "type": "string"
+            },
+            "result": {
+              "description": "Final answer text.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "structured": {
+              "description": "Final answer parsed against the output schema."
+            },
+            "type": {
+              "const": "turn.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session was closed.",
+          "properties": {
+            "type": {
+              "const": "session.closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An error that did not end the session (STB-8).",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode",
+              "description": "Stable code."
+            },
+            "message": {
+              "description": "Message.",
+              "type": "string"
+            },
+            "retryable": {
+              "description": "Whether retrying can succeed.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "message",
+            "retryable"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Streamed text from the model. Ephemeral.",
+          "properties": {
+            "text": {
+              "description": "Text fragment.",
+              "type": "string"
+            },
+            "thinking": {
+              "description": "True for reasoning text.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "model.delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A complete model message.",
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/Message",
+              "description": "The message."
+            },
+            "model": {
+              "description": "Model that produced it.",
+              "type": "string"
+            },
+            "stop_reason": {
+              "$ref": "#/$defs/StopReason",
+              "description": "Why the model stopped."
+            },
+            "type": {
+              "const": "model.message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message",
+            "stop_reason",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Usage after a model call.",
+          "properties": {
+            "cache_broken": {
+              "description": "True when the cacheable prefix changed (MDL-5).",
+              "type": "boolean"
+            },
+            "call": {
+              "$ref": "#/$defs/Usage",
+              "description": "This call."
+            },
+            "total": {
+              "$ref": "#/$defs/Usage",
+              "description": "Session total."
+            },
+            "type": {
+              "const": "usage.updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "call",
+            "total"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model asked for a tool call.",
+          "properties": {
+            "client_side": {
+              "description": "True when the tool runs in a client (SDK-4): the client must answer with tool/result.",
+              "type": "boolean"
+            },
+            "input": {
+              "description": "Input."
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tool started.",
+          "properties": {
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Streamed output. Ephemeral.",
+          "properties": {
+            "chunk": {
+              "description": "Output fragment.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool.output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "chunk"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tool finished.",
+          "properties": {
+            "duration_ms": {
+              "description": "Duration in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ToolOutcome",
+              "description": "How it ended."
+            },
+            "output": {
+              "description": "Output given to the model, after truncation and redaction.",
+              "type": "string"
+            },
+            "output_ref": {
+              "description": "Pointer to the full output when it was truncated (TOOL-11).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "description": "Task handle for long-running tools.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool",
+            "outcome",
+            "output",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file changed (TOOL-4).",
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/FileChange",
+              "description": "The change."
+            },
+            "type": {
+              "const": "file.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The pipeline decided a call (POL-19).",
+          "properties": {
+            "dangerous": {
+              "description": "True in dangerous mode, so every audit record marks it (POL-17).",
+              "type": "boolean"
+            },
+            "decision": {
+              "$ref": "#/$defs/DecisionKind",
+              "description": "Outcome."
+            },
+            "effect": {
+              "$ref": "#/$defs/Effect",
+              "description": "Declared effect."
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode",
+              "description": "Mode at the time."
+            },
+            "reason": {
+              "description": "Reason.",
+              "type": "string"
+            },
+            "rule": {
+              "description": "Rule or hook name, when one decided.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "$ref": "#/$defs/DecisionSource",
+              "description": "What decided it."
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "policy.decided",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool",
+            "decision",
+            "source",
+            "reason",
+            "mode",
+            "effect"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The core asks a client to approve a call (PROTO-9, POL-9).",
+          "properties": {
+            "input": {
+              "description": "Tool input."
+            },
+            "reason": {
+              "description": "Why approval is needed.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Request ID to answer with approval/respond.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "One-line summary of the call.",
+              "type": "string"
+            },
+            "timeout_ms": {
+              "description": "Timeout; unanswered requests are rejected.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "approval.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "tool",
+            "summary",
+            "input",
+            "reason",
+            "timeout_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An approval request was answered or timed out.",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/ApprovalDecision",
+              "description": "Answer."
+            },
+            "request_id": {
+              "description": "Request ID.",
+              "type": "string"
+            },
+            "timed_out": {
+              "description": "True when nobody answered in time.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "approval.resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The core asks the user a question.",
+          "properties": {
+            "options": {
+              "description": "Suggested answers.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "question": {
+              "description": "The question.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Request ID to answer with question/respond.",
+              "type": "string"
+            },
+            "timeout_ms": {
+              "description": "Timeout.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "question.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "question",
+            "timeout_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A question was answered or timed out.",
+          "properties": {
+            "answer": {
+              "description": "Answer, absent on timeout.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "description": "Request ID.",
+              "type": "string"
+            },
+            "type": {
+              "const": "question.resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The mode changed (PROTO-10).",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Mode",
+              "description": "Previous mode."
+            },
+            "origin": {
+              "$ref": "#/$defs/Origin",
+              "description": "Who asked."
+            },
+            "to": {
+              "$ref": "#/$defs/Mode",
+              "description": "New mode."
+            },
+            "type": {
+              "const": "mode.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "to",
+            "origin"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Policy or configuration changed (PROTO-10).",
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/Origin",
+              "description": "Who asked."
+            },
+            "type": {
+              "const": "config.changed",
+              "type": "string"
+            },
+            "what": {
+              "description": "What changed.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "what",
+            "origin"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A configuration source was loaded (TEL-5).",
+          "properties": {
+            "items": {
+              "description": "Items loaded.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "skipped": {
+              "description": "Items skipped, each with its reason (XH-12).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "description": "Source name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "config.loaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A hook ran (HOOK-5).",
+          "properties": {
+            "duration_ms": {
+              "description": "Duration in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "event": {
+              "description": "Hook event.",
+              "type": "string"
+            },
+            "hook": {
+              "description": "Hook name.",
+              "type": "string"
+            },
+            "outcome": {
+              "description": "`continue`, `reject`, `narrow`, `context` or `failed`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "hook.ran",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "hook",
+            "event",
+            "outcome",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A skill body was loaded (SKL-2).",
+          "properties": {
+            "hash": {
+              "description": "Content hash.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Skill name.",
+              "type": "string"
+            },
+            "origin": {
+              "description": "Where it came from.",
+              "type": "string"
+            },
+            "type": {
+              "const": "skill.loaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "origin",
+            "hash"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The context was compacted (CTX-2).",
+          "properties": {
+            "after_tokens": {
+              "description": "Estimated tokens after.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "before_tokens": {
+              "description": "Estimated tokens before.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "summary": {
+              "description": "The summary that replaces earlier turns.",
+              "type": "string"
+            },
+            "through_seq": {
+              "description": "Last event the summary covers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "context.compacted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "before_tokens",
+            "after_tokens",
+            "summary",
+            "through_seq"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Files were snapshotted before an edit (STB-3).",
+          "properties": {
+            "checkpoint_id": {
+              "description": "Checkpoint ID.",
+              "type": "string"
+            },
+            "files": {
+              "description": "Files captured.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "checkpoint.created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "checkpoint_id",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Files and conversation were rewound to a checkpoint.",
+          "properties": {
+            "checkpoint_id": {
+              "description": "Checkpoint ID.",
+              "type": "string"
+            },
+            "files": {
+              "description": "Files restored.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "checkpoint.restored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "checkpoint_id",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A budget was reached (CTX-5).",
+          "properties": {
+            "budget": {
+              "description": "Which budget.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "The limit.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "budget.exceeded",
+              "type": "string"
+            },
+            "value": {
+              "description": "The value reached.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "budget",
+            "limit",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A task changed state.",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/TaskInfo",
+              "description": "The task."
+            },
+            "type": {
+              "const": "task.updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "task"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message arrived from another session (MSG-1).",
+          "properties": {
+            "from": {
+              "description": "Sender address.",
+              "type": "string"
+            },
+            "hops": {
+              "description": "Hop count (MSG-7).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "message_id": {
+              "description": "Message ID, for de-duplication (MSG-3).",
+              "type": "string"
+            },
+            "text": {
+              "description": "Text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "message.received",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message_id",
+            "from",
+            "text",
+            "hops"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A subagent started.",
+          "properties": {
+            "child": {
+              "$ref": "#/$defs/SessionId",
+              "description": "Child session."
+            },
+            "name": {
+              "description": "Subagent name.",
+              "type": "string"
+            },
+            "task": {
+              "description": "Task given to it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "subagent.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "child",
+            "name",
+            "task"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A subagent finished.",
+          "properties": {
+            "child": {
+              "$ref": "#/$defs/SessionId",
+              "description": "Child session."
+            },
+            "ok": {
+              "description": "True when it ended well.",
+              "type": "boolean"
+            },
+            "summary": {
+              "description": "Summary returned to the parent.",
+              "type": "string"
+            },
+            "type": {
+              "const": "subagent.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "child",
+            "summary",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A timer fired (TMR-5).",
+          "properties": {
+            "note": {
+              "description": "Note set when the timer was created.",
+              "type": "string"
+            },
+            "timer_id": {
+              "description": "Timer ID.",
+              "type": "string"
+            },
+            "type": {
+              "const": "timer.fired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "timer_id",
+            "note"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A timer was set.",
+          "properties": {
+            "fires_at": {
+              "description": "When it fires, RFC 3339.",
+              "type": "string"
+            },
+            "note": {
+              "description": "Note.",
+              "type": "string"
+            },
+            "timer_id": {
+              "description": "Timer ID.",
+              "type": "string"
+            },
+            "type": {
+              "const": "timer.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "timer_id",
+            "fires_at",
+            "note"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A typed UI payload such as A2UI or MCP Apps content (ADP-7).",
+          "properties": {
+            "fallback_text": {
+              "description": "Text for clients that cannot render it.",
+              "type": "string"
+            },
+            "format": {
+              "description": "Payload format, such as `a2ui` or `mcp-apps`.",
+              "type": "string"
+            },
+            "payload": {
+              "description": "The payload."
+            },
+            "type": {
+              "const": "ui.block",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "format",
+            "payload",
+            "fallback_text"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "call_id": {
+          "description": "Tool call it belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_id": {
+          "description": "Client whose call caused it (CSEC-14).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ephemeral": {
+          "description": "True for events that are streamed but not stored (model deltas).",
+          "type": "boolean"
+        },
+        "hash": {
+          "description": "SHA-256 chaining this event to the previous one (SEC-9). Durable events only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Where its content came from."
+        },
+        "seq": {
+          "description": "Per-session sequence number, starting at 1. Ephemeral events repeat the\nsequence number of the last durable event.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session the event belongs to."
+        },
+        "span_id": {
+          "description": "OpenTelemetry span ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trace_id": {
+          "description": "OpenTelemetry trace ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts": {
+          "description": "Time, RFC 3339 with milliseconds.",
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "Turn it belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "ts",
+        "provenance"
+      ],
+      "type": "object"
+    },
+    "EventNotification": {
+      "description": "Parameters of the `event` notification the core sends for each event.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/Event",
+          "description": "The event."
+        },
+        "subscription": {
+          "description": "Subscription the event belongs to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subscription",
+        "event"
+      ],
+      "type": "object"
+    },
+    "EventsReadParams": {
+      "description": "`events/read` parameters: fetch stored events without subscribing.",
+      "properties": {
+        "from_seq": {
+          "default": 1,
+          "description": "First sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "Most events to return.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "EventsReadResult": {
+      "description": "`events/read` result.",
+      "properties": {
+        "events": {
+          "description": "Events, in order.",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "EventsSubscribeParams": {
+      "description": "`events/subscribe` parameters (PROTO-7).",
+      "properties": {
+        "from_seq": {
+          "default": 1,
+          "description": "First sequence number to send; 1 replays everything.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "EventsSubscribeResult": {
+      "description": "`events/subscribe` result.",
+      "properties": {
+        "subscription": {
+          "description": "Subscription ID carried by each `event` notification.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "type": "object"
+    },
+    "ExecDecl": {
+      "description": "What a tool may run.",
+      "properties": {
+        "allowed": {
+          "default": false,
+          "description": "Whether the tool may start processes at all.",
+          "type": "boolean"
+        },
+        "binaries": {
+          "description": "Binaries it may start. Empty with `allowed` means any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "FileChange": {
+      "description": "One file a tool changed (TOOL-4).",
+      "properties": {
+        "diff": {
+          "description": "Unified diff.",
+          "type": "string"
+        },
+        "hash_after": {
+          "description": "SHA-256 of the content after, or absent for a deleted file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash_before": {
+          "description": "SHA-256 of the content before, or absent for a new file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "diff"
+      ],
+      "type": "object"
+    },
+    "FlagDef": {
+      "description": "A flag definition.",
+      "properties": {
+        "default": {
+          "description": "Default value.",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "What it controls.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name, namespaced with dots.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Owner.",
+          "type": "string"
+        },
+        "remove_by": {
+          "description": "Release by which the flag should be removed.",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/FlagStage",
+          "description": "Stage."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "stage",
+        "default",
+        "owner",
+        "remove_by"
+      ],
+      "type": "object"
+    },
+    "FlagSetting": {
+      "description": "A request to set a flag.",
+      "properties": {
+        "enabled": {
+          "description": "Requested value.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Flag name.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/FlagSource",
+          "description": "Where it came from."
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "source"
+      ],
+      "type": "object"
+    },
+    "FlagSource": {
+      "description": "Where a flag value came from. Lower layers are listed first.",
+      "oneOf": [
+        {
+          "const": "imported",
+          "description": "Imported config: may only turn flags off.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "Project config: may only turn flags off (FLG-4).",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "System config.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "User config.",
+          "type": "string"
+        },
+        {
+          "const": "env",
+          "description": "Environment variable.",
+          "type": "string"
+        },
+        {
+          "const": "cli",
+          "description": "CLI option.",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "SDK session option.",
+          "type": "string"
+        }
+      ]
+    },
+    "FlagStage": {
+      "description": "Release stage of a flag.",
+      "oneOf": [
+        {
+          "const": "experimental",
+          "description": "Off by default. Project and imported config cannot turn it on (FLG-4).",
+          "type": "string"
+        },
+        {
+          "const": "beta",
+          "description": "Tested in both states in CI (FLG-10).",
+          "type": "string"
+        },
+        {
+          "const": "stable",
+          "description": "On; the flag is removed within two releases.",
+          "type": "string"
+        },
+        {
+          "const": "deprecated",
+          "description": "Going away.",
+          "type": "string"
+        }
+      ]
+    },
+    "FlagState": {
+      "description": "A flag's resolved value in a session.",
+      "properties": {
+        "enabled": {
+          "description": "Resolved value.",
+          "type": "boolean"
+        },
+        "locked": {
+          "default": false,
+          "description": "True when an administrator locked it.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/FlagStage",
+          "description": "Stage."
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "stage"
+      ],
+      "type": "object"
+    },
+    "FlagsListResult": {
+      "description": "`flags/list` result.",
+      "properties": {
+        "flags": {
+          "description": "Registry.",
+          "items": {
+            "$ref": "#/$defs/FlagDef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "flags"
+      ],
+      "type": "object"
+    },
+    "InitializeParams": {
+      "description": "`initialize` parameters (PROTO-3).",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/ClientCapabilities",
+          "default": {
+            "approvals": false,
+            "client_tools": false,
+            "ui_formats": []
+          },
+          "description": "Client capabilities."
+        },
+        "client": {
+          "$ref": "#/$defs/ClientInfo",
+          "description": "Client identity."
+        },
+        "protocol_version": {
+          "description": "Protocol version the client speaks.",
+          "type": "string"
+        },
+        "token": {
+          "description": "Bearer token, for transports that do not carry one in a header.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol_version",
+        "client"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "`initialize` result.",
+      "properties": {
+        "client_id": {
+          "description": "Client ID assigned to this connection.",
+          "type": "string"
+        },
+        "flags": {
+          "description": "Feature flags and their default values (FLG-8).",
+          "items": {
+            "$ref": "#/$defs/FlagState"
+          },
+          "type": "array"
+        },
+        "methods": {
+          "description": "Methods available to this client.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "protocol_version": {
+          "description": "Negotiated protocol version.",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "Scopes this client holds.",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "type": "array"
+        },
+        "server": {
+          "$ref": "#/$defs/ServerInfo",
+          "description": "Server identity."
+        }
+      },
+      "required": [
+        "protocol_version",
+        "server",
+        "scopes",
+        "flags",
+        "methods",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "McpListResult": {
+      "description": "`mcp/list` result.",
+      "properties": {
+        "servers": {
+          "description": "Servers the client may see.",
+          "items": {
+            "$ref": "#/$defs/McpServerInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
+    "McpServerInfo": {
+      "description": "One MCP server, as `mcp/list` shows it (MCP-33).",
+      "properties": {
+        "instance": {
+          "description": "`shared` or `per_session`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Scope it was defined at.",
+          "type": "string"
+        },
+        "sessions": {
+          "description": "Sessions attached.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`running`, `stopped`, `failed`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "instance",
+        "state",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "McpServerSpec": {
+      "description": "An MCP server definition (MCP-10).",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments for stdio servers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "Command for stdio servers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled_tools": {
+          "default": [],
+          "description": "Tools to expose; empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables passed to a stdio server.",
+          "type": "object"
+        },
+        "instance": {
+          "default": "shared",
+          "description": "`shared` or `per_session` (MCP-22).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name used in tool names and rules.",
+          "type": "string"
+        },
+        "trust": {
+          "default": "untrusted",
+          "description": "Trust level: `untrusted` (default) or `trusted`.",
+          "type": "string"
+        },
+        "url": {
+          "description": "URL for Streamable HTTP servers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Message": {
+      "description": "A message in the conversation.",
+      "properties": {
+        "content": {
+          "description": "Content blocks, in order.",
+          "items": {
+            "$ref": "#/$defs/ContentBlock"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Author."
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "type": "object"
+    },
+    "MessageSendParams": {
+      "description": "`message/send` parameters (MSG-1).",
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sending session, or absent for a message from the client itself."
+        },
+        "message_id": {
+          "description": "Message ID for de-duplication; generated when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Text.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Recipient session."
+        }
+      },
+      "required": [
+        "to",
+        "text"
+      ],
+      "type": "object"
+    },
+    "MessageSendResult": {
+      "description": "`message/send` result.",
+      "properties": {
+        "message_id": {
+          "description": "Message ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Permission mode of a session.",
+      "oneOf": [
+        {
+          "const": "plan",
+          "description": "Read-only tools run; mutating calls are rejected.",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "Calls no allow rule matches ask the user.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Calls no allow rule matches go to the reviewer model.",
+          "type": "string"
+        },
+        {
+          "const": "dangerous",
+          "description": "Calls no allow rule matches run. The deny list still applies.",
+          "type": "string"
+        }
+      ]
+    },
+    "ModeSetParams": {
+      "description": "`mode/set` parameters.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "description": "New mode."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "description": "Who asked for a change.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The human user.",
+          "type": "string"
+        },
+        {
+          "const": "client",
+          "description": "An authenticated client.",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "The model.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A hook.",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "A plugin.",
+          "type": "string"
+        },
+        {
+          "const": "message",
+          "description": "A message from another session.",
+          "type": "string"
+        },
+        {
+          "const": "config",
+          "description": "The harness's own configuration.",
+          "type": "string"
+        },
+        {
+          "const": "imported_config",
+          "description": "Configuration imported from another harness.",
+          "type": "string"
+        },
+        {
+          "const": "trigger",
+          "description": "A schedule, timer or other trigger.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParentKind": {
+      "description": "Kind of parent link.",
+      "oneOf": [
+        {
+          "const": "fork",
+          "description": "Forked from an earlier event.",
+          "type": "string"
+        },
+        {
+          "const": "subagent",
+          "description": "Started as a subagent.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParentRef": {
+      "description": "A link to the session and event this one came from.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ParentKind",
+          "description": "Why the link exists."
+        },
+        "seq": {
+          "description": "Event the fork started after; absent for subagents.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Parent session."
+        }
+      },
+      "required": [
+        "session_id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PolicyExplainParams": {
+      "description": "A hypothetical call for `policy/explain` (POL-20).",
+      "properties": {
+        "input": {
+          "description": "Tool input."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session whose policy to use."
+        },
+        "tool": {
+          "description": "Tool name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "tool",
+        "input"
+      ],
+      "type": "object"
+    },
+    "PolicyExplainResult": {
+      "description": "`policy/explain` result.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "What would happen."
+        },
+        "effect": {
+          "$ref": "#/$defs/Effect",
+          "description": "The effect the call was planned with."
+        },
+        "reason": {
+          "description": "Reason.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "Deciding rule, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionSource",
+          "description": "What would decide it."
+        }
+      },
+      "required": [
+        "decision",
+        "source",
+        "reason",
+        "effect"
+      ],
+      "type": "object"
+    },
+    "PolicyGetResult": {
+      "description": "`policy/get` result.",
+      "properties": {
+        "allow": {
+          "description": "Allow rule IDs, with their layer.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Deny rule IDs, with their layer.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "description": "Mode."
+        },
+        "sandbox": {
+          "description": "Active sandbox backend.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "deny",
+        "allow",
+        "sandbox"
+      ],
+      "type": "object"
+    },
+    "Provenance": {
+      "description": "Where a piece of content came from (SEC-4). Only `user` and `system` carry authority.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The human user, or the client acting for them.",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "The harness itself.",
+          "type": "string"
+        },
+        {
+          "const": "tool",
+          "description": "Output of a tool.",
+          "type": "string"
+        },
+        {
+          "const": "web",
+          "description": "Fetched from the web.",
+          "type": "string"
+        },
+        {
+          "const": "mcp_server",
+          "description": "Returned by an MCP server.",
+          "type": "string"
+        },
+        {
+          "const": "other_session",
+          "description": "A message from another session or agent.",
+          "type": "string"
+        },
+        {
+          "const": "imported_config",
+          "description": "Configuration imported from another harness.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "Added by a hook.",
+          "type": "string"
+        },
+        {
+          "const": "trigger",
+          "description": "A trigger: schedule, timer, webhook.",
+          "type": "string"
+        }
+      ]
+    },
+    "QuestionRespondParams": {
+      "description": "`question/respond` parameters.",
+      "properties": {
+        "answer": {
+          "description": "Answer.",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Request being answered.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "answer"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "description": "A request from client to core.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "ID. Absent for notifications."
+        },
+        "jsonrpc": {
+          "description": "Always `\"2.0\"`.",
+          "type": "string"
+        },
+        "method": {
+          "description": "Method name.",
+          "type": "string"
+        },
+        "params": {
+          "default": null,
+          "description": "Parameters."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "type": "object"
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "description": "Numeric ID.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "String ID.",
+          "type": "string"
+        }
+      ],
+      "description": "A request or notification ID."
+    },
+    "Response": {
+      "description": "A response from core to client.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Error on failure."
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "ID of the request; null when the request could not be parsed."
+        },
+        "jsonrpc": {
+          "description": "Always `\"2.0\"`.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Result on success."
+        }
+      },
+      "required": [
+        "jsonrpc"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "Who wrote a message.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The user, tool results, and labelled untrusted input.",
+          "type": "string"
+        },
+        {
+          "const": "assistant",
+          "description": "The model.",
+          "type": "string"
+        }
+      ]
+    },
+    "RpcError": {
+      "description": "A protocol error.",
+      "properties": {
+        "code": {
+          "description": "JSON-RPC numeric code.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "data": {
+          "$ref": "#/$defs/ErrorData",
+          "description": "Typed detail."
+        },
+        "message": {
+          "description": "Human-readable message. Never contains secrets.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "data"
+      ],
+      "type": "object"
+    },
+    "RuleSpec": {
+      "description": "A rule as clients write it.",
+      "oneOf": [
+        {
+          "description": "Tool name glob.",
+          "properties": {
+            "match": {
+              "const": "tool",
+              "type": "string"
+            },
+            "tool": {
+              "description": "Glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A command, after shell parsing.",
+          "properties": {
+            "args": {
+              "default": [],
+              "description": "Argument globs that must each match some argument.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "match": {
+              "const": "command",
+              "type": "string"
+            },
+            "program": {
+              "description": "Program glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A path read or written. Globs; `workspace/` and `~/` prefixes are expanded.",
+          "properties": {
+            "match": {
+              "const": "path",
+              "type": "string"
+            },
+            "path": {
+              "description": "Glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A path read.",
+          "properties": {
+            "match": {
+              "const": "read",
+              "type": "string"
+            },
+            "path": {
+              "description": "Glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A path written.",
+          "properties": {
+            "match": {
+              "const": "write",
+              "type": "string"
+            },
+            "path": {
+              "description": "Glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A host; `*.domain` matches subdomains.",
+          "properties": {
+            "host": {
+              "description": "Host pattern.",
+              "type": "string"
+            },
+            "match": {
+              "const": "host",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "host"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An MCP server and tool.",
+          "properties": {
+            "match": {
+              "const": "mcp",
+              "type": "string"
+            },
+            "server": {
+              "description": "Server glob.",
+              "type": "string"
+            },
+            "tool": {
+              "default": "*",
+              "description": "Tool glob.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "match",
+            "server"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "Rule ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ScheduleInfo": {
+      "description": "A schedule and its state (SCH-9).",
+      "properties": {
+        "created_by": {
+          "description": "Who created it.",
+          "type": "string"
+        },
+        "history": {
+          "default": [],
+          "description": "Recent runs, newest first.",
+          "items": {
+            "$ref": "#/$defs/ScheduleRun"
+          },
+          "type": "array"
+        },
+        "next_fire": {
+          "description": "Next fire time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spec": {
+          "$ref": "#/$defs/ScheduleSpec",
+          "description": "Definition."
+        }
+      },
+      "required": [
+        "spec",
+        "created_by"
+      ],
+      "type": "object"
+    },
+    "ScheduleListResult": {
+      "description": "`schedule/list` result.",
+      "properties": {
+        "schedules": {
+          "description": "Schedules.",
+          "items": {
+            "$ref": "#/$defs/ScheduleInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schedules"
+      ],
+      "type": "object"
+    },
+    "ScheduleRef": {
+      "description": "Parameters naming one schedule.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ScheduleRun": {
+      "description": "One run of a schedule.",
+      "properties": {
+        "at": {
+          "description": "When it fired.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "`ok`, `failed` or `skipped`.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session that ran it."
+        }
+      },
+      "required": [
+        "at",
+        "session_id",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ScheduleSpec": {
+      "description": "A schedule (SCH-1).",
+      "properties": {
+        "missed": {
+          "default": "run_once",
+          "description": "Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "default": "manual",
+          "description": "Mode for runs; never looser than its creator's (SCH-7)."
+        },
+        "model": {
+          "description": "Model for runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "overlap": {
+          "default": "skip",
+          "description": "Overlap policy: `skip`, `queue` or `replace`.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Complete instruction sent as the turn (SCH-4).",
+          "type": "string"
+        },
+        "resume": {
+          "description": "Resume this named session instead of starting a fresh one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_zone": {
+          "default": "UTC",
+          "description": "IANA time zone for cron expressions.",
+          "type": "string"
+        },
+        "when": {
+          "description": "`once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace for new sessions.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "when",
+        "prompt",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "Scope": {
+      "description": "What a client token may do. Tokens default to least privilege (CSEC-7).",
+      "oneOf": [
+        {
+          "const": "read_events",
+          "description": "Read sessions, events, tasks and scratchpads.",
+          "type": "string"
+        },
+        {
+          "const": "send_turns",
+          "description": "Create sessions, send turns, interrupt, steer, and switch to a stricter mode.",
+          "type": "string"
+        },
+        {
+          "const": "answer_approvals",
+          "description": "Answer approval requests and questions (CSEC-8).",
+          "type": "string"
+        },
+        {
+          "const": "change_mode",
+          "description": "Switch a session to a less strict mode (CSEC-9). Automation tokens lack it by default.",
+          "type": "string"
+        },
+        {
+          "const": "manage_config",
+          "description": "Read and change configuration and tool registrations.",
+          "type": "string"
+        },
+        {
+          "const": "manage_schedules",
+          "description": "Create, change and delete schedules and timers.",
+          "type": "string"
+        },
+        {
+          "const": "administer",
+          "description": "Everything, including issuing and revoking tokens.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScratchListResult": {
+      "description": "`scratch/list` result.",
+      "properties": {
+        "files": {
+          "description": "Files, relative to the root.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "Absolute path of the scratch root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ScratchReadParams": {
+      "description": "`scratch/read` parameters.",
+      "properties": {
+        "path": {
+          "description": "Path relative to the scratch root.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ScratchReadResult": {
+      "description": "`scratch/read` result.",
+      "properties": {
+        "content": {
+          "description": "File content as UTF-8, lossily decoded.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "ServerInfo": {
+      "description": "Server identity.",
+      "properties": {
+        "channel": {
+          "description": "Release channel: `stable`, `beta` or `nightly` (FLG-11).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name: `stewpot`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "channel"
+      ],
+      "type": "object"
+    },
+    "SessionCreateParams": {
+      "description": "`session/create` parameters.",
+      "properties": {
+        "acknowledge_no_sandbox": {
+          "default": false,
+          "description": "Acknowledge that no sandbox backend is available (SBX-7).",
+          "type": "boolean"
+        },
+        "agent": {
+          "description": "Agent this session belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allow": {
+          "default": [],
+          "description": "Extra allow rules.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "default": {},
+          "description": "Budgets."
+        },
+        "config_sources": {
+          "default": [],
+          "description": "Configuration sources to load. Empty means none (SDK-15).",
+          "items": {
+            "$ref": "#/$defs/ConfigSource"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "default": [],
+          "description": "Extra deny rules.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "flags": {
+          "default": [],
+          "description": "Flag settings (SDK session option).",
+          "items": {
+            "$ref": "#/$defs/FlagSetting"
+          },
+          "type": "array"
+        },
+        "mcp_servers": {
+          "default": [],
+          "description": "MCP servers to connect, by name from loaded config, plus inline definitions.",
+          "items": {
+            "$ref": "#/$defs/McpServerSpec"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16)."
+        },
+        "model": {
+          "description": "Model, as `provider/model` or a bare model name for the default provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Human-readable name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "system_prompt": {
+          "description": "Extra system prompt text appended to the built-in one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "description": "Built-in tools to enable, by name. Defaults to all four roles.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace root, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "SessionForkParams": {
+      "description": "`session/fork` parameters.",
+      "properties": {
+        "from_seq": {
+          "description": "Fork after this event; defaults to the latest.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session to fork."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "A session's universal ID: a UUIDv7 in canonical hyphenated form (SID-1).\n\nThe same ID is used by every client, adapter, log and scratchpad (SID-2). It is\nan identifier, not a credential: knowing it grants nothing (SID-7).",
+      "type": "string"
+    },
+    "SessionInfo": {
+      "description": "A session's description, as returned by session methods.",
+      "properties": {
+        "agent": {
+          "description": "Agent this session belongs to, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "last_seq": {
+          "description": "Sequence number of the latest durable event.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "description": "Current mode."
+        },
+        "model": {
+          "description": "Main model.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional human-readable name (SID-12).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Parent session, for forks and subagents (SID-6)."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Universal ID."
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "Current state."
+        },
+        "workspace": {
+          "description": "Workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "mode",
+        "model",
+        "state",
+        "created_at",
+        "last_seq"
+      ],
+      "type": "object"
+    },
+    "SessionListParams": {
+      "description": "`session/list` parameters (SID-12).",
+      "properties": {
+        "agent": {
+          "description": "Only sessions of this agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "Created at or after this time, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "Created before this time, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Only sessions in this workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionListResult": {
+      "description": "`session/list` result.",
+      "properties": {
+        "sessions": {
+          "description": "Matching sessions the client may see.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionRef": {
+      "description": "Parameters naming one session.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session ID."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionResumeParams": {
+      "description": "`session/resume` parameters.",
+      "properties": {
+        "confirm_dangerous": {
+          "default": false,
+          "description": "Confirm dangerous mode again (SID-11). Needs the change_mode scope.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Or a name that resolves to it (SID-12).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Session ID."
+        }
+      },
+      "type": "object"
+    },
+    "SessionRewindParams": {
+      "description": "`session/rewind` parameters (STB-3).",
+      "properties": {
+        "checkpoint_id": {
+          "description": "Checkpoint to restore.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "checkpoint_id"
+      ],
+      "type": "object"
+    },
+    "SessionRewindResult": {
+      "description": "`session/rewind` result: files are restored in place and the conversation\ncontinues in a fork taken just before the checkpoint.",
+      "properties": {
+        "files": {
+          "description": "Files restored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The fork holding the rewound conversation."
+        }
+      },
+      "required": [
+        "files",
+        "session"
+      ],
+      "type": "object"
+    },
+    "SessionState": {
+      "description": "State of a session.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "Waiting for a turn.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "Waiting for an approval or an answer.",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "Closed.",
+          "type": "string"
+        }
+      ]
+    },
+    "StopReason": {
+      "description": "Why the model stopped.",
+      "oneOf": [
+        {
+          "const": "end_turn",
+          "description": "Finished its answer.",
+          "type": "string"
+        },
+        {
+          "const": "tool_use",
+          "description": "Wants tool results.",
+          "type": "string"
+        },
+        {
+          "const": "max_tokens",
+          "description": "Hit the output token limit.",
+          "type": "string"
+        },
+        {
+          "const": "stop_sequence",
+          "description": "Hit a stop sequence.",
+          "type": "string"
+        },
+        {
+          "const": "refusal",
+          "description": "The provider refused.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Anything else.",
+          "type": "string"
+        }
+      ]
+    },
+    "TaskInfo": {
+      "description": "A background task.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TaskKind",
+          "description": "Kind."
+        },
+        "progress": {
+          "description": "Progress from 0 to 1, when known.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "result_ref": {
+          "description": "Where the result is stored, once there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState",
+          "description": "State."
+        },
+        "summary": {
+          "description": "Short result or error text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "description": "Task ID.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Short description.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "kind",
+        "state",
+        "title"
+      ],
+      "type": "object"
+    },
+    "TaskKind": {
+      "description": "Kind of background task (TASK-1).",
+      "oneOf": [
+        {
+          "const": "mcp",
+          "description": "An MCP task.",
+          "type": "string"
+        },
+        {
+          "const": "shell",
+          "description": "A long shell command.",
+          "type": "string"
+        },
+        {
+          "const": "subagent",
+          "description": "A subagent.",
+          "type": "string"
+        },
+        {
+          "const": "scheduled",
+          "description": "Scheduled work.",
+          "type": "string"
+        }
+      ]
+    },
+    "TaskListResult": {
+      "description": "`task/list` result.",
+      "properties": {
+        "tasks": {
+          "description": "Tasks.",
+          "items": {
+            "$ref": "#/$defs/TaskInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "TaskRef": {
+      "description": "Parameters naming one task.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "task_id": {
+          "description": "Task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "task_id"
+      ],
+      "type": "object"
+    },
+    "TaskState": {
+      "description": "State of a task (TASK-2).",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "input_required",
+          "description": "Waiting for input.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Finished.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Cancelled.",
+          "type": "string"
+        },
+        {
+          "const": "lost",
+          "description": "Lost across a restart (TASK-3).",
+          "type": "string"
+        }
+      ]
+    },
+    "TimerCancelParams": {
+      "description": "`timer/cancel` parameters.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "timer_id": {
+          "description": "Timer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "timer_id"
+      ],
+      "type": "object"
+    },
+    "TimerInfo": {
+      "description": "A timer.",
+      "properties": {
+        "fires_at": {
+          "description": "When it fires, RFC 3339.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Note.",
+          "type": "string"
+        },
+        "timer_id": {
+          "description": "Timer ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timer_id",
+        "fires_at",
+        "note"
+      ],
+      "type": "object"
+    },
+    "TimerListResult": {
+      "description": "`timer/list` result.",
+      "properties": {
+        "timers": {
+          "description": "Timers.",
+          "items": {
+            "$ref": "#/$defs/TimerInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "timers"
+      ],
+      "type": "object"
+    },
+    "ToolKind": {
+      "description": "Where a tool runs.",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "Built into the core.",
+          "type": "string"
+        },
+        {
+          "const": "client",
+          "description": "Implemented by a client and called back over the protocol (SDK-4).",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "A declarative command template run in a sandboxed subprocess.",
+          "type": "string"
+        },
+        {
+          "const": "mcp",
+          "description": "Provided by an MCP server.",
+          "type": "string"
+        },
+        {
+          "const": "wasm",
+          "description": "A WASM component.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolListResult": {
+      "description": "`tool/list` result.",
+      "properties": {
+        "tools": {
+          "description": "Tools active in the session.",
+          "items": {
+            "$ref": "#/$defs/ToolSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "type": "object"
+    },
+    "ToolOutcome": {
+      "description": "How a tool call ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The tool reported an error.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "The timeout passed; the process tree was killed (TMR-2).",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "Policy rejected the call.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Cancelled by an interrupt.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "A crash interrupted it; it may or may not have run (STB-2).",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "Long-running: a task handle was returned.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolRegisterParams": {
+      "description": "`tool/register` parameters: a client-side tool (SDK-4).",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session the tool belongs to."
+        },
+        "spec": {
+          "$ref": "#/$defs/ToolSpec",
+          "description": "The tool. Its `kind` is forced to `client`."
+        }
+      },
+      "required": [
+        "session_id",
+        "spec"
+      ],
+      "type": "object"
+    },
+    "ToolResultParams": {
+      "description": "`tool/result` parameters: the result of a client-side tool call.",
+      "properties": {
+        "call_id": {
+          "description": "Call ID from `tool.requested`.",
+          "type": "string"
+        },
+        "is_error": {
+          "default": false,
+          "description": "True when the call failed.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "Output text.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "call_id",
+        "output"
+      ],
+      "type": "object"
+    },
+    "ToolRole": {
+      "description": "The four roles a built-in tool fills. A custom tool may claim one and replace\nthe built-in for it (TOOL-2, TOOL-3).",
+      "oneOf": [
+        {
+          "const": "read",
+          "description": "Read a file.",
+          "type": "string"
+        },
+        {
+          "const": "search",
+          "description": "Search files.",
+          "type": "string"
+        },
+        {
+          "const": "edit",
+          "description": "Edit files; must return a list of file changes (TOOL-4).",
+          "type": "string"
+        },
+        {
+          "const": "shell",
+          "description": "Run shell commands.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolSpec": {
+      "description": "A tool as clients and the model see it (TOOL-1).",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilityDecl",
+          "description": "Capability declaration."
+        },
+        "description": {
+          "description": "Description shown to the model.",
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "JSON Schema for the input."
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind",
+          "description": "Where it runs."
+        },
+        "name": {
+          "description": "Namespaced name, such as `core.read` or `mcp.github.create_issue`.",
+          "type": "string"
+        },
+        "output_schema": {
+          "description": "JSON Schema for the output, if any."
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Role it fills, if any."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema",
+        "capabilities",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "TurnSendParams": {
+      "description": "`turn/send` parameters.",
+      "properties": {
+        "idempotency_key": {
+          "description": "Idempotency key (PROTO-12).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output_schema": {
+          "description": "JSON Schema the final answer must match (SDK-7)."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "text": {
+          "description": "User message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TurnSendResult": {
+      "description": "`turn/send` result.",
+      "properties": {
+        "turn_id": {
+          "description": "Turn ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnSteerParams": {
+      "description": "`turn/steer` parameters (PROTO-6).",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "text": {
+          "description": "Message queued for the next step boundary.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Usage": {
+      "description": "Token usage for one model call or a running total.",
+      "properties": {
+        "cache_read_tokens": {
+          "default": 0,
+          "description": "Input tokens read from cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cache_write_tokens": {
+          "default": 0,
+          "description": "Input tokens written to cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cost_usd": {
+          "description": "Estimated cost in US dollars, when the price is known.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "description": "Input tokens not read from cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "description": "Output tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://stewpot.dev/schema/stewpot.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "errorCode": {
+    "$ref": "#/$defs/ErrorCode"
+  },
+  "event": {
+    "$ref": "#/$defs/Event"
+  },
+  "eventTypes": [
+    "session.started",
+    "turn.started",
+    "input.added",
+    "turn.finished",
+    "session.closed",
+    "error",
+    "model.delta",
+    "model.message",
+    "usage.updated",
+    "tool.requested",
+    "tool.started",
+    "tool.output",
+    "tool.finished",
+    "file.changed",
+    "policy.decided",
+    "approval.requested",
+    "approval.resolved",
+    "question.requested",
+    "question.resolved",
+    "mode.changed",
+    "config.changed",
+    "config.loaded",
+    "hook.ran",
+    "skill.loaded",
+    "context.compacted",
+    "checkpoint.created",
+    "checkpoint.restored",
+    "budget.exceeded",
+    "task.updated",
+    "message.received",
+    "subagent.started",
+    "subagent.finished",
+    "timer.fired",
+    "timer.set",
+    "ui.block"
+  ],
+  "flags": [
+    {
+      "default": true,
+      "description": "Compact the context when it passes the threshold",
+      "name": "context.compaction",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Run parallel-safe tool calls concurrently",
+      "name": "tools.parallel",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": false,
+      "description": "Expose tools as typed functions in a sandboxed script runtime",
+      "name": "tools.code_mode",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": false,
+      "description": "Load large tool catalogues on demand through a tool-search tool",
+      "name": "tools.search",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": true,
+      "description": "Connect to MCP servers",
+      "name": "mcp.client",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": false,
+      "description": "MCP File Uploads extension",
+      "name": "mcp.file_uploads",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": true,
+      "description": "Share one instance of a global MCP server across sessions",
+      "name": "mcp.shared_instances",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Discover and load Agent Skills",
+      "name": "skills",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Cross-session memory store and tools",
+      "name": "memory",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Read configuration and skills written for other harnesses",
+      "name": "import.cross_harness",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Child sessions started by the agent",
+      "name": "subagents",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Cross-session messaging",
+      "name": "messaging",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Agent timers",
+      "name": "timers",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Schedules in service mode",
+      "name": "schedules",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Snapshot files before edits and allow rewind",
+      "name": "checkpoints",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": false,
+      "description": "ACP server adapter",
+      "name": "adapters.acp",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": false,
+      "description": "A2A adapter",
+      "name": "adapters.a2a",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": false,
+      "description": "AG-UI event adapter",
+      "name": "adapters.ag_ui",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
+      "default": false,
+      "description": "Named scratchpads shared by several sessions",
+      "name": "scratch.shared",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    }
+  ],
+  "jsonrpc": {
+    "request": {
+      "$ref": "#/$defs/Request"
+    },
+    "response": {
+      "$ref": "#/$defs/Response"
+    }
+  },
+  "methods": {
+    "approval/respond": {
+      "params": {
+        "$ref": "#/$defs/ApprovalRespondParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "answer_approvals"
+    },
+    "config/explain": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ConfigExplainResult"
+      },
+      "scope": "manage_config"
+    },
+    "config/get": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ConfigGetResult"
+      },
+      "scope": "manage_config"
+    },
+    "events/read": {
+      "params": {
+        "$ref": "#/$defs/EventsReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EventsReadResult"
+      },
+      "scope": "read_events"
+    },
+    "events/subscribe": {
+      "params": {
+        "$ref": "#/$defs/EventsSubscribeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EventsSubscribeResult"
+      },
+      "scope": "read_events"
+    },
+    "flags/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/FlagsListResult"
+      },
+      "scope": "read_events"
+    },
+    "initialize": {
+      "params": {
+        "$ref": "#/$defs/InitializeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/InitializeResult"
+      },
+      "scope": null
+    },
+    "mcp/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/McpListResult"
+      },
+      "scope": "read_events"
+    },
+    "message/send": {
+      "params": {
+        "$ref": "#/$defs/MessageSendParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MessageSendResult"
+      },
+      "scope": "send_turns"
+    },
+    "mode/set": {
+      "params": {
+        "$ref": "#/$defs/ModeSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "send_turns"
+    },
+    "policy/explain": {
+      "params": {
+        "$ref": "#/$defs/PolicyExplainParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PolicyExplainResult"
+      },
+      "scope": "read_events"
+    },
+    "policy/get": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/PolicyGetResult"
+      },
+      "scope": "read_events"
+    },
+    "question/respond": {
+      "params": {
+        "$ref": "#/$defs/QuestionRespondParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "answer_approvals"
+    },
+    "schedule/create": {
+      "params": {
+        "$ref": "#/$defs/ScheduleSpec"
+      },
+      "result": {
+        "$ref": "#/$defs/ScheduleInfo"
+      },
+      "scope": "manage_schedules"
+    },
+    "schedule/delete": {
+      "params": {
+        "$ref": "#/$defs/ScheduleRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_schedules"
+    },
+    "schedule/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ScheduleListResult"
+      },
+      "scope": "read_events"
+    },
+    "schedule/run": {
+      "params": {
+        "$ref": "#/$defs/ScheduleRef"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "manage_schedules"
+    },
+    "schedule/update": {
+      "params": {
+        "$ref": "#/$defs/ScheduleSpec"
+      },
+      "result": {
+        "$ref": "#/$defs/ScheduleInfo"
+      },
+      "scope": "manage_schedules"
+    },
+    "scratch/list": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ScratchListResult"
+      },
+      "scope": "read_events"
+    },
+    "scratch/read": {
+      "params": {
+        "$ref": "#/$defs/ScratchReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ScratchReadResult"
+      },
+      "scope": "read_events"
+    },
+    "session/close": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
+    },
+    "session/create": {
+      "params": {
+        "$ref": "#/$defs/SessionCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "send_turns"
+    },
+    "session/fork": {
+      "params": {
+        "$ref": "#/$defs/SessionForkParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "send_turns"
+    },
+    "session/get": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "read_events"
+    },
+    "session/list": {
+      "params": {
+        "$ref": "#/$defs/SessionListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionListResult"
+      },
+      "scope": "read_events"
+    },
+    "session/resume": {
+      "params": {
+        "$ref": "#/$defs/SessionResumeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "send_turns"
+    },
+    "session/rewind": {
+      "params": {
+        "$ref": "#/$defs/SessionRewindParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionRewindResult"
+      },
+      "scope": "send_turns"
+    },
+    "task/cancel": {
+      "params": {
+        "$ref": "#/$defs/TaskRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
+    },
+    "task/get": {
+      "params": {
+        "$ref": "#/$defs/TaskRef"
+      },
+      "result": {
+        "$ref": "#/$defs/TaskInfo"
+      },
+      "scope": "read_events"
+    },
+    "task/list": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/TaskListResult"
+      },
+      "scope": "read_events"
+    },
+    "timer/cancel": {
+      "params": {
+        "$ref": "#/$defs/TimerCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_schedules"
+    },
+    "timer/list": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/TimerListResult"
+      },
+      "scope": "read_events"
+    },
+    "tool/list": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ToolListResult"
+      },
+      "scope": "read_events"
+    },
+    "tool/register": {
+      "params": {
+        "$ref": "#/$defs/ToolRegisterParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "tool/result": {
+      "params": {
+        "$ref": "#/$defs/ToolResultParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
+    },
+    "turn/interrupt": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
+    },
+    "turn/send": {
+      "params": {
+        "$ref": "#/$defs/TurnSendParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TurnSendResult"
+      },
+      "scope": "send_turns"
+    },
+    "turn/steer": {
+      "params": {
+        "$ref": "#/$defs/TurnSteerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
+    }
+  },
+  "notifications": {
+    "event": {
+      "params": {
+        "$ref": "#/$defs/EventNotification"
+      }
+    }
+  },
+  "protocolVersion": "0.1",
+  "title": "Stewpot client protocol"
+}

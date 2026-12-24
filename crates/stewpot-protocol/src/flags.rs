@@ -1,0 +1,208 @@
+//! The feature-flag registry (FLG-1, FLG-2).
+//!
+//! Every new capability ships behind a named flag with a declared stage. Security
+//! controls are never flags (FLG-5): authentication, the deny list, the policy
+//! pipeline, sandbox enforcement and redaction have no switch.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Release stage of a flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagStage {
+    /// Off by default. Project and imported config cannot turn it on (FLG-4).
+    Experimental,
+    /// Tested in both states in CI (FLG-10).
+    Beta,
+    /// On; the flag is removed within two releases.
+    Stable,
+    /// Going away.
+    Deprecated,
+}
+
+/// A flag definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FlagDef {
+    /// Name, namespaced with dots.
+    pub name: String,
+    /// What it controls.
+    pub description: String,
+    /// Stage.
+    pub stage: FlagStage,
+    /// Default value.
+    pub default: bool,
+    /// Owner.
+    pub owner: String,
+    /// Release by which the flag should be removed.
+    pub remove_by: String,
+}
+
+/// A flag's resolved value in a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FlagState {
+    /// Name.
+    pub name: String,
+    /// Resolved value.
+    pub enabled: bool,
+    /// Stage.
+    pub stage: FlagStage,
+    /// True when an administrator locked it.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+fn def(name: &str, description: &str, stage: FlagStage, default: bool) -> FlagDef {
+    FlagDef {
+        name: name.into(),
+        description: description.into(),
+        stage,
+        default,
+        owner: "core".into(),
+        remove_by: "1.0".into(),
+    }
+}
+
+/// Every flag this build knows. Experimental flags default to off (FLG-2).
+pub fn registry() -> Vec<FlagDef> {
+    use FlagStage::*;
+    vec![
+        def("context.compaction", "Compact the context when it passes the threshold", Beta, true),
+        def("tools.parallel", "Run parallel-safe tool calls concurrently", Beta, true),
+        def("tools.code_mode", "Expose tools as typed functions in a sandboxed script runtime", Experimental, false),
+        def("tools.search", "Load large tool catalogues on demand through a tool-search tool", Experimental, false),
+        def("mcp.client", "Connect to MCP servers", Beta, true),
+        def("mcp.file_uploads", "MCP File Uploads extension", Experimental, false),
+        def("mcp.shared_instances", "Share one instance of a global MCP server across sessions", Beta, true),
+        def("skills", "Discover and load Agent Skills", Beta, true),
+        def("memory", "Cross-session memory store and tools", Beta, true),
+        def("import.cross_harness", "Read configuration and skills written for other harnesses", Beta, true),
+        def("subagents", "Child sessions started by the agent", Beta, true),
+        def("messaging", "Cross-session messaging", Beta, true),
+        def("timers", "Agent timers", Beta, true),
+        def("schedules", "Schedules in service mode", Beta, true),
+        def("checkpoints", "Snapshot files before edits and allow rewind", Beta, true),
+        def("adapters.acp", "ACP server adapter", Experimental, false),
+        def("adapters.a2a", "A2A adapter", Experimental, false),
+        def("adapters.ag_ui", "AG-UI event adapter", Experimental, false),
+        def("scratch.shared", "Named scratchpads shared by several sessions", Experimental, false),
+    ]
+}
+
+/// Where a flag value came from. Lower layers are listed first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagSource {
+    /// Imported config: may only turn flags off.
+    Imported,
+    /// Project config: may only turn flags off (FLG-4).
+    Project,
+    /// System config.
+    System,
+    /// User config.
+    User,
+    /// Environment variable.
+    Env,
+    /// CLI option.
+    Cli,
+    /// SDK session option.
+    Session,
+}
+
+/// A request to set a flag.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FlagSetting {
+    /// Flag name.
+    pub name: String,
+    /// Requested value.
+    pub enabled: bool,
+    /// Where it came from.
+    pub source: FlagSource,
+}
+
+/// Resolve flag values. `locked` names flags an administrator pinned to their
+/// system value. Unknown names are returned in the second list (FLG-7).
+pub fn resolve(settings: &[FlagSetting], locked: &[String]) -> (Vec<FlagState>, Vec<String>) {
+    let reg = registry();
+    let mut unknown = vec![];
+    for s in settings {
+        if !reg.iter().any(|d| d.name == s.name) && !unknown.contains(&s.name) {
+            unknown.push(s.name.clone());
+        }
+    }
+    let states = reg
+        .iter()
+        .map(|d| {
+            let is_locked = locked.contains(&d.name);
+            let mut value = d.default;
+            let mut ordered: Vec<&FlagSetting> = settings.iter().filter(|s| s.name == d.name).collect();
+            ordered.sort_by_key(|s| s.source);
+            for s in ordered {
+                if is_locked && s.source != FlagSource::System {
+                    continue;
+                }
+                let weak = matches!(s.source, FlagSource::Project | FlagSource::Imported);
+                if weak && s.enabled && d.stage == FlagStage::Experimental {
+                    continue;
+                }
+                if weak && s.enabled && !value {
+                    // Project and imported config may turn flags off, never on.
+                    continue;
+                }
+                value = s.enabled;
+            }
+            FlagState { name: d.name.clone(), enabled: value, stage: d.stage, locked: is_locked }
+        })
+        .collect();
+    (states, unknown)
+}
+
+/// Look up a resolved flag.
+pub fn is_on(states: &[FlagState], name: &str) -> bool {
+    states.iter().any(|s| s.name == name && s.enabled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(name: &str, enabled: bool, source: FlagSource) -> FlagSetting {
+        FlagSetting { name: name.into(), enabled, source }
+    }
+
+    #[test]
+    fn experimental_defaults_off() {
+        for d in registry() {
+            if d.stage == FlagStage::Experimental {
+                assert!(!d.default, "{} must default off", d.name);
+            }
+        }
+    }
+
+    #[test]
+    fn project_cannot_enable_experimental() {
+        let (s, _) = resolve(&[set("tools.code_mode", true, FlagSource::Project)], &[]);
+        assert!(!is_on(&s, "tools.code_mode"));
+        let (s, _) = resolve(&[set("tools.code_mode", true, FlagSource::User)], &[]);
+        assert!(is_on(&s, "tools.code_mode"));
+    }
+
+    #[test]
+    fn project_may_disable() {
+        let (s, _) = resolve(&[set("subagents", false, FlagSource::Project)], &[]);
+        assert!(!is_on(&s, "subagents"));
+    }
+
+    #[test]
+    fn locked_flags_ignore_users() {
+        let settings = [set("subagents", false, FlagSource::System), set("subagents", true, FlagSource::Cli)];
+        let (s, _) = resolve(&settings, &["subagents".into()]);
+        assert!(!is_on(&s, "subagents"));
+    }
+
+    #[test]
+    fn unknown_flags_reported() {
+        let (_, unknown) = resolve(&[set("nope", true, FlagSource::User)], &[]);
+        assert_eq!(unknown, vec!["nope".to_string()]);
+    }
+}

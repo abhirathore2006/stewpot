@@ -1,0 +1,700 @@
+//! Events: the append-only record of everything a session does (P-4, PROTO-7).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::content::{Message, StopReason, Usage};
+use crate::error::ErrorCode;
+use crate::flags::FlagState;
+use crate::tools::{FileChange, ToolOutcome, ToolSpec};
+use crate::types::{Budgets, Effect, Mode, Origin, ParentRef, Provenance, SessionId};
+
+/// The envelope every event carries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    /// Session the event belongs to.
+    pub session_id: SessionId,
+    /// Per-session sequence number, starting at 1. Ephemeral events repeat the
+    /// sequence number of the last durable event.
+    pub seq: u64,
+    /// Time, RFC 3339 with milliseconds.
+    pub ts: String,
+    /// Turn it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Tool call it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// Where its content came from.
+    pub provenance: Provenance,
+    /// Client whose call caused it (CSEC-14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// OpenTelemetry trace ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    /// OpenTelemetry span ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    /// True for events that are streamed but not stored (model deltas).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
+    /// SHA-256 chaining this event to the previous one (SEC-9). Durable events only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// The event itself.
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+/// How a policy decision came out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionKind {
+    /// May run.
+    Approved,
+    /// Must not run.
+    Rejected,
+    /// Waiting for the user.
+    NeedsUser,
+    /// Waiting for the reviewer model.
+    NeedsReview,
+}
+
+/// What decided a call (POL-19).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionSource {
+    /// A deny rule.
+    DenyRule,
+    /// The capability check.
+    CapabilityCheck,
+    /// A hook.
+    Hook,
+    /// An allow rule.
+    AllowRule,
+    /// Plan mode.
+    PlanMode,
+    /// A static danger check.
+    StaticCheck,
+    /// Auto mode let a read-only call through.
+    ReadOnlyAuto,
+    /// The reviewer model.
+    Reviewer,
+    /// The user.
+    User,
+    /// Dangerous mode.
+    DangerousMode,
+}
+
+/// An answer to an approval request (POL-9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    /// Allow this call only.
+    AllowOnce,
+    /// Allow matching calls for the rest of the session.
+    AllowSession,
+    /// Reject.
+    Reject,
+}
+
+/// Kind of background task (TASK-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    /// An MCP task.
+    Mcp,
+    /// A long shell command.
+    Shell,
+    /// A subagent.
+    Subagent,
+    /// Scheduled work.
+    Scheduled,
+}
+
+/// State of a task (TASK-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    /// Running.
+    Working,
+    /// Waiting for input.
+    InputRequired,
+    /// Finished.
+    Completed,
+    /// Failed.
+    Failed,
+    /// Cancelled.
+    Cancelled,
+    /// Lost across a restart (TASK-3).
+    Lost,
+}
+
+impl TaskState {
+    /// True for states that will not change again.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, TaskState::Completed | TaskState::Failed | TaskState::Cancelled | TaskState::Lost)
+    }
+}
+
+/// A background task.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskInfo {
+    /// Task ID.
+    pub task_id: String,
+    /// Kind.
+    pub kind: TaskKind,
+    /// State.
+    pub state: TaskState,
+    /// Short description.
+    pub title: String,
+    /// Progress from 0 to 1, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    /// Where the result is stored, once there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<String>,
+    /// Short result or error text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// Every event type. Receivers skip types they do not know (PROTO-4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+pub enum EventKind {
+    // ---- Lifecycle ----
+    /// The session was created or resumed.
+    #[serde(rename = "session.started")]
+    SessionStarted {
+        /// Workspace root.
+        workspace: String,
+        /// Mode.
+        mode: Mode,
+        /// Main model.
+        model: String,
+        /// System prompt for the main model.
+        system_prompt: String,
+        /// Tools available to the model.
+        tools: Vec<ToolSpec>,
+        /// Resolved feature flags (FLG-7).
+        flags: Vec<FlagState>,
+        /// Budgets.
+        budgets: Budgets,
+        /// Parent link for forks and subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ParentRef>,
+        /// True when this event records a resume rather than a creation.
+        #[serde(default)]
+        resumed: bool,
+        /// Name of the active sandbox backend, or `none` (SBX-7).
+        sandbox: String,
+    },
+    /// A turn started with a user message.
+    #[serde(rename = "turn.started")]
+    TurnStarted {
+        /// The message text.
+        text: String,
+        /// JSON Schema the final answer must match (SDK-7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_schema: Option<serde_json::Value>,
+    },
+    /// Input added to a running turn at a step boundary: a steer message, a
+    /// delivered message, a task completion or a fired timer.
+    #[serde(rename = "input.added")]
+    InputAdded {
+        /// The text, as shown to the model.
+        text: String,
+    },
+    /// A turn ended.
+    #[serde(rename = "turn.finished")]
+    TurnFinished {
+        /// Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`.
+        reason: String,
+        /// Final answer text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        /// Final answer parsed against the output schema.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        structured: Option<serde_json::Value>,
+    },
+    /// The session was closed.
+    #[serde(rename = "session.closed")]
+    SessionClosed {},
+    /// An error that did not end the session (STB-8).
+    #[serde(rename = "error")]
+    Error {
+        /// Stable code.
+        code: ErrorCode,
+        /// Message.
+        message: String,
+        /// Whether retrying can succeed.
+        retryable: bool,
+    },
+
+    // ---- Model ----
+    /// Streamed text from the model. Ephemeral.
+    #[serde(rename = "model.delta")]
+    ModelDelta {
+        /// Text fragment.
+        text: String,
+        /// True for reasoning text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        thinking: bool,
+    },
+    /// A complete model message.
+    #[serde(rename = "model.message")]
+    ModelMessage {
+        /// The message.
+        message: Message,
+        /// Why the model stopped.
+        stop_reason: StopReason,
+        /// Model that produced it.
+        model: String,
+    },
+    /// Usage after a model call.
+    #[serde(rename = "usage.updated")]
+    UsageUpdated {
+        /// This call.
+        call: Usage,
+        /// Session total.
+        total: Usage,
+        /// True when the cacheable prefix changed (MDL-5).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cache_broken: bool,
+    },
+
+    // ---- Tools ----
+    /// The model asked for a tool call.
+    #[serde(rename = "tool.requested")]
+    ToolRequested {
+        /// Tool name.
+        tool: String,
+        /// Input.
+        input: serde_json::Value,
+        /// True when the tool runs in a client (SDK-4): the client must answer with tool/result.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        client_side: bool,
+    },
+    /// The tool started.
+    #[serde(rename = "tool.started")]
+    ToolStarted {
+        /// Tool name.
+        tool: String,
+    },
+    /// Streamed output. Ephemeral.
+    #[serde(rename = "tool.output")]
+    ToolOutputChunk {
+        /// Output fragment.
+        chunk: String,
+    },
+    /// The tool finished.
+    #[serde(rename = "tool.finished")]
+    ToolFinished {
+        /// Tool name.
+        tool: String,
+        /// How it ended.
+        outcome: ToolOutcome,
+        /// Output given to the model, after truncation and redaction.
+        output: String,
+        /// Pointer to the full output when it was truncated (TOOL-11).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_ref: Option<String>,
+        /// Task handle for long-running tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+        /// Duration in milliseconds.
+        duration_ms: u64,
+    },
+    /// A file changed (TOOL-4).
+    #[serde(rename = "file.changed")]
+    FileChanged {
+        /// The change.
+        change: FileChange,
+    },
+
+    // ---- Policy ----
+    /// The pipeline decided a call (POL-19).
+    #[serde(rename = "policy.decided")]
+    PolicyDecided {
+        /// Tool name.
+        tool: String,
+        /// Outcome.
+        decision: DecisionKind,
+        /// What decided it.
+        source: DecisionSource,
+        /// Rule or hook name, when one decided.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+        /// Reason.
+        reason: String,
+        /// Mode at the time.
+        mode: Mode,
+        /// Declared effect.
+        effect: Effect,
+        /// True in dangerous mode, so every audit record marks it (POL-17).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dangerous: bool,
+    },
+    /// The core asks a client to approve a call (PROTO-9, POL-9).
+    #[serde(rename = "approval.requested")]
+    ApprovalRequested {
+        /// Request ID to answer with approval/respond.
+        request_id: String,
+        /// Tool name.
+        tool: String,
+        /// One-line summary of the call.
+        summary: String,
+        /// Tool input.
+        input: serde_json::Value,
+        /// Why approval is needed.
+        reason: String,
+        /// Timeout; unanswered requests are rejected.
+        timeout_ms: u64,
+    },
+    /// An approval request was answered or timed out.
+    #[serde(rename = "approval.resolved")]
+    ApprovalResolved {
+        /// Request ID.
+        request_id: String,
+        /// Answer.
+        decision: ApprovalDecision,
+        /// True when nobody answered in time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timed_out: bool,
+    },
+    /// The core asks the user a question.
+    #[serde(rename = "question.requested")]
+    QuestionRequested {
+        /// Request ID to answer with question/respond.
+        request_id: String,
+        /// The question.
+        question: String,
+        /// Suggested answers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+        /// Timeout.
+        timeout_ms: u64,
+    },
+    /// A question was answered or timed out.
+    #[serde(rename = "question.resolved")]
+    QuestionResolved {
+        /// Request ID.
+        request_id: String,
+        /// Answer, absent on timeout.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+    },
+    /// The mode changed (PROTO-10).
+    #[serde(rename = "mode.changed")]
+    ModeChanged {
+        /// Previous mode.
+        from: Mode,
+        /// New mode.
+        to: Mode,
+        /// Who asked.
+        origin: Origin,
+    },
+    /// Policy or configuration changed (PROTO-10).
+    #[serde(rename = "config.changed")]
+    ConfigChanged {
+        /// What changed.
+        what: String,
+        /// Who asked.
+        origin: Origin,
+    },
+    /// A configuration source was loaded (TEL-5).
+    #[serde(rename = "config.loaded")]
+    ConfigLoaded {
+        /// Source name.
+        source: String,
+        /// Items loaded.
+        items: Vec<String>,
+        /// Items skipped, each with its reason (XH-12).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<String>,
+    },
+
+    // ---- Extensions ----
+    /// A hook ran (HOOK-5).
+    #[serde(rename = "hook.ran")]
+    HookRan {
+        /// Hook name.
+        hook: String,
+        /// Hook event.
+        event: String,
+        /// `continue`, `reject`, `narrow`, `context` or `failed`.
+        outcome: String,
+        /// Duration in milliseconds.
+        duration_ms: u64,
+    },
+    /// A skill body was loaded (SKL-2).
+    #[serde(rename = "skill.loaded")]
+    SkillLoaded {
+        /// Skill name.
+        name: String,
+        /// Where it came from.
+        origin: String,
+        /// Content hash.
+        hash: String,
+    },
+
+    // ---- Context ----
+    /// The context was compacted (CTX-2).
+    #[serde(rename = "context.compacted")]
+    ContextCompacted {
+        /// Estimated tokens before.
+        before_tokens: u64,
+        /// Estimated tokens after.
+        after_tokens: u64,
+        /// The summary that replaces earlier turns.
+        summary: String,
+        /// Last event the summary covers.
+        through_seq: u64,
+    },
+    /// Files were snapshotted before an edit (STB-3).
+    #[serde(rename = "checkpoint.created")]
+    CheckpointCreated {
+        /// Checkpoint ID.
+        checkpoint_id: String,
+        /// Files captured.
+        files: Vec<String>,
+    },
+    /// Files and conversation were rewound to a checkpoint.
+    #[serde(rename = "checkpoint.restored")]
+    CheckpointRestored {
+        /// Checkpoint ID.
+        checkpoint_id: String,
+        /// Files restored.
+        files: Vec<String>,
+    },
+    /// A budget was reached (CTX-5).
+    #[serde(rename = "budget.exceeded")]
+    BudgetExceeded {
+        /// Which budget.
+        budget: String,
+        /// The limit.
+        limit: f64,
+        /// The value reached.
+        value: f64,
+    },
+
+    // ---- Background ----
+    /// A task changed state.
+    #[serde(rename = "task.updated")]
+    TaskUpdated {
+        /// The task.
+        task: TaskInfo,
+    },
+    /// A message arrived from another session (MSG-1).
+    #[serde(rename = "message.received")]
+    MessageReceived {
+        /// Message ID, for de-duplication (MSG-3).
+        message_id: String,
+        /// Sender address.
+        from: String,
+        /// Text.
+        text: String,
+        /// Hop count (MSG-7).
+        hops: u32,
+    },
+    /// A subagent started.
+    #[serde(rename = "subagent.started")]
+    SubagentStarted {
+        /// Child session.
+        child: SessionId,
+        /// Subagent name.
+        name: String,
+        /// Task given to it.
+        task: String,
+    },
+    /// A subagent finished.
+    #[serde(rename = "subagent.finished")]
+    SubagentFinished {
+        /// Child session.
+        child: SessionId,
+        /// Summary returned to the parent.
+        summary: String,
+        /// True when it ended well.
+        ok: bool,
+    },
+    /// A timer fired (TMR-5).
+    #[serde(rename = "timer.fired")]
+    TimerFired {
+        /// Timer ID.
+        timer_id: String,
+        /// Note set when the timer was created.
+        note: String,
+    },
+    /// A timer was set.
+    #[serde(rename = "timer.set")]
+    TimerSet {
+        /// Timer ID.
+        timer_id: String,
+        /// When it fires, RFC 3339.
+        fires_at: String,
+        /// Note.
+        note: String,
+    },
+
+    // ---- UI ----
+    /// A typed UI payload such as A2UI or MCP Apps content (ADP-7).
+    #[serde(rename = "ui.block")]
+    UiBlock {
+        /// Payload format, such as `a2ui` or `mcp-apps`.
+        format: String,
+        /// The payload.
+        payload: serde_json::Value,
+        /// Text for clients that cannot render it.
+        fallback_text: String,
+    },
+}
+
+impl EventKind {
+    /// The `type` string of this event.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            EventKind::SessionStarted { .. } => "session.started",
+            EventKind::TurnStarted { .. } => "turn.started",
+            EventKind::InputAdded { .. } => "input.added",
+            EventKind::TurnFinished { .. } => "turn.finished",
+            EventKind::SessionClosed {} => "session.closed",
+            EventKind::Error { .. } => "error",
+            EventKind::ModelDelta { .. } => "model.delta",
+            EventKind::ModelMessage { .. } => "model.message",
+            EventKind::UsageUpdated { .. } => "usage.updated",
+            EventKind::ToolRequested { .. } => "tool.requested",
+            EventKind::ToolStarted { .. } => "tool.started",
+            EventKind::ToolOutputChunk { .. } => "tool.output",
+            EventKind::ToolFinished { .. } => "tool.finished",
+            EventKind::FileChanged { .. } => "file.changed",
+            EventKind::PolicyDecided { .. } => "policy.decided",
+            EventKind::ApprovalRequested { .. } => "approval.requested",
+            EventKind::ApprovalResolved { .. } => "approval.resolved",
+            EventKind::QuestionRequested { .. } => "question.requested",
+            EventKind::QuestionResolved { .. } => "question.resolved",
+            EventKind::ModeChanged { .. } => "mode.changed",
+            EventKind::ConfigChanged { .. } => "config.changed",
+            EventKind::ConfigLoaded { .. } => "config.loaded",
+            EventKind::HookRan { .. } => "hook.ran",
+            EventKind::SkillLoaded { .. } => "skill.loaded",
+            EventKind::ContextCompacted { .. } => "context.compacted",
+            EventKind::CheckpointCreated { .. } => "checkpoint.created",
+            EventKind::CheckpointRestored { .. } => "checkpoint.restored",
+            EventKind::BudgetExceeded { .. } => "budget.exceeded",
+            EventKind::TaskUpdated { .. } => "task.updated",
+            EventKind::MessageReceived { .. } => "message.received",
+            EventKind::SubagentStarted { .. } => "subagent.started",
+            EventKind::SubagentFinished { .. } => "subagent.finished",
+            EventKind::TimerFired { .. } => "timer.fired",
+            EventKind::TimerSet { .. } => "timer.set",
+            EventKind::UiBlock { .. } => "ui.block",
+        }
+    }
+
+    /// True for events streamed to clients but not written to the log.
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, EventKind::ModelDelta { .. } | EventKind::ToolOutputChunk { .. })
+    }
+}
+
+/// Decode an event, returning `None` for an unknown type instead of failing (PROTO-4).
+pub fn decode_event(v: serde_json::Value) -> Result<Option<Event>, serde_json::Error> {
+    match serde_json::from_value::<Event>(v.clone()) {
+        Ok(e) => Ok(Some(e)),
+        Err(err) => {
+            let known = v
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| KNOWN_EVENT_TYPES.contains(&t))
+                .unwrap_or(false);
+            if known {
+                Err(err)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Every event type name this build knows.
+pub const KNOWN_EVENT_TYPES: &[&str] = &[
+    "session.started",
+    "turn.started",
+    "input.added",
+    "turn.finished",
+    "session.closed",
+    "error",
+    "model.delta",
+    "model.message",
+    "usage.updated",
+    "tool.requested",
+    "tool.started",
+    "tool.output",
+    "tool.finished",
+    "file.changed",
+    "policy.decided",
+    "approval.requested",
+    "approval.resolved",
+    "question.requested",
+    "question.resolved",
+    "mode.changed",
+    "config.changed",
+    "config.loaded",
+    "hook.ran",
+    "skill.loaded",
+    "context.compacted",
+    "checkpoint.created",
+    "checkpoint.restored",
+    "budget.exceeded",
+    "task.updated",
+    "message.received",
+    "subagent.started",
+    "subagent.finished",
+    "timer.fired",
+    "timer.set",
+    "ui.block",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn round_trip_and_unknown_fields() {
+        let e = Event {
+            session_id: SessionId("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()),
+            seq: 3,
+            ts: "2026-12-24T10:00:00.000Z".into(),
+            turn_id: Some("t1".into()),
+            call_id: None,
+            provenance: Provenance::User,
+            client_id: None,
+            trace_id: None,
+            span_id: None,
+            ephemeral: false,
+            hash: None,
+            kind: EventKind::TurnStarted { text: "hi".into(), output_schema: None },
+        };
+        let mut v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "turn.started");
+        v["future_field"] = json!(42);
+        let back = decode_event(v).unwrap().unwrap();
+        assert_eq!(back, e);
+    }
+
+    #[test]
+    fn unknown_type_is_skipped() {
+        let v = json!({"session_id": "x", "seq": 1, "ts": "t", "provenance": "user", "type": "from.the.future"});
+        assert!(decode_event(v).unwrap().is_none());
+    }
+
+    #[test]
+    fn type_names_match_serde() {
+        let k = EventKind::SessionClosed {};
+        assert_eq!(serde_json::to_value(&k).unwrap()["type"], k.type_name());
+        assert!(KNOWN_EVENT_TYPES.contains(&k.type_name()));
+    }
+}

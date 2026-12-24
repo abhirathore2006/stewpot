@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+stewpot-protocol.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

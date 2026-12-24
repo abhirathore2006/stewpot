@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+proptest-regressions/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.DS_Store
