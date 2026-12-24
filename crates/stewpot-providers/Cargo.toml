@@ -1,0 +1,22 @@
+[package]
+name = "stewpot-providers"
+description = "Model providers for Stewpot: Anthropic Messages API, OpenAI-compatible Chat Completions, and a scripted fake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+stewpot-core.workspace = true
+stewpot-protocol.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-util.workspace = true

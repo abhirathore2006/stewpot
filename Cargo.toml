@@ -5,7 +5,7 @@ members = ["crates/*", "xtask"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 license-file = "LICENSE-PENDING.md"
 repository = "https://github.com/abhirathore2006/stewpot"
 publish = false
@@ -19,6 +19,7 @@ stewpot-providers = { path = "crates/stewpot-providers" }
 stewpot-sandbox = { path = "crates/stewpot-sandbox" }
 stewpot-server = { path = "crates/stewpot-server" }
 stewpot-mcp = { path = "crates/stewpot-mcp" }
+stewpot-cli = { path = "crates/stewpot-cli" }
 stewpot = { path = "crates/stewpot" }
 
 anyhow = "1"

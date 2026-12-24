@@ -1,0 +1,511 @@
+//! End-to-end engine tests with a scripted model.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry, StreamDelta};
+use stewpot_core::{ClientCtx, Engine, EngineConfig};
+use stewpot_protocol::*;
+use tokio::sync::mpsc;
+
+/// A model that replays scripted replies and records what it was sent.
+struct Scripted {
+    steps: Mutex<VecDeque<Message>>,
+    seen: Mutex<Vec<ModelRequest>>,
+}
+
+impl Scripted {
+    fn new(steps: Vec<Message>) -> Arc<Self> {
+        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]) })
+    }
+}
+
+#[async_trait]
+impl ModelProvider for Scripted {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        self.seen.lock().unwrap().push(req.clone());
+        let msg = self.steps.lock().unwrap().pop_front().unwrap_or_else(|| Message::assistant_text("done"));
+        let text = msg.text();
+        if !text.is_empty() {
+            let _ = deltas.send(StreamDelta::Text(text));
+        }
+        let stop = if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
+        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, ..Default::default() }, model: req.model.clone() })
+    }
+}
+
+fn call(id: &str, name: &str, input: Value) -> Message {
+    Message { role: Role::Assistant, content: vec![ContentBlock::ToolUse { id: id.into(), name: name.into(), input }] }
+}
+
+struct H {
+    engine: Engine,
+    client: ClientCtx,
+    rx: mpsc::UnboundedReceiver<Notification>,
+    ws: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>) -> H {
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("README.md"), "hello stewpot\n").unwrap();
+    let mut cfg = EngineConfig::from_home();
+    cfg.data_dir = dir.path().join("data");
+    cfg.scratch_dir = dir.path().join("scratch");
+    cfg.home = dir.path().join("home");
+    std::fs::create_dir_all(cfg.home.join(".ssh")).unwrap();
+    std::fs::write(cfg.home.join(".ssh/id_ed25519"), "SECRET KEY").unwrap();
+    let mut reg = ProviderRegistry::new();
+    reg.add(model);
+    reg.set_default("fake", "m1");
+    cfg.providers = reg;
+    cfg.approval_timeout = Duration::from_secs(5);
+    let engine = Engine::new(cfg).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let client = ClientCtx {
+        client_id: "c_test".into(),
+        owner: "tester".into(),
+        scopes,
+        sessions: None,
+        capabilities: ClientCapabilities { approvals: true, client_tools: true, ui_formats: vec![] },
+        outbound: tx,
+    };
+    H { engine, client, rx, ws, _dir: dir }
+}
+
+fn harness(model: Arc<Scripted>) -> H {
+    harness_with(tempfile::tempdir().unwrap(), model, Scope::ALL.to_vec())
+}
+
+impl H {
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.engine.handle(&self.client, method, params).await
+    }
+
+    async fn create(&self, extra: Value) -> String {
+        let mut p = json!({"workspace": self.ws.display().to_string(), "acknowledge_no_sandbox": true});
+        if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+        let info = self.call("session/create", p).await.unwrap();
+        let id = info["session_id"].as_str().unwrap().to_string();
+        self.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+        id
+    }
+
+    /// Send a turn and collect events until turn.finished, answering approvals with `answer`.
+    async fn turn(&mut self, id: &str, text: &str, answer: Option<&str>) -> Vec<Event> {
+        self.call("turn/send", json!({"session_id": id, "text": text})).await.unwrap();
+        self.collect(id, answer).await
+    }
+
+    async fn collect(&mut self, id: &str, answer: Option<&str>) -> Vec<Event> {
+        let mut out = vec![];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(20), self.rx.recv()).await.expect("timed out waiting for events").unwrap();
+            let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+            let e = ev.event;
+            if let EventKind::ApprovalRequested { request_id, .. } = &e.kind {
+                if let Some(a) = answer {
+                    self.call("approval/respond", json!({"session_id": id, "request_id": request_id, "decision": a})).await.unwrap();
+                }
+            }
+            let done = matches!(e.kind, EventKind::TurnFinished { .. });
+            out.push(e);
+            if done {
+                return out;
+            }
+        }
+    }
+}
+
+fn kinds(events: &[Event]) -> Vec<&'static str> {
+    events.iter().filter(|e| !e.ephemeral).map(|e| e.kind.type_name()).collect()
+}
+
+fn finished_outputs(events: &[Event]) -> Vec<(ToolOutcome, String)> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolFinished { outcome, output, .. } => Some((*outcome, output.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_result(events: &[Event]) -> (String, Option<String>) {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            EventKind::TurnFinished { reason, result, .. } => Some((reason.clone(), result.clone())),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn manual_mode_asks_and_runs_on_approval() {
+    let model = Scripted::new(vec![call("c1", "core__read", json!({"path": "README.md"})), Message::assistant_text("It says hello.")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "what does the readme say?", Some("allow_once")).await;
+    let k = kinds(&events);
+    assert!(k.contains(&"approval.requested"), "{k:?}");
+    let outs = finished_outputs(&events);
+    assert_eq!(outs[0].0, ToolOutcome::Ok);
+    assert!(outs[0].1.contains("hello stewpot"));
+    assert_eq!(turn_result(&events), ("end_turn".into(), Some("It says hello.".into())));
+    // The model saw the tool result on its second call.
+    let seen = model.seen.lock().unwrap();
+    assert!(seen[1].messages.iter().any(|m| m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { content, .. } if content.contains("hello stewpot")))));
+    // Wire names for tools.
+    assert!(seen[0].tools.iter().any(|t| t.name == "core__read"));
+}
+
+#[tokio::test]
+async fn rejection_reaches_the_model() {
+    let model = Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("ok")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "read it", Some("reject")).await;
+    let outs = finished_outputs(&events);
+    assert_eq!(outs[0].0, ToolOutcome::Rejected);
+    assert!(outs[0].1.contains("rejected by the user"), "{}", outs[0].1);
+}
+
+#[tokio::test]
+async fn deny_list_holds_in_dangerous_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("home/.ssh/id_ed25519").display().to_string();
+    let model = Scripted::new(vec![call("c1", "core.read", json!({"path": key})), Message::assistant_text("ok")]);
+    let mut h = harness_with(dir, model, Scope::ALL.to_vec());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let events = h.turn(&id, "read my key", None).await;
+    let outs = finished_outputs(&events);
+    assert_eq!(outs[0].0, ToolOutcome::Rejected);
+    assert!(outs[0].1.contains("default.ssh"), "{}", outs[0].1);
+    assert!(!outs[0].1.contains("SECRET KEY"));
+    let dangerous_marked = events.iter().any(|e| matches!(e.kind, EventKind::PolicyDecided { dangerous: true, .. }));
+    assert!(dangerous_marked);
+}
+
+#[tokio::test]
+async fn shell_reads_of_denied_paths_are_blocked() {
+    let model = Scripted::new(vec![call("c1", "core.shell", json!({"command": "cat ~/.ssh/id_ed25519"})), Message::assistant_text("ok")]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_with(dir, model, Scope::ALL.to_vec());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let events = h.turn(&id, "go", None).await;
+    let outs = finished_outputs(&events);
+    // The fake home is the engine's home, so ~ expands there and the deny rule matches.
+    assert_eq!(outs[0].0, ToolOutcome::Rejected, "{:?}", outs);
+}
+
+#[tokio::test]
+async fn plan_mode_rejects_edits_and_hides_mutating_tools() {
+    let model = Scripted::new(vec![call("c1", "core.edit", json!({"path": "x.txt", "new_string": "x"})), Message::assistant_text("ok")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"mode": "plan"})).await;
+    let events = h.turn(&id, "write x", None).await;
+    assert_eq!(finished_outputs(&events)[0].0, ToolOutcome::Rejected);
+    assert!(!h.ws.join("x.txt").exists());
+    let seen = model.seen.lock().unwrap();
+    assert!(seen[0].tools.iter().all(|t| t.name != "core__edit" && t.name != "core__shell"));
+}
+
+#[tokio::test]
+async fn edits_checkpoint_and_rewind() {
+    let model = Scripted::new(vec![
+        call("c1", "core.edit", json!({"path": "README.md", "old_string": "hello", "new_string": "goodbye"})),
+        Message::assistant_text("edited"),
+    ]);
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": [{"id": "edits", "match": "tool", "tool": "core.edit"}]})).await;
+    let events = h.turn(&id, "edit", None).await;
+    assert_eq!(std::fs::read_to_string(h.ws.join("README.md")).unwrap(), "goodbye stewpot\n");
+    let change = events.iter().find_map(|e| match &e.kind {
+        EventKind::FileChanged { change } => Some(change.clone()),
+        _ => None,
+    });
+    let change = change.expect("file.changed");
+    assert!(change.diff.contains("-hello stewpot") && change.hash_before.is_some());
+    let cp = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::CheckpointCreated { checkpoint_id, .. } => Some(checkpoint_id.clone()),
+            _ => None,
+        })
+        .expect("checkpoint");
+    let r = h.call("session/rewind", json!({"session_id": id, "checkpoint_id": cp})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(h.ws.join("README.md")).unwrap(), "hello stewpot\n");
+    assert_eq!(r["session"]["parent"]["kind"], "fork");
+}
+
+#[tokio::test]
+async fn allow_for_session_is_remembered() {
+    let model = Scripted::new(vec![
+        call("c1", "core.read", json!({"path": "README.md"})),
+        call("c2", "core.read", json!({"path": "README.md"})),
+        Message::assistant_text("ok"),
+    ]);
+    let mut h = harness(model);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "read twice", Some("allow_session")).await;
+    let asks = events.iter().filter(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })).count();
+    assert_eq!(asks, 1);
+    assert!(finished_outputs(&events).iter().all(|(o, _)| *o == ToolOutcome::Ok));
+}
+
+#[tokio::test]
+async fn approvals_are_single_use() {
+    let model = Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("ok")]);
+    let mut h = harness(model);
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    let mut req = None;
+    while req.is_none() {
+        let n = h.rx.recv().await.unwrap();
+        let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+        if let EventKind::ApprovalRequested { request_id, .. } = ev.event.kind {
+            req = Some(request_id);
+        }
+    }
+    let req = req.unwrap();
+    h.call("approval/respond", json!({"session_id": id, "request_id": req, "decision": "allow_once"})).await.unwrap();
+    let again = h.call("approval/respond", json!({"session_id": id, "request_id": req, "decision": "allow_once"})).await;
+    assert_eq!(again.unwrap_err().kind(), ErrorCode::NotFound);
+    let wrong = h.call("approval/respond", json!({"session_id": id, "request_id": "req_forged", "decision": "allow_once"})).await;
+    assert_eq!(wrong.unwrap_err().kind(), ErrorCode::NotFound);
+    h.collect(&id, None).await;
+}
+
+#[tokio::test]
+async fn approval_scope_is_required() {
+    let model = Scripted::new(vec![]);
+    let h = harness_with(tempfile::tempdir().unwrap(), model, vec![Scope::ReadEvents, Scope::SendTurns]);
+    let r = h.call("approval/respond", json!({"session_id": "x", "request_id": "y", "decision": "allow_once"})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::Forbidden);
+    let r = h.call("session/create", json!({"workspace": h.ws.display().to_string(), "mode": "dangerous", "acknowledge_no_sandbox": true})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn no_sandbox_needs_acknowledgement_for_auto() {
+    let h = harness(Scripted::new(vec![]));
+    let r = h.call("session/create", json!({"workspace": h.ws.display().to_string(), "mode": "auto"})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn other_owners_cannot_see_sessions() {
+    let h = harness(Scripted::new(vec![]));
+    let info = h.call("session/create", json!({"workspace": h.ws.display().to_string()})).await.unwrap();
+    let id = info["session_id"].as_str().unwrap();
+    let mut other = h.client.clone();
+    other.owner = "mallory".into();
+    let r = h.engine.handle(&other, "session/get", json!({"session_id": id})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::NotFound);
+    let list = h.engine.handle(&other, "session/list", json!({})).await.unwrap();
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 0);
+    let mut bound = h.client.clone();
+    bound.sessions = Some(vec![]);
+    let r = h.engine.handle(&bound, "session/get", json!({"session_id": id})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn output_schema_is_enforced_with_retry() {
+    let model = Scripted::new(vec![Message::assistant_text("not json"), Message::assistant_text("```json\n{\"answer\": 42}\n```")]);
+    let mut h = harness(model);
+    let id = h.create(json!({})).await;
+    h.call(
+        "turn/send",
+        json!({"session_id": id, "text": "answer", "output_schema": {"type": "object", "properties": {"answer": {"type": "integer"}}, "required": ["answer"]}}),
+    )
+    .await
+    .unwrap();
+    let events = h.collect(&id, None).await;
+    let structured = events.iter().find_map(|e| match &e.kind {
+        EventKind::TurnFinished { structured, .. } => structured.clone(),
+        _ => None,
+    });
+    assert_eq!(structured, Some(json!({"answer": 42})));
+}
+
+#[tokio::test]
+async fn client_side_tools_round_trip() {
+    let model = Scripted::new(vec![call("c1", "app__lookup", json!({"q": "x"})), Message::assistant_text("found")]);
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": [{"id": "app", "match": "tool", "tool": "app.*"}]})).await;
+    h.call(
+        "tool/register",
+        json!({"session_id": id, "spec": {
+            "name": "app.lookup", "description": "look up", "kind": "client",
+            "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}},
+            "capabilities": {"effect": "read_only"}
+        }}),
+    )
+    .await
+    .unwrap();
+    h.call("turn/send", json!({"session_id": id, "text": "look"})).await.unwrap();
+    let mut out = vec![];
+    loop {
+        let n = h.rx.recv().await.unwrap();
+        let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+        if let EventKind::ToolRequested { client_side: true, .. } = &ev.event.kind {
+            let call_id = ev.event.call_id.clone().unwrap();
+            h.call("tool/result", json!({"session_id": id, "call_id": call_id, "output": "42 results"})).await.unwrap();
+        }
+        let done = matches!(ev.event.kind, EventKind::TurnFinished { .. });
+        out.push(ev.event);
+        if done {
+            break;
+        }
+    }
+    let outs = finished_outputs(&out);
+    assert_eq!(outs[0], (ToolOutcome::Ok, "42 results".into()));
+}
+
+#[tokio::test]
+async fn budgets_stop_the_turn() {
+    let model = Scripted::new((0..10).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": format!("x{i}")}))).collect());
+    let mut h = harness(model);
+    let id = h.create(json!({"budgets": {"max_steps_per_turn": 2}, "allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
+    let events = h.turn(&id, "loop", None).await;
+    assert_eq!(turn_result(&events).0, "budget");
+    assert!(kinds(&events).contains(&"budget.exceeded"));
+}
+
+#[tokio::test]
+async fn repeated_identical_calls_are_stuck() {
+    let model = Scripted::new((0..10).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": "same"}))).collect());
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
+    let events = h.turn(&id, "loop", None).await;
+    assert_eq!(turn_result(&events).0, "stuck");
+}
+
+#[tokio::test]
+async fn three_rejections_pause() {
+    let model = Scripted::new((0..10).map(|i| call(&format!("c{i}"), "core.edit", json!({"path": format!("f{i}"), "new_string": "x"}))).collect());
+    let mut h = harness(model);
+    let id = h.create(json!({"mode": "plan"})).await;
+    let events = h.turn(&id, "write", None).await;
+    assert_eq!(turn_result(&events).0, "paused");
+    assert_eq!(finished_outputs(&events).len(), 3);
+}
+
+#[tokio::test]
+async fn resume_in_a_new_engine_keeps_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let model = Scripted::new(vec![Message::assistant_text("first answer")]);
+    let mut h = harness_with(dir, model, Scope::ALL.to_vec());
+    let id = h.create(json!({"name": "my-session"})).await;
+    h.turn(&id, "first question", None).await;
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    let H { _dir, .. } = h;
+
+    let model2 = Scripted::new(vec![Message::assistant_text("second answer")]);
+    let mut cfg = EngineConfig::from_home();
+    cfg.data_dir = root.join("data");
+    cfg.scratch_dir = root.join("scratch");
+    cfg.home = root.join("home");
+    let mut reg = ProviderRegistry::new();
+    reg.add(model2.clone());
+    reg.set_default("fake", "m1");
+    cfg.providers = reg;
+    let engine = Engine::new(cfg).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client = ClientCtx { client_id: "c2".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, capabilities: Default::default(), outbound: tx };
+    let info = engine.handle(&client, "session/resume", json!({"name": "my-session"})).await.unwrap();
+    assert_eq!(info["session_id"], id.as_str());
+    engine.handle(&client, "events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    engine.handle(&client, "turn/send", json!({"session_id": id, "text": "second question"})).await.unwrap();
+    loop {
+        let n = rx.recv().await.unwrap();
+        let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+        if let EventKind::TurnFinished { .. } = ev.event.kind {
+            if ev.event.seq > 5 {
+                break;
+            }
+        }
+    }
+    let seen = model2.seen.lock().unwrap();
+    let texts: Vec<String> = seen[0].messages.iter().map(|m| m.text()).collect();
+    assert!(texts.iter().any(|t| t.contains("first question")));
+    assert!(texts.iter().any(|t| t.contains("first answer")));
+    assert!(texts.iter().any(|t| t.contains("second question")));
+    drop(_dir);
+}
+
+#[tokio::test]
+async fn second_writer_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let h = harness_with(dir, Scripted::new(vec![]), Scope::ALL.to_vec());
+    let info = h.call("session/create", json!({"workspace": h.ws.display().to_string()})).await.unwrap();
+    let id = info["session_id"].as_str().unwrap().to_string();
+    let mut cfg = EngineConfig::from_home();
+    cfg.data_dir = root.join("data");
+    cfg.scratch_dir = root.join("scratch");
+    cfg.home = root.join("home");
+    let engine2 = Engine::new(cfg).unwrap();
+    let r = engine2.handle(&h.client, "session/resume", json!({"session_id": id})).await;
+    assert_eq!(r.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
+/// M1 exit criterion: a recorded session replays deterministically.
+#[tokio::test]
+async fn recorded_session_replays_deterministically() {
+    let script = || {
+        vec![
+            call("c1", "core.read", json!({"path": "README.md"})),
+            call("c2", "core.search", json!({"pattern": "stew"})),
+            call("c3", "core.edit", json!({"path": "notes.txt", "new_string": "note"})),
+            Message::assistant_text("done"),
+        ]
+    };
+    let allow = json!({"allow": [
+        {"id": "r", "match": "tool", "tool": "core.read"},
+        {"id": "s", "match": "tool", "tool": "core.search"},
+        {"id": "e", "match": "tool", "tool": "core.edit"}
+    ]});
+    let mut h1 = harness(Scripted::new(script()));
+    let id1 = h1.create(allow.clone()).await;
+    let run1 = h1.turn(&id1, "do the thing", None).await;
+    let mut h2 = harness(Scripted::new(script()));
+    let id2 = h2.create(allow).await;
+    let run2 = h2.turn(&id2, "do the thing", None).await;
+    let norm = |evs: &[Event]| -> Vec<(String, Option<String>)> {
+        evs.iter()
+            .filter(|e| !e.ephemeral)
+            .map(|e| {
+                let detail = match &e.kind {
+                    EventKind::ToolFinished { outcome, output, .. } => {
+                        Some(format!("{outcome:?}:{}", output.lines().filter(|l| !l.contains("/ws/")).count()))
+                    }
+                    EventKind::PolicyDecided { decision, source, .. } => Some(format!("{decision:?}:{source:?}")),
+                    EventKind::TurnFinished { reason, result, .. } => Some(format!("{reason}:{result:?}")),
+                    _ => None,
+                };
+                (e.kind.type_name().to_string(), detail)
+            })
+            .collect()
+    };
+    assert_eq!(norm(&run1), norm(&run2));
+    // And the context assembled from each log is identical up to paths.
+    let a = h1.call("events/read", json!({"session_id": id1})).await.unwrap();
+    let b = h2.call("events/read", json!({"session_id": id2})).await.unwrap();
+    assert_eq!(a["events"].as_array().unwrap().len(), b["events"].as_array().unwrap().len());
+}

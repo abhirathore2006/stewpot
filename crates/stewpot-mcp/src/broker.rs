@@ -1,0 +1,751 @@
+//! The broker for shared server instances (MCP-21 to MCP-30, MCP-33).
+//!
+//! Instances are keyed by owner and a hash of the process-affecting parts of the
+//! spec (name, command, args, env, url), so any configuration difference starts a
+//! separate instance (MCP-26, MCP-30). `instance: "per_session"`, or a spec that
+//! mentions `${workspace}` or `${cwd}`, always gets an instance of its own (MCP-28).
+//!
+//! A shared instance starts on first use, counts references per session, shuts
+//! down after an idle period with no sessions, and is restarted with exponential
+//! backoff after a crash (MCP-23). One connection serves every session: the client
+//! allocates a fresh JSON-RPC ID for every request on the connection, so IDs from
+//! concurrent sessions never collide, and each response is delivered only to the
+//! caller waiting on that ID (MCP-24). A FIFO semaphore per instance caps
+//! concurrent calls and queues the rest fairly (MCP-29). The session's own policy
+//! pipeline and tool filter still apply, because every session gets its own
+//! wrapped tools (MCP-27).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use futures::future::BoxFuture;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use stewpot_core::interfaces::McpConnector;
+use stewpot_core::tool::Tool;
+use stewpot_protocol::{McpServerInfo, McpServerSpec, SessionId};
+use tokio::sync::{broadcast, Semaphore};
+
+use crate::client::{CallOptions, ClientOptions, McpClient};
+use crate::error::McpError;
+use crate::tools::{wrap_tools, CallTarget, RemoteTool, WrapOptions};
+
+/// Placeholders whose presence forces a per-session instance (MCP-28).
+pub const SESSION_PLACEHOLDERS: &[&str] = &["${workspace}", "${cwd}"];
+
+/// Broker settings.
+#[derive(Clone, Debug)]
+pub struct BrokerConfig {
+    /// How long a shared instance with no sessions keeps running.
+    pub idle_timeout: Duration,
+    /// Concurrent calls per instance; further calls queue in arrival order.
+    pub max_concurrency: usize,
+    /// First restart delay after a crash.
+    pub restart_initial_backoff: Duration,
+    /// Longest restart delay.
+    pub restart_max_backoff: Duration,
+    /// Consecutive failed restarts before giving up until the next use.
+    pub max_restart_attempts: u32,
+    /// An instance that ran this long before crashing starts its backoff afresh.
+    pub stable_after: Duration,
+    /// Client settings.
+    pub client: ClientOptions,
+}
+
+impl Default for BrokerConfig {
+    fn default() -> Self {
+        BrokerConfig {
+            idle_timeout: Duration::from_secs(600),
+            max_concurrency: 8,
+            restart_initial_backoff: Duration::from_secs(1),
+            restart_max_backoff: Duration::from_secs(60),
+            max_restart_attempts: 5,
+            stable_after: Duration::from_secs(60),
+            client: ClientOptions::default(),
+        }
+    }
+}
+
+/// State of a server instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerState {
+    /// Connected.
+    Running,
+    /// Not started yet, or shut down after the idle period.
+    Stopped,
+    /// Crashed or failed to start.
+    Failed,
+}
+
+impl ServerState {
+    /// `running`, `stopped` or `failed`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServerState::Running => "running",
+            ServerState::Stopped => "stopped",
+            ServerState::Failed => "failed",
+        }
+    }
+}
+
+/// Lifecycle events, for surfacing in the sessions that use a server (MCP-30).
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrokerEvent {
+    /// An instance started.
+    Started {
+        /// Owner.
+        owner: String,
+        /// Server name.
+        server: String,
+        /// Negotiated revision.
+        protocol_version: String,
+    },
+    /// An instance crashed.
+    Crashed {
+        /// Owner.
+        owner: String,
+        /// Server name.
+        server: String,
+        /// Sessions that were using it.
+        sessions: Vec<SessionId>,
+        /// What happened.
+        reason: String,
+    },
+    /// A crashed instance was restarted.
+    Restarted {
+        /// Owner.
+        owner: String,
+        /// Server name.
+        server: String,
+        /// Sessions using it.
+        sessions: Vec<SessionId>,
+    },
+    /// A restart attempt failed.
+    RestartFailed {
+        /// Owner.
+        owner: String,
+        /// Server name.
+        server: String,
+        /// Why.
+        reason: String,
+        /// True when the broker stopped retrying until the next use.
+        gave_up: bool,
+    },
+    /// An instance was shut down.
+    Stopped {
+        /// Owner.
+        owner: String,
+        /// Server name.
+        server: String,
+        /// `idle`, `detached` or `shutdown`.
+        reason: String,
+    },
+}
+
+/// Extra inputs to [`McpBroker::connect_with`].
+#[derive(Clone, Debug, Default)]
+pub struct ConnectOptions {
+    /// Values for `${name}` placeholders, such as `workspace` and `cwd`.
+    pub vars: BTreeMap<String, String>,
+    /// Scope the server was defined at, for listing. Defaults to `user` for shared
+    /// instances and `session` for per-session ones.
+    pub scope: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct InstanceKey {
+    owner: String,
+    hash: String,
+    session: Option<SessionId>,
+}
+
+struct InstState {
+    client: Option<Arc<McpClient>>,
+    state: ServerState,
+    sessions: BTreeMap<SessionId, u32>,
+    tools: Vec<RemoteTool>,
+    generation: u64,
+    attach_epoch: u64,
+    crashes: u32,
+    started_at: Option<Instant>,
+    next_restart_at: Option<Instant>,
+    last_error: Option<String>,
+}
+
+struct Instance {
+    owner: String,
+    name: String,
+    scope: String,
+    spec: McpServerSpec,
+    per_session: bool,
+    config: BrokerConfig,
+    events: broadcast::Sender<BrokerEvent>,
+    semaphore: Semaphore,
+    start_lock: tokio::sync::Mutex<()>,
+    st: Mutex<InstState>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Instance {
+    fn emit(&self, e: BrokerEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn live_client(&self) -> Option<Arc<McpClient>> {
+        lock(&self.st).client.clone().filter(|c| !c.is_closed())
+    }
+
+    fn attach(&self, session: &SessionId) {
+        let mut st = lock(&self.st);
+        *st.sessions.entry(session.clone()).or_insert(0) += 1;
+        st.attach_epoch += 1;
+    }
+
+    /// Drop one reference; true when no session remains.
+    fn release_one(&self, session: &SessionId) -> bool {
+        let mut st = lock(&self.st);
+        if let Some(n) = st.sessions.get_mut(session) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.sessions.remove(session);
+            }
+        }
+        st.sessions.is_empty()
+    }
+
+    /// Drop every reference of a session. `Some(empty)` if it was attached.
+    fn detach(&self, session: &SessionId) -> Option<bool> {
+        let mut st = lock(&self.st);
+        st.sessions.remove(session).map(|_| st.sessions.is_empty())
+    }
+
+    fn has_session(&self, session: &SessionId) -> bool {
+        lock(&self.st).sessions.contains_key(session)
+    }
+
+    fn sessions(&self) -> Vec<SessionId> {
+        lock(&self.st).sessions.keys().cloned().collect()
+    }
+
+    fn backoff(&self, attempt: u32) -> Duration {
+        let factor = 1u32 << attempt.saturating_sub(1).min(16);
+        self.config.restart_initial_backoff.saturating_mul(factor).min(self.config.restart_max_backoff)
+    }
+
+    fn fail(&self, reason: String) {
+        let mut st = lock(&self.st);
+        st.state = ServerState::Failed;
+        st.client = None;
+        st.last_error = Some(reason);
+    }
+
+    /// Start the server if it is not running. Starts are serialised.
+    async fn ensure_running(self: &Arc<Self>) -> Result<Arc<McpClient>, McpError> {
+        let _guard = self.start_lock.lock().await;
+        if let Some(c) = self.live_client() {
+            return Ok(c);
+        }
+        let client = match McpClient::connect(&self.spec, self.config.client.clone()).await {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                self.fail(e.to_string());
+                return Err(e);
+            }
+        };
+        let tools = match client.list_tools().await {
+            Ok(t) => t,
+            Err(e) => {
+                client.shutdown().await;
+                self.fail(e.to_string());
+                return Err(e);
+            }
+        };
+        if !self.per_session && !client.negotiated().is_some_and(|n| n.stateless) {
+            tracing::warn!(
+                server = %self.name,
+                revision = client.protocol_version(),
+                "shared MCP server speaks a legacy stateful revision; state it keeps is visible to every session sharing it"
+            );
+        }
+        let generation = {
+            let mut st = lock(&self.st);
+            st.generation += 1;
+            st.client = Some(client.clone());
+            st.state = ServerState::Running;
+            st.tools = tools;
+            st.started_at = Some(Instant::now());
+            st.next_restart_at = None;
+            st.last_error = None;
+            st.generation
+        };
+        tokio::spawn(monitor(self.clone(), client.clone(), generation));
+        self.emit(BrokerEvent::Started {
+            owner: self.owner.clone(),
+            server: self.name.clone(),
+            protocol_version: client.protocol_version().to_string(),
+        });
+        Ok(client)
+    }
+
+    async fn restart_loop(self: Arc<Self>, generation: u64) {
+        loop {
+            let delay = {
+                let mut st = lock(&self.st);
+                if st.generation != generation || st.sessions.is_empty() || st.state != ServerState::Failed {
+                    st.next_restart_at = None;
+                    return;
+                }
+                if st.started_at.is_some_and(|t| t.elapsed() >= self.config.stable_after) {
+                    st.crashes = 0;
+                }
+                st.started_at = None;
+                st.crashes += 1;
+                if st.crashes > self.config.max_restart_attempts {
+                    st.next_restart_at = None;
+                    let reason = st.last_error.clone().unwrap_or_default();
+                    drop(st);
+                    self.emit(BrokerEvent::RestartFailed {
+                        owner: self.owner.clone(),
+                        server: self.name.clone(),
+                        reason,
+                        gave_up: true,
+                    });
+                    return;
+                }
+                let d = self.backoff(st.crashes);
+                st.next_restart_at = Some(Instant::now() + d);
+                d
+            };
+            tokio::time::sleep(delay).await;
+            {
+                let mut st = lock(&self.st);
+                if st.generation != generation || st.sessions.is_empty() || st.state != ServerState::Failed {
+                    st.next_restart_at = None;
+                    return;
+                }
+                st.next_restart_at = None;
+            }
+            match self.ensure_running().await {
+                Ok(_) => {
+                    self.emit(BrokerEvent::Restarted {
+                        owner: self.owner.clone(),
+                        server: self.name.clone(),
+                        sessions: self.sessions(),
+                    });
+                    return;
+                }
+                Err(e) => self.emit(BrokerEvent::RestartFailed {
+                    owner: self.owner.clone(),
+                    server: self.name.clone(),
+                    reason: e.to_string(),
+                    gave_up: false,
+                }),
+            }
+        }
+    }
+
+    /// Shut down if still unused since `epoch`.
+    async fn idle_stop(&self, epoch: u64) {
+        let client = {
+            let mut st = lock(&self.st);
+            if !st.sessions.is_empty() || st.attach_epoch != epoch {
+                return;
+            }
+            st.generation += 1;
+            st.state = ServerState::Stopped;
+            st.next_restart_at = None;
+            st.client.take()
+        };
+        if let Some(c) = client {
+            c.shutdown().await;
+        }
+        self.emit(BrokerEvent::Stopped { owner: self.owner.clone(), server: self.name.clone(), reason: "idle".into() });
+    }
+
+    async fn stop_now(&self, reason: &str) {
+        let client = {
+            let mut st = lock(&self.st);
+            st.generation += 1;
+            st.state = ServerState::Stopped;
+            st.next_restart_at = None;
+            st.client.take()
+        };
+        if let Some(c) = client {
+            c.shutdown().await;
+            self.emit(BrokerEvent::Stopped { owner: self.owner.clone(), server: self.name.clone(), reason: reason.into() });
+        }
+    }
+
+    fn info(&self) -> McpServerInfo {
+        let st = lock(&self.st);
+        McpServerInfo {
+            name: self.name.clone(),
+            scope: self.scope.clone(),
+            instance: if self.per_session { "per_session" } else { "shared" }.into(),
+            state: st.state.as_str().into(),
+            sessions: u32::try_from(st.sessions.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn is_unused_and_down(&self) -> bool {
+        let st = lock(&self.st);
+        st.sessions.is_empty() && st.state != ServerState::Running
+    }
+}
+
+/// Wait for the connection to close; on a crash, mark the instance and restart it.
+/// Boxed because it (through restarts) recurses into `ensure_running`.
+fn monitor(inst: Arc<Instance>, client: Arc<McpClient>, generation: u64) -> BoxFuture<'static, ()> {
+    Box::pin(monitor_inner(inst, client, generation))
+}
+
+async fn monitor_inner(inst: Arc<Instance>, client: Arc<McpClient>, generation: u64) {
+    let mut rx = client.closed();
+    let reason = loop {
+        if let Some(r) = rx.borrow_and_update().clone() {
+            break r;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    };
+    if reason.intentional {
+        return;
+    }
+    let sessions = {
+        let mut st = lock(&inst.st);
+        if st.generation != generation {
+            return;
+        }
+        st.client = None;
+        st.state = ServerState::Failed;
+        st.last_error = Some(reason.message.clone());
+        st.sessions.keys().cloned().collect::<Vec<_>>()
+    };
+    tracing::warn!(server = %inst.name, "MCP server crashed: {}", reason.message);
+    inst.emit(BrokerEvent::Crashed {
+        owner: inst.owner.clone(),
+        server: inst.name.clone(),
+        sessions,
+        reason: reason.message,
+    });
+    client.shutdown().await;
+    drop(client);
+    inst.restart_loop(generation).await;
+}
+
+/// One session's handle on an instance; what that session's tools call through.
+struct SessionHandle {
+    inst: Arc<Instance>,
+    session: SessionId,
+}
+
+#[async_trait]
+impl CallTarget for SessionHandle {
+    async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
+        let inst = &self.inst;
+        if !inst.has_session(&self.session) {
+            return Err(McpError::Detached(inst.name.clone()));
+        }
+        let timeout = opts.timeout.unwrap_or(inst.config.client.request_timeout);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let cancel = opts.cancel.clone().unwrap_or_default();
+        let _permit = tokio::select! {
+            p = inst.semaphore.acquire() => p.map_err(|_| McpError::Unavailable { server: inst.name.clone(), reason: "closed".into() })?,
+            _ = tokio::time::sleep_until(deadline) => return Err(McpError::Timeout),
+            _ = cancel.cancelled() => return Err(McpError::Cancelled),
+        };
+        let client = match inst.live_client() {
+            Some(c) => c,
+            None => {
+                let (pending, last) = {
+                    let st = lock(&inst.st);
+                    (st.next_restart_at, st.last_error.clone())
+                };
+                if let Some(at) = pending.filter(|at| *at > Instant::now()) {
+                    return Err(McpError::Unavailable {
+                        server: inst.name.clone(),
+                        reason: format!(
+                            "{}; restarting in {} ms",
+                            last.unwrap_or_else(|| "crashed".into()),
+                            at.saturating_duration_since(Instant::now()).as_millis()
+                        ),
+                    });
+                }
+                inst.ensure_running().await?
+            }
+        };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(McpError::Timeout);
+        }
+        client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel) }).await
+    }
+}
+
+struct BrokerInner {
+    config: BrokerConfig,
+    instances: Mutex<HashMap<InstanceKey, Arc<Instance>>>,
+    events: broadcast::Sender<BrokerEvent>,
+}
+
+/// Owns MCP server instances and hands each session its wrapped tools.
+#[derive(Clone)]
+pub struct McpBroker {
+    inner: Arc<BrokerInner>,
+}
+
+impl Default for McpBroker {
+    fn default() -> Self {
+        Self::new(BrokerConfig::default())
+    }
+}
+
+/// True when the spec mentions a session-specific placeholder (MCP-28).
+pub fn references_session_values(spec: &McpServerSpec) -> bool {
+    let mentions = |s: &str| SESSION_PLACEHOLDERS.iter().any(|p| s.contains(p));
+    spec.command.as_deref().is_some_and(mentions)
+        || spec.url.as_deref().is_some_and(mentions)
+        || spec.args.iter().any(|a| mentions(a))
+        || spec.env.values().any(|v| mentions(v))
+}
+
+/// Replace `${name}` placeholders with `vars`. Unknown placeholders stay.
+pub fn expand_spec(spec: &McpServerSpec, vars: &BTreeMap<String, String>) -> McpServerSpec {
+    let expand = |s: &str| {
+        let mut out = s.to_string();
+        for (k, v) in vars {
+            out = out.replace(&format!("${{{k}}}"), v);
+        }
+        out
+    };
+    McpServerSpec {
+        command: spec.command.as_deref().map(expand),
+        args: spec.args.iter().map(|a| expand(a)).collect(),
+        env: spec.env.iter().map(|(k, v)| (k.clone(), expand(v))).collect(),
+        url: spec.url.as_deref().map(expand),
+        ..spec.clone()
+    }
+}
+
+/// Hash of everything that affects the running process: name, command, args,
+/// env (which is where credentials go for stdio servers) and url.
+pub fn spec_hash(spec: &McpServerSpec) -> String {
+    let canonical = serde_json::json!({
+        "name": spec.name,
+        "command": spec.command,
+        "args": spec.args,
+        "env": spec.env,
+        "url": spec.url,
+    });
+    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+fn validate(spec: &McpServerSpec) -> Result<(), McpError> {
+    if spec.name.trim().is_empty() {
+        return Err(McpError::InvalidSpec("server name is empty".into()));
+    }
+    if !matches!(spec.instance.as_str(), "shared" | "per_session") {
+        return Err(McpError::InvalidSpec(format!("instance must be shared or per_session, not {}", spec.instance)));
+    }
+    if spec.command.is_some() == spec.url.is_some() {
+        return Err(McpError::InvalidSpec(format!("server {} must set exactly one of command and url", spec.name)));
+    }
+    Ok(())
+}
+
+impl McpBroker {
+    /// A broker with `config`.
+    pub fn new(config: BrokerConfig) -> Self {
+        let (events, _) = broadcast::channel(256);
+        McpBroker { inner: Arc::new(BrokerInner { config, instances: Mutex::new(HashMap::new()), events }) }
+    }
+
+    /// Receive lifecycle events.
+    pub fn subscribe(&self) -> broadcast::Receiver<BrokerEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// Connect `spec` for `session` on behalf of `owner` and return its wrapped tools.
+    pub async fn connect_with(
+        &self,
+        spec: &McpServerSpec,
+        session: &SessionId,
+        owner: &str,
+        opts: &ConnectOptions,
+    ) -> Result<Vec<Arc<dyn Tool>>, McpError> {
+        validate(spec)?;
+        let per_session = spec.instance == "per_session" || references_session_values(spec);
+        let expanded = expand_spec(spec, &opts.vars);
+        let key = InstanceKey {
+            owner: owner.to_string(),
+            hash: spec_hash(&expanded),
+            session: per_session.then(|| session.clone()),
+        };
+        let inst = {
+            let mut map = lock(&self.inner.instances);
+            // A changed configuration leaves the old instance behind; once it is
+            // unused and down, forget it so listings show the current one.
+            map.retain(|k, i| !(k != &key && k.owner == owner && i.name == spec.name && i.is_unused_and_down()));
+            map.entry(key.clone())
+                .or_insert_with(|| {
+                    Arc::new(Instance {
+                        owner: owner.to_string(),
+                        name: spec.name.clone(),
+                        scope: opts.scope.clone().unwrap_or_else(|| if per_session { "session" } else { "user" }.into()),
+                        spec: expanded.clone(),
+                        per_session,
+                        config: self.inner.config.clone(),
+                        events: self.inner.events.clone(),
+                        semaphore: Semaphore::new(self.inner.config.max_concurrency.max(1)),
+                        start_lock: tokio::sync::Mutex::new(()),
+                        st: Mutex::new(InstState {
+                            client: None,
+                            state: ServerState::Stopped,
+                            sessions: BTreeMap::new(),
+                            tools: Vec::new(),
+                            generation: 0,
+                            attach_epoch: 0,
+                            crashes: 0,
+                            started_at: None,
+                            next_restart_at: None,
+                            last_error: None,
+                        }),
+                    })
+                })
+                .clone()
+        };
+        inst.attach(session);
+        if let Err(e) = inst.ensure_running().await {
+            if inst.release_one(session) {
+                self.on_unused(&key, &inst);
+            }
+            return Err(e);
+        }
+        let tools = lock(&inst.st).tools.clone();
+        let target: Arc<dyn CallTarget> = Arc::new(SessionHandle { inst, session: session.clone() });
+        Ok(wrap_tools(&expanded, &tools, target, &WrapOptions { timeout: self.inner.config.client.request_timeout }))
+    }
+
+    /// Detach a session from every server it uses.
+    pub async fn detach_session(&self, session: &SessionId) {
+        let affected: Vec<(InstanceKey, Arc<Instance>)> =
+            lock(&self.inner.instances).iter().map(|(k, i)| (k.clone(), i.clone())).collect();
+        for (key, inst) in affected {
+            if inst.detach(session) == Some(true) {
+                self.on_unused(&key, &inst);
+            }
+        }
+    }
+
+    fn on_unused(&self, key: &InstanceKey, inst: &Arc<Instance>) {
+        if inst.per_session {
+            lock(&self.inner.instances).remove(key);
+            let inst = inst.clone();
+            tokio::spawn(async move { inst.stop_now("detached").await });
+        } else {
+            let epoch = lock(&inst.st).attach_epoch;
+            let inst = inst.clone();
+            let idle = self.inner.config.idle_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(idle).await;
+                inst.idle_stop(epoch).await;
+            });
+        }
+    }
+
+    /// Servers visible to `owner` (MCP-33).
+    pub fn list(&self, owner: &str) -> Vec<McpServerInfo> {
+        let mut out: Vec<McpServerInfo> =
+            lock(&self.inner.instances).values().filter(|i| i.owner == owner).map(|i| i.info()).collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.instance.cmp(&b.instance)));
+        out
+    }
+
+    /// Stop every instance.
+    pub async fn shutdown(&self) {
+        let all: Vec<Arc<Instance>> = lock(&self.inner.instances).drain().map(|(_, i)| i).collect();
+        for inst in all {
+            inst.stop_now("shutdown").await;
+        }
+    }
+}
+
+#[async_trait]
+impl McpConnector for McpBroker {
+    async fn connect(&self, spec: &McpServerSpec, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        Ok(self.connect_with(spec, session, owner, &ConnectOptions::default()).await?)
+    }
+
+    async fn detach(&self, session: &SessionId) {
+        self.detach_session(session).await;
+    }
+
+    fn list(&self, owner: &str) -> Vec<McpServerInfo> {
+        McpBroker::list(self, owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> McpServerSpec {
+        McpServerSpec {
+            name: "s".into(),
+            command: Some("srv".into()),
+            args: vec!["--x".into()],
+            env: BTreeMap::new(),
+            url: None,
+            enabled_tools: vec![],
+            trust: "untrusted".into(),
+            instance: "shared".into(),
+        }
+    }
+
+    #[test]
+    fn hash_covers_process_config_only() {
+        let a = spec();
+        let mut b = spec();
+        b.enabled_tools = vec!["x".into()];
+        b.trust = "trusted".into();
+        assert_eq!(spec_hash(&a), spec_hash(&b));
+        b.env.insert("TOKEN".into(), "secret".into());
+        assert_ne!(spec_hash(&a), spec_hash(&b));
+        let mut c = spec();
+        c.args.push("y".into());
+        assert_ne!(spec_hash(&a), spec_hash(&c));
+    }
+
+    #[test]
+    fn session_placeholders() {
+        assert!(!references_session_values(&spec()));
+        let mut s = spec();
+        s.args.push("--root=${workspace}".into());
+        assert!(references_session_values(&s));
+        let mut s = spec();
+        s.env.insert("DIR".into(), "${cwd}".into());
+        assert!(references_session_values(&s));
+        let vars = BTreeMap::from([("cwd".to_string(), "/w".to_string())]);
+        assert_eq!(expand_spec(&s, &vars).env["DIR"], "/w");
+    }
+
+    #[test]
+    fn validates_specs() {
+        assert!(validate(&spec()).is_ok());
+        let mut s = spec();
+        s.url = Some("http://x".into());
+        assert!(validate(&s).is_err());
+        let mut s = spec();
+        s.instance = "sometimes".into();
+        assert!(validate(&s).is_err());
+        let mut s = spec();
+        s.name = " ".into();
+        assert!(validate(&s).is_err());
+    }
+}

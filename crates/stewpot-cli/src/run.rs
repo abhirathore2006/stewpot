@@ -1,0 +1,445 @@
+//! `stewpot run` and `stewpot resume`: a terminal client over the in-process engine.
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::Args;
+use serde_json::{json, Value};
+use stewpot_core::{ClientCtx, Engine};
+use stewpot_protocol::{Event, EventKind, EventNotification, Mode, Notification, Scope, ToolOutcome};
+use tokio::sync::mpsc;
+
+use crate::{setup, Common};
+
+/// Parse a mode name.
+pub fn parse_mode(s: &str) -> Result<Mode, String> {
+    serde_json::from_value(json!(s)).map_err(|_| format!("unknown mode {s}: use plan, manual, auto or dangerous"))
+}
+
+/// Options for sending turns.
+#[derive(Args, Clone, Debug, Default)]
+pub struct TurnOpts {
+    /// Print every event as NDJSON on stdout instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// Answer every approval request with "allow once". The deny list still applies.
+    #[arg(long)]
+    pub approve_all: bool,
+    /// JSON Schema file the final answer must match; the result is printed as JSON.
+    #[arg(long, value_name = "SCHEMA.json")]
+    pub output_schema: Option<PathBuf>,
+}
+
+/// `stewpot run`.
+#[derive(Args, Debug)]
+pub struct RunArgs {
+    /// The prompt. Without one, an interactive session starts.
+    pub prompt: Vec<String>,
+    /// Permission mode.
+    #[arg(long, short, value_parser = parse_mode, default_value = "manual")]
+    pub mode: Mode,
+    /// Model, as provider/model or a bare model name.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Model for the auto-mode reviewer (default: the session model).
+    #[arg(long)]
+    pub reviewer_model: Option<String>,
+    /// Workspace folder (default: the current directory).
+    #[arg(long, short = 'C')]
+    pub workspace: Option<PathBuf>,
+    /// A name to resume the session by later.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Stop after this many tokens.
+    #[arg(long)]
+    pub max_tokens: Option<u64>,
+    /// Stop after this much spend, in USD.
+    #[arg(long)]
+    pub max_cost: Option<f64>,
+    /// Accept running auto or dangerous mode without a sandbox (SBX-7).
+    #[arg(long)]
+    pub acknowledge_no_sandbox: bool,
+    /// Do not load user or project config.
+    #[arg(long)]
+    pub no_config: bool,
+    /// Also import instructions and deny rules from another harness (claude, codex, cursor, agents).
+    #[arg(long = "import")]
+    pub imports: Vec<String>,
+    #[command(flatten)]
+    pub opts: TurnOpts,
+}
+
+struct Term {
+    color: bool,
+}
+
+impl Term {
+    fn new() -> Self {
+        Term { color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() }
+    }
+    fn paint(&self, code: &str, s: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+    fn dim(&self, s: &str) -> String {
+        self.paint("2", s)
+    }
+    fn ember(&self, s: &str) -> String {
+        self.paint("38;5;208", s)
+    }
+    fn herb(&self, s: &str) -> String {
+        self.paint("38;5;72", s)
+    }
+    fn red(&self, s: &str) -> String {
+        self.paint("31", s)
+    }
+}
+
+/// Lines from stdin, read on a blocking thread so approvals and prompts share it.
+fn stdin_lines() -> mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdin.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.trim_end_matches(['\n', '\r']).to_string()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+struct Client {
+    engine: Engine,
+    ctx: ClientCtx,
+    rx: mpsc::UnboundedReceiver<Notification>,
+    term: Term,
+    input: Option<mpsc::UnboundedReceiver<String>>,
+    session: String,
+}
+
+impl Client {
+    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.engine.handle(&self.ctx, method, params).await.map_err(|e| anyhow!("{}", e.message))
+    }
+
+    fn input(&mut self) -> &mut mpsc::UnboundedReceiver<String> {
+        self.input.get_or_insert_with(stdin_lines)
+    }
+
+    /// Send one turn and render it. Returns the finish reason.
+    async fn turn(&mut self, text: &str, opts: &TurnOpts) -> Result<String> {
+        let mut p = json!({"session_id": self.session, "text": text});
+        if let Some(f) = &opts.output_schema {
+            let schema: Value = serde_json::from_str(&std::fs::read_to_string(f)?).context("output schema is not JSON")?;
+            p["output_schema"] = schema;
+        }
+        let turn = self.call("turn/send", p).await?;
+        let turn_id = turn["turn_id"].as_str().unwrap_or_default().to_string();
+        let mut at_line_start = true;
+        let mut interrupted = false;
+        loop {
+            let n = tokio::select! {
+                n = self.rx.recv() => n.ok_or_else(|| anyhow!("engine stopped"))?,
+                _ = tokio::signal::ctrl_c() => {
+                    if interrupted {
+                        bail!("interrupted");
+                    }
+                    interrupted = true;
+                    eprintln!("\n{}", self.term.dim("interrupting… (Ctrl-C again to quit)"));
+                    let _ = self.call("turn/interrupt", json!({"session_id": self.session})).await;
+                    continue;
+                }
+            };
+            let ev: EventNotification = serde_json::from_value(n.params)?;
+            let e = ev.event;
+            if opts.json {
+                println!("{}", serde_json::to_string(&e)?);
+            }
+            if let EventKind::ApprovalRequested { request_id, tool, summary, reason, .. } = &e.kind {
+                let decision = if opts.approve_all {
+                    "allow_once".to_string()
+                } else {
+                    self.ask(tool, summary, reason, &mut at_line_start).await
+                };
+                self.call("approval/respond", json!({"session_id": self.session, "request_id": request_id, "decision": decision})).await?;
+            }
+            if !opts.json {
+                self.render(&e, &mut at_line_start);
+            }
+            if let EventKind::TurnFinished { reason, result, structured } = &e.kind {
+                if e.turn_id.as_deref() == Some(turn_id.as_str()) {
+                    if !opts.json {
+                        if !at_line_start {
+                            println!();
+                        }
+                        if let Some(s) = structured {
+                            println!("{}", serde_json::to_string_pretty(s)?);
+                        } else if reason != "end_turn" {
+                            if let Some(r) = result {
+                                eprintln!("{}", self.term.ember(r));
+                            }
+                        }
+                    }
+                    return Ok(reason.clone());
+                }
+            }
+        }
+    }
+
+    async fn ask(&mut self, tool: &str, summary: &str, reason: &str, at_line_start: &mut bool) -> String {
+        if !*at_line_start {
+            eprintln!();
+            *at_line_start = true;
+        }
+        eprintln!("{} {} {}", self.term.ember("?"), self.term.ember(tool), summary);
+        eprintln!("  {}", self.term.dim(reason));
+        loop {
+            eprint!("  allow? [y] once  [s] for this session  [n] no › ");
+            let _ = std::io::stderr().flush();
+            let Some(line) = self.input().recv().await else {
+                eprintln!("\n  {}", self.term.dim("no input: rejecting"));
+                return "reject".into();
+            };
+            match line.trim().to_lowercase().as_str() {
+                "y" | "yes" => return "allow_once".into(),
+                "s" | "session" => return "allow_session".into(),
+                "n" | "no" | "" => return "reject".into(),
+                _ => {}
+            }
+        }
+    }
+
+    fn render(&self, e: &Event, at_line_start: &mut bool) {
+        let t = &self.term;
+        let mut line = |s: String| {
+            if !*at_line_start {
+                eprintln!();
+                *at_line_start = true;
+            }
+            eprintln!("{s}");
+        };
+        match &e.kind {
+            EventKind::ModelDelta { text, thinking: false } => {
+                print!("{text}");
+                let _ = std::io::stdout().flush();
+                *at_line_start = text.ends_with('\n');
+            }
+            EventKind::ToolStarted { tool } => line(t.dim(&format!("→ {tool}"))),
+            EventKind::ToolFinished { tool, outcome, output, .. } => {
+                let first = output.lines().next().unwrap_or("").chars().take(120).collect::<String>();
+                match outcome {
+                    ToolOutcome::Ok => line(format!("{} {}", t.herb("✓"), t.dim(&format!("{tool} ({} lines)", output.lines().count())))),
+                    ToolOutcome::Rejected => line(format!("{} {tool}: {}", t.red("✗"), t.dim(&first))),
+                    other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
+                }
+            }
+            EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", change.path))),
+            EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
+            EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
+            EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
+            EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
+                line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
+            }
+            EventKind::Error { message, .. } => line(t.red(&format!("error: {message}"))),
+            EventKind::HookRan { hook, outcome, .. } if outcome != "allow" && outcome != "none" => {
+                line(t.dim(&format!("hook {hook}: {outcome}")))
+            }
+            _ => {}
+        }
+    }
+
+    /// The interactive loop.
+    async fn repl(&mut self, opts: &TurnOpts) -> Result<ExitCode> {
+        eprintln!(
+            "{} {}",
+            self.term.ember("stewpot"),
+            self.term.dim(&format!("session {} · /mode <m> · /exit", self.session))
+        );
+        loop {
+            eprint!("{} ", self.term.ember("›"));
+            let _ = std::io::stderr().flush();
+            let Some(line) = self.input().recv().await else { return Ok(ExitCode::SUCCESS) };
+            let line = line.trim().to_string();
+            if line.is_empty() {
+                continue;
+            }
+            if line == "/exit" || line == "/quit" {
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(m) = line.strip_prefix("/mode ") {
+                match parse_mode(m.trim()) {
+                    Ok(mode) => match self.call("mode/set", json!({"session_id": self.session, "mode": mode})).await {
+                        Ok(_) => eprintln!("{}", self.term.dim(&format!("mode is now {}", m.trim()))),
+                        Err(e) => eprintln!("{}", self.term.red(&e.to_string())),
+                    },
+                    Err(e) => eprintln!("{e}"),
+                }
+                continue;
+            }
+            if let Err(e) = self.turn(&line, opts).await {
+                eprintln!("{}", self.term.red(&e.to_string()));
+            }
+        }
+    }
+}
+
+fn exit_for(reason: &str) -> ExitCode {
+    if reason == "end_turn" {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+async fn drive(mut c: Client, prompt: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+    let code = match prompt {
+        Some(p) => {
+            let reason = c.turn(&p, &opts).await?;
+            exit_for(&reason)
+        }
+        None => {
+            if !std::io::stdin().is_terminal() {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                if text.trim().is_empty() {
+                    bail!("no prompt given");
+                }
+                let reason = c.turn(text.trim(), &opts).await?;
+                exit_for(&reason)
+            } else {
+                c.repl(&opts).await?
+            }
+        }
+    };
+    c.engine.shutdown().await;
+    Ok(code)
+}
+
+/// `stewpot run`.
+pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
+    let engine = setup::engine(common, a.reviewer_model.clone())?;
+    let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
+    let workspace = match &a.workspace {
+        Some(w) => std::path::absolute(w)?,
+        None => std::env::current_dir()?,
+    };
+    let mut sources: Vec<Value> = if a.no_config { vec![] } else { vec![json!({"kind": "user"}), json!({"kind": "project"})] };
+    for eco in &a.imports {
+        sources.push(json!({"kind": "import", "ecosystem": eco}));
+    }
+    let mut p = json!({
+        "workspace": workspace.display().to_string(),
+        "mode": a.mode,
+        "config_sources": sources,
+        "acknowledge_no_sandbox": a.acknowledge_no_sandbox,
+        "budgets": {"max_tokens": a.max_tokens, "max_cost_usd": a.max_cost},
+    });
+    if let Some(m) = &a.model {
+        p["model"] = json!(m);
+    }
+    if let Some(n) = &a.name {
+        p["name"] = json!(n);
+    }
+    let term = Term::new();
+    let info = engine.handle(&ctx, "session/create", p).await.map_err(|e| {
+        if e.message.contains("SBX-7") {
+            anyhow!("{}\nNo sandbox backend is available here. Pass --acknowledge-no-sandbox to run without one.", e.message)
+        } else if e.message.contains("no default model") {
+            anyhow!("no model configured: set ANTHROPIC_API_KEY (or OPENAI_API_KEY), or pass --model")
+        } else {
+            anyhow!("{}", e.message)
+        }
+    })?;
+    let session = info["session_id"].as_str().unwrap_or_default().to_string();
+    let c = Client { engine, ctx, rx, term, input: None, session: session.clone() };
+    c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
+    let mut c = c;
+    // Show what config loaded, and what was skipped and why (CTX-8).
+    if !a.opts.json {
+        drain_startup(&mut c).await;
+    }
+    let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
+    drive(c, prompt, a.opts).await
+}
+
+async fn drain_startup(c: &mut Client) {
+    while let Ok(Some(n)) = tokio::time::timeout(std::time::Duration::from_millis(50), c.rx.recv()).await {
+        let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { continue };
+        match ev.event.kind {
+            EventKind::SessionStarted { sandbox, .. } if sandbox == "none" => {
+                eprintln!("{}", c.term.ember("warning: no sandbox; commands run with your full user permissions"));
+            }
+            EventKind::ConfigLoaded { skipped, .. } => {
+                for s in skipped {
+                    eprintln!("{}", c.term.dim(&format!("skipped: {s}")));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `stewpot resume`.
+pub async fn resume(common: &Common, session: String, prompt: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+    let engine = setup::engine(common, None)?;
+    let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
+    let looks_like_id = stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-');
+    let p = if looks_like_id { json!({"session_id": session}) } else { json!({"name": session}) };
+    let info = engine.handle(&ctx, "session/resume", p).await.map_err(|e| anyhow!("{}", e.message))?;
+    let id = info["session_id"].as_str().unwrap_or_default().to_string();
+    let last = info["last_seq"].as_u64().unwrap_or(0);
+    let c = Client { engine, ctx, rx, term: Term::new(), input: None, session: id.clone() };
+    c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
+    drive(c, prompt, opts).await
+}
+
+/// `stewpot explain`.
+pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
+    let engine = setup::engine(common, None)?;
+    let (ctx, _rx) = setup::local_client(&engine, Scope::ALL.to_vec());
+    let input: Value = serde_json::from_str(&input).context("input must be JSON")?;
+    let workspace = match workspace {
+        Some(w) => std::path::absolute(w)?,
+        None => std::env::current_dir()?,
+    };
+    let info = engine
+        .handle(
+            &ctx,
+            "session/create",
+            json!({
+                "workspace": workspace.display().to_string(),
+                "mode": mode,
+                "model": "explain",
+                "config_sources": [{"kind": "user"}, {"kind": "project"}],
+                "acknowledge_no_sandbox": true,
+                "name": format!("explain-{}", std::process::id()),
+            }),
+        )
+        .await
+        .map_err(|e| anyhow!("{}", e.message))?;
+    let id = info["session_id"].as_str().unwrap_or_default().to_string();
+    let r = engine.handle(&ctx, "policy/explain", json!({"session_id": id, "tool": tool, "input": input})).await;
+    let _ = engine.handle(&ctx, "session/close", json!({"session_id": id})).await;
+    let r = r.map_err(|e| anyhow!("{}", e.message))?;
+    println!("decision  {}", r["decision"].as_str().unwrap_or(""));
+    println!("source    {}", r["source"].as_str().unwrap_or(""));
+    if let Some(rule) = r["rule"].as_str() {
+        println!("rule      {rule}");
+    }
+    println!("effect    {}", r["effect"].as_str().unwrap_or(""));
+    println!("reason    {}", r["reason"].as_str().unwrap_or(""));
+    Ok(ExitCode::SUCCESS)
+}

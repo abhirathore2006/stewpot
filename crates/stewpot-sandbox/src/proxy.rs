@@ -1,0 +1,657 @@
+//! `HostFilterProxy`: the egress filter behind `NetworkAccess::Hosts` (SBX-5, POL-5).
+//!
+//! A forward proxy on `127.0.0.1` with an ephemeral port. It handles `CONNECT host:port`
+//! tunnels (HTTPS and anything else) and plain-HTTP requests in absolute form
+//! (`GET http://host/path`). A host is allowed when it equals an allowlist entry or, for an
+//! entry `*.domain`, when it is a subdomain of `domain` (the apex itself needs its own entry).
+//! Every other host gets `403 Forbidden`. Any port on an allowed host is allowed.
+//!
+//! The proxy authenticates its clients (CSEC-3: no unauthenticated listener, even on
+//! loopback). Each proxy has a random token; clients send it as HTTP Basic
+//! `Proxy-Authorization`, which every common tool does when the credentials are in the proxy
+//! URL, as in [`ProxyHandle::proxy_url`]. Requests without it get `407`.
+//!
+//! The sandbox backends confine the command so that the proxy port is its only network
+//! destination; the proxy is the only thing that talks to the outside.
+//!
+//! The proxy stops when its [`ProxyHandle`] is dropped.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use rand::Rng as _;
+use stewpot_core::sandbox::SandboxError;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+
+/// User name the proxy expects in `Proxy-Authorization`.
+pub const PROXY_USER: &str = "stewpot";
+
+const MAX_HEAD: usize = 64 * 1024;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A set of allowed host names: exact names and `*.domain` suffix patterns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostAllowlist {
+    exact: BTreeSet<String>,
+    suffixes: BTreeSet<String>,
+}
+
+fn normalize_host(h: &str) -> String {
+    let h = h.trim();
+    let h = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
+    h.trim_end_matches('.').to_ascii_lowercase()
+}
+
+impl HostAllowlist {
+    /// Build an allowlist. Entries are case-insensitive; a trailing dot is ignored.
+    pub fn new<I, S>(hosts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = HostAllowlist::default();
+        for h in hosts {
+            let h = h.as_ref().trim();
+            if let Some(domain) = h.strip_prefix("*.") {
+                let d = normalize_host(domain);
+                if !d.is_empty() {
+                    out.suffixes.insert(d);
+                }
+            } else {
+                let d = normalize_host(h);
+                if !d.is_empty() {
+                    out.exact.insert(d);
+                }
+            }
+        }
+        out
+    }
+
+    /// True when `host` is allowed.
+    pub fn matches(&self, host: &str) -> bool {
+        let host = normalize_host(host);
+        if host.is_empty() {
+            return false;
+        }
+        if self.exact.contains(&host) {
+            return true;
+        }
+        self.suffixes.iter().any(|d| {
+            host.len() > d.len() + 1 && host.ends_with(d.as_str()) && host.as_bytes()[host.len() - d.len() - 1] == b'.'
+        })
+    }
+
+    /// True when nothing is allowed.
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.suffixes.is_empty()
+    }
+
+    /// The entries in canonical form, sorted. Used as the key for sharing proxies.
+    pub fn entries(&self) -> Vec<String> {
+        self.exact.iter().cloned().chain(self.suffixes.iter().map(|d| format!("*.{d}"))).collect()
+    }
+}
+
+struct State {
+    allow: HostAllowlist,
+    /// The expected `Proxy-Authorization` header value.
+    expected_auth: String,
+}
+
+/// A running proxy. Dropping it stops the proxy and closes its connections.
+#[derive(Debug)]
+pub struct ProxyHandle {
+    port: u16,
+    token: String,
+    allow: HostAllowlist,
+    cancel: CancellationToken,
+}
+
+impl ProxyHandle {
+    /// The loopback port the proxy listens on.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The proxy URL with credentials: `http://stewpot:<token>@127.0.0.1:<port>`.
+    pub fn proxy_url(&self) -> String {
+        format!("http://{PROXY_USER}:{}@127.0.0.1:{}", self.token, self.port)
+    }
+
+    /// The value of the `Proxy-Authorization` header clients must send.
+    pub fn proxy_authorization(&self) -> String {
+        basic_auth(&self.token)
+    }
+
+    /// The hosts this proxy allows.
+    pub fn allowlist(&self) -> &HostAllowlist {
+        &self.allow
+    }
+
+    /// Environment variables that point common tools at the proxy: `HTTP_PROXY`,
+    /// `HTTPS_PROXY` and `ALL_PROXY`, in upper and lower case.
+    pub fn proxy_env(&self) -> Vec<(String, String)> {
+        let url = self.proxy_url();
+        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+            .iter()
+            .flat_map(|k| [(k.to_string(), url.clone()), (k.to_ascii_lowercase(), url.clone())])
+            .collect()
+    }
+}
+
+impl Drop for ProxyHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn basic_auth(token: &str) -> String {
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{PROXY_USER}:{token}")))
+}
+
+/// The host-filtering forward proxy. See the module docs.
+pub struct HostFilterProxy;
+
+impl HostFilterProxy {
+    /// Start a proxy on the current tokio runtime. Returns the handle and the port.
+    ///
+    /// The proxy runs as long as the handle lives and the runtime is running.
+    pub async fn start<I, S>(hosts: I) -> io::Result<(ProxyHandle, u16)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let (handle, state) = Self::prepare(hosts, listener.local_addr()?.port());
+        tokio::spawn(serve(listener, state, handle.cancel.clone()));
+        let port = handle.port;
+        Ok((handle, port))
+    }
+
+    /// Start a proxy on its own thread with its own single-threaded runtime.
+    ///
+    /// Usable from synchronous code and independent of any caller runtime. This is what
+    /// the sandbox backends use, because `Sandbox::wrap` is synchronous.
+    pub fn start_on_thread<I, S>(hosts: I) -> io::Result<(ProxyHandle, u16)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        std_listener.set_nonblocking(true)?;
+        let (handle, state) = Self::prepare(hosts, std_listener.local_addr()?.port());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let cancel = handle.cancel.clone();
+        std::thread::Builder::new().name(format!("stewpot-proxy-{}", handle.port)).spawn(move || {
+            rt.block_on(async move {
+                match TcpListener::from_std(std_listener) {
+                    Ok(listener) => serve(listener, state, cancel).await,
+                    Err(e) => tracing::error!(error = %e, "egress proxy failed to start"),
+                }
+            });
+        })?;
+        let port = handle.port;
+        Ok((handle, port))
+    }
+
+    fn prepare<I, S>(hosts: I, port: u16) -> (ProxyHandle, Arc<State>)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let allow = HostAllowlist::new(hosts);
+        let token: String =
+            rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
+        let state = Arc::new(State { allow: allow.clone(), expected_auth: basic_auth(&token) });
+        (ProxyHandle { port, token, allow, cancel: CancellationToken::new() }, state)
+    }
+}
+
+/// Proxies shared per distinct host set.
+///
+/// The backends call [`ProxyPool::get`] from `wrap`: the first profile with a given host set
+/// starts a proxy (on its own thread) and later profiles with the same set reuse it. Proxies
+/// live as long as the pool.
+#[derive(Debug, Default)]
+pub struct ProxyPool {
+    proxies: Mutex<HashMap<Vec<String>, Arc<ProxyHandle>>>,
+}
+
+impl ProxyPool {
+    /// An empty pool.
+    pub fn new() -> Self {
+        ProxyPool::default()
+    }
+
+    /// The proxy for this host set, started on first use.
+    pub fn get(&self, hosts: &[String]) -> Result<Arc<ProxyHandle>, SandboxError> {
+        let key = HostAllowlist::new(hosts).entries();
+        let mut map = self.proxies.lock().map_err(|_| SandboxError("proxy pool lock poisoned".into()))?;
+        if let Some(h) = map.get(&key) {
+            return Ok(h.clone());
+        }
+        let (handle, _port) = HostFilterProxy::start_on_thread(&key)
+            .map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?;
+        let handle = Arc::new(handle);
+        map.insert(key, handle.clone());
+        Ok(handle)
+    }
+
+    /// Number of running proxies.
+    pub fn len(&self) -> usize {
+        self.proxies.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// True when no proxy has been started.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+async fn serve(listener: TcpListener, state: Arc<State>, cancel: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let state = state.clone();
+                    let cancel = cancel.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = cancel.cancelled() => {}
+                            r = handle_conn(stream, &state) => {
+                                if let Err(e) = r {
+                                    tracing::debug!(error = %e, "egress proxy connection ended with error");
+                                }
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "egress proxy accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+}
+
+struct Request<'a> {
+    method: &'a str,
+    target: &'a str,
+    version: &'a str,
+    headers: Vec<(&'a str, &'a str)>,
+}
+
+impl Request<'_> {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v)
+    }
+}
+
+fn parse_head(head: &str) -> Option<Request<'_>> {
+    let mut lines = head.split("\r\n");
+    let mut parts = lines.next()?.split(' ');
+    let method = parts.next().filter(|s| !s.is_empty())?;
+    let target = parts.next().filter(|s| !s.is_empty())?;
+    let version = parts.next().filter(|s| s.starts_with("HTTP/"))?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once(':')?;
+        headers.push((k.trim(), v.trim()));
+    }
+    Some(Request { method, target, version, headers })
+}
+
+/// Split `host:port`, `[v6]:port` or a bare host, with `default_port` when none is given.
+fn split_host_port(authority: &str, default_port: Option<u16>) -> Option<(String, u16)> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (h, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => p.parse().ok()?,
+            None if after.is_empty() => default_port?,
+            None => return None,
+        };
+        (h.to_string(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().ok()?),
+            None => (authority.to_string(), default_port?),
+        }
+    };
+    if host.is_empty() || host.contains(['/', '@', ' ']) {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// Parse `http://[userinfo@]host[:port][/path]` into host, port and origin-form path.
+fn parse_absolute_http(target: &str) -> Option<(String, u16, String)> {
+    let scheme_end = target.find("://")?;
+    if !target[..scheme_end].eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let rest = &target[scheme_end + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let authority = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let mut path = rest[end..].to_string();
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
+    let (host, port) = split_host_port(authority, Some(80))?;
+    Some((host, port, path))
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn respond(stream: &mut TcpStream, code: u16, reason: &str, body: &str) -> io::Result<()> {
+    let extra = if code == 407 { "Proxy-Authenticate: Basic realm=\"stewpot\"\r\n" } else { "" };
+    let msg = format!(
+        "HTTP/1.1 {code} {reason}\r\n{extra}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(msg.as_bytes()).await?;
+    stream.shutdown().await
+}
+
+/// Read up to the end of the request head. Returns the head and any bytes read past it.
+async fn read_head(stream: &mut TcpStream) -> io::Result<Option<(String, Vec<u8>)>> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let rest = buf.split_off(pos + 4);
+            buf.truncate(pos);
+            return Ok(String::from_utf8(buf).ok().map(|h| (h, rest)));
+        }
+        if buf.len() > MAX_HEAD {
+            return Ok(None);
+        }
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "client closed before request head"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
+    let head = match tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut client)).await {
+        Ok(Ok(Some(h))) => h,
+        Ok(Ok(None)) => return respond(&mut client, 400, "Bad Request", "malformed request head\n").await,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return respond(&mut client, 408, "Request Timeout", "request head timed out\n").await,
+    };
+    let (head, rest) = head;
+    let Some(req) = parse_head(&head) else {
+        return respond(&mut client, 400, "Bad Request", "malformed request\n").await;
+    };
+
+    let authorized =
+        req.header("Proxy-Authorization").is_some_and(|v| ct_eq(v.as_bytes(), state.expected_auth.as_bytes()));
+    if !authorized {
+        return respond(&mut client, 407, "Proxy Authentication Required", "proxy authentication required\n").await;
+    }
+
+    let connect = req.method.eq_ignore_ascii_case("CONNECT");
+    let (host, port, path) = if connect {
+        match split_host_port(req.target, None) {
+            Some((h, p)) => (h, p, String::new()),
+            None => return respond(&mut client, 400, "Bad Request", "CONNECT needs host:port\n").await,
+        }
+    } else {
+        match parse_absolute_http(req.target) {
+            Some(t) => t,
+            None => {
+                return respond(&mut client, 400, "Bad Request", "only CONNECT and absolute http:// requests are proxied\n")
+                    .await
+            }
+        }
+    };
+
+    if !state.allow.matches(&host) {
+        tracing::info!(host = %host, port, "egress proxy denied host");
+        return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
+    }
+
+    let mut upstream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return respond(&mut client, 502, "Bad Gateway", &format!("cannot reach {host}:{port}: {e}\n")).await,
+        Err(_) => return respond(&mut client, 504, "Gateway Timeout", &format!("timed out reaching {host}:{port}\n")).await,
+    };
+
+    if connect {
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+    } else {
+        let mut out = format!("{} {} {}\r\n", req.method, path, req.version);
+        for (k, v) in &req.headers {
+            let drop = ["proxy-authorization", "proxy-connection", "connection", "keep-alive"]
+                .iter()
+                .any(|h| k.eq_ignore_ascii_case(h));
+            if !drop {
+                out.push_str(&format!("{k}: {v}\r\n"));
+            }
+        }
+        out.push_str("Connection: close\r\n\r\n");
+        upstream.write_all(out.as_bytes()).await?;
+    }
+    if !rest.is_empty() {
+        upstream.write_all(&rest).await?;
+    }
+    tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_matching() {
+        let a = HostAllowlist::new(["Example.COM.", "*.github.com", "  crates.io "]);
+        assert!(a.matches("example.com"));
+        assert!(a.matches("EXAMPLE.com."));
+        assert!(!a.matches("www.example.com"));
+        assert!(a.matches("api.github.com"));
+        assert!(a.matches("a.b.github.com"));
+        assert!(!a.matches("github.com"));
+        assert!(!a.matches("evilgithub.com"));
+        assert!(!a.matches("github.com.evil.net"));
+        assert!(a.matches("crates.io"));
+        assert!(!a.matches(""));
+        assert_eq!(a.entries(), vec!["crates.io", "example.com", "*.github.com"]);
+        assert!(HostAllowlist::new(Vec::<String>::new()).is_empty());
+    }
+
+    #[test]
+    fn host_port_parsing() {
+        assert_eq!(split_host_port("example.com:443", None), Some(("example.com".into(), 443)));
+        assert_eq!(split_host_port("[::1]:8080", None), Some(("::1".into(), 8080)));
+        assert_eq!(split_host_port("example.com", None), None);
+        assert_eq!(split_host_port("example.com", Some(80)), Some(("example.com".into(), 80)));
+        assert_eq!(split_host_port("example.com:notaport", None), None);
+        assert_eq!(split_host_port(":443", None), None);
+    }
+
+    #[test]
+    fn absolute_uri_parsing_uses_the_real_host() {
+        assert_eq!(parse_absolute_http("http://example.com/a?b"), Some(("example.com".into(), 80, "/a?b".into())));
+        assert_eq!(parse_absolute_http("http://example.com"), Some(("example.com".into(), 80, "/".into())));
+        assert_eq!(parse_absolute_http("HTTP://h:81/x"), Some(("h".into(), 81, "/x".into())));
+        // Userinfo is not the host: the request goes to evil.net and must be checked as such.
+        assert_eq!(parse_absolute_http("http://allowed.com@evil.net/"), Some(("evil.net".into(), 80, "/".into())));
+        assert_eq!(parse_absolute_http("https://example.com/"), None);
+        assert_eq!(parse_absolute_http("/relative"), None);
+    }
+
+    #[test]
+    fn proxy_env_has_both_cases_and_credentials() {
+        let (handle, _state) = HostFilterProxy::prepare(["a.com"], 1234);
+        let env = handle.proxy_env();
+        let keys: Vec<_> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            assert!(keys.contains(&k), "missing {k}");
+        }
+        assert!(env[0].1.starts_with("http://stewpot:") && env[0].1.ends_with("@127.0.0.1:1234"));
+    }
+
+    /// A local origin server that answers every connection with a fixed HTTP response
+    /// and reports the request head it saw.
+    async fn origin() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (port, rx)
+    }
+
+    async fn exchange(proxy_port: u16, request: String) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut out)).await.unwrap().unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn connect_to_allowed_host_tunnels_and_other_host_is_refused() {
+        let (origin_port, mut seen) = origin().await;
+        let (proxy, port) = HostFilterProxy::start(["localhost"]).await.unwrap();
+        let auth = proxy.proxy_authorization();
+
+        let ok = exchange(
+            port,
+            format!(
+                "CONNECT localhost:{origin_port} HTTP/1.1\r\nHost: localhost:{origin_port}\r\nProxy-Authorization: {auth}\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 200 Connection Established"), "{ok}");
+        assert!(ok.ends_with("hello"), "{ok}");
+        assert!(seen.recv().await.unwrap().starts_with("GET / HTTP/1.1"));
+
+        // Same server, but by an address that is not on the allowlist.
+        let denied = exchange(
+            port,
+            format!("CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\nProxy-Authorization: {auth}\r\n\r\n"),
+        )
+        .await;
+        assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
+    }
+
+    #[tokio::test]
+    async fn plain_http_is_forwarded_in_origin_form_without_proxy_credentials() {
+        let (origin_port, mut seen) = origin().await;
+        let (proxy, port) = HostFilterProxy::start(["*.localhost", "localhost"]).await.unwrap();
+        let auth = proxy.proxy_authorization();
+        let resp = exchange(
+            port,
+            format!(
+                "GET http://localhost:{origin_port}/path?q=1 HTTP/1.1\r\nHost: localhost:{origin_port}\r\nProxy-Authorization: {auth}\r\nProxy-Connection: keep-alive\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.ends_with("hello"));
+        let head = seen.recv().await.unwrap();
+        assert!(head.starts_with("GET /path?q=1 HTTP/1.1\r\n"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("proxy-"), "{head}");
+        assert!(head.contains("Connection: close"));
+
+        let denied = exchange(
+            port,
+            format!("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: {auth}\r\n\r\n"),
+        )
+        .await;
+        assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
+    }
+
+    #[tokio::test]
+    async fn missing_or_wrong_credentials_get_407() {
+        let (origin_port, _seen) = origin().await;
+        let (_proxy, port) = HostFilterProxy::start(["localhost"]).await.unwrap();
+        let none = exchange(port, format!("CONNECT localhost:{origin_port} HTTP/1.1\r\n\r\n")).await;
+        assert!(none.starts_with("HTTP/1.1 407"), "{none}");
+        assert!(none.contains("Proxy-Authenticate: Basic"));
+        let wrong = exchange(
+            port,
+            format!("CONNECT localhost:{origin_port} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", basic_auth("nope")),
+        )
+        .await;
+        assert!(wrong.starts_with("HTTP/1.1 407"), "{wrong}");
+    }
+
+    #[tokio::test]
+    async fn malformed_request_gets_400() {
+        let (_proxy, port) = HostFilterProxy::start(["localhost"]).await.unwrap();
+        let resp = exchange(port, "garbage\r\n\r\n".into()).await;
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_stops_the_proxy() {
+        let (proxy, port) = HostFilterProxy::start(["localhost"]).await.unwrap();
+        drop(proxy);
+        // Let the accept loop observe the cancellation and release the socket.
+        let mut refused = false;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "proxy still accepting after drop");
+    }
+
+    #[test]
+    fn pool_shares_one_proxy_per_host_set_and_threaded_proxy_works() {
+        let pool = ProxyPool::new();
+        let a = pool.get(&["b.com".into(), "A.com".into()]).unwrap();
+        let b = pool.get(&["a.com".into(), "b.com".into(), "a.com".into()]).unwrap();
+        let c = pool.get(&["c.com".into()]).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert_eq!(pool.len(), 2);
+
+        // The threaded proxy answers without any caller runtime.
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", c.port())).unwrap();
+        use std::io::{Read, Write};
+        write!(s, "CONNECT a.com:443 HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", c.proxy_authorization()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    }
+}

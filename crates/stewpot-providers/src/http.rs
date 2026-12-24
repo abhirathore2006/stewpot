@@ -1,0 +1,242 @@
+//! HTTP helpers shared by the real providers: client construction, error
+//! classification and SSE stream reading.
+
+use std::time::Duration;
+
+use stewpot_core::provider::{ProviderError, ProviderErrorKind};
+
+use crate::sse::{SseEvent, SseParser};
+
+/// Longest API error message kept in a [`ProviderError`].
+const MAX_ERROR_MESSAGE: usize = 500;
+
+/// Most bytes buffered without a newline before the stream is rejected.
+const MAX_PENDING_LINE: usize = 16 * 1024 * 1024;
+
+/// Default wait for the next chunk of a streamed response.
+pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub(crate) fn build_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Replace every occurrence of `secret` in `s`.
+pub(crate) fn redact(s: &str, secret: Option<&str>) -> String {
+    match secret {
+        Some(k) if k.len() >= 4 => s.replace(k, "[redacted]"),
+        _ => s.to_string(),
+    }
+}
+
+fn truncate(s: &str) -> String {
+    if s.len() <= MAX_ERROR_MESSAGE {
+        return s.to_string();
+    }
+    let mut end = MAX_ERROR_MESSAGE;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
+/// Turn a transport error into a provider error. The URL is stripped, since a
+/// base URL could carry credentials.
+pub(crate) fn network_error(e: reqwest::Error) -> ProviderError {
+    let kind = if e.is_builder() { ProviderErrorKind::InvalidRequest } else { ProviderErrorKind::Transient };
+    ProviderError::new(kind, format!("network error: {}", e.without_url()))
+}
+
+/// Parse a `retry-after` header given in seconds (integer or decimal).
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    if let Some(ms) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()) {
+        if ms.is_finite() && ms >= 0.0 {
+            return Some(Duration::from_secs_f64(ms / 1000.0));
+        }
+    }
+    let v = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse::<f64>().ok()?;
+    (0.0..86_400.0).contains(&v).then(|| Duration::from_secs_f64(v))
+}
+
+/// Pull `(type, message)` out of an API error body such as
+/// `{"error": {"type": "...", "message": "..."}}`, falling back to the raw body.
+pub(crate) fn api_error_parts(body: &str) -> (Option<String>, String) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let err = v.get("error").unwrap_or(&v);
+        if let Some(obj) = err.as_object() {
+            let ty = obj
+                .get("type")
+                .and_then(|t| t.as_str())
+                .or_else(|| obj.get("code").and_then(|t| t.as_str()))
+                .map(str::to_string);
+            let msg = obj.get("message").and_then(|m| m.as_str()).map(str::to_string);
+            if ty.is_some() || msg.is_some() {
+                return (ty, msg.unwrap_or_default());
+            }
+        } else if let Some(s) = err.as_str() {
+            return (None, s.to_string());
+        }
+    }
+    (None, body.trim().to_string())
+}
+
+/// Whether an API error message says the prompt does not fit.
+pub(crate) fn is_context_too_long(ty: Option<&str>, msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    ty == Some("context_length_exceeded")
+        || m.contains("prompt is too long")
+        || m.contains("context_length_exceeded")
+        || m.contains("maximum context length")
+        || m.contains("context window")
+}
+
+/// Classify a non-success HTTP response.
+pub(crate) fn status_error(status: u16, retry: Option<Duration>, body: &str, secret: Option<&str>) -> ProviderError {
+    let (ty, msg) = api_error_parts(body);
+    let kind = match status {
+        429 => ProviderErrorKind::RateLimited,
+        401 | 403 => ProviderErrorKind::Auth,
+        408 | 409 | 425 => ProviderErrorKind::Transient,
+        400 | 413 if is_context_too_long(ty.as_deref(), &msg) => ProviderErrorKind::ContextTooLong,
+        400..=499 => ProviderErrorKind::InvalidRequest,
+        500..=599 => ProviderErrorKind::Transient,
+        _ => ProviderErrorKind::Other,
+    };
+    let detail = match ty {
+        Some(t) if !msg.is_empty() => format!("{t}: {msg}"),
+        Some(t) => t,
+        None => msg,
+    };
+    let mut e = ProviderError::new(kind, format!("HTTP {status}: {}", truncate(&redact(&detail, secret))));
+    e.retry_after = retry;
+    e
+}
+
+/// Classify an error carried inside a stream, by its API error type.
+pub(crate) fn stream_error(ty: Option<&str>, msg: &str, secret: Option<&str>) -> ProviderError {
+    let kind = match ty {
+        Some("overloaded_error" | "api_error" | "server_error" | "timeout_error") => ProviderErrorKind::Transient,
+        Some("rate_limit_error" | "rate_limit_exceeded") => ProviderErrorKind::RateLimited,
+        Some("authentication_error" | "permission_error") => ProviderErrorKind::Auth,
+        _ if is_context_too_long(ty, msg) => ProviderErrorKind::ContextTooLong,
+        Some("invalid_request_error" | "request_too_large" | "not_found_error") => ProviderErrorKind::InvalidRequest,
+        _ => ProviderErrorKind::Other,
+    };
+    let detail = match ty {
+        Some(t) => format!("{t}: {msg}"),
+        None => msg.to_string(),
+    };
+    ProviderError::new(kind, format!("stream error: {}", truncate(&redact(&detail, secret))))
+}
+
+/// Send a JSON request and return the response if it succeeded, or a classified
+/// error.
+pub(crate) async fn send(
+    req: reqwest::RequestBuilder,
+    secret: Option<&str>,
+) -> Result<reqwest::Response, ProviderError> {
+    let resp = req.send().await.map_err(network_error)?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let retry = retry_after(resp.headers());
+    let body = resp.text().await.unwrap_or_default();
+    Err(status_error(status.as_u16(), retry, &body, secret))
+}
+
+/// Read an SSE response to the end, calling `on_event` for each event. The
+/// handler returns `Ok(true)` to stop reading early.
+pub(crate) async fn read_sse<F>(
+    mut resp: reqwest::Response,
+    idle: Duration,
+    mut on_event: F,
+) -> Result<(), ProviderError>
+where
+    F: FnMut(SseEvent) -> Result<bool, ProviderError>,
+{
+    let mut parser = SseParser::new();
+    loop {
+        let chunk = match tokio::time::timeout(idle, resp.chunk()).await {
+            Err(_) => return Err(ProviderError::new(ProviderErrorKind::Transient, "stream stalled: no data before the idle timeout")),
+            Ok(Err(e)) => return Err(network_error(e)),
+            Ok(Ok(c)) => c,
+        };
+        let Some(chunk) = chunk else { break };
+        for ev in parser.push(&chunk) {
+            if on_event(ev)? {
+                return Ok(());
+            }
+        }
+        if parser.pending_len() > MAX_PENDING_LINE {
+            return Err(ProviderError::new(ProviderErrorKind::Other, "stream line too long"));
+        }
+    }
+    if let Some(ev) = parser.finish() {
+        on_event(ev)?;
+    }
+    Ok(())
+}
+
+/// Parse accumulated tool-call argument JSON. Empty means `{}`. Invalid JSON
+/// (for example, cut off by the token limit) is kept as a string so the core can
+/// report a schema error to the model instead of failing the whole turn.
+pub(crate) fn parse_tool_input(raw: &str) -> serde_json::Value {
+    if raw.trim().is_empty() {
+        return serde_json::json!({});
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_statuses() {
+        let k = |s, b: &str| status_error(s, None, b, None).kind;
+        assert_eq!(k(429, ""), ProviderErrorKind::RateLimited);
+        assert_eq!(k(401, ""), ProviderErrorKind::Auth);
+        assert_eq!(k(403, ""), ProviderErrorKind::Auth);
+        assert_eq!(k(500, ""), ProviderErrorKind::Transient);
+        assert_eq!(k(529, ""), ProviderErrorKind::Transient);
+        assert_eq!(k(404, ""), ProviderErrorKind::InvalidRequest);
+        assert_eq!(
+            k(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#),
+            ProviderErrorKind::ContextTooLong
+        );
+        assert_eq!(k(400, r#"{"error":{"code":"context_length_exceeded","message":"x"}}"#), ProviderErrorKind::ContextTooLong);
+        assert_eq!(k(400, r#"{"error":{"type":"invalid_request_error","message":"bad"}}"#), ProviderErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn error_messages_are_redacted_and_truncated() {
+        let e = status_error(401, None, r#"{"error":{"message":"bad key sk-secret-123"}}"#, Some("sk-secret-123"));
+        assert!(!e.message.contains("sk-secret-123"));
+        assert!(e.message.contains("[redacted]"));
+        let long = "é".repeat(1000);
+        let e = status_error(400, None, &long, None);
+        assert!(e.message.len() < 600);
+    }
+
+    #[test]
+    fn retry_after_header() {
+        let mut h = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after(&h), None);
+        h.insert("retry-after", "7".parse().unwrap());
+        assert_eq!(retry_after(&h), Some(Duration::from_secs(7)));
+        h.insert("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
+        assert_eq!(retry_after(&h), None);
+        h.insert("retry-after-ms", "1500".parse().unwrap());
+        assert_eq!(retry_after(&h), Some(Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn tool_input_parsing() {
+        assert_eq!(parse_tool_input(""), serde_json::json!({}));
+        assert_eq!(parse_tool_input(r#"{"a":1}"#), serde_json::json!({"a":1}));
+        assert_eq!(parse_tool_input(r#"{"a":"#), serde_json::json!(r#"{"a":"#));
+    }
+}

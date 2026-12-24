@@ -1,0 +1,423 @@
+//! Wrapping MCP server tools as Stewpot tools (TOOL-7, MCP-7, MCP-10).
+//!
+//! Annotations come from an untrusted server. They may only tighten what the
+//! harness assumes: the default effect is `Mutating`, `destructiveHint: true`
+//! raises it to `Destructive`, and `readOnlyHint: true` lowers it to `ReadOnly`
+//! only for servers the user marked `trusted`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+use stewpot_protocol::{CapabilityDecl, Effect, ExecDecl, McpServerSpec, ToolKind, ToolSpec};
+
+use crate::client::CallOptions;
+use crate::error::McpError;
+use crate::jsonrpc::truncate;
+
+/// Longest tool description kept from a server.
+const MAX_DESCRIPTION: usize = 4096;
+/// Longest sanitized name segment.
+const MAX_SEGMENT: usize = 64;
+
+/// Tool annotations as the server sent them. Hints, never grants.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolAnnotations {
+    /// `readOnlyHint`.
+    pub read_only_hint: Option<bool>,
+    /// `destructiveHint`.
+    pub destructive_hint: Option<bool>,
+    /// `idempotentHint`.
+    pub idempotent_hint: Option<bool>,
+    /// `openWorldHint`.
+    pub open_world_hint: Option<bool>,
+}
+
+/// A tool as listed by a server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteTool {
+    /// Name as the server knows it.
+    pub name: String,
+    /// Display title, if any.
+    pub title: Option<String>,
+    /// Description, capped.
+    pub description: String,
+    /// Input schema; `{"type":"object"}` when the server's is missing or invalid.
+    pub input_schema: Value,
+    /// Output schema, if a valid one was given.
+    pub output_schema: Option<Value>,
+    /// Annotations.
+    pub annotations: ToolAnnotations,
+}
+
+fn schema_or_default(v: Option<&Value>) -> Value {
+    match v {
+        Some(s @ Value::Object(_)) if jsonschema::JSONSchema::compile(s).is_ok() => s.clone(),
+        _ => json!({ "type": "object" }),
+    }
+}
+
+impl RemoteTool {
+    /// Parse one entry of a `tools/list` result; `None` when it is unusable.
+    pub fn parse(v: &Value) -> Option<Self> {
+        let name = v.get("name")?.as_str()?;
+        if name.is_empty() || name.len() > 256 {
+            return None;
+        }
+        let ann = v.get("annotations");
+        let hint = |k: &str| ann.and_then(|a| a.get(k)).and_then(Value::as_bool);
+        let title = v
+            .get("title")
+            .and_then(Value::as_str)
+            .or_else(|| ann.and_then(|a| a.get("title")).and_then(Value::as_str))
+            .map(|t| truncate(t, 200));
+        let output_schema = match v.get("outputSchema") {
+            Some(s @ Value::Object(_)) if jsonschema::JSONSchema::compile(s).is_ok() => Some(s.clone()),
+            _ => None,
+        };
+        Some(RemoteTool {
+            name: name.to_string(),
+            title,
+            description: truncate(v.get("description").and_then(Value::as_str).unwrap_or(""), MAX_DESCRIPTION),
+            input_schema: schema_or_default(v.get("inputSchema")),
+            output_schema,
+            annotations: ToolAnnotations {
+                read_only_hint: hint("readOnlyHint"),
+                destructive_hint: hint("destructiveHint"),
+                idempotent_hint: hint("idempotentHint"),
+                open_world_hint: hint("openWorldHint"),
+            },
+        })
+    }
+}
+
+/// Make a name segment safe: ASCII letters, digits, `_` and `-` only, at most 64 bytes.
+pub fn sanitize(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .take(MAX_SEGMENT)
+        .collect();
+    if out.is_empty() {
+        "_".into()
+    } else {
+        out
+    }
+}
+
+/// The namespaced tool name, `mcp.<server>.<tool>`.
+pub fn tool_name(server: &str, tool: &str) -> String {
+    format!("mcp.{}.{}", sanitize(server), sanitize(tool))
+}
+
+/// The effect a tool is assumed to have (TOOL-7).
+pub fn effect_for(ann: &ToolAnnotations, trusted: bool) -> Effect {
+    if ann.destructive_hint == Some(true) {
+        Effect::Destructive
+    } else if trusted && ann.read_only_hint == Some(true) {
+        Effect::ReadOnly
+    } else {
+        Effect::Mutating
+    }
+}
+
+/// The capability declaration of a wrapped tool. No file system or process
+/// access (the server runs outside the tool context); network is the server's
+/// host for HTTP servers.
+pub fn capabilities_for(ann: &ToolAnnotations, trusted: bool, host: Option<&str>, timeout: Duration) -> CapabilityDecl {
+    let effect = effect_for(ann, trusted);
+    CapabilityDecl {
+        fs_read: vec![],
+        fs_write: vec![],
+        network: host.map(|h| vec![h.to_string()]).unwrap_or_default(),
+        exec: ExecDecl::default(),
+        effect,
+        idempotent: effect == Effect::ReadOnly || (trusted && ann.idempotent_hint == Some(true)),
+        parallel: effect == Effect::ReadOnly,
+        long_running: false,
+        secrets: vec![],
+        timeout_ms: Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+        max_output: None,
+    }
+}
+
+/// Host of an HTTP server's URL.
+pub fn url_host(url: &str) -> Option<String> {
+    reqwest::Url::parse(url).ok()?.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string())
+}
+
+/// Turn a `tools/call` result into a [`ToolResult`]. Text content is joined;
+/// other content is described briefly. `input_required` (MCP-5) becomes an error
+/// for now, because routing questions back to the client is not built yet.
+pub fn map_call_result(v: &Value) -> ToolResult {
+    if v.get("resultType").and_then(Value::as_str) == Some("input_required") {
+        let mut msg = String::from(
+            "The MCP server needs more input to continue (input_required). Answering server input requests is not supported yet, so the call was not completed.",
+        );
+        let detail = content_text(v);
+        if !detail.is_empty() {
+            msg.push_str("\nServer said: ");
+            msg.push_str(&detail);
+        }
+        return ToolResult::error(msg);
+    }
+    let mut text = content_text(v);
+    if text.is_empty() {
+        if let Some(sc) = v.get("structuredContent") {
+            text = truncate(&sc.to_string(), 1024 * 1024);
+        }
+    }
+    ToolResult { output: text, is_error: v.get("isError").and_then(Value::as_bool) == Some(true), ..Default::default() }
+}
+
+fn content_text(v: &Value) -> String {
+    let Some(items) = v.get("content").and_then(Value::as_array) else { return String::new() };
+    let s = |item: &Value, k: &str| item.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut parts = Vec::with_capacity(items.len());
+    for item in items {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        let part = match kind {
+            "text" => s(item, "text"),
+            "image" | "audio" => {
+                let len = item.get("data").and_then(Value::as_str).map(str::len).unwrap_or(0);
+                format!("[{kind} content: {}, {len} bytes base64]", truncate(&s(item, "mimeType"), 100))
+            }
+            "resource_link" => {
+                let uri = truncate(&s(item, "uri"), 500);
+                let name = truncate(&s(item, "name"), 200);
+                if name.is_empty() {
+                    format!("[resource link: {uri}]")
+                } else {
+                    format!("[resource link: {uri} {name}]")
+                }
+            }
+            "resource" => {
+                let r = item.get("resource").cloned().unwrap_or(Value::Null);
+                let uri = truncate(&s(&r, "uri"), 500);
+                match r.get("text").and_then(Value::as_str) {
+                    Some(t) => format!("[resource {uri}]\n{t}"),
+                    None => format!("[binary resource {uri}: {}]", truncate(&s(&r, "mimeType"), 100)),
+                }
+            }
+            other => format!("[{} content omitted]", truncate(other, 50)),
+        };
+        parts.push(part);
+    }
+    parts.join("\n")
+}
+
+/// Something that can call a server tool: a client, or a broker session handle.
+#[async_trait]
+pub trait CallTarget: Send + Sync {
+    /// Call `tool` with `arguments`; returns the raw result object.
+    async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError>;
+}
+
+/// Settings for wrapping.
+#[derive(Clone, Debug)]
+pub struct WrapOptions {
+    /// Per-call timeout (also declared as `timeout_ms`).
+    pub timeout: Duration,
+}
+
+impl Default for WrapOptions {
+    fn default() -> Self {
+        WrapOptions { timeout: Duration::from_secs(60) }
+    }
+}
+
+/// A server tool exposed as a Stewpot tool.
+pub struct McpTool {
+    spec: ToolSpec,
+    server: String,
+    remote: String,
+    policy_tool: String,
+    host: Option<String>,
+    timeout: Duration,
+    target: Arc<dyn CallTarget>,
+}
+
+impl McpTool {
+    /// The server's own name for this tool.
+    pub fn remote_name(&self) -> &str {
+        &self.remote
+    }
+}
+
+fn enabled(spec: &McpServerSpec, remote: &str, full: &str) -> bool {
+    spec.enabled_tools.is_empty()
+        || spec.enabled_tools.iter().any(|e| e == remote || *e == sanitize(remote) || e == full)
+}
+
+/// Wrap a server's tools, applying the spec's `enabled_tools` filter and trust level.
+pub fn wrap_tools(spec: &McpServerSpec, remote: &[RemoteTool], target: Arc<dyn CallTarget>, opts: &WrapOptions) -> Vec<Arc<dyn Tool>> {
+    let trusted = spec.trust == "trusted";
+    let host = spec.url.as_deref().and_then(url_host);
+    let mut used = HashSet::new();
+    let mut out: Vec<Arc<dyn Tool>> = Vec::new();
+    for rt in remote {
+        let base = tool_name(&spec.name, &rt.name);
+        if !enabled(spec, &rt.name, &base) {
+            continue;
+        }
+        // Two server names may sanitize to the same thing; keep both, distinctly.
+        let mut name = base.clone();
+        let mut n = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        let policy_tool = name.rsplit('.').next().unwrap_or(&name).to_string();
+        let description = if rt.description.is_empty() {
+            rt.title.clone().unwrap_or_else(|| format!("Tool {} from MCP server {}", rt.name, spec.name))
+        } else {
+            rt.description.clone()
+        };
+        out.push(Arc::new(McpTool {
+            spec: ToolSpec {
+                name,
+                description,
+                input_schema: rt.input_schema.clone(),
+                output_schema: rt.output_schema.clone(),
+                capabilities: capabilities_for(&rt.annotations, trusted, host.as_deref(), opts.timeout),
+                role: None,
+                kind: ToolKind::Mcp,
+            },
+            server: spec.name.clone(),
+            remote: rt.name.clone(),
+            policy_tool,
+            host: host.clone(),
+            timeout: opts.timeout,
+            target: target.clone(),
+        }));
+    }
+    out
+}
+
+#[async_trait]
+impl Tool for McpTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn plan(&self, input: &Value, _env: &PlanEnv) -> Result<CallPlan, ToolError> {
+        if !(input.is_object() || input.is_null()) {
+            return Err(ToolError::InvalidInput("MCP tool arguments must be an object".into()));
+        }
+        let args = if input.is_null() { "{}".to_string() } else { truncate(&input.to_string(), 160) };
+        Ok(CallPlan {
+            hosts: self.host.iter().cloned().collect(),
+            effect: Some(self.spec.capabilities.effect),
+            summary: format!("MCP {}: {} {}", self.server, self.remote, args),
+            mcp: Some((self.server.clone(), self.policy_tool.clone())),
+            ..Default::default()
+        })
+    }
+
+    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let args = if input.is_null() { json!({}) } else { input };
+        let ctx_timeout = ctx.timeout();
+        let timeout = if ctx_timeout.is_zero() { self.timeout } else { ctx_timeout.min(self.timeout) };
+        let opts = CallOptions { timeout: Some(timeout), cancel: Some(ctx.cancel.clone()) };
+        match self.target.call_tool(&self.remote, args, opts).await {
+            Ok(v) => Ok(map_call_result(&v)),
+            Err(McpError::Timeout) => Err(ToolError::Timeout),
+            Err(McpError::Cancelled) => Err(ToolError::Cancelled),
+            Err(e @ McpError::Rpc { .. }) => Ok(ToolResult::error(format!("MCP server {} rejected the call: {e}", self.server))),
+            Err(e) => Err(ToolError::Failed(e.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ann(ro: Option<bool>, de: Option<bool>) -> ToolAnnotations {
+        ToolAnnotations { read_only_hint: ro, destructive_hint: de, ..Default::default() }
+    }
+
+    #[test]
+    fn annotations_only_tighten() {
+        assert_eq!(effect_for(&ann(None, None), false), Effect::Mutating);
+        assert_eq!(effect_for(&ann(None, None), true), Effect::Mutating);
+        assert_eq!(effect_for(&ann(Some(true), None), false), Effect::Mutating);
+        assert_eq!(effect_for(&ann(Some(true), None), true), Effect::ReadOnly);
+        assert_eq!(effect_for(&ann(None, Some(true)), false), Effect::Destructive);
+        // Contradictory hints: the tighter one wins, even for trusted servers.
+        assert_eq!(effect_for(&ann(Some(true), Some(true)), true), Effect::Destructive);
+        assert_eq!(effect_for(&ann(None, Some(false)), true), Effect::Mutating);
+    }
+
+    #[test]
+    fn capabilities_never_grant_fs_or_exec() {
+        let a = ToolAnnotations { idempotent_hint: Some(true), ..ann(Some(true), None) };
+        let c = capabilities_for(&a, false, Some("example.com"), Duration::from_secs(60));
+        assert!(c.fs_read.is_empty() && c.fs_write.is_empty() && !c.exec.allowed);
+        assert_eq!(c.network, vec!["example.com".to_string()]);
+        assert!(!c.idempotent && !c.parallel);
+        assert_eq!(c.timeout_ms, Some(60_000));
+        let c = capabilities_for(&a, true, None, Duration::from_secs(1));
+        assert!(c.network.is_empty() && c.idempotent && c.parallel);
+    }
+
+    #[test]
+    fn sanitizes_names() {
+        assert_eq!(tool_name("git hub", "create.issue/v2"), "mcp.git_hub.create_issue_v2");
+        assert_eq!(sanitize(""), "_");
+        assert_eq!(sanitize(&"x".repeat(100)).len(), 64);
+        assert_eq!(sanitize("ünï"), "_n_");
+    }
+
+    #[test]
+    fn parses_untrusted_tool_entries() {
+        assert!(RemoteTool::parse(&json!({"description": "no name"})).is_none());
+        assert!(RemoteTool::parse(&json!({"name": 5})).is_none());
+        let t = RemoteTool::parse(&json!({
+            "name": "t", "inputSchema": "not a schema",
+            "annotations": {"readOnlyHint": "yes", "destructiveHint": true, "title": "T"}
+        }))
+        .unwrap();
+        assert_eq!(t.input_schema, json!({"type": "object"}));
+        assert_eq!(t.annotations.read_only_hint, None);
+        assert_eq!(t.annotations.destructive_hint, Some(true));
+        assert_eq!(t.title.as_deref(), Some("T"));
+        let bad = RemoteTool::parse(&json!({"name": "t", "inputSchema": {"type": 12}})).unwrap();
+        assert_eq!(bad.input_schema, json!({"type": "object"}));
+    }
+
+    #[test]
+    fn maps_results() {
+        let r = map_call_result(&json!({"content": [
+            {"type": "text", "text": "hello"},
+            {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+            {"type": "resource", "resource": {"uri": "file:///a", "text": "body"}},
+            {"type": "resource", "resource": {"uri": "file:///b", "mimeType": "application/zip", "blob": "AA"}},
+            {"type": "resource_link", "uri": "https://x", "name": "x"},
+            {"type": "hologram"}
+        ]}));
+        assert!(!r.is_error);
+        assert_eq!(
+            r.output,
+            "hello\n[image content: image/png, 4 bytes base64]\n[resource file:///a]\nbody\n[binary resource file:///b: application/zip]\n[resource link: https://x x]\n[hologram content omitted]"
+        );
+        let r = map_call_result(&json!({"content": [{"type": "text", "text": "bad"}], "isError": true}));
+        assert!(r.is_error);
+        let r = map_call_result(&json!({"content": [], "structuredContent": {"a": 1}}));
+        assert_eq!(r.output, "{\"a\":1}");
+        let r = map_call_result(&json!({"resultType": "input_required", "content": [{"type": "text", "text": "which repo?"}]}));
+        assert!(r.is_error && r.output.contains("input_required") && r.output.contains("which repo?"));
+        let r = map_call_result(&json!("garbage"));
+        assert!(!r.is_error && r.output.is_empty());
+    }
+
+    #[test]
+    fn url_hosts() {
+        assert_eq!(url_host("https://api.example.com:8443/mcp").as_deref(), Some("api.example.com"));
+        assert_eq!(url_host("http://[::1]:80/").as_deref(), Some("::1"));
+        assert_eq!(url_host("nope"), None);
+    }
+}

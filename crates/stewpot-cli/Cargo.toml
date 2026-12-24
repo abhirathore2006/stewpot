@@ -1,0 +1,32 @@
+[package]
+name = "stewpot-cli"
+description = "The stewpot command: run agents, serve the protocol, manage trust and tokens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "stewpot"
+path = "src/main.rs"
+
+[dependencies]
+stewpot-auth.workspace = true
+stewpot-core.workspace = true
+stewpot-protocol.workspace = true
+stewpot-providers.workspace = true
+stewpot-mcp.workspace = true
+stewpot-sandbox.workspace = true
+stewpot-server.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

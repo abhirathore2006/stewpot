@@ -161,8 +161,16 @@ impl ToolContext {
         list.iter().any(|x| x == &s || policy::is_under(x, &s))
     }
 
-    /// Check that `p` was approved for reading.
+    fn denied(&self, p: &Path) -> bool {
+        let s = to_policy_path(p);
+        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s))
+    }
+
+    /// Check that `p` was approved for reading and is not on the deny list.
     pub fn check_read(&self, p: &Path) -> Result<(), ToolError> {
+        if self.denied(p) {
+            return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
+        }
         if Self::approved_contains(&self.approved.reads, p) || Self::approved_contains(&self.approved.writes, p) {
             Ok(())
         } else {
@@ -172,6 +180,9 @@ impl ToolContext {
 
     /// Check that `p` was approved for writing.
     pub fn check_write(&self, p: &Path) -> Result<(), ToolError> {
+        if self.denied(p) {
+            return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
+        }
         if Self::approved_contains(&self.approved.writes, p) {
             Ok(())
         } else {
@@ -209,6 +220,15 @@ impl ToolContext {
         }
         if cmd.env.is_empty() {
             cmd.env = crate::sandbox::allowlisted_env(&self.env_allow);
+        }
+        // Temporary files go to the scratchpad, the only temp dir the sandbox lets commands write.
+        let tmp = self.env.scratch.join("tmp");
+        let _ = std::fs::create_dir_all(&tmp);
+        let tmp_s = tmp.to_string_lossy().into_owned();
+        // ~ in commands means the same home the policy planned with.
+        cmd.env.insert("HOME".into(), self.env.home.to_string_lossy().into_owned());
+        for k in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env.insert(k.into(), tmp_s.clone());
         }
         let wrapped = self.sandbox.wrap(cmd, &self.profile).map_err(|e| ToolError::Failed(e.to_string()))?;
         run_command(&wrapped, &self.profile.limits, &self.cancel, self.output.clone())

@@ -12,7 +12,6 @@ stewpot-protocol.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 dirs.workspace = true
-fd-lock.workspace = true
 futures.workspace = true
 hex.workspace = true
 jsonschema.workspace = true

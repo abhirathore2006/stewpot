@@ -1,0 +1,215 @@
+//! A tiny fake MCP server for the stewpot-mcp tests. Speaks newline-delimited
+//! JSON-RPC over stdio.
+//!
+//! Default behaviour: the 2025-11-25 handshake (strict: tools are refused until
+//! `notifications/initialized`), `server/discover` answered with method-not-found,
+//! three tools listed one page at a time.
+//!
+//! Flags:
+//! - `--stateless`: answer `server/discover` for 2026-07-28 and require `_meta` on
+//!   every request instead of a handshake.
+//! - `--discover-silent`: never answer `server/discover`.
+//! - `--discover-exit`: exit when `server/discover` arrives.
+//! - `--version V`: protocol version to answer `initialize` with.
+//! - `--page-size N`: tools per `tools/list` page (default 1).
+//!
+//! Tools: `echo` (readOnlyHint) echoes `text` and honours `delay_ms`, `is_error`,
+//! `crash`, `input_required`, `image` and `env` (report an environment variable);
+//! `wipe` (destructiveHint); `stats` reports the PID, cancelled request IDs and
+//! whether the client answered the server's ping.
+
+use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+struct State {
+    initialized: bool,
+    cancelled: Vec<Value>,
+    ping_ok: bool,
+}
+
+type Out = Arc<Mutex<std::io::Stdout>>;
+
+fn send(out: &Out, v: &Value) {
+    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = writeln!(o, "{v}");
+    let _ = o.flush();
+}
+
+fn tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "echo",
+            "description": "Echo text back",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "annotations": {"readOnlyHint": true}
+        }),
+        json!({
+            "name": "wipe",
+            "description": "Pretend to delete everything",
+            "inputSchema": {"type": "object"},
+            "annotations": {"destructiveHint": true}
+        }),
+        json!({
+            "name": "stats",
+            "description": "Report server statistics",
+            "inputSchema": {"type": "object"}
+        }),
+    ]
+}
+
+fn text(s: impl Into<String>) -> Value {
+    json!({"type": "text", "text": s.into()})
+}
+
+fn call(name: &str, args: &Value, state: &Arc<Mutex<State>>) -> Value {
+    match name {
+        "echo" => {
+            if args.get("crash").and_then(Value::as_bool) == Some(true) {
+                std::process::exit(3);
+            }
+            if let Some(ms) = args.get("delay_ms").and_then(Value::as_u64) {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            if args.get("input_required").and_then(Value::as_bool) == Some(true) {
+                return json!({"resultType": "input_required", "content": [text("which branch?")]});
+            }
+            let mut content = vec![text(args.get("text").and_then(Value::as_str).unwrap_or(""))];
+            if args.get("image").and_then(Value::as_bool) == Some(true) {
+                content.push(json!({"type": "image", "mimeType": "image/png", "data": "iVBORw0K"}));
+            }
+            if let Some(var) = args.get("env").and_then(Value::as_str) {
+                content.push(text(format!("{var}={}", std::env::var(var).unwrap_or_else(|_| "<unset>".into()))));
+            }
+            json!({"content": content, "isError": args.get("is_error").and_then(Value::as_bool) == Some(true)})
+        }
+        "wipe" => json!({"content": [text("wiped")]}),
+        "stats" => {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let s = json!({"pid": std::process::id(), "cancelled": st.cancelled, "ping_ok": st.ping_ok});
+            json!({"content": [text(s.to_string())]})
+        }
+        other => json!({"content": [text(format!("unknown tool {other}"))], "isError": true}),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let opt = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+    let stateless = has("--stateless");
+    let page_size: usize = opt("--page-size").and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
+    let version = opt("--version");
+
+    let out: Out = Arc::new(Mutex::new(std::io::stdout()));
+    let state = Arc::new(Mutex::new(State { initialized: false, cancelled: vec![], ping_ok: false }));
+
+    // Not JSON: a robust client ignores it.
+    {
+        let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(o, "fake MCP server starting");
+        let _ = o.flush();
+    }
+
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+
+        if method.is_empty() {
+            // A response from the client, e.g. to our ping.
+            if id == Some(json!("srv-ping")) && msg.get("result").is_some() {
+                state.lock().unwrap_or_else(|e| e.into_inner()).ping_ok = true;
+            }
+            continue;
+        }
+        let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let error = |code: i64, m: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": m}});
+
+        match method.as_str() {
+            "server/discover" => {
+                if has("--discover-silent") {
+                    continue;
+                }
+                if has("--discover-exit") {
+                    std::process::exit(1);
+                }
+                if stateless {
+                    send(&out, &reply(json!({
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake", "version": "0"}
+                    })));
+                } else {
+                    send(&out, &error(-32601, "Method not found"));
+                }
+                continue;
+            }
+            "initialize" => {
+                let v = version.clone().unwrap_or_else(|| "2025-11-25".into());
+                send(&out, &reply(json!({
+                    "protocolVersion": v,
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "fake", "version": "0"}
+                })));
+                continue;
+            }
+            "notifications/initialized" => {
+                state.lock().unwrap_or_else(|e| e.into_inner()).initialized = true;
+                send(&out, &json!({"jsonrpc": "2.0", "id": "srv-ping", "method": "ping"}));
+                send(&out, &json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
+                continue;
+            }
+            "notifications/cancelled" => {
+                if let Some(rid) = params.get("requestId") {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).cancelled.push(rid.clone());
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if id.is_none() {
+            continue;
+        }
+        if stateless {
+            if params.pointer("/_meta/protocolVersion").and_then(Value::as_str) != Some("2026-07-28") {
+                send(&out, &error(-32600, "missing _meta.protocolVersion"));
+                continue;
+            }
+        } else if !state.lock().unwrap_or_else(|e| e.into_inner()).initialized {
+            send(&out, &error(-32002, "server not initialized"));
+            continue;
+        }
+        match method.as_str() {
+            "ping" => send(&out, &reply(json!({}))),
+            "tools/list" => {
+                let all = tools();
+                let start: usize = params.get("cursor").and_then(Value::as_str).and_then(|c| c.parse().ok()).unwrap_or(0);
+                let end = (start + page_size).min(all.len());
+                let mut result = json!({"tools": all[start.min(end)..end]});
+                if end < all.len() {
+                    result["nextCursor"] = json!(end.to_string());
+                }
+                send(&out, &reply(result));
+            }
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+                let out = out.clone();
+                let state = state.clone();
+                let id = id.clone();
+                // Calls run concurrently, so replies can arrive out of order.
+                std::thread::spawn(move || {
+                    let result = call(&name, &arguments, &state);
+                    send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                });
+            }
+            _ => send(&out, &error(-32601, "Method not found")),
+        }
+    }
+}

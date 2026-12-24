@@ -1,0 +1,296 @@
+//! Streamable HTTP transport: every message is a POST to one endpoint. A request is
+//! answered either with `application/json` or with a `text/event-stream` carrying
+//! the response (and possibly server notifications or requests before it).
+//!
+//! The handshake revisions use an `Mcp-Session-Id` header assigned by the server at
+//! `initialize`; it is echoed on every later request and a 404 means the session
+//! expired. After negotiation every request carries `MCP-Protocol-Version`.
+//! Redirects are not followed, so requests never leave the declared host.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
+use serde_json::Value;
+use tokio::sync::watch;
+
+use super::{CloseReason, Transport};
+use crate::error::McpError;
+use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES};
+
+const SESSION_HEADER: &str = "mcp-session-id";
+const VERSION_HEADER: &str = "mcp-protocol-version";
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A Streamable HTTP connection.
+pub(crate) struct HttpTransport {
+    http: reqwest::Client,
+    url: String,
+    session_id: Mutex<Option<String>>,
+    protocol_version: Mutex<Option<String>>,
+    closed_tx: watch::Sender<Option<CloseReason>>,
+}
+
+impl HttpTransport {
+    /// A transport for `url`.
+    pub(crate) fn new(url: &str) -> Result<Self, McpError> {
+        let parsed = reqwest::Url::parse(url).map_err(|e| McpError::InvalidSpec(format!("bad url {url}: {e}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(McpError::InvalidSpec(format!("url scheme must be http or https: {url}")));
+        }
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| McpError::Transport(e.to_string()))?;
+        let (closed_tx, _) = watch::channel(None);
+        Ok(HttpTransport {
+            http,
+            url: url.to_string(),
+            session_id: Mutex::new(None),
+            protocol_version: Mutex::new(None),
+            closed_tx,
+        })
+    }
+
+    fn headers(&self) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if let Some(sid) = lock(&self.session_id).as_deref() {
+            if let Ok(v) = HeaderValue::from_str(sid) {
+                h.insert(SESSION_HEADER, v);
+            }
+        }
+        if let Some(ver) = lock(&self.protocol_version).as_deref() {
+            if let Ok(v) = HeaderValue::from_str(ver) {
+                h.insert(VERSION_HEADER, v);
+            }
+        }
+        h
+    }
+
+    fn mark_closed(&self, intentional: bool, message: &str) {
+        self.closed_tx.send_if_modified(|c| {
+            if c.is_none() {
+                *c = Some(CloseReason { intentional, message: message.into() });
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// POST one message and check the status.
+    async fn post(&self, msg: &Value) -> Result<reqwest::Response, McpError> {
+        if let Some(r) = self.closed_tx.borrow().as_ref() {
+            return Err(McpError::Closed(r.message.clone()));
+        }
+        let had_session = lock(&self.session_id).is_some();
+        let resp = self
+            .http
+            .post(&self.url)
+            .headers(self.headers())
+            .json(msg)
+            .send()
+            .await
+            .map_err(|e| McpError::Transport(e.to_string()))?;
+        if let Some(sid) = resp.headers().get(SESSION_HEADER).and_then(|v| v.to_str().ok()) {
+            // Session IDs must be visible ASCII; anything else is ignored.
+            if !sid.is_empty() && sid.len() <= 1024 && sid.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                let mut cur = lock(&self.session_id);
+                if cur.is_none() {
+                    *cur = Some(sid.to_string());
+                }
+            }
+        }
+        let status = resp.status();
+        if status.as_u16() == 404 && had_session {
+            self.mark_closed(false, "HTTP session expired");
+            return Err(McpError::Closed("HTTP session expired".into()));
+        }
+        if !status.is_success() {
+            let body = read_capped(resp, 4096, true).await.unwrap_or_default();
+            return Err(McpError::Http {
+                status: status.as_u16(),
+                body: jsonrpc::truncate(String::from_utf8_lossy(&body).trim(), 500),
+            });
+        }
+        Ok(resp)
+    }
+
+    /// Answer a request the server sent inside a reply stream.
+    async fn answer(&self, id: &Value, method: &str) {
+        let reply = jsonrpc::reply_to_server_request(id, method);
+        if let Err(e) = self.post(&reply).await {
+            tracing::debug!("could not answer MCP server request {method}: {e}");
+        }
+    }
+
+    /// Look through messages for the response to `id`, answering server requests.
+    async fn scan(&self, v: Value, id: u64) -> Option<Value> {
+        for m in jsonrpc::unbatch(v) {
+            match jsonrpc::classify(m) {
+                Incoming::Response { id: rid, body } if rid == id => return Some(body),
+                Incoming::Request { id: rid, method } => self.answer(&rid, &method).await,
+                Incoming::Notification { method } => tracing::trace!("MCP notification {method}"),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// Read a body up to `cap` bytes. With `cut`, longer bodies are cut; otherwise an error.
+async fn read_capped(resp: reqwest::Response, cap: usize, cut: bool) -> Result<Vec<u8>, McpError> {
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| McpError::Transport(e.to_string()))?;
+        if out.len() + chunk.len() > cap {
+            if cut {
+                out.extend_from_slice(&chunk[..cap - out.len()]);
+                return Ok(out);
+            }
+            return Err(McpError::Protocol(format!("response larger than {cap} bytes")));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// An incremental `text/event-stream` parser that yields each event's data.
+#[derive(Default)]
+pub(crate) struct SseParser {
+    buf: Vec<u8>,
+    data: Vec<String>,
+    data_len: usize,
+}
+
+impl SseParser {
+    /// Feed bytes; return the data of every event they complete.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, McpError> {
+        self.buf.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    events.push(self.data.join("\n"));
+                    self.data.clear();
+                    self.data_len = 0;
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (field, value) = match line.split_once(':') {
+                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+                None => (line.as_ref(), ""),
+            };
+            if field == "data" {
+                self.data_len += value.len();
+                if self.data_len > MAX_MESSAGE_BYTES {
+                    return Err(McpError::Protocol("event larger than the message limit".into()));
+                }
+                self.data.push(value.to_string());
+            }
+        }
+        if self.buf.len() > MAX_MESSAGE_BYTES {
+            return Err(McpError::Protocol("event stream line larger than the message limit".into()));
+        }
+        Ok(events)
+    }
+}
+
+#[async_trait]
+impl Transport for HttpTransport {
+    async fn request(&self, id: u64, msg: Value) -> Result<Value, McpError> {
+        let resp = self.post(&msg).await?;
+        let ct = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ct.starts_with("text/event-stream") {
+            let mut parser = SseParser::default();
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| McpError::Transport(e.to_string()))?;
+                for data in parser.push(&chunk)? {
+                    let Ok(v) = serde_json::from_str::<Value>(&data) else {
+                        tracing::debug!("MCP server sent a non-JSON event");
+                        continue;
+                    };
+                    if let Some(body) = self.scan(v, id).await {
+                        return Ok(body);
+                    }
+                }
+            }
+            Err(McpError::Protocol("event stream ended without a response".into()))
+        } else {
+            let body = read_capped(resp, MAX_MESSAGE_BYTES, false).await?;
+            let v: Value = serde_json::from_slice(&body)
+                .map_err(|e| McpError::Protocol(format!("response is not JSON: {e}")))?;
+            self.scan(v, id)
+                .await
+                .ok_or_else(|| McpError::Protocol("reply did not contain a response to the request".into()))
+        }
+    }
+
+    async fn notify(&self, msg: Value) -> Result<(), McpError> {
+        self.post(&msg).await.map(|_| ())
+    }
+
+    fn closed(&self) -> watch::Receiver<Option<CloseReason>> {
+        self.closed_tx.subscribe()
+    }
+
+    fn set_protocol_version(&self, version: Option<&str>) {
+        *lock(&self.protocol_version) = version.map(str::to_string);
+    }
+
+    async fn shutdown(&self) {
+        let sid = lock(&self.session_id).clone();
+        if sid.is_some() && self.closed_tx.borrow().is_none() {
+            // Best effort: tell the server the session is over.
+            let req = self.http.delete(&self.url).headers(self.headers()).timeout(Duration::from_secs(2));
+            let _ = req.send().await;
+        }
+        self.mark_closed(true, "shut down");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_parser_handles_split_and_multiline_events() {
+        let mut p = SseParser::default();
+        assert!(p.push(b"event: message\r\ndata: {\"a\":").unwrap().is_empty());
+        let ev = p.push(b"1}\r\n\r\n: comment\n\ndata: x\ndata:y\n\n").unwrap();
+        assert_eq!(ev, vec!["{\"a\":1}".to_string(), "x\ny".to_string()]);
+        // Events without data and id-only events produce nothing.
+        assert!(p.push(b"id: 5\n\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_urls() {
+        assert!(HttpTransport::new("file:///etc/passwd").is_err());
+        assert!(HttpTransport::new("not a url").is_err());
+        assert!(HttpTransport::new("http://127.0.0.1:1/mcp").is_ok());
+    }
+}

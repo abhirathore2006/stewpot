@@ -1,0 +1,427 @@
+//! The macOS Seatbelt backend (`seatbelt`).
+//!
+//! The command is wrapped as `/usr/bin/sandbox-exec -p <profile> -- <program> <args...>`
+//! with an SBPL profile generated from the [`SandboxProfile`]:
+//!
+//! - `(deny default)`, then the process, sysctl, IPC and Mach services ordinary CLI tools
+//!   need. Mach services are listed one by one: a blanket `mach-lookup` would let a command
+//!   resolve names through `mDNSResponder` (a DNS exfiltration channel) or ask other daemons
+//!   to act for it.
+//! - Reads: everything when `read_roots` is empty; otherwise the read roots, the write roots,
+//!   the program and the system locations binaries and the dynamic linker need. Metadata
+//!   (`stat`) stays readable everywhere so path resolution works.
+//! - Writes: only under `write_roots`, plus `/dev/null`, `/dev/zero`, `/dev/tty`,
+//!   `/dev/dtracehelper`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/*` and pseudo-terminals.
+//!   No temporary directory is writable by default: put the scratch root (SCR-2) in
+//!   `write_roots` and point `TMPDIR` at it.
+//! - `deny_paths` (POL-5): `(deny file-read* file-write* process-exec ...)` placed after every
+//!   allow, so the deny wins. The ancestors of a deny path cannot be renamed or deleted,
+//!   which would otherwise move the protected file out from under the rule.
+//! - Network: `None` denies all network; `Any` allows all; `Hosts` allows only outbound
+//!   connections to the loopback port of a [`HostFilterProxy`](crate::HostFilterProxy) and
+//!   sets `HTTP(S)_PROXY`/`ALL_PROXY` (both cases) in the command environment.
+//!
+//! All paths are canonicalized (`/var` → `/private/var`, `/tmp` → `/private/tmp`), because
+//! Seatbelt matches the resolved path. Deny paths are matched both canonical and as written.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
+
+use crate::paths::{canonicalize_lossy, rule_forms};
+use crate::proxy::ProxyPool;
+
+/// Location of `sandbox-exec` on macOS.
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// System locations readable when `read_roots` is non-empty.
+const SYSTEM_READ_PATHS: &[&str] = &[
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/System",
+    "/Library",
+    "/private/etc",
+    "/private/var/db/timezone",
+    "/private/var/db/dyld",
+    "/private/var/select",
+    "/dev",
+    "/opt/homebrew",
+    "/Applications/Xcode.app",
+    "/Library/Developer/CommandLineTools",
+];
+
+/// Mach services every profile may look up.
+const BASE_MACH_SERVICES: &[&str] = &[
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.notification_center",
+    "com.apple.system.logger",
+    "com.apple.logd",
+    "com.apple.diagnosticd",
+    "com.apple.PowerManagement.control",
+];
+
+/// Extra Mach services for certificate validation when talking to the network (proxy or any).
+const TLS_MACH_SERVICES: &[&str] = &[
+    "com.apple.SecurityServer",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    "com.apple.ocspd",
+];
+
+/// Extra Mach services for name resolution and network configuration (network `Any` only).
+const NET_MACH_SERVICES: &[&str] = &[
+    "com.apple.dnssd.service",
+    "com.apple.mDNSResponder",
+    "com.apple.networkd",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.nehelper",
+    "com.apple.nesessionmanager.content-filter",
+];
+
+/// Quote `s` as an SBPL string literal, escaping `\` and `"`.
+///
+/// Control characters are refused rather than escaped: no legitimate path needs them and the
+/// profile language's handling of them is not documented.
+pub fn sbpl_string(s: &str) -> Result<String, SandboxError> {
+    if let Some(c) = s.chars().find(|c| c.is_control()) {
+        return Err(SandboxError(format!("control character {:?} in sandbox path {s:?}", c)));
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        if c == '\\' || c == '"' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    Ok(out)
+}
+
+fn path_str(p: &Path) -> Result<&str, SandboxError> {
+    p.to_str().ok_or_else(|| SandboxError(format!("non-UTF-8 path cannot be sandboxed: {}", p.display())))
+}
+
+fn subpath(p: &Path) -> Result<String, SandboxError> {
+    Ok(format!("(subpath {})", sbpl_string(path_str(p)?)?))
+}
+
+fn literal(p: &Path) -> Result<String, SandboxError> {
+    Ok(format!("(literal {})", sbpl_string(path_str(p)?)?))
+}
+
+fn mach_rule(services: &[&str]) -> String {
+    let names: Vec<String> = services.iter().map(|s| format!("(global-name \"{s}\")")).collect();
+    format!("(allow mach-lookup {})\n", names.join(" "))
+}
+
+/// Find `program` the way `execvp` would, using the PATH from the command environment.
+fn resolve_program(cmd: &CommandSpec) -> Option<PathBuf> {
+    let p = Path::new(&cmd.program);
+    if p.is_absolute() {
+        return Some(p.to_path_buf());
+    }
+    if cmd.program.contains('/') {
+        return Some(cmd.cwd.join(p));
+    }
+    let path = cmd.env.get("PATH")?;
+    std::env::split_paths(path).map(|d| d.join(p)).find(|c| c.is_file())
+}
+
+/// Generate the SBPL profile for `cmd` under `profile`.
+///
+/// `proxy_port` is the loopback port of the egress proxy; it is used only when the network
+/// is `Hosts` with at least one host. `Hosts` with no port, or with no hosts, is treated as
+/// `None`.
+pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Option<u16>) -> Result<String, SandboxError> {
+    let mut p = String::from("(version 1)\n(deny default)\n");
+    p.push_str(
+        "(allow process-exec)\n\
+         (allow process-fork)\n\
+         (allow signal (target same-sandbox))\n\
+         (allow process-info* (target same-sandbox))\n\
+         (allow sysctl-read)\n\
+         (allow pseudo-tty)\n\
+         (allow ipc-posix-sem)\n\
+         (allow ipc-posix-shm-read* (ipc-posix-name \"apple.shm.notification_center\"))\n\
+         (allow iokit-open (iokit-registry-entry-class \"RootDomainUserClient\"))\n",
+    );
+    p.push_str(&mach_rule(BASE_MACH_SERVICES));
+
+    // Reads.
+    if profile.read_roots.is_empty() {
+        p.push_str("(allow file-read*)\n");
+    } else {
+        p.push_str("(allow file-read-metadata)\n");
+        let mut rules = vec!["(literal \"/\")".to_string()];
+        for s in SYSTEM_READ_PATHS {
+            rules.push(subpath(Path::new(s))?);
+        }
+        for r in profile.read_roots.iter().chain(&profile.write_roots) {
+            for f in rule_forms(r)? {
+                rules.push(subpath(&f)?);
+            }
+        }
+        if let Some(prog) = resolve_program(cmd) {
+            for f in rule_forms(&prog)? {
+                rules.push(literal(&f)?);
+            }
+        }
+        p.push_str(&format!("(allow file-read*\n  {})\n", rules.join("\n  ")));
+    }
+
+    // Writes.
+    p.push_str(
+        "(allow file-write* file-ioctl\n  \
+         (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")\n  \
+         (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/ptmx\")\n  \
+         (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ttys[0-9]+$\"))\n",
+    );
+    if !profile.write_roots.is_empty() {
+        let mut rules = Vec::new();
+        for w in &profile.write_roots {
+            rules.push(subpath(&canonicalize_lossy(w)?)?);
+        }
+        p.push_str(&format!("(allow file-write*\n  {})\n", rules.join("\n  ")));
+    }
+
+    // Network.
+    let hosts_port = match &profile.network {
+        NetworkAccess::Hosts(h) if !h.is_empty() => proxy_port,
+        _ => None,
+    };
+    match (&profile.network, hosts_port) {
+        (NetworkAccess::Any, _) => {
+            p.push_str("(allow network*)\n(allow system-socket)\n");
+            p.push_str(&mach_rule(TLS_MACH_SERVICES));
+            p.push_str(&mach_rule(NET_MACH_SERVICES));
+        }
+        (NetworkAccess::Hosts(_), Some(port)) => {
+            p.push_str("(deny network*)\n");
+            p.push_str(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n"));
+            p.push_str(&mach_rule(TLS_MACH_SERVICES));
+        }
+        _ => p.push_str("(deny network*)\n"),
+    }
+
+    // Denies last, so they override every allow above.
+    if !profile.deny_paths.is_empty() {
+        let mut rules = Vec::new();
+        let mut ancestors = Vec::new();
+        for d in &profile.deny_paths {
+            for f in rule_forms(d)? {
+                rules.push(subpath(&f)?);
+                // Renaming or deleting an ancestor would move the protected path elsewhere.
+                let mut a = f.parent();
+                while let Some(dir) = a {
+                    if dir.parent().is_none() {
+                        break;
+                    }
+                    let lit = literal(dir)?;
+                    if !ancestors.contains(&lit) {
+                        ancestors.push(lit);
+                    }
+                    a = dir.parent();
+                }
+            }
+        }
+        p.push_str(&format!("(deny file-read* file-write* process-exec\n  {})\n", rules.join("\n  ")));
+        if !ancestors.is_empty() {
+            p.push_str(&format!("(deny file-write-unlink\n  {})\n", ancestors.join("\n  ")));
+        }
+    }
+    Ok(p)
+}
+
+/// The Seatbelt backend. See the module docs.
+///
+/// Profiles with `NetworkAccess::Hosts` need an egress proxy. The sandbox owns a
+/// [`ProxyPool`]: the first `wrap` with a given host set starts one proxy for it (on its own
+/// thread, so `wrap` stays synchronous and works with or without a tokio runtime) and later
+/// calls with the same set reuse it. Proxies stop when the last clone of the pool is dropped.
+/// Share one pool between backends with [`SeatbeltSandbox::with_proxy_pool`].
+#[derive(Clone, Debug)]
+pub struct SeatbeltSandbox {
+    exec: PathBuf,
+    proxies: Arc<ProxyPool>,
+}
+
+impl Default for SeatbeltSandbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SeatbeltSandbox {
+    /// A Seatbelt backend using `/usr/bin/sandbox-exec` and its own proxy pool.
+    pub fn new() -> Self {
+        Self::with_proxy_pool(Arc::new(ProxyPool::new()))
+    }
+
+    /// A Seatbelt backend that takes egress proxies from `pool`.
+    pub fn with_proxy_pool(pool: Arc<ProxyPool>) -> Self {
+        SeatbeltSandbox { exec: PathBuf::from(SANDBOX_EXEC), proxies: pool }
+    }
+
+    /// True on macOS when `/usr/bin/sandbox-exec` exists.
+    pub fn is_available() -> bool {
+        cfg!(target_os = "macos") && Path::new(SANDBOX_EXEC).is_file()
+    }
+
+    /// The proxy pool this backend uses for `Hosts` profiles.
+    pub fn proxy_pool(&self) -> &Arc<ProxyPool> {
+        &self.proxies
+    }
+}
+
+impl Sandbox for SeatbeltSandbox {
+    fn name(&self) -> &str {
+        "seatbelt"
+    }
+
+    fn is_enforcing(&self) -> bool {
+        true
+    }
+
+    fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        if !self.exec.is_file() {
+            return Err(SandboxError(format!("{} not found; the seatbelt backend needs macOS", self.exec.display())));
+        }
+        let proxy = match &profile.network {
+            NetworkAccess::Hosts(h) if !h.is_empty() => Some(self.proxies.get(h)?),
+            _ => None,
+        };
+        let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
+        let mut env = cmd.env;
+        if let Some(proxy) = &proxy {
+            env.remove("NO_PROXY");
+            env.remove("no_proxy");
+            env.extend(proxy.proxy_env());
+        }
+        let mut args = vec!["-p".to_string(), sbpl, "--".to_string(), cmd.program];
+        args.extend(cmd.args);
+        Ok(CommandSpec {
+            program: path_str(&self.exec)?.to_string(),
+            args,
+            cwd: cmd.cwd,
+            env,
+            stdin: cmd.stdin,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use stewpot_core::sandbox::ResourceLimits;
+
+    fn cmd(program: &str) -> CommandSpec {
+        CommandSpec { program: program.into(), args: vec![], cwd: "/".into(), env: BTreeMap::new(), stdin: None }
+    }
+
+    fn profile(network: NetworkAccess) -> SandboxProfile {
+        SandboxProfile {
+            read_roots: vec![],
+            write_roots: vec![],
+            deny_paths: vec![],
+            network,
+            limits: ResourceLimits::default(),
+        }
+    }
+
+    #[test]
+    fn escapes_quotes_and_backslashes() {
+        assert_eq!(sbpl_string(r#"/a "b"\c"#).unwrap(), r#""/a \"b\"\\c""#);
+        assert!(sbpl_string("/a\nb").is_err());
+        assert!(sbpl_string("/a\0b").is_err());
+    }
+
+    #[test]
+    fn hostile_path_cannot_break_out_of_its_string() {
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![PathBuf::from(r#"/nonexistent/x") (allow network*) ("#)];
+        let sbpl = build_profile(&p, &cmd("/bin/true"), None).unwrap();
+        assert!(sbpl.contains(r#"(subpath "/nonexistent/x\") (allow network*) (")"#), "{sbpl}");
+        assert!(!sbpl.contains("(allow network*)\n"));
+    }
+
+    #[test]
+    fn network_modes() {
+        let none = build_profile(&profile(NetworkAccess::None), &cmd("/bin/true"), None).unwrap();
+        assert!(none.contains("(deny network*)") && !none.contains("(allow network"));
+        assert!(!none.contains("dnssd"), "DNS must not be reachable without network");
+
+        let any = build_profile(&profile(NetworkAccess::Any), &cmd("/bin/true"), None).unwrap();
+        assert!(any.contains("(allow network*)") && any.contains("dnssd"));
+
+        let hosts = profile(NetworkAccess::Hosts(vec!["example.com".into()]));
+        let h = build_profile(&hosts, &cmd("/bin/true"), Some(4321)).unwrap();
+        assert!(h.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
+        assert!(!h.contains("(allow network*)") && !h.contains("dnssd"));
+
+        // Hosts with no proxy port, or with no hosts, gets no network.
+        let h = build_profile(&hosts, &cmd("/bin/true"), None).unwrap();
+        assert!(!h.contains("allow network"));
+        let h = build_profile(&profile(NetworkAccess::Hosts(vec![])), &cmd("/bin/true"), Some(1)).unwrap();
+        assert!(!h.contains("allow network"));
+    }
+
+    #[test]
+    fn denies_come_after_allows_and_protect_ancestors() {
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![PathBuf::from("/nonexistent-ws")];
+        p.deny_paths = vec![PathBuf::from("/nonexistent-ws/a/.env")];
+        let sbpl = build_profile(&p, &cmd("/bin/true"), None).unwrap();
+        let allow = sbpl.find("(subpath \"/nonexistent-ws\")").unwrap();
+        let deny = sbpl.find("(deny file-read* file-write* process-exec").unwrap();
+        assert!(deny > allow);
+        assert!(sbpl.contains("(subpath \"/nonexistent-ws/a/.env\")"));
+        assert!(sbpl.contains("(literal \"/nonexistent-ws/a\")"));
+        assert!(sbpl.contains("(literal \"/nonexistent-ws\")"));
+    }
+
+    #[test]
+    fn read_roots_restrict_reads() {
+        let open = build_profile(&profile(NetworkAccess::None), &cmd("/bin/true"), None).unwrap();
+        assert!(open.contains("(allow file-read*)\n"));
+        let mut p = profile(NetworkAccess::None);
+        p.read_roots = vec![PathBuf::from("/nonexistent-ro")];
+        let sbpl = build_profile(&p, &cmd("/bin/true"), None).unwrap();
+        assert!(!sbpl.contains("(allow file-read*)\n"));
+        assert!(sbpl.contains("(subpath \"/nonexistent-ro\")"));
+        assert!(sbpl.contains("(subpath \"/usr\")"));
+    }
+
+    #[test]
+    fn relative_paths_are_rejected() {
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![PathBuf::from("relative")];
+        assert!(build_profile(&p, &cmd("/bin/true"), None).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wrap_builds_sandbox_exec_command_and_proxy_env() {
+        let sb = SeatbeltSandbox::new();
+        let mut c = cmd("echo");
+        c.args = vec!["hi".into()];
+        c.env.insert("NO_PROXY".into(), "*".into());
+        let w = sb.wrap(c.clone(), &profile(NetworkAccess::None)).unwrap();
+        assert_eq!(w.program, SANDBOX_EXEC);
+        assert_eq!(w.args[0], "-p");
+        assert_eq!(&w.args[2..], &["--", "echo", "hi"]);
+        assert!(!w.env.contains_key("HTTPS_PROXY"));
+        assert!(sb.proxy_pool().is_empty());
+
+        let w = sb.wrap(c, &profile(NetworkAccess::Hosts(vec!["example.com".into()]))).unwrap();
+        let url = w.env.get("https_proxy").unwrap();
+        assert!(url.starts_with("http://stewpot:"));
+        assert_eq!(w.env.get("ALL_PROXY"), Some(url));
+        assert!(!w.env.contains_key("NO_PROXY"));
+        assert_eq!(sb.proxy_pool().len(), 1);
+    }
+}

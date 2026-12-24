@@ -1,0 +1,880 @@
+//! The agent loop: model steps, the policy pipeline for every tool call, approvals,
+//! the reviewer, execution, budgets and stuck detection.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde_json::Value;
+use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
+use stewpot_protocol::{
+    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FlagState, Mode, Provenance,
+    SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::context::{assemble, estimate_tokens, user_requests};
+use crate::eventlog::EventMeta;
+use crate::hooks::{matching, run_hook};
+use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
+use crate::reviewer::ReviewRequest;
+use crate::runtime::Runtime;
+use crate::secrets::redact;
+use crate::session::{lock, IntoProtocol, Session};
+use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+
+/// Default output token limit per model call.
+pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
+/// Default model steps per turn.
+pub const DEFAULT_MAX_STEPS: u32 = 200;
+/// Identical calls in a row that count as stuck (STB-4).
+pub const STUCK_REPEATS: usize = 3;
+/// Estimated context tokens that trigger compaction.
+pub const COMPACT_AT: u64 = 150_000;
+
+/// A tool implemented by a client and called back over the protocol (SDK-4).
+pub struct ClientTool {
+    spec: ToolSpec,
+}
+
+impl ClientTool {
+    /// Wrap a registered spec.
+    pub fn new(mut spec: ToolSpec) -> Self {
+        spec.kind = ToolKind::Client;
+        ClientTool { spec }
+    }
+}
+
+#[async_trait]
+impl Tool for ClientTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn plan(&self, _input: &Value, _env: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan { summary: format!("client tool {}", self.spec.name), effect: Some(self.spec.capabilities.effect), ..Default::default() })
+    }
+
+    async fn run(&self, _input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        Err(ToolError::Failed("client tools are run by the client".into()))
+    }
+}
+
+/// Tools the harness adds itself, gated by flags. Subagents, timers and memory
+/// tools register here as they are enabled.
+pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
+    crate::extras::harness_tools(flags)
+}
+
+/// After a crash: restore totals and mark interrupted calls as outcome unknown (STB-2, TASK-3).
+pub fn recover(s: &Session) {
+    let Ok(events) = s.log.read_from(1) else { return };
+    let mut open: Vec<(String, String, Option<String>)> = vec![];
+    let mut turn_open: Option<String> = None;
+    let mut live = lock(&s.live);
+    for e in &events {
+        match &e.kind {
+            EventKind::UsageUpdated { total, .. } => live.usage = *total,
+            EventKind::TurnStarted { .. } => {
+                live.turns += 1;
+                turn_open = e.turn_id.clone();
+            }
+            EventKind::TurnFinished { .. } => turn_open = None,
+            EventKind::ToolRequested { tool, .. } => {
+                if let Some(c) = &e.call_id {
+                    open.push((c.clone(), tool.clone(), e.turn_id.clone()));
+                }
+            }
+            EventKind::ToolFinished { .. } => {
+                if let Some(c) = &e.call_id {
+                    open.retain(|(id, _, _)| id != c);
+                }
+            }
+            EventKind::TaskUpdated { task } => {
+                lock(&s.tasks).insert(task.task_id.clone(), task.clone());
+            }
+            _ => {}
+        }
+    }
+    drop(live);
+    for (call, tool, turn) in open {
+        s.emit(
+            EventKind::ToolFinished {
+                tool,
+                outcome: ToolOutcome::Unknown,
+                output: "The harness stopped before this call finished. It may or may not have run; check before repeating it."
+                    .into(),
+                output_ref: None,
+                task_id: None,
+                duration_ms: 0,
+            },
+            EventMeta { turn_id: turn, call_id: Some(call), ..Default::default() },
+        );
+    }
+    if let Some(t) = turn_open {
+        s.emit(
+            EventKind::TurnFinished { reason: "error".into(), result: Some("The turn was interrupted by a restart.".into()), structured: None },
+            EventMeta::turn(&t),
+        );
+    }
+    let lost: Vec<_> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal()).cloned().collect();
+    for mut t in lost {
+        t.state = TaskState::Lost;
+        t.summary = Some("lost across a restart".into());
+        lock(&s.tasks).insert(t.task_id.clone(), t.clone());
+        s.emit(EventKind::TaskUpdated { task: t }, EventMeta::default());
+    }
+}
+
+fn decision_source(src: &Source) -> (DecisionSource, Option<String>) {
+    match src {
+        Source::DenyList { rule } => (DecisionSource::DenyRule, Some(rule.clone())),
+        Source::Capability => (DecisionSource::CapabilityCheck, None),
+        Source::Hook { name } => (DecisionSource::Hook, Some(name.clone())),
+        Source::PlanMode | Source::PlanReadOnly => (DecisionSource::PlanMode, None),
+        Source::AllowRule { rule } => (DecisionSource::AllowRule, Some(rule.clone())),
+        Source::StaticCheck => (DecisionSource::StaticCheck, None),
+        Source::ReadOnlyAuto => (DecisionSource::ReadOnlyAuto, None),
+        Source::Reviewer => (DecisionSource::Reviewer, None),
+        Source::User => (DecisionSource::User, None),
+        Source::DangerousMode => (DecisionSource::DangerousMode, None),
+    }
+}
+
+/// Describe a decision for events and `policy/explain`.
+pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Option<String>, String) {
+    match d {
+        Decision::Approved(t) => {
+            let (s, r) = decision_source(t.source());
+            (DecisionKind::Approved, s, r, "approved".into())
+        }
+        Decision::Rejected(rej) => {
+            let (s, r) = decision_source(&rej.source);
+            (DecisionKind::Rejected, s, r, rej.reason.clone())
+        }
+        Decision::NeedsUser(_) => (
+            DecisionKind::NeedsUser,
+            if mode == Mode::Auto { DecisionSource::Reviewer } else { DecisionSource::User },
+            None,
+            "no allow rule matched; the user decides".into(),
+        ),
+        Decision::NeedsReview(_) => (DecisionKind::NeedsReview, DecisionSource::Reviewer, None, "no allow rule matched; the reviewer decides".into()),
+    }
+}
+
+fn emit_decision(s: &Session, meta: &EventMeta, tool: &str, d: &Decision, effect: Effect) {
+    let mode = lock(&s.live).policy.mode().into_protocol();
+    let (decision, source, rule, reason) = describe(d, mode);
+    s.emit(
+        EventKind::PolicyDecided { tool: tool.into(), decision, source, rule, reason, mode, effect, dangerous: mode == Mode::Dangerous },
+        meta.clone(),
+    );
+}
+
+/// The tool a model-supplied name refers to, accepting wire and namespaced forms.
+pub fn resolve_tool(s: &Session, name: &str) -> Option<Arc<dyn Tool>> {
+    let live = lock(&s.live);
+    if let Some(t) = live.tools.get(name) {
+        return Some(t.clone());
+    }
+    live.tools.iter().find(|(n, _)| wire_name(n) == name).map(|(_, t)| t.clone())
+}
+
+/// Tools offered to the model. Plan mode offers read-only tools only (TOOL-8).
+pub fn tool_defs(s: &Session) -> Vec<ToolDef> {
+    let live = lock(&s.live);
+    let plan = live.policy.mode() == policy::Mode::Plan;
+    live.tools
+        .values()
+        .map(|t| t.spec())
+        .filter(|spec| !plan || spec.capabilities.effect == Effect::ReadOnly)
+        .map(|spec| ToolDef { name: wire_name(&spec.name), description: spec.description, input_schema: spec.input_schema })
+        .collect()
+}
+
+/// Outcome of one call, for the loop's bookkeeping.
+struct CallDone {
+    rejected: bool,
+    signature: String,
+}
+
+/// Run one turn to completion.
+pub async fn run_turn(
+    rt: Arc<Runtime>,
+    s: Arc<Session>,
+    turn_id: String,
+    text: String,
+    output_schema: Option<Value>,
+    client: Option<String>,
+    cancel: CancellationToken,
+) {
+    let tmeta = EventMeta::turn(&turn_id).with_client(client.clone());
+
+    // user_prompt hooks may reject the turn.
+    for h in matching(&s.cfg.hooks, "user_prompt", None) {
+        let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
+        s.emit(run.event("user_prompt"), tmeta.clone());
+        if let policy::HookOutcome::Reject(why) = &run.verdict {
+            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(Provenance::User));
+            finish(&s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None);
+            return;
+        }
+    }
+
+    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(Provenance::User));
+    {
+        let mut live = lock(&s.live);
+        live.state = SessionState::Running;
+        live.turns += 1;
+        live.rejection_count = 0;
+    }
+    let budgets = lock(&s.meta).params.budgets.clone();
+    let model_spec = lock(&s.meta).model.clone();
+    let started = Instant::now();
+    let max_steps = budgets.max_steps_per_turn.unwrap_or(DEFAULT_MAX_STEPS);
+    let mut steps = 0u32;
+    let mut schema_retries = 0u32;
+    let mut recent: VecDeque<String> = VecDeque::new();
+
+    let (reason, result, structured): (&str, Option<String>, Option<Value>) = 'turn: loop {
+        if cancel.is_cancelled() {
+            break 'turn ("interrupted", None, None);
+        }
+        // Budgets (CTX-5).
+        if let Some(b) = check_budgets(&s, &budgets, steps, max_steps, started) {
+            s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
+            break 'turn ("budget", Some(format!("Stopped: the {} budget was reached.", b.0)), None);
+        }
+        // Step boundary: deliver queued input (PROTO-6, MSG-2, TASK-4, TMR-5).
+        let queued: Vec<_> = lock(&s.inbox).drain(..).collect();
+        for (text, prov) in queued {
+            s.emit(EventKind::InputAdded { text }, tmeta.clone().with_provenance(prov));
+        }
+
+        let events = match s.log.read_from(1) {
+            Ok(e) => e,
+            Err(e) => {
+                s.emit(EventKind::Error { code: ErrorCode::Internal, message: e.to_string(), retryable: false }, tmeta.clone());
+                break 'turn ("error", None, None);
+            }
+        };
+        let mut ctx = assemble(&events);
+        if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
+            && estimate_tokens(&ctx.system, &ctx.messages) > COMPACT_AT
+            && compact(&rt, &s, &tmeta, &model_spec, &events, &cancel).await {
+                if let Ok(ev) = s.log.read_from(1) {
+                    ctx = assemble(&ev);
+                }
+            }
+
+        let Some(chain) = rt.chain_for(&model_spec, &s.cfg.fallback_models) else {
+            s.emit(
+                EventKind::Error { code: ErrorCode::Unavailable, message: format!("no provider for model {model_spec}"), retryable: false },
+                tmeta.clone(),
+            );
+            break 'turn ("error", Some(format!("No model provider is configured for {model_spec}.")), None);
+        };
+        let req = ModelRequest {
+            model: String::new(),
+            system: ctx.system,
+            messages: ctx.messages,
+            tools: tool_defs(&s),
+            max_tokens: DEFAULT_MAX_TOKENS,
+            temperature: None,
+            thinking_budget: None,
+        };
+        for h in matching(&s.cfg.hooks, "pre_model", None) {
+            let run = run_hook(h, &serde_json::json!({"event": "pre_model", "session_id": s.id}), &s.env.workspace).await;
+            s.emit(run.event("pre_model"), tmeta.clone());
+        }
+        let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
+        let s2 = s.clone();
+        let m2 = tmeta.clone();
+        let fwd = tokio::spawn(async move {
+            while let Some(d) = drx.recv().await {
+                let (text, thinking) = match d {
+                    StreamDelta::Text(t) => (t, false),
+                    StreamDelta::Thinking(t) => (t, true),
+                };
+                s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
+            }
+        });
+        let resp = chain.complete(&req, &dtx, &cancel).await;
+        drop(dtx);
+        let _ = fwd.await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                if cancel.is_cancelled() {
+                    break 'turn ("interrupted", None, None);
+                }
+                let code = match e.kind {
+                    crate::provider::ProviderErrorKind::RateLimited => ErrorCode::RateLimited,
+                    crate::provider::ProviderErrorKind::Auth => ErrorCode::Unauthenticated,
+                    crate::provider::ProviderErrorKind::InvalidRequest | crate::provider::ProviderErrorKind::ContextTooLong => ErrorCode::InvalidParams,
+                    _ => ErrorCode::Unavailable,
+                };
+                s.emit(EventKind::Error { code, message: format!("model call failed: {}", e.message), retryable: e.retryable() }, tmeta.clone());
+                break 'turn ("error", Some(format!("The model call failed: {}", e.message)), None);
+            }
+        };
+        steps += 1;
+        let total = {
+            let mut live = lock(&s.live);
+            live.usage.add(&resp.usage);
+            live.usage
+        };
+        s.emit(
+            EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
+            tmeta.clone().with_provenance(Provenance::System),
+        );
+        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, tmeta.clone());
+        let _ = s.log.sync();
+        for h in matching(&s.cfg.hooks, "post_model", None) {
+            let run = run_hook(h, &serde_json::json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), &s.env.workspace).await;
+            s.emit(run.event("post_model"), tmeta.clone());
+        }
+
+        let uses: Vec<(String, String, Value)> =
+            resp.message.tool_uses().into_iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.clone())).collect();
+        if uses.is_empty() {
+            let final_text = resp.message.text();
+            if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
+                break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
+            }
+            if let Some(schema) = &output_schema {
+                match check_output(schema, &final_text) {
+                    Ok(v) => break 'turn ("end_turn", Some(final_text), Some(v)),
+                    Err(why) if schema_retries < 2 => {
+                        schema_retries += 1;
+                        lock(&s.inbox).push_back((
+                            format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
+                            Provenance::System,
+                        ));
+                        continue 'turn;
+                    }
+                    Err(why) => break 'turn ("error", Some(format!("The final answer did not match the output schema: {why}")), None),
+                }
+            }
+            break 'turn ("end_turn", Some(final_text), None);
+        }
+
+        let mut paused = false;
+        let mut stuck = false;
+        for (i, (id, name, input)) in uses.iter().enumerate() {
+            if cancel.is_cancelled() {
+                for (id2, name2, _) in &uses[i..] {
+                    s.emit(
+                        EventKind::ToolFinished { tool: name2.clone(), outcome: ToolOutcome::Cancelled, output: "Cancelled by an interrupt.".into(), output_ref: None, task_id: None, duration_ms: 0 },
+                        EventMeta::call(&turn_id, id2),
+                    );
+                }
+                break 'turn ("interrupted", None, None);
+            }
+            let done = handle_call(&rt, &s, &turn_id, id, name, input.clone(), &cancel, client.clone()).await;
+            recent.push_back(done.signature);
+            if recent.len() > STUCK_REPEATS {
+                recent.pop_front();
+            }
+            if recent.len() == STUCK_REPEATS && recent.iter().all(|x| *x == recent[0]) {
+                stuck = true;
+            }
+            if done.rejected && lock(&s.live).rejections_paused() {
+                paused = true;
+            }
+        }
+        if paused {
+            break 'turn ("paused", Some("Paused after three rejected calls in a row. Tell me how you want to proceed.".into()), None);
+        }
+        if stuck {
+            break 'turn ("stuck", Some("Stopped: the same call was repeated without progress.".into()), None);
+        }
+    };
+
+    for h in matching(&s.cfg.hooks, "stop", None) {
+        let run = run_hook(h, &serde_json::json!({"event": "stop", "session_id": s.id, "reason": reason}), &s.env.workspace).await;
+        s.emit(run.event("stop"), tmeta.clone());
+    }
+    finish(&s, &tmeta, reason, result, structured);
+}
+
+fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>) {
+    s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone());
+    lock(&s.live).state = SessionState::Idle;
+    *lock(&s.turn) = None;
+    let _ = s.log.sync();
+    s.save_meta();
+}
+
+impl crate::session::Live {
+    /// True when consecutive rejections reached the limit (POL-14).
+    pub fn rejections_paused(&self) -> bool {
+        self.rejection_count >= 3
+    }
+}
+
+fn check_budgets(
+    s: &Session,
+    b: &stewpot_protocol::Budgets,
+    steps: u32,
+    max_steps: u32,
+    started: Instant,
+) -> Option<(&'static str, f64, f64)> {
+    let live = lock(&s.live);
+    if steps >= max_steps {
+        return Some(("steps per turn", max_steps as f64, steps as f64));
+    }
+    if let Some(m) = b.max_tokens {
+        let used = live.usage.total_tokens();
+        if used >= m {
+            return Some(("tokens", m as f64, used as f64));
+        }
+    }
+    if let (Some(m), Some(c)) = (b.max_cost_usd, live.usage.cost_usd) {
+        if c >= m {
+            return Some(("cost", m, c));
+        }
+    }
+    if let Some(m) = b.max_wall_secs {
+        let el = started.elapsed().as_secs();
+        if el >= m {
+            return Some(("wall time", m as f64, el as f64));
+        }
+    }
+    if let Some(m) = b.max_turns {
+        if live.turns > m {
+            return Some(("turns", m as f64, live.turns as f64));
+        }
+    }
+    None
+}
+
+/// Extract and validate a JSON answer against a schema (SDK-7).
+pub fn check_output(schema: &Value, text: &str) -> Result<Value, String> {
+    let t = text.trim();
+    let candidates = [
+        t.to_string(),
+        t.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim().to_string(),
+        match (t.find(['{', '[']), t.rfind(['}', ']'])) {
+            (Some(a), Some(b)) if b >= a => t[a..=b].to_string(),
+            _ => String::new(),
+        },
+    ];
+    let v = candidates
+        .iter()
+        .find_map(|c| serde_json::from_str::<Value>(c).ok())
+        .ok_or_else(|| "the answer is not JSON".to_string())?;
+    validate_input(schema, &v).map_err(|e| e.to_string())?;
+    Ok(v)
+}
+
+async fn compact(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    model: &str,
+    events: &[stewpot_protocol::Event],
+    cancel: &CancellationToken,
+) -> bool {
+    for h in matching(&s.cfg.hooks, "pre_compact", None) {
+        let run = run_hook(h, &serde_json::json!({"event": "pre_compact", "session_id": s.id}), &s.env.workspace).await;
+        s.emit(run.event("pre_compact"), meta.clone());
+    }
+    let ctx = assemble(events);
+    let before = estimate_tokens(&ctx.system, &ctx.messages);
+    let compaction_model = s.cfg.compaction_model.clone().unwrap_or_else(|| model.to_string());
+    let Some(chain) = rt.chain_for(&compaction_model, &[]) else { return false };
+    let mut messages = ctx.messages.clone();
+    messages.push(stewpot_protocol::Message::user_text(
+        "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
+         decisions made, open tasks and next steps, and the files changed. Be concise but complete.",
+    ));
+    let req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let Ok(resp) = chain.complete(&req, &tx, cancel).await else { return false };
+    let mut summary = resp.message.text();
+    // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
+    let reqs = user_requests(events);
+    if !reqs.is_empty() {
+        summary.push_str("\n\nThe user's messages, verbatim:\n");
+        for r in reqs {
+            summary.push_str(&format!("- {r}\n"));
+        }
+    }
+    let mut changed: Vec<String> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::FileChanged { change } => Some(change.path.clone()),
+            _ => None,
+        })
+        .collect();
+    changed.dedup();
+    if !changed.is_empty() {
+        summary.push_str(&format!("\nFiles changed so far: {}\n", changed.join(", ")));
+    }
+    if let Ok(notes) = std::fs::read_to_string(s.env.scratch.join(crate::scratch::NOTES_FILE)) {
+        summary.push_str(&format!("\nScratchpad notes (scratch:notes.md):\n{notes}\n"));
+    }
+    let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
+    let after = (summary.len() / 4) as u64;
+    s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary, through_seq }, meta.clone());
+    true
+}
+
+/// Signature of a call, for "allow for the session" (POL-9).
+pub fn signature(tool: &str, input: &Value) -> String {
+    format!("{tool}|{}", serde_json::to_string(input).unwrap_or_default())
+}
+
+fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, output: String, started: Instant) {
+    s.emit(
+        EventKind::ToolFinished { tool: tool.into(), outcome, output, output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64 },
+        meta.clone(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_call(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    turn_id: &str,
+    call_id: &str,
+    name: &str,
+    input: Value,
+    cancel: &CancellationToken,
+    client: Option<String>,
+) -> CallDone {
+    let started = Instant::now();
+    let meta = EventMeta::call(turn_id, call_id).with_client(client);
+    let Some(tool) = resolve_tool(s, name) else {
+        s.emit(EventKind::ToolRequested { tool: name.into(), input: input.clone(), client_side: false }, meta.clone());
+        finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
+        return CallDone { rejected: false, signature: signature(name, &input) };
+    };
+    let spec = tool.spec();
+    let sig = signature(&spec.name, &input);
+    let client_side = spec.kind == ToolKind::Client;
+    if !client_side {
+        s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+    }
+    if let Err(e) = validate_input(&spec.input_schema, &input) {
+        if client_side {
+            s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+        }
+        finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
+        return CallDone { rejected: false, signature: sig };
+    }
+    let plan = match tool.plan(&input, &s.env) {
+        Ok(p) => p,
+        Err(e) => {
+            finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
+            return CallDone { rejected: false, signature: sig };
+        }
+    };
+    let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
+    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let effect = plan.effect.unwrap_or(spec.capabilities.effect);
+
+    // Hooks (HOOK-2): may reject or add labelled context, never grant.
+    let mut verdicts = vec![];
+    for h in matching(&s.cfg.hooks, "pre_tool", Some(&spec.name)) {
+        let payload = serde_json::json!({"event": "pre_tool", "session_id": s.id, "tool": spec.name, "input": input, "summary": plan.summary});
+        let run = run_hook(h, &payload, &s.env.workspace).await;
+        s.emit(run.event("pre_tool"), meta.clone());
+        if let Some(c) = &run.add_context {
+            lock(&s.inbox).push_back((c.clone(), Provenance::Hook));
+        }
+        verdicts.push(run.as_verdict());
+    }
+
+    let pol = lock(&s.live).policy.clone();
+    let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
+    emit_decision(s, &meta, &spec.name, &decision, effect);
+    // Extra PermissionPolicy implementations can only tighten.
+    loop {
+        decision = match decision {
+            Decision::NeedsReview(p) => {
+                let verdict = match &rt.cfg.reviewer {
+                    Some(r) => {
+                        let events = s.log.read_from(1).unwrap_or_default();
+                        let req = ReviewRequest {
+                            user_requests: user_requests(&events),
+                            tool: spec.name.clone(),
+                            input: input.clone(),
+                            summary: plan.summary.clone(),
+                            capabilities: spec.capabilities.clone(),
+                            effect,
+                            workspace: s.env.workspace.display().to_string(),
+                        };
+                        tokio::select! {
+                            v = r.review(&req) => v,
+                            _ = cancel.cancelled() => ReviewerVerdict::Failed,
+                        }
+                    }
+                    None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),
+                };
+                let d = p.resolve(&pol, verdict);
+                emit_decision(s, &meta, &spec.name, &d, effect);
+                d
+            }
+            Decision::NeedsUser(p) => {
+                let approved_before = lock(&s.live).session_approved.contains(&sig);
+                let answer = if approved_before {
+                    UserAnswer::Allow
+                } else {
+                    let reason = if pol.mode() == policy::Mode::Auto { "the reviewer escalated this call" } else { "no allow rule matches this call" };
+                    match ask_user(rt, s, &meta, &spec.name, &plan.summary, &input, reason, cancel).await {
+                        Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
+                        Some(ApprovalDecision::AllowSession) => {
+                            lock(&s.live).session_approved.insert(sig.clone());
+                            s.save_meta();
+                            UserAnswer::Allow
+                        }
+                        Some(ApprovalDecision::Reject) => UserAnswer::Reject,
+                        None => UserAnswer::TimedOut,
+                    }
+                };
+                let current = lock(&s.live).policy.clone();
+                let d = p.resolve(&current, answer);
+                emit_decision(s, &meta, &spec.name, &d, effect);
+                d
+            }
+            other => other,
+        };
+        if matches!(decision, Decision::Approved(_) | Decision::Rejected(_)) {
+            break;
+        }
+    }
+
+    {
+        let mut live = lock(&s.live);
+        match &decision {
+            Decision::Rejected(_) => live.rejection_count += 1,
+            Decision::Approved(_) => live.rejection_count = 0,
+            _ => {}
+        }
+    }
+    let token = match decision {
+        Decision::Approved(t) => t,
+        Decision::Rejected(r) => {
+            let (src, rule) = decision_source(&r.source);
+            let by = match rule {
+                Some(rule) => format!("{src:?} {rule}"),
+                None => format!("{src:?}"),
+            };
+            if client_side {
+                s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+            }
+            finished(s, &meta, &spec.name, ToolOutcome::Rejected, format!("Rejected by policy ({by}): {}", r.reason), started);
+            return CallDone { rejected: true, signature: sig };
+        }
+        _ => unreachable!("loop exits only on a final decision"),
+    };
+    if !token.authorizes(&action) {
+        finished(s, &meta, &spec.name, ToolOutcome::Error, "internal error: approval does not match the call".into(), started);
+        return CallDone { rejected: false, signature: sig };
+    }
+
+    // Checkpoint before edits (STB-3).
+    if !plan.writes.is_empty() && stewpot_protocol::flags::is_on(&s.flags, "checkpoints") {
+        let cps = crate::checkpoint::Checkpoints::new(&s.dir);
+        if let Ok(id) = cps.create(&plan.writes, s.log.last_seq()) {
+            s.emit(
+                EventKind::CheckpointCreated { checkpoint_id: id, files: plan.writes.iter().map(|p| crate::paths::to_policy_path(p)).collect() },
+                meta.clone(),
+            );
+        }
+    }
+
+    let (result, outcome) = if client_side {
+        client_call(s, &meta, &spec, input.clone(), cancel).await
+    } else {
+        execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
+    };
+    let secrets = rt.cfg.secrets.known_values();
+    deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
+
+    for h in matching(&s.cfg.hooks, "post_tool", Some(&spec.name)) {
+        let payload = serde_json::json!({"event": "post_tool", "session_id": s.id, "tool": spec.name, "input": input});
+        let run = run_hook(h, &payload, &s.env.workspace).await;
+        s.emit(run.event("post_tool"), meta.clone());
+        if let Some(c) = run.add_context {
+            lock(&s.inbox).push_back((c, Provenance::Hook));
+        }
+    }
+    CallDone { rejected: false, signature: sig }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ask_user(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    tool: &str,
+    summary: &str,
+    input: &Value,
+    reason: &str,
+    cancel: &CancellationToken,
+) -> Option<ApprovalDecision> {
+    let request_id = crate::ids::new_id("req");
+    let (tx, rx) = oneshot::channel();
+    lock(&s.approvals).insert(request_id.clone(), tx);
+    let timeout = rt.cfg.approval_timeout;
+    lock(&s.live).state = SessionState::Waiting;
+    s.emit(
+        EventKind::ApprovalRequested {
+            request_id: request_id.clone(),
+            tool: tool.into(),
+            summary: summary.into(),
+            input: input.clone(),
+            reason: reason.into(),
+            timeout_ms: timeout.as_millis() as u64,
+        },
+        meta.clone(),
+    );
+    let answer = tokio::select! {
+        r = rx => r.ok(),
+        _ = tokio::time::sleep(timeout) => None,
+        _ = cancel.cancelled() => None,
+    };
+    lock(&s.approvals).remove(&request_id);
+    lock(&s.live).state = SessionState::Running;
+    s.emit(
+        EventKind::ApprovalResolved { request_id, decision: answer.unwrap_or(ApprovalDecision::Reject), timed_out: answer.is_none() },
+        meta.clone(),
+    );
+    answer
+}
+
+async fn client_call(
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    spec: &ToolSpec,
+    input: Value,
+    cancel: &CancellationToken,
+) -> (Result<ToolResult, ToolError>, ToolOutcome) {
+    let call_id = meta.call_id.clone().unwrap_or_default();
+    let (tx, rx) = oneshot::channel();
+    lock(&s.client_calls).insert(call_id.clone(), tx);
+    // For client tools, tool.requested is sent only after approval, so a client never runs an unapproved call.
+    s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input, client_side: true }, meta.clone());
+    let timeout = Duration::from_millis(spec.capabilities.timeout_ms.unwrap_or(120_000));
+    let res = tokio::select! {
+        r = rx => r.ok(),
+        _ = tokio::time::sleep(timeout) => None,
+        _ = cancel.cancelled() => { lock(&s.client_calls).remove(&call_id); return (Err(ToolError::Cancelled), ToolOutcome::Cancelled) }
+    };
+    lock(&s.client_calls).remove(&call_id);
+    match res {
+        Some((output, is_error)) => (Ok(ToolResult { output, is_error, ..Default::default() }), if is_error { ToolOutcome::Error } else { ToolOutcome::Ok }),
+        None => (Err(ToolError::Timeout), ToolOutcome::Timeout),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    tool: Arc<dyn Tool>,
+    spec: &ToolSpec,
+    input: Value,
+    token: policy::ApprovalToken,
+    cancel: &CancellationToken,
+) -> (Result<ToolResult, ToolError>, ToolOutcome) {
+    let profile = s.profile_for(spec);
+    let wall = profile.limits.wall;
+    let (otx, mut orx) = mpsc::unbounded_channel::<String>();
+    let s2 = s.clone();
+    let m2 = meta.clone();
+    let fwd = tokio::spawn(async move {
+        while let Some(chunk) = orx.recv().await {
+            s2.emit(EventKind::ToolOutputChunk { chunk }, m2.clone());
+        }
+    });
+    let call_cancel = cancel.child_token();
+    let ctx = ToolContext {
+        call_id: meta.call_id.clone().unwrap_or_default(),
+        env: s.env.clone(),
+        approved: token.into_action(),
+        sandbox: rt.cfg.sandbox.clone(),
+        profile,
+        cancel: call_cancel.clone(),
+        output: Some(otx),
+        secrets: rt.cfg.secrets.clone(),
+        declared_secrets: spec.capabilities.secrets.clone(),
+        env_allow: vec![],
+    };
+    s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
+    let res = tokio::select! {
+        r = tool.run(input, ctx) => r,
+        _ = tokio::time::sleep(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
+        _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
+    };
+    let _ = fwd.await;
+    let outcome = match &res {
+        Ok(r) if r.task_id.is_some() => ToolOutcome::Task,
+        Ok(r) if r.is_error => ToolOutcome::Error,
+        Ok(_) => ToolOutcome::Ok,
+        Err(ToolError::Timeout) => ToolOutcome::Timeout,
+        Err(ToolError::Cancelled) => ToolOutcome::Cancelled,
+        Err(_) => ToolOutcome::Error,
+    };
+    (res, outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    spec: &ToolSpec,
+    result: Result<ToolResult, ToolError>,
+    outcome: ToolOutcome,
+    started: Instant,
+    call_id: &str,
+    secrets: &[String],
+) {
+    let (raw, changes, task_id) = match result {
+        Ok(r) => (r.output, r.changes, r.task_id),
+        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None),
+        Err(e) => (e.to_string(), vec![], None),
+    };
+    let text = redact(&raw, secrets);
+    let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
+    let (output, output_ref) = truncate_output(s, &text, cap, call_id);
+    for c in changes {
+        s.emit(EventKind::FileChanged { change: c }, meta.clone());
+    }
+    s.emit(
+        EventKind::ToolFinished { tool: spec.name.clone(), outcome, output, output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64 },
+        meta.clone().with_provenance(match spec.kind {
+            ToolKind::Mcp => Provenance::McpServer,
+            _ => Provenance::Tool,
+        }),
+    );
+    let _ = s.log.sync();
+}
+
+/// Truncate output over the cap, storing the full text in the scratchpad (TOOL-11, CTX-4).
+fn truncate_output(s: &Session, text: &str, cap: usize, call_id: &str) -> (String, Option<String>) {
+    if text.len() <= cap {
+        return (text.to_string(), None);
+    }
+    let dir = s.env.scratch.join(".outputs");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(format!("{call_id}.txt"));
+    let stored = std::fs::write(&file, text).is_ok();
+    let mut cut = cap.min(text.len());
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let pointer = format!("scratch:.outputs/{call_id}.txt");
+    let note = if stored {
+        format!("\n… output truncated at {cap} of {} bytes; the full output is in {pointer} (read it with core.read)", text.len())
+    } else {
+        format!("\n… output truncated at {cap} of {} bytes", text.len())
+    };
+    (format!("{}{note}", &text[..cut]), stored.then_some(pointer))
+}

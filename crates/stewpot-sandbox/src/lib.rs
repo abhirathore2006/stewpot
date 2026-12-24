@@ -1,0 +1,145 @@
+//! OS-native sandbox backends for Stewpot (SBX-1, SBX-2, SBX-5, SBX-7, POL-5, SEC-3).
+//!
+//! - [`SeatbeltSandbox`] (`seatbelt`): macOS, through `/usr/bin/sandbox-exec`.
+//! - [`BubblewrapSandbox`] (`bubblewrap`): Linux, through `bwrap`.
+//! - [`HostFilterProxy`]: the egress filter that enforces `NetworkAccess::Hosts`.
+//! - [`detect`] picks the best backend for this machine and [`availability_report`] says
+//!   what is and is not available.
+//!
+//! Both backends only rewrite the command; `stewpot_core::sandbox::run_command` then runs it
+//! with the allowlisted environment the caller built (SEC-3; the backends add only the proxy
+//! variables) and enforces the time, CPU and output limits (SBX-6).
+//!
+//! Out of scope for this crate: there is no Windows backend yet (SBX-2 leaves it open; the
+//! gap is reported by [`availability_report`], per P-10), and the container, microVM and
+//! remote backends of SBX-1 are not implemented here. They plug in through the same
+//! `stewpot_core::sandbox::Sandbox` trait.
+
+#![warn(missing_docs)]
+
+mod bubblewrap;
+mod paths;
+mod proxy;
+mod seatbelt;
+
+use std::sync::Arc;
+
+use stewpot_core::sandbox::{NoSandbox, Sandbox};
+
+pub use bubblewrap::{find_bwrap, BubblewrapSandbox};
+pub use paths::canonicalize_lossy;
+pub use proxy::{HostAllowlist, HostFilterProxy, ProxyHandle, ProxyPool, PROXY_USER};
+pub use seatbelt::{build_profile as seatbelt_profile, sbpl_string, SeatbeltSandbox, SANDBOX_EXEC};
+
+/// Check that `bwrap` can actually create a sandbox here; user namespaces may be disabled.
+#[cfg(target_os = "linux")]
+fn bwrap_works(sb: &BubblewrapSandbox) -> Result<(), String> {
+    let out = std::process::Command::new(sb.program())
+        .args(["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--", "true"])
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// The best backend available on this machine.
+///
+/// macOS: `seatbelt` when `/usr/bin/sandbox-exec` exists. Linux: `bubblewrap` when `bwrap`
+/// is on PATH and can create a sandbox. Otherwise `none`, which does not confine anything;
+/// the caller must then warn and require acknowledgement (SBX-7).
+pub fn detect() -> Arc<dyn Sandbox> {
+    #[cfg(target_os = "macos")]
+    if SeatbeltSandbox::is_available() {
+        return Arc::new(SeatbeltSandbox::new());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(sb) = BubblewrapSandbox::detect() {
+        if bwrap_works(&sb).is_ok() {
+            return Arc::new(sb);
+        }
+    }
+    Arc::new(NoSandbox)
+}
+
+/// A human-readable description of which sandbox backends are and are not available here.
+///
+/// Meant to be shown at session start (SBX-7). Gaps are stated, not hidden (P-10).
+pub fn availability_report() -> String {
+    let mut lines = vec![format!("Sandbox backends on {} ({}):", std::env::consts::OS, std::env::consts::ARCH)];
+
+    if cfg!(target_os = "macos") {
+        if SeatbeltSandbox::is_available() {
+            lines.push(format!("  seatbelt: available ({SANDBOX_EXEC})"));
+        } else {
+            lines.push(format!("  seatbelt: NOT available ({SANDBOX_EXEC} is missing)"));
+        }
+    } else {
+        lines.push("  seatbelt: not applicable (macOS only)".into());
+    }
+
+    #[cfg(target_os = "linux")]
+    match BubblewrapSandbox::detect() {
+        Some(sb) => match bwrap_works(&sb) {
+            Ok(()) => lines.push(format!("  bubblewrap: available ({})", sb.program().display())),
+            Err(e) => lines.push(format!(
+                "  bubblewrap: installed at {} but NOT usable (user namespaces disabled?): {e}",
+                sb.program().display()
+            )),
+        },
+        None => lines.push("  bubblewrap: NOT available (install the `bubblewrap` package to get `bwrap`)".into()),
+    }
+    #[cfg(not(target_os = "linux"))]
+    lines.push("  bubblewrap: not applicable (Linux only)".into());
+
+    if cfg!(target_os = "windows") {
+        lines.push("  windows: NO sandbox backend exists yet; commands run unconfined".into());
+    } else {
+        lines.push("  windows: no backend exists yet (not relevant on this OS)".into());
+    }
+    lines.push("  container, microVM, remote: not implemented".into());
+    if cfg!(target_os = "linux") {
+        lines.push(
+            "  note: on Linux, NetworkAccess::Hosts shares the host network, so the egress proxy is advisory".into(),
+        );
+    }
+
+    let chosen = detect();
+    if chosen.is_enforcing() {
+        lines.push(format!("Selected backend: {}", chosen.name()));
+    } else {
+        lines.push(format!(
+            "Selected backend: {} -- commands are NOT confined; explicit acknowledgement is required before auto or dangerous mode",
+            chosen.name()
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_mentions_every_backend_and_the_choice() {
+        let r = availability_report();
+        for needle in ["seatbelt", "bubblewrap", "windows", "container", "Selected backend"] {
+            assert!(r.contains(needle), "report lacks {needle}:\n{r}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detect_picks_seatbelt_on_macos() {
+        let sb = detect();
+        assert_eq!(sb.name(), "seatbelt");
+        assert!(sb.is_enforcing());
+        assert!(availability_report().contains("seatbelt: available"));
+    }
+}

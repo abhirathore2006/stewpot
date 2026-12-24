@@ -1,0 +1,86 @@
+//! Building an engine from the environment: providers, sandbox, reviewer, MCP.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use stewpot_core::provider::{ModelProvider, ProviderRegistry};
+use stewpot_core::{ClientCtx, Engine, EngineConfig};
+use stewpot_protocol::{ClientCapabilities, Notification, Scope};
+use tokio::sync::mpsc;
+
+use crate::Common;
+
+/// Engine configuration from the common options.
+pub fn engine_config(common: &Common) -> Result<EngineConfig> {
+    let mut cfg = EngineConfig::from_home();
+    if let Some(d) = &common.data_dir {
+        cfg.data_dir = std::path::absolute(d)?;
+    }
+    if let Some(d) = &common.scratch_dir {
+        cfg.scratch_dir = std::path::absolute(d)?;
+    }
+    Ok(cfg)
+}
+
+/// Model providers from the environment, or the fake when scripted.
+pub fn providers(common: &Common) -> Result<ProviderRegistry> {
+    let mut reg = ProviderRegistry::new();
+    if let Some(script) = &common.fake_model {
+        let fake = stewpot_providers::FakeProvider::from_file(script)
+            .with_context(|| format!("reading fake model script {}", script.display()))?;
+        reg.add(Arc::new(fake));
+        reg.set_default("fake", "fake-model");
+        return Ok(reg);
+    }
+    let mut default: Option<(String, String)> = None;
+    if let Ok(p) = stewpot_providers::AnthropicProvider::from_env() {
+        reg.add(Arc::new(p));
+        default = Some(("anthropic".into(), stewpot_providers::DEFAULT_ANTHROPIC_MODEL.into()));
+    }
+    if std::env::var_os("OPENAI_API_KEY").is_some() || std::env::var_os("OPENAI_BASE_URL").is_some() {
+        let p = stewpot_providers::OpenAiProvider::from_env();
+        let id = p.id().to_string();
+        reg.add(Arc::new(p));
+        if default.is_none() {
+            let model = std::env::var("OPENAI_MODEL").unwrap_or_else(|_| "gpt-5".into());
+            default = Some((id, model));
+        }
+    }
+    if let Ok(m) = std::env::var("STEWPOT_MODEL") {
+        if let Some((p, model)) = m.split_once('/') {
+            default = Some((p.into(), model.into()));
+        }
+    }
+    if let Some((p, m)) = default {
+        reg.set_default(&p, &m);
+    }
+    Ok(reg)
+}
+
+/// A fully wired engine. `reviewer_model` overrides the reviewer for auto mode.
+pub fn engine(common: &Common, reviewer_model: Option<String>) -> Result<Engine> {
+    let mut cfg = engine_config(common)?;
+    cfg.providers = providers(common)?;
+    cfg.sandbox = stewpot_sandbox::detect();
+    if let Some(model) = reviewer_model.or_else(|| cfg.providers.default_model()) {
+        if let Some((p, m)) = cfg.providers.resolve(&model) {
+            cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::new(p, m)));
+        }
+    }
+    cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
+    Engine::new(cfg)
+}
+
+/// An in-process client with every given scope.
+pub fn local_client(_engine: &Engine, scopes: Vec<Scope>) -> (ClientCtx, mpsc::UnboundedReceiver<Notification>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let client = ClientCtx {
+        client_id: format!("cli_{}", std::process::id()),
+        owner: stewpot_server::current_user(),
+        scopes,
+        sessions: None,
+        capabilities: ClientCapabilities { approvals: true, client_tools: false, ui_formats: vec![] },
+        outbound: tx,
+    };
+    (client, rx)
+}

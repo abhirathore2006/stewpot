@@ -6,16 +6,29 @@
 
 #![warn(missing_docs)]
 
+pub mod agent;
+pub mod checkpoint;
+pub mod config;
+pub mod context;
 pub mod engine;
+pub mod eventlog;
+pub mod hooks;
+pub mod ids;
+pub mod import;
 pub mod interfaces;
 pub mod paths;
 pub mod provider;
 pub mod reviewer;
 pub mod sandbox;
+pub mod scratch;
 pub mod secrets;
+pub mod session;
+pub mod shellparse;
 pub mod tool;
+pub mod tools;
 
 mod dispatch;
+mod extras;
 mod runtime;
 
 pub use engine::{ClientCtx, Engine, EngineConfig};

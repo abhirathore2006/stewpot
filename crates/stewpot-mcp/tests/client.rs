@@ -1,0 +1,296 @@
+//! Client tests over stdio (against the fake server) and Streamable HTTP (against
+//! a local mock).
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::*;
+use serde_json::{json, Value};
+use stewpot_core::tool::{Tool, ToolError};
+use stewpot_mcp::tools::{map_call_result, wrap_tools};
+use stewpot_mcp::{CallOptions, CallTarget, ClientOptions, McpClient, McpError, WrapOptions};
+use stewpot_protocol::Effect;
+use tokio_util::sync::CancellationToken;
+
+async fn connect(args: &[&str]) -> McpClient {
+    McpClient::connect(&fake_spec("fake", args), ClientOptions::default()).await.expect("connect")
+}
+
+#[tokio::test]
+async fn stdio_handshake_list_and_call() {
+    let client = connect(&[]).await;
+    let neg = client.negotiated().unwrap();
+    assert_eq!(neg.protocol_version, "2025-11-25");
+    assert!(!neg.stateless);
+    assert_eq!(neg.server_info["name"], json!("fake"));
+    assert!(client.pid().is_some());
+
+    // Three tools, one per page: pagination is followed.
+    let tools = client.list_tools().await.unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["echo", "wipe", "stats"]);
+    assert_eq!(tools[0].annotations.read_only_hint, Some(true));
+    assert_eq!(tools[1].annotations.destructive_hint, Some(true));
+
+    let r = client.call_tool("echo", json!({"text": "hello"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "hello");
+
+    let r = map_call_result(&client.call_tool("echo", json!({"text": "bad", "is_error": true}), &CallOptions::default()).await.unwrap());
+    assert!(r.is_error);
+    assert_eq!(r.output, "bad");
+
+    let r = map_call_result(&client.call_tool("echo", json!({"text": "pic", "image": true}), &CallOptions::default()).await.unwrap());
+    assert_eq!(r.output, "pic\n[image content: image/png, 8 bytes base64]");
+
+    // The client answered the server's ping.
+    let stats: Value =
+        serde_json::from_str(&map_call_result(&client.call_tool("stats", json!({}), &CallOptions::default()).await.unwrap()).output).unwrap();
+    assert_eq!(stats["ping_ok"], json!(true));
+
+    // Unknown methods come back as JSON-RPC errors.
+    let e = client.request("resources/list", None, &CallOptions::default()).await.unwrap_err();
+    assert!(e.is_method_not_found());
+
+    client.shutdown().await;
+    assert!(client.is_closed());
+    assert!(matches!(client.call_tool("echo", json!({}), &CallOptions::default()).await, Err(McpError::Closed(_))));
+}
+
+#[tokio::test]
+async fn stdio_environment_is_allowlisted() {
+    // Cargo sets CARGO_PKG_NAME for test processes; the server must not inherit it.
+    assert!(std::env::var("CARGO_PKG_NAME").is_ok());
+    let mut spec = fake_spec("fake", &[]);
+    spec.env.insert("FAKE_TOKEN".into(), "abc".into());
+    let client = McpClient::connect(&spec, ClientOptions::default()).await.unwrap();
+    let none = CallOptions::default();
+    let call = |var: &str| client.call_tool("echo", json!({"text": "", "env": var}), &none);
+    assert!(map_call_result(&call("CARGO_PKG_NAME").await.unwrap()).output.ends_with("CARGO_PKG_NAME=<unset>"));
+    assert!(map_call_result(&call("FAKE_TOKEN").await.unwrap()).output.ends_with("FAKE_TOKEN=abc"));
+    if let Ok(path) = std::env::var("PATH") {
+        assert!(map_call_result(&call("PATH").await.unwrap()).output.ends_with(&format!("PATH={path}")));
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stdio_stateless_revision_when_supported() {
+    let client = connect(&["--stateless"]).await;
+    let neg = client.negotiated().unwrap();
+    assert_eq!(neg.protocol_version, "2026-07-28");
+    assert!(neg.stateless);
+    // The server rejects any request without `_meta.protocolVersion`, so these
+    // succeeding shows every request carries it.
+    assert_eq!(client.list_tools().await.unwrap().len(), 3);
+    let r = client.call_tool("echo", json!({"text": "s"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "s");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stdio_discover_timeout_falls_back() {
+    let opts = ClientOptions { discover_timeout: Duration::from_millis(300), ..Default::default() };
+    let client = McpClient::connect(&fake_spec("fake", &["--discover-silent"]), opts).await.unwrap();
+    assert_eq!(client.protocol_version(), "2025-11-25");
+    assert_eq!(client.list_tools().await.unwrap().len(), 3);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stdio_server_exiting_on_discover_is_restarted_for_the_handshake() {
+    let client = connect(&["--discover-exit"]).await;
+    assert_eq!(client.protocol_version(), "2025-11-25");
+    let r = client.call_tool("echo", json!({"text": "back"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "back");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stdio_older_and_unknown_revisions() {
+    for v in ["2025-06-18", "2025-03-26"] {
+        let client = connect(&["--version", v]).await;
+        assert_eq!(client.protocol_version(), v);
+        assert_eq!(client.list_tools().await.unwrap().len(), 3);
+        client.shutdown().await;
+    }
+    let e = McpClient::connect(&fake_spec("fake", &["--version", "1999-01-01"]), ClientOptions::default()).await.unwrap_err();
+    assert!(matches!(e, McpError::UnsupportedVersion(_)), "{e:?}");
+}
+
+#[tokio::test]
+async fn stdio_without_stateless_attempt() {
+    let opts = ClientOptions { try_stateless: false, ..Default::default() };
+    let client = McpClient::connect(&fake_spec("fake", &["--stateless"]), opts).await.unwrap();
+    assert_eq!(client.protocol_version(), "2025-11-25");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn timeout_and_cancellation_send_cancelled() {
+    let client = connect(&[]).await;
+    let slow = json!({"text": "slow", "delay_ms": 3000});
+    let e = client
+        .call_tool("echo", slow.clone(), &CallOptions { timeout: Some(Duration::from_millis(200)), cancel: None })
+        .await
+        .unwrap_err();
+    assert!(matches!(e, McpError::Timeout));
+
+    let token = CancellationToken::new();
+    let t2 = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        t2.cancel();
+    });
+    let e = client.call_tool("echo", slow, &CallOptions { timeout: None, cancel: Some(token) }).await.unwrap_err();
+    assert!(matches!(e, McpError::Cancelled));
+
+    let stats: Value =
+        serde_json::from_str(&map_call_result(&client.call_tool("stats", json!({}), &CallOptions::default()).await.unwrap()).output).unwrap();
+    assert_eq!(stats["cancelled"].as_array().map(Vec::len), Some(2), "{stats}");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn spawn_failure_is_reported() {
+    let mut spec = fake_spec("missing", &[]);
+    spec.command = Some("/nonexistent/stewpot-mcp-no-such-server".into());
+    let e = McpClient::connect(&spec, ClientOptions::default()).await.unwrap_err();
+    assert!(matches!(e, McpError::Spawn(_)), "{e:?}");
+    let mut spec = fake_spec("both", &[]);
+    spec.url = Some("http://127.0.0.1:1/".into());
+    assert!(matches!(McpClient::connect(&spec, ClientOptions::default()).await, Err(McpError::InvalidSpec(_))));
+}
+
+#[tokio::test]
+async fn wrapped_tools_map_annotations_by_trust() {
+    let client = Arc::new(connect(&[]).await);
+    let remote = client.list_tools().await.unwrap();
+    let target: Arc<dyn CallTarget> = client.clone();
+
+    let spec = fake_spec("fake", &[]);
+    let untrusted = wrap_tools(&spec, &remote, target.clone(), &WrapOptions::default());
+    let effect = |tools: &[Arc<dyn Tool>], n: &str| find(tools, n).spec().capabilities.effect;
+    assert_eq!(effect(&untrusted, "mcp.fake.echo"), Effect::Mutating, "readOnlyHint is ignored for untrusted servers");
+    assert_eq!(effect(&untrusted, "mcp.fake.wipe"), Effect::Destructive);
+    assert_eq!(effect(&untrusted, "mcp.fake.stats"), Effect::Mutating);
+
+    let trusted_spec = stewpot_protocol::McpServerSpec { trust: "trusted".into(), ..spec.clone() };
+    let trusted = wrap_tools(&trusted_spec, &remote, target.clone(), &WrapOptions::default());
+    assert_eq!(effect(&trusted, "mcp.fake.echo"), Effect::ReadOnly);
+    assert_eq!(effect(&trusted, "mcp.fake.wipe"), Effect::Destructive);
+    assert_eq!(effect(&trusted, "mcp.fake.stats"), Effect::Mutating);
+
+    for t in &trusted {
+        let s = t.spec();
+        assert_eq!(s.kind, stewpot_protocol::ToolKind::Mcp);
+        assert!(s.capabilities.fs_read.is_empty() && s.capabilities.fs_write.is_empty());
+        assert!(!s.capabilities.exec.allowed && s.capabilities.network.is_empty());
+    }
+
+    // enabled_tools filters by server name or full name.
+    let filtered_spec = stewpot_protocol::McpServerSpec { enabled_tools: vec!["echo".into(), "mcp.fake.wipe".into()], ..spec };
+    let filtered = wrap_tools(&filtered_spec, &remote, target, &WrapOptions::default());
+    let mut names: Vec<String> = filtered.iter().map(|t| t.spec().name).collect();
+    names.sort();
+    assert_eq!(names, vec!["mcp.fake.echo", "mcp.fake.wipe"]);
+
+    // plan() and run().
+    let echo = find(&untrusted, "mcp.fake.echo");
+    let plan = echo.plan(&json!({"text": "x"}), &plan_env()).unwrap();
+    assert_eq!(plan.mcp, Some(("fake".to_string(), "echo".to_string())));
+    assert_eq!(plan.effect, Some(Effect::Mutating));
+    assert!(plan.reads.is_empty() && plan.writes.is_empty() && plan.pipelines.is_empty() && plan.hosts.is_empty());
+    assert!(plan.summary.contains("echo"));
+    assert!(matches!(echo.plan(&json!([1]), &plan_env()), Err(ToolError::InvalidInput(_))));
+    assert_eq!(run(echo, json!({"text": "wrapped"})).await, "wrapped");
+
+    let r = echo.run(json!({"input_required": true}), ctx()).await.unwrap();
+    assert!(r.is_error && r.output.contains("input_required"));
+    let r = echo.run(json!({"text": "e", "is_error": true}), ctx()).await.unwrap();
+    assert!(r.is_error);
+
+    // Cancellation through the tool context.
+    let c = ctx();
+    let cancel = c.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    });
+    assert!(matches!(echo.run(json!({"delay_ms": 3000}), c).await, Err(ToolError::Cancelled)));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_json_with_legacy_session() {
+    let mock = mock_http(HttpMode { session: true, ..Default::default() }).await;
+    let client = McpClient::connect(&http_spec("web", &mock.url), ClientOptions::default()).await.unwrap();
+    // Discovery got HTTP 400, so the client fell back; the server answered 2025-06-18.
+    assert_eq!(client.protocol_version(), "2025-06-18");
+    assert_eq!(mock.rpc("server/discover").len(), 1);
+
+    let tools = client.list_tools().await.unwrap();
+    assert_eq!(tools.len(), 1);
+    let r = client.call_tool("echo", json!({"text": "hi"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "http:hi");
+
+    let init = &mock.rpc("initialize")[0];
+    assert!(!init.headers.contains_key("mcp-session-id"));
+    assert!(!init.headers.contains_key("mcp-protocol-version"));
+    for m in ["notifications/initialized", "tools/list", "tools/call"] {
+        let r = &mock.rpc(m)[0];
+        assert_eq!(r.headers.get("mcp-session-id").map(String::as_str), Some("sess-123"), "{m}");
+        assert_eq!(r.headers.get("mcp-protocol-version").map(String::as_str), Some("2025-06-18"), "{m}");
+    }
+    assert!(mock.rpc("tools/list")[0].headers["accept"].contains("text/event-stream"));
+
+    client.shutdown().await;
+    let deletes: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "DELETE").collect();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("sess-123"));
+}
+
+#[tokio::test]
+async fn http_sse_replies() {
+    let mock = mock_http(HttpMode { sse: true, session: true, ..Default::default() }).await;
+    let client = McpClient::connect(&http_spec("web", &mock.url), ClientOptions::default()).await.unwrap();
+    assert_eq!(client.list_tools().await.unwrap().len(), 1);
+    let r = client.call_tool("echo", json!({"text": "sse"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "http:sse");
+    // The ping the server sent inside the stream was answered with a POST.
+    let answers: Vec<_> = mock.requests().into_iter().filter(|r| r.body.get("id") == Some(&json!("srv-ping"))).collect();
+    assert!(!answers.is_empty());
+    assert_eq!(answers[0].body["result"], json!({}));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_stateless_revision() {
+    let mock = mock_http(HttpMode { stateless: true, ..Default::default() }).await;
+    let client = McpClient::connect(&http_spec("web", &mock.url), ClientOptions::default()).await.unwrap();
+    assert_eq!(client.protocol_version(), "2026-07-28");
+    let tools = client.list_tools().await.unwrap();
+    assert_eq!(tools.len(), 1);
+    assert!(mock.rpc("initialize").is_empty());
+    let list = &mock.rpc("tools/list")[0];
+    assert_eq!(list.headers.get("mcp-protocol-version").map(String::as_str), Some("2026-07-28"));
+    assert_eq!(list.body["params"]["_meta"]["protocolVersion"], json!("2026-07-28"));
+    assert_eq!(list.body["params"]["_meta"]["clientCapabilities"], json!({}));
+
+    // Wrapped HTTP tools declare the server host and plan to contact it.
+    let client = Arc::new(client);
+    let wrapped = wrap_tools(&http_spec("web", &mock.url), &tools, client.clone(), &WrapOptions::default());
+    let echo = find(&wrapped, "mcp.web.echo");
+    assert_eq!(echo.spec().capabilities.network, vec!["127.0.0.1".to_string()]);
+    assert_eq!(echo.plan(&json!({}), &plan_env()).unwrap().hosts, vec!["127.0.0.1".to_string()]);
+    assert_eq!(run(echo, json!({"text": "w"})).await, "http:w");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_errors_surface() {
+    // Nothing listens on port 1.
+    let e = McpClient::connect(&http_spec("down", "http://127.0.0.1:1/mcp"), ClientOptions::default()).await.unwrap_err();
+    assert!(matches!(e, McpError::Transport(_)), "{e:?}");
+}

@@ -1,0 +1,638 @@
+//! The transport-independent connection loop.
+//!
+//! Each inbound frame goes through: size/depth limits and parsing
+//! ([`parse_request`]) → per-connection rate limit → authentication state (only
+//! `initialize` before the client is authenticated) → [`Engine::handle`], which
+//! checks the method's scope → response. Requests run concurrently, so a long call
+//! does not block `approval/respond`. Engine notifications are interleaved with
+//! responses on the same writer.
+
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::FutureExt;
+use serde_json::Value;
+use stewpot_auth::{AuthError, TokenBucket, TokenInfo, TokenIssuer};
+use stewpot_core::{ClientCtx, Engine};
+use stewpot_protocol::limits::{json_depth, parse_request, Limits};
+use stewpot_protocol::{
+    ErrorCode, InitializeParams, Notification, Request, RequestId, Response, RpcError, Scope,
+    SessionId,
+};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, Semaphore};
+use tokio::task::JoinSet;
+
+/// One inbound frame as delivered by a transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inbound {
+    /// A complete text frame (one line for stdio, one message for WebSocket).
+    Text(String),
+    /// A frame larger than the size limit. Its content was discarded unread.
+    TooLarge,
+    /// A frame that is not valid UTF-8.
+    NotUtf8,
+}
+
+/// The receiving half of a transport.
+#[async_trait]
+pub trait FrameReader: Send {
+    /// The next frame, or `None` when the peer closed the connection or the
+    /// transport failed.
+    async fn next_frame(&mut self) -> Option<Inbound>;
+}
+
+/// The sending half of a transport.
+#[async_trait]
+pub trait FrameWriter: Send {
+    /// Send one text frame.
+    async fn send_frame(&mut self, text: String) -> io::Result<()>;
+    /// Close the transport after the last frame.
+    async fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Newline-delimited frames over any byte stream. Lines longer than the limit are
+/// discarded as they arrive, never buffered whole.
+pub struct LineReader<R> {
+    inner: BufReader<R>,
+    max_bytes: usize,
+}
+
+impl<R: AsyncRead + Unpin + Send> LineReader<R> {
+    /// Read lines of at most `max_bytes` bytes from `inner`.
+    pub fn new(inner: R, max_bytes: usize) -> Self {
+        LineReader {
+            inner: BufReader::new(inner),
+            max_bytes,
+        }
+    }
+}
+
+#[async_trait]
+impl<R: AsyncRead + Unpin + Send> FrameReader for LineReader<R> {
+    async fn next_frame(&mut self) -> Option<Inbound> {
+        let mut line: Vec<u8> = Vec::new();
+        let mut too_large = false;
+        loop {
+            let (consumed, done) = {
+                let avail = match self.inner.fill_buf().await {
+                    Ok(b) => b,
+                    Err(_) => return None,
+                };
+                if avail.is_empty() {
+                    // EOF: deliver a final unterminated line, if any.
+                    if line.is_empty() && !too_large {
+                        return None;
+                    }
+                    (0, true)
+                } else {
+                    let (chunk, consumed, done) = match avail.iter().position(|b| *b == b'\n') {
+                        Some(pos) => (&avail[..pos], pos + 1, true),
+                        None => (avail, avail.len(), false),
+                    };
+                    if !too_large {
+                        if line.len() + chunk.len() > self.max_bytes {
+                            too_large = true;
+                            line = Vec::new();
+                        } else {
+                            line.extend_from_slice(chunk);
+                        }
+                    }
+                    (consumed, done)
+                }
+            };
+            self.inner.consume(consumed);
+            if !done {
+                continue;
+            }
+            if too_large {
+                return Some(Inbound::TooLarge);
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if line.iter().all(|b| b.is_ascii_whitespace()) {
+                if consumed == 0 {
+                    return None;
+                }
+                line.clear();
+                continue;
+            }
+            return Some(match String::from_utf8(line) {
+                Ok(s) => Inbound::Text(s),
+                Err(_) => Inbound::NotUtf8,
+            });
+        }
+    }
+}
+
+/// Newline-delimited frames to any byte sink.
+pub struct LineWriter<W> {
+    inner: W,
+}
+
+impl<W: AsyncWrite + Unpin + Send> LineWriter<W> {
+    /// Write lines to `inner`.
+    pub fn new(inner: W) -> Self {
+        LineWriter { inner }
+    }
+}
+
+#[async_trait]
+impl<W: AsyncWrite + Unpin + Send> FrameWriter for LineWriter<W> {
+    async fn send_frame(&mut self, mut text: String) -> io::Result<()> {
+        text.push('\n');
+        self.inner.write_all(text.as_bytes()).await?;
+        self.inner.flush().await
+    }
+
+    async fn close(&mut self) -> io::Result<()> {
+        self.inner.shutdown().await
+    }
+}
+
+/// Who a pre-trusted client is.
+#[derive(Clone, Debug)]
+pub struct Identity {
+    /// Owner.
+    pub owner: String,
+    /// Scopes.
+    pub scopes: Vec<Scope>,
+    /// Session binding; `None` means every session of the owner.
+    pub sessions: Option<Vec<SessionId>>,
+}
+
+/// How a connection authenticates.
+#[derive(Clone, Debug)]
+pub enum AuthMode {
+    /// The transport itself authenticates the peer (stdio: the spawning process,
+    /// CSEC-2). The client still has to call `initialize` first.
+    Trusted(Identity),
+    /// Bearer tokens. `preauth` holds the claims of a token already verified at the
+    /// transport level (the WebSocket upgrade); otherwise `initialize` must carry
+    /// `params.token`.
+    Token {
+        /// Verifies tokens and checks revocation.
+        issuer: Arc<TokenIssuer>,
+        /// A token verified before the connection loop started.
+        preauth: Option<TokenInfo>,
+    },
+}
+
+/// Per-connection limits.
+#[derive(Clone, Debug)]
+pub struct ConnConfig {
+    /// Message size and nesting limits.
+    pub limits: Limits,
+    /// Burst size of the per-connection rate limit.
+    pub rate_burst: u32,
+    /// Sustained requests per second.
+    pub rate_per_sec: f64,
+    /// Requests handled at once; further frames wait (backpressure).
+    pub max_in_flight: usize,
+    /// Failed `initialize` authentications before the connection is closed.
+    pub max_auth_failures: u32,
+    /// How long in-flight requests may finish after the peer stops sending.
+    pub drain_timeout: Duration,
+}
+
+impl Default for ConnConfig {
+    fn default() -> Self {
+        ConnConfig {
+            limits: Limits::default(),
+            rate_burst: 200,
+            rate_per_sec: 100.0,
+            max_in_flight: 64,
+            max_auth_failures: 3,
+            drain_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A new client connection ID: `c_<uuid v7>`.
+pub fn new_client_id() -> String {
+    format!("c_{}", uuid::Uuid::now_v7())
+}
+
+enum State {
+    Unauthenticated {
+        failures: u32,
+    },
+    Ready {
+        ctx: Arc<ClientCtx>,
+        token: Option<TokenInfo>,
+    },
+}
+
+/// Run a connection with default limits until the peer disconnects.
+pub async fn run_connection<R, W>(engine: Engine, reader: R, writer: W, auth: AuthMode)
+where
+    R: FrameReader,
+    W: FrameWriter + 'static,
+{
+    run_connection_with(engine, reader, writer, auth, ConnConfig::default()).await
+}
+
+/// Serve newline-delimited JSON-RPC on a byte stream pair (stdio, pipes, tests).
+pub async fn run_lines<R, W>(engine: Engine, reader: R, writer: W, auth: AuthMode, cfg: ConnConfig)
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let max = cfg.limits.max_bytes;
+    run_connection_with(
+        engine,
+        LineReader::new(reader, max),
+        LineWriter::new(writer),
+        auth,
+        cfg,
+    )
+    .await
+}
+
+/// Run a connection until the peer disconnects, then call [`Engine::disconnect`].
+pub async fn run_connection_with<R, W>(
+    engine: Engine,
+    mut reader: R,
+    writer: W,
+    auth: AuthMode,
+    cfg: ConnConfig,
+) where
+    R: FrameReader,
+    W: FrameWriter + 'static,
+{
+    let client_id = new_client_id();
+    let (out_tx, out_rx) = mpsc::channel::<String>(256);
+    let (notif_tx, notif_rx) = mpsc::unbounded_channel::<Notification>();
+    let writer_task = tokio::spawn(write_loop(writer, out_rx, notif_rx));
+
+    let mut state = State::Unauthenticated { failures: 0 };
+    let mut bucket = TokenBucket::new(cfg.rate_burst, cfg.rate_per_sec);
+    let in_flight = Arc::new(Semaphore::new(cfg.max_in_flight.max(1)));
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    tracing::debug!(client_id, "connection opened");
+
+    while let Some(frame) = reader.next_frame().await {
+        while tasks.try_join_next().is_some() {}
+        let text = match frame {
+            Inbound::Text(t) => t,
+            Inbound::TooLarge => {
+                if bucket.try_take().is_ok()
+                    && !send(
+                        &out_tx,
+                        Response::err(
+                            None,
+                            RpcError::new(ErrorCode::InvalidRequest, "message too large"),
+                        ),
+                    )
+                    .await
+                {
+                    break;
+                }
+                continue;
+            }
+            Inbound::NotUtf8 => {
+                if bucket.try_take().is_ok()
+                    && !send(
+                        &out_tx,
+                        Response::err(
+                            None,
+                            RpcError::new(ErrorCode::ParseError, "message is not UTF-8"),
+                        ),
+                    )
+                    .await
+                {
+                    break;
+                }
+                continue;
+            }
+        };
+        let req = match parse_request(&text, &cfg.limits) {
+            Ok(r) => r,
+            Err(e) => {
+                if bucket.try_take().is_ok()
+                    && !send(&out_tx, Response::err(salvage_id(&text, &cfg.limits), e)).await
+                {
+                    break;
+                }
+                continue;
+            }
+        };
+        drop(text);
+        if let Err(wait) = bucket.try_take() {
+            if let Some(id) = req.id {
+                let mut e = RpcError::new(ErrorCode::RateLimited, "rate limit exceeded");
+                e.data.retry_after_ms =
+                    Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1));
+                if !send(&out_tx, Response::err(Some(id), e)).await {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        match &mut state {
+            State::Unauthenticated { failures } => {
+                if req.method != "initialize" {
+                    if let Some(id) = req.id {
+                        let e = RpcError::new(ErrorCode::Unauthenticated, "call initialize first");
+                        if !send(&out_tx, Response::err(Some(id), e)).await {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                let Some(id) = req.id.clone() else { continue };
+                match initialize(&engine, &auth, &client_id, &notif_tx, req) {
+                    Ok((ctx, token, result)) => {
+                        tracing::info!(client_id, owner = %ctx.owner, "client authenticated");
+                        state = State::Ready { ctx, token };
+                        if !send(&out_tx, Response::ok(Some(id), result)).await {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let fatal = if e.kind() == ErrorCode::Unauthenticated {
+                            *failures += 1;
+                            tracing::warn!(
+                                client_id,
+                                failures = *failures,
+                                "authentication failed"
+                            );
+                            *failures >= cfg.max_auth_failures
+                        } else {
+                            false
+                        };
+                        if !send(&out_tx, Response::err(Some(id), e)).await || fatal {
+                            break;
+                        }
+                    }
+                }
+            }
+            State::Ready { ctx, token } => {
+                if req.method == "initialize" {
+                    if let Some(id) = req.id {
+                        if !send(
+                            &out_tx,
+                            Response::err(Some(id), RpcError::conflict("already initialized")),
+                        )
+                        .await
+                        {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if let (Some(info), AuthMode::Token { issuer, .. }) = (token.as_ref(), &auth) {
+                    if let Err(e) = issuer.check_live(info) {
+                        tracing::info!(client_id, reason = %e, "closing connection: token no longer valid");
+                        if let Some(id) = req.id {
+                            send(&out_tx, Response::err(Some(id), e.to_rpc())).await;
+                        }
+                        break;
+                    }
+                }
+                let Ok(permit) = in_flight.clone().acquire_owned().await else {
+                    break;
+                };
+                let engine = engine.clone();
+                let ctx = ctx.clone();
+                let out_tx = out_tx.clone();
+                tasks.spawn(async move {
+                    let Request {
+                        id, method, params, ..
+                    } = req;
+                    let result = AssertUnwindSafe(engine.handle(&ctx, &method, params))
+                        .catch_unwind()
+                        .await;
+                    let result = result.unwrap_or_else(|_| {
+                        tracing::error!(method, "method handler panicked");
+                        Err(RpcError::internal("internal error"))
+                    });
+                    if let Some(id) = id {
+                        let resp = match result {
+                            Ok(v) => Response::ok(Some(id), v),
+                            Err(e) => Response::err(Some(id), e),
+                        };
+                        send(&out_tx, resp).await;
+                    }
+                    drop(permit);
+                });
+            }
+        }
+    }
+
+    // The peer stopped sending: let in-flight requests finish, then clean up.
+    if tokio::time::timeout(cfg.drain_timeout, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tasks.abort_all();
+    }
+    engine.disconnect(&client_id);
+    drop(state);
+    drop(notif_tx);
+    drop(out_tx);
+    let _ = writer_task.await;
+    tracing::debug!(client_id, "connection closed");
+}
+
+/// Authenticate an `initialize` request and build the client's context.
+fn initialize(
+    engine: &Engine,
+    auth: &AuthMode,
+    client_id: &str,
+    notif_tx: &mpsc::UnboundedSender<Notification>,
+    req: Request,
+) -> Result<(Arc<ClientCtx>, Option<TokenInfo>, Value), RpcError> {
+    let params: InitializeParams = serde_json::from_value(req.params)
+        .map_err(|_| RpcError::invalid_params("invalid initialize parameters"))?;
+    let (identity, token) = match auth {
+        AuthMode::Trusted(id) => (id.clone(), None),
+        AuthMode::Token { issuer, preauth } => {
+            let info = match (preauth, params.token.as_deref()) {
+                (Some(info), _) => {
+                    issuer.check_live(info).map_err(|e| e.to_rpc())?;
+                    info.clone()
+                }
+                (None, Some(t)) => issuer.verify(t).map_err(|e: AuthError| e.to_rpc())?,
+                (None, None) => {
+                    return Err(RpcError::new(
+                        ErrorCode::Unauthenticated,
+                        "a bearer token is required",
+                    ))
+                }
+            };
+            let id = Identity {
+                owner: info.owner.clone(),
+                scopes: info.scopes.clone(),
+                sessions: info.sessions.clone(),
+            };
+            (id, Some(info))
+        }
+    };
+    let ctx = ClientCtx {
+        client_id: client_id.to_string(),
+        owner: identity.owner,
+        scopes: identity.scopes,
+        sessions: identity.sessions,
+        capabilities: params.capabilities.clone(),
+        outbound: notif_tx.clone(),
+    };
+    let result = engine.initialize(&ctx, &params)?;
+    let value = serde_json::to_value(result).map_err(|_| RpcError::internal("internal error"))?;
+    Ok((Arc::new(ctx), token, value))
+}
+
+/// Recover the request ID of a frame that parsed as JSON but was not a valid
+/// request, so the error can be correlated. Only for frames within limits.
+fn salvage_id(text: &str, limits: &Limits) -> Option<RequestId> {
+    if text.len() > limits.max_bytes || json_depth(text) > limits.max_depth {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    serde_json::from_value(v.get("id")?.clone()).ok()
+}
+
+/// Queue a response. Returns false when the writer is gone.
+async fn send(out: &mpsc::Sender<String>, resp: Response) -> bool {
+    match serde_json::to_string(&resp) {
+        Ok(s) => out.send(s).await.is_ok(),
+        Err(_) => true,
+    }
+}
+
+async fn write_loop<W: FrameWriter>(
+    mut writer: W,
+    mut out_rx: mpsc::Receiver<String>,
+    mut notif_rx: mpsc::UnboundedReceiver<Notification>,
+) {
+    let mut notif_open = true;
+    loop {
+        let frame = tokio::select! {
+            r = out_rx.recv() => match r {
+                Some(s) => s,
+                None => break,
+            },
+            n = notif_rx.recv(), if notif_open => match n {
+                Some(n) => match serde_json::to_string(&n) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                },
+                None => {
+                    notif_open = false;
+                    continue;
+                }
+            },
+        };
+        if writer.send_frame(frame).await.is_err() {
+            break;
+        }
+    }
+    let _ = writer.close().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn frames(input: &[u8], max: usize) -> Vec<Inbound> {
+        let mut r = LineReader::new(input, max);
+        let mut out = vec![];
+        while let Some(f) = r.next_frame().await {
+            out.push(f);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn line_reader_splits_and_limits() {
+        let f = frames(b"abc\r\n\n  \nde\nxxxxxxxxxxxx\nok\n\xff\xfe\ntail", 8).await;
+        assert_eq!(
+            f,
+            vec![
+                Inbound::Text("abc".into()),
+                Inbound::Text("de".into()),
+                Inbound::TooLarge,
+                Inbound::Text("ok".into()),
+                Inbound::NotUtf8,
+                Inbound::Text("tail".into()),
+            ]
+        );
+        assert_eq!(frames(b"", 8).await, vec![]);
+        assert_eq!(frames(b"\n\n", 8).await, vec![]);
+        assert_eq!(frames(b"123456789", 8).await, vec![Inbound::TooLarge]);
+        assert_eq!(
+            frames(b"12345678", 8).await,
+            vec![Inbound::Text("12345678".into())]
+        );
+    }
+
+    #[test]
+    fn salvages_ids_only_when_safe() {
+        let l = Limits::default();
+        assert_eq!(
+            salvage_id(r#"{"id":7,"method":3}"#, &l),
+            Some(RequestId::Num(7))
+        );
+        assert_eq!(
+            salvage_id(r#"{"id":"x"}"#, &l),
+            Some(RequestId::Str("x".into()))
+        );
+        assert_eq!(salvage_id(r#"{"id":{"a":1}}"#, &l), None);
+        assert_eq!(salvage_id("nope", &l), None);
+        let tiny = Limits {
+            max_bytes: 4,
+            max_depth: 64,
+        };
+        assert_eq!(salvage_id(r#"{"id":7}"#, &tiny), None);
+    }
+
+    struct VecWriter(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[async_trait]
+    impl FrameWriter for VecWriter {
+        async fn send_frame(&mut self, text: String) -> io::Result<()> {
+            self.0.lock().unwrap().push(text);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_interleaves_notifications_and_responses() {
+        let frames = Arc::new(std::sync::Mutex::new(vec![]));
+        let (out_tx, out_rx) = mpsc::channel(8);
+        let (n_tx, n_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(write_loop(VecWriter(frames.clone()), out_rx, n_rx));
+        let note = Notification {
+            jsonrpc: "2.0".into(),
+            method: "event".into(),
+            params: serde_json::json!({"x": 1}),
+        };
+        n_tx.send(note.clone()).unwrap();
+        tokio::task::yield_now().await;
+        assert!(send(&out_tx, Response::ok(Some(RequestId::Num(1)), Value::Null)).await);
+        n_tx.send(note).unwrap();
+        // Notification senders outliving the connection do not keep the writer alive.
+        drop(out_tx);
+        task.await.unwrap();
+        let frames = frames.lock().unwrap();
+        assert!(frames.iter().any(|f| f.contains(r#""method":"event""#)));
+        assert!(frames.iter().any(|f| f.contains(r#""id":1"#)));
+        drop(n_tx);
+    }
+
+    #[test]
+    fn client_ids_are_uuid_v7() {
+        let id = new_client_id();
+        let uuid = uuid::Uuid::parse_str(id.strip_prefix("c_").unwrap()).unwrap();
+        assert_eq!(uuid.get_version_num(), 7);
+    }
+}

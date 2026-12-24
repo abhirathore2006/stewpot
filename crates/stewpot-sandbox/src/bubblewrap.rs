@@ -1,0 +1,297 @@
+//! The Linux Bubblewrap backend (`bubblewrap`).
+//!
+//! The command is wrapped as `bwrap <options> -- <program> <args...>`:
+//!
+//! - `--die-with-parent --new-session --unshare-all`, plus `--share-net` when the network is
+//!   `Any` or `Hosts`.
+//! - Reads: `--ro-bind / /` when `read_roots` is empty; otherwise `--ro-bind-try` of the
+//!   system directories and each read root.
+//! - `--dev /dev --proc /proc`.
+//! - Writes: `--bind` of each write root (which must exist).
+//! - `deny_paths` (POL-5), mounted last so they cover the binds: an existing directory gets an
+//!   empty read-only `--tmpfs`; an existing file gets `--ro-bind /dev/null`. A deny path that
+//!   does not exist when the command starts has nothing to hide and is skipped.
+//! - `--chdir` to the command's working directory.
+//!
+//! Known gap: `Hosts` needs `--share-net` so the command can reach the proxy on the host's
+//! loopback, which means the proxy is advisory there: a command that ignores `HTTP(S)_PROXY`
+//! can connect directly. Closing it needs a private network namespace bridged to the proxy
+//! over a Unix socket; until then this backend does not fully meet SBX-5 for `Hosts`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
+
+use crate::paths::canonicalize_lossy;
+use crate::proxy::ProxyPool;
+
+/// System directories bound read-only when `read_roots` is non-empty.
+const SYSTEM_READ_PATHS: &[&str] =
+    &["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix/store", "/run/current-system"];
+
+/// Find `bwrap` on the PATH of this process.
+pub fn find_bwrap() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("bwrap")).find(|c| c.is_file())
+}
+
+fn path_string(p: &Path) -> Result<String, SandboxError> {
+    p.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| SandboxError(format!("non-UTF-8 path cannot be sandboxed: {}", p.display())))
+}
+
+/// The Bubblewrap backend. See the module docs.
+///
+/// Like [`SeatbeltSandbox`](crate::SeatbeltSandbox), it starts one egress proxy per distinct
+/// host set from its [`ProxyPool`] on first use.
+#[derive(Clone, Debug)]
+pub struct BubblewrapSandbox {
+    bwrap: PathBuf,
+    proxies: Arc<ProxyPool>,
+}
+
+impl BubblewrapSandbox {
+    /// A backend using the `bwrap` found on PATH, or `None` when there is none.
+    pub fn detect() -> Option<Self> {
+        find_bwrap().map(Self::with_program)
+    }
+
+    /// A backend using the `bwrap` at `program`, with its own proxy pool.
+    pub fn with_program(program: impl Into<PathBuf>) -> Self {
+        BubblewrapSandbox { bwrap: program.into(), proxies: Arc::new(ProxyPool::new()) }
+    }
+
+    /// Use `pool` for egress proxies.
+    pub fn with_proxy_pool(mut self, pool: Arc<ProxyPool>) -> Self {
+        self.proxies = pool;
+        self
+    }
+
+    /// The `bwrap` program this backend runs.
+    pub fn program(&self) -> &Path {
+        &self.bwrap
+    }
+
+    /// The `bwrap` arguments (everything after the program name) for `cmd` under `profile`.
+    pub fn build_args(&self, cmd: &CommandSpec, profile: &SandboxProfile) -> Result<Vec<String>, SandboxError> {
+        let mut a: Vec<String> = ["--die-with-parent", "--new-session", "--unshare-all"].map(String::from).to_vec();
+        let net = match &profile.network {
+            NetworkAccess::Any => true,
+            NetworkAccess::Hosts(h) => !h.is_empty(),
+            NetworkAccess::None => false,
+        };
+        if net {
+            a.push("--share-net".into());
+        }
+
+        if profile.read_roots.is_empty() {
+            a.extend(["--ro-bind", "/", "/"].map(String::from));
+        } else {
+            let mut roots: Vec<String> = SYSTEM_READ_PATHS.iter().map(|s| s.to_string()).collect();
+            for r in &profile.read_roots {
+                roots.push(path_string(&canonicalize_lossy(r)?)?);
+            }
+            for r in roots {
+                a.extend(["--ro-bind-try".to_string(), r.clone(), r]);
+            }
+        }
+        a.extend(["--dev", "/dev", "--proc", "/proc"].map(String::from));
+
+        for w in &profile.write_roots {
+            let w = canonicalize_lossy(w)?;
+            if !w.exists() {
+                return Err(SandboxError(format!("write root does not exist: {}", w.display())));
+            }
+            let s = path_string(&w)?;
+            a.extend(["--bind".to_string(), s.clone(), s]);
+        }
+
+        for d in &profile.deny_paths {
+            let d = canonicalize_lossy(d)?;
+            let s = path_string(&d)?;
+            if d.is_dir() {
+                a.extend(["--tmpfs".to_string(), s.clone(), "--remount-ro".to_string(), s]);
+            } else if d.exists() {
+                a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s]);
+            }
+        }
+
+        a.extend(["--chdir".to_string(), path_string(&cmd.cwd)?, "--".to_string(), cmd.program.clone()]);
+        a.extend(cmd.args.iter().cloned());
+        Ok(a)
+    }
+}
+
+impl Sandbox for BubblewrapSandbox {
+    fn name(&self) -> &str {
+        "bubblewrap"
+    }
+
+    fn is_enforcing(&self) -> bool {
+        true
+    }
+
+    fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        let args = self.build_args(&cmd, profile)?;
+        let mut env = cmd.env;
+        if let NetworkAccess::Hosts(h) = &profile.network {
+            if !h.is_empty() {
+                let proxy = self.proxies.get(h)?;
+                env.remove("NO_PROXY");
+                env.remove("no_proxy");
+                env.extend(proxy.proxy_env());
+            }
+        }
+        Ok(CommandSpec { program: path_string(&self.bwrap)?, args, cwd: cmd.cwd, env, stdin: cmd.stdin })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use stewpot_core::sandbox::ResourceLimits;
+
+    fn cmd() -> CommandSpec {
+        CommandSpec {
+            program: "cat".into(),
+            args: vec!["a b".into()],
+            cwd: "/work".into(),
+            env: BTreeMap::new(),
+            stdin: None,
+        }
+    }
+
+    fn profile(network: NetworkAccess) -> SandboxProfile {
+        SandboxProfile {
+            read_roots: vec![],
+            write_roots: vec![],
+            deny_paths: vec![],
+            network,
+            limits: ResourceLimits::default(),
+        }
+    }
+
+    fn pos(args: &[String], needle: &[&str]) -> Option<usize> {
+        args.windows(needle.len()).position(|w| w.iter().zip(needle).all(|(a, b)| a == b))
+    }
+
+    #[test]
+    fn base_argv_without_network() {
+        let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
+        let a = sb.build_args(&cmd(), &profile(NetworkAccess::None)).unwrap();
+        assert_eq!(
+            a,
+            [
+                "--die-with-parent", "--new-session", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
+                "/proc", "--chdir", "/work", "--", "cat", "a b"
+            ]
+        );
+    }
+
+    #[test]
+    fn network_shared_only_for_any_or_hosts() {
+        let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
+        let any = sb.build_args(&cmd(), &profile(NetworkAccess::Any)).unwrap();
+        assert!(any.contains(&"--share-net".to_string()));
+        let hosts = sb.build_args(&cmd(), &profile(NetworkAccess::Hosts(vec!["a.com".into()]))).unwrap();
+        assert!(hosts.contains(&"--share-net".to_string()));
+        let empty = sb.build_args(&cmd(), &profile(NetworkAccess::Hosts(vec![]))).unwrap();
+        assert!(!empty.contains(&"--share-net".to_string()));
+    }
+
+    #[test]
+    fn write_roots_and_denies_are_mounted_in_order() {
+        let ws = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(ws.path()).unwrap();
+        std::fs::create_dir(root.join("secrets")).unwrap();
+        std::fs::write(root.join(".env"), "X=1").unwrap();
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![ws.path().to_path_buf()];
+        p.deny_paths = vec![ws.path().join("secrets"), ws.path().join(".env"), ws.path().join("missing")];
+        let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
+        let a = sb.build_args(&cmd(), &p).unwrap();
+        let r = root.to_str().unwrap();
+        let s = root.join("secrets");
+        let s = s.to_str().unwrap();
+        let e = root.join(".env");
+        let e = e.to_str().unwrap();
+        let bind = pos(&a, &["--bind", r, r]).expect("write root bound");
+        let tmpfs = pos(&a, &["--tmpfs", s, "--remount-ro", s]).expect("deny dir hidden");
+        let null = pos(&a, &["--ro-bind", "/dev/null", e]).expect("deny file hidden");
+        assert!(pos(&a, &["--ro-bind", "/", "/"]).unwrap() < bind);
+        assert!(bind < tmpfs && bind < null);
+        assert!(!a.iter().any(|x| x.ends_with("missing")));
+    }
+
+    #[test]
+    fn read_roots_replace_the_root_bind() {
+        let mut p = profile(NetworkAccess::None);
+        p.read_roots = vec![PathBuf::from("/nonexistent-src")];
+        let a = BubblewrapSandbox::with_program("bwrap").build_args(&cmd(), &p).unwrap();
+        assert!(pos(&a, &["--ro-bind", "/", "/"]).is_none());
+        assert!(pos(&a, &["--ro-bind-try", "/usr", "/usr"]).is_some());
+        assert!(pos(&a, &["--ro-bind-try", "/nonexistent-src", "/nonexistent-src"]).is_some());
+    }
+
+    #[test]
+    fn missing_write_root_is_an_error() {
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![PathBuf::from("/nonexistent-stewpot-root")];
+        assert!(BubblewrapSandbox::with_program("bwrap").build_args(&cmd(), &p).is_err());
+    }
+
+    #[test]
+    fn wrap_sets_program_and_proxy_env() {
+        let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
+        let w = sb.wrap(cmd(), &profile(NetworkAccess::Hosts(vec!["a.com".into()]))).unwrap();
+        assert_eq!(w.program, "/usr/bin/bwrap");
+        assert!(w.env.get("HTTPS_PROXY").is_some_and(|u| u.contains("@127.0.0.1:")));
+        assert_eq!(w.args.last().map(String::as_str), Some("a b"));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use stewpot_core::sandbox::{allowlisted_env, run_command};
+        use tokio_util::sync::CancellationToken;
+
+        #[tokio::test]
+        async fn confines_writes_when_bwrap_is_installed() {
+            let Some(sb) = BubblewrapSandbox::detect() else {
+                eprintln!("bwrap not installed; skipping");
+                return;
+            };
+            let ws = tempfile::tempdir().unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let mut p = profile(NetworkAccess::None);
+            p.write_roots = vec![ws.path().to_path_buf()];
+            let run = |path: PathBuf| {
+                let sb = sb.clone();
+                let p = p.clone();
+                async move {
+                    let c = CommandSpec {
+                        program: "touch".into(),
+                        args: vec![path.to_string_lossy().into_owned()],
+                        cwd: std::env::temp_dir(),
+                        env: allowlisted_env(&[]),
+                        stdin: None,
+                    };
+                    let w = sb.wrap(c, &p).unwrap();
+                    run_command(&w, &p.limits, &CancellationToken::new(), None).await.unwrap()
+                }
+            };
+            let inside = run(ws.path().join("ok")).await;
+            if inside.status != Some(0) {
+                eprintln!("bwrap cannot run here (user namespaces disabled?): {}", inside.output);
+                return;
+            }
+            assert!(ws.path().join("ok").exists());
+            let outside = run(other.path().join("no")).await;
+            assert_ne!(outside.status, Some(0));
+            assert!(!other.path().join("no").exists());
+        }
+    }
+}

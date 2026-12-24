@@ -1,0 +1,35 @@
+//! Stewpot transports (PROTO-2, PROTO-12, CSEC-2 to CSEC-5, CSEC-10, CSEC-13).
+//!
+//! - [`serve_stdio`]: newline-delimited JSON-RPC on stdin/stdout for the spawning
+//!   process.
+//! - [`serve_ws`] / [`WsServer`]: WebSocket on loopback (or TLS elsewhere), with
+//!   bearer tokens from `stewpot-auth` and Host/Origin checks.
+//! - [`run_connection`]: the transport-independent loop both use; tests and the
+//!   CLI can drive it over any [`FrameReader`]/[`FrameWriter`] pair, or over a byte
+//!   stream with [`run_lines`].
+//!
+//! Every inbound frame is size- and depth-checked before parsing, rate-limited,
+//! and refused unless the client has authenticated with `initialize`; the engine
+//! then checks the method's scope. Client-supplied data is passed to the engine
+//! only as parsed JSON values, never interpreted here (CSEC-13).
+
+#![warn(missing_docs)]
+#![forbid(unsafe_code)]
+
+mod conn;
+mod stdio;
+mod tls;
+mod ws;
+
+pub use conn::{
+    new_client_id, run_connection, run_connection_with, run_lines, AuthMode, ConnConfig,
+    FrameReader, FrameWriter, Identity, Inbound, LineReader, LineWriter,
+};
+pub use stdio::{current_user, serve_stdio, serve_stdio_with};
+pub use tls::{load_tls_config, tls_config};
+pub use ws::{
+    serve_ws, ServeError, WsConfig, WsReader, WsServer, WsWriter, BEARER_SUBPROTOCOL_PREFIX,
+    DEFAULT_WS_PORT, SUBPROTOCOL,
+};
+
+pub use tokio_rustls::rustls;

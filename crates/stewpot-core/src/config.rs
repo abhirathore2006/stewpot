@@ -1,0 +1,545 @@
+//! Configuration: layered TOML files, project trust and rule conversion.
+//!
+//! Layers (POL-6): system, user, project, session, imported. Deny lists are
+//! unioned and never shrink. Project and imported config can only tighten:
+//! they cannot set auto or dangerous mode, enable experimental flags (FLG-4) or,
+//! for imported config, add allow rules (XH-10). Nothing loads unless the
+//! session names its source (SDK-15).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use stewpot_policy as policy;
+use stewpot_protocol::{
+    Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec,
+};
+
+use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
+
+/// Current config schema version (STB-9).
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Largest instruction file loaded (CTX-6).
+pub const MAX_INSTRUCTIONS: usize = 64 * 1024;
+
+/// A hook definition (HOOK-1 to HOOK-5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// Name, for logs.
+    #[serde(default)]
+    pub name: String,
+    /// Event: `session_start`, `session_end`, `user_prompt`, `pre_model`, `post_model`,
+    /// `pre_tool`, `post_tool`, `pre_compact`, `subagent_start`, `subagent_stop`,
+    /// `task_update`, `message_received`, `stop`.
+    pub event: String,
+    /// Shell command; receives JSON on stdin, may print JSON on stdout.
+    pub command: String,
+    /// Tool-name glob for tool events.
+    #[serde(default)]
+    pub matcher: Option<String>,
+    /// Timeout in milliseconds (HOOK-4). Default 10 s.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Sandbox settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// Hosts commands may reach (SBX-3). Empty means none.
+    #[serde(default)]
+    pub network: Vec<String>,
+    /// Extra writable roots.
+    #[serde(default)]
+    pub write: Vec<String>,
+}
+
+/// One config file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigFile {
+    /// Schema version.
+    #[serde(default)]
+    pub version: Option<u32>,
+    /// Default model, `provider/model`.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Reviewer model for auto mode (MDL-2).
+    #[serde(default)]
+    pub reviewer_model: Option<String>,
+    /// Compaction model.
+    #[serde(default)]
+    pub compaction_model: Option<String>,
+    /// Fallback models, in order (MDL-3).
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    /// Default mode.
+    #[serde(default)]
+    pub mode: Option<Mode>,
+    /// Budgets.
+    #[serde(default)]
+    pub budgets: Option<Budgets>,
+    /// Flags.
+    #[serde(default)]
+    pub flags: BTreeMap<String, bool>,
+    /// Flags pinned to this file's value (system config only, FLG-3).
+    #[serde(default)]
+    pub locked_flags: Vec<String>,
+    /// Deny rules.
+    #[serde(default)]
+    pub deny: Vec<RuleSpec>,
+    /// Allow rules.
+    #[serde(default)]
+    pub allow: Vec<RuleSpec>,
+    /// Hooks.
+    #[serde(default)]
+    pub hooks: Vec<HookDef>,
+    /// MCP servers by name.
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerToml>,
+    /// Sandbox settings.
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
+    /// Subagent definitions (SUB-3).
+    #[serde(default)]
+    pub agents: BTreeMap<String, AgentDef>,
+}
+
+/// An MCP server as written in TOML (name comes from the table key).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerToml {
+    /// Command for stdio.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// URL for HTTP.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Tool filter.
+    #[serde(default)]
+    pub enabled_tools: Vec<String>,
+    /// `trusted` or `untrusted`.
+    #[serde(default)]
+    pub trust: Option<String>,
+    /// `shared` or `per_session`.
+    #[serde(default)]
+    pub instance: Option<String>,
+}
+
+/// A declarative subagent (SUB-3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDef {
+    /// What it is for; shown to the model.
+    pub description: String,
+    /// System prompt.
+    #[serde(default)]
+    pub prompt: String,
+    /// Tools it may use; empty means the parent's read-only tools.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Model.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Mode; never looser than the parent's.
+    #[serde(default)]
+    pub mode: Option<Mode>,
+}
+
+/// Parse one config file with precise errors (STB-9).
+pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
+    let cfg: ConfigFile = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+    if let Some(v) = cfg.version {
+        if v > CONFIG_VERSION {
+            return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
+        }
+    }
+    Ok(cfg)
+}
+
+/// Everything loaded for one session.
+#[derive(Clone, Debug, Default)]
+pub struct LoadedConfig {
+    /// Model.
+    pub model: Option<String>,
+    /// Reviewer model.
+    pub reviewer_model: Option<String>,
+    /// Compaction model.
+    pub compaction_model: Option<String>,
+    /// Fallbacks.
+    pub fallback_models: Vec<String>,
+    /// Mode.
+    pub mode: Option<Mode>,
+    /// Budgets.
+    pub budgets: Option<Budgets>,
+    /// Flag settings with their sources.
+    pub flags: Vec<FlagSetting>,
+    /// Locked flags.
+    pub locked_flags: Vec<String>,
+    /// Deny rules.
+    pub deny: Vec<policy::Rule>,
+    /// Allow rules.
+    pub allow: Vec<policy::Rule>,
+    /// Hooks, in deterministic order: by layer, then declaration (HOOK-5).
+    pub hooks: Vec<HookDef>,
+    /// MCP servers.
+    pub mcp_servers: Vec<McpServerSpec>,
+    /// Hosts the sandbox may reach.
+    pub network: Vec<String>,
+    /// Extra writable roots.
+    pub write_roots: Vec<String>,
+    /// Instruction texts with their origin label.
+    pub instructions: Vec<(String, String)>,
+    /// Subagents.
+    pub agents: BTreeMap<String, AgentDef>,
+    /// Loaded items, for config/explain.
+    pub items: Vec<ConfigItem>,
+    /// Skipped items and why.
+    pub skipped: Vec<ConfigItem>,
+}
+
+fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
+    ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
+}
+
+/// Convert a rule as written into a policy rule.
+pub fn rule_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> policy::Rule {
+    use policy::Matcher;
+    let path = |p: &str| expand_path_scope(p, env);
+    let m = match &spec.matcher {
+        MatcherSpec::Tool { tool } => Matcher::Tool(tool.clone()),
+        MatcherSpec::Command { program, args } => Matcher::Command { program: program.clone(), args: args.clone() },
+        MatcherSpec::Path { path: p } => Matcher::Path(path(p)),
+        MatcherSpec::Read { path: p } => Matcher::Read(path(p)),
+        MatcherSpec::Write { path: p } => Matcher::Write(path(p)),
+        MatcherSpec::Host { host } => Matcher::Host(expand_host_scope(host)),
+        MatcherSpec::Mcp { server, tool } => Matcher::Mcp { server: server.clone(), tool: tool.clone() },
+    };
+    policy::Rule::new(spec.id.clone(), layer, m)
+}
+
+/// Trusted project roots, stored in `<data_dir>/trusted.json` (SEC-6).
+pub struct Trust {
+    path: PathBuf,
+}
+
+impl Trust {
+    /// Trust store in a data directory.
+    pub fn new(data_dir: &Path) -> Self {
+        Trust { path: data_dir.join("trusted.json") }
+    }
+
+    /// Trusted folders.
+    pub fn list(&self) -> Vec<String> {
+        self.load()
+    }
+
+    fn load(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    /// True when `dir` is at or under a trusted root.
+    pub fn is_trusted(&self, dir: &Path) -> bool {
+        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        self.load().iter().any(|t| policy::is_under(t, &d))
+    }
+
+    /// Trust a directory.
+    pub fn trust(&self, dir: &Path) -> std::io::Result<()> {
+        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        let mut all = self.load();
+        if !all.contains(&d) {
+            all.push(d);
+        }
+        if let Some(p) = self.path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(&self.path, serde_json::to_string_pretty(&all).unwrap_or_default())
+    }
+}
+
+/// Loads configuration for a session from the sources it names.
+pub struct Loader<'a> {
+    /// Data directory (user config lives here).
+    pub data_dir: &'a Path,
+    /// System config path.
+    pub system_path: Option<PathBuf>,
+    /// Plan environment, for path expansion.
+    pub env: &'a PlanEnv,
+}
+
+impl Loader<'_> {
+    /// Load every named source. Errors in one file are reported, not fatal.
+    pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
+        let mut out = LoadedConfig::default();
+        let trust = Trust::new(self.data_dir);
+        let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
+        if wants_user {
+            if let Some(sys) = &self.system_path {
+                self.load_file(&mut out, sys, policy::Layer::System, FlagSource::System, "system");
+            }
+            let user = self.data_dir.join("config.toml");
+            self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
+        }
+        for s in sources {
+            match s {
+                ConfigSource::User => {}
+                ConfigSource::Project => {
+                    let ws = self.env.workspace.clone();
+                    self.load_folder(&mut out, &trust, &ws, "project");
+                }
+                ConfigSource::Folder { path } => {
+                    let p = crate::paths::normalize(Path::new(path));
+                    let origin = format!("folder:{}", p.display());
+                    self.load_folder(&mut out, &trust, &p, &origin);
+                }
+                ConfigSource::Import { ecosystem } => {
+                    let ws = self.env.workspace.clone();
+                    if !trust.is_trusted(&ws) {
+                        out.skipped.push(item("import", ecosystem, "import", Some("project is not trusted".into())));
+                        continue;
+                    }
+                    crate::import::import(&mut out, ecosystem, &ws, self.env);
+                }
+            }
+        }
+        out
+    }
+
+    fn load_folder(&self, out: &mut LoadedConfig, trust: &Trust, dir: &Path, origin: &str) {
+        if !trust.is_trusted(dir) {
+            out.skipped.push(item(
+                "config",
+                &dir.display().to_string(),
+                origin,
+                Some("project is not trusted; run `stewpot trust` in it to load its config".into()),
+            ));
+            return;
+        }
+        let file = dir.join(".stewpot").join("config.toml");
+        self.load_file(out, &file, policy::Layer::Project, FlagSource::Project, origin);
+        for name in ["AGENTS.md", ".stewpot/instructions.md"] {
+            load_instructions(out, &dir.join(name), &format!("{origin}:{name}"));
+        }
+    }
+
+    fn load_file(&self, out: &mut LoadedConfig, path: &Path, layer: policy::Layer, fsrc: FlagSource, origin: &str) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                out.skipped.push(item("config", &path.display().to_string(), origin, Some(e.to_string())));
+                return;
+            }
+        };
+        let cfg = match parse_config(&text, &path.display().to_string()) {
+            Ok(c) => c,
+            Err(e) => {
+                out.skipped.push(item("config", &path.display().to_string(), origin, Some(e)));
+                return;
+            }
+        };
+        out.items.push(item("config", &path.display().to_string(), origin, None));
+        let weak = matches!(layer, policy::Layer::Project | policy::Layer::Imported);
+        if let Some(m) = cfg.model {
+            if !weak {
+                out.model = Some(m);
+            } else {
+                out.skipped.push(item("model", &m, origin, Some("project config cannot choose the model".into())));
+            }
+        }
+        if !weak {
+            if cfg.reviewer_model.is_some() {
+                out.reviewer_model = cfg.reviewer_model;
+            }
+            if cfg.compaction_model.is_some() {
+                out.compaction_model = cfg.compaction_model;
+            }
+            if !cfg.fallback_models.is_empty() {
+                out.fallback_models = cfg.fallback_models;
+            }
+        }
+        if let Some(mode) = cfg.mode {
+            // Config never enables dangerous mode (POL-16); project config cannot loosen past manual.
+            let allowed = match mode {
+                Mode::Dangerous => false,
+                Mode::Auto => !weak,
+                Mode::Manual | Mode::Plan => true,
+            };
+            if allowed {
+                let looser = out.mode.is_some_and(|cur| mode.strictness() < cur.strictness());
+                if !(weak && looser) {
+                    out.mode = Some(mode);
+                }
+            } else {
+                out.skipped.push(item("mode", &format!("{mode:?}"), origin, Some("this layer may not set that mode".into())));
+            }
+        }
+        if let Some(b) = cfg.budgets {
+            out.budgets = Some(b);
+        }
+        for (name, enabled) in cfg.flags {
+            out.flags.push(FlagSetting { name: name.clone(), enabled, source: fsrc });
+            out.items.push(item("flag", &name, origin, Some(format!("{enabled}"))));
+        }
+        if layer == policy::Layer::System {
+            out.locked_flags.extend(cfg.locked_flags);
+        }
+        for r in &cfg.deny {
+            out.deny.push(rule_from_spec(r, layer, self.env));
+            out.items.push(item("deny_rule", &r.id, origin, None));
+        }
+        for r in &cfg.allow {
+            if layer == policy::Layer::Imported {
+                out.skipped.push(item("allow_rule", &r.id, origin, Some("imported config cannot add allow rules".into())));
+                continue;
+            }
+            out.allow.push(rule_from_spec(r, layer, self.env));
+            out.items.push(item("allow_rule", &r.id, origin, None));
+        }
+        for h in cfg.hooks {
+            out.items.push(item("hook", &h.name, origin, Some(h.event.clone())));
+            out.hooks.push(h);
+        }
+        for (name, s) in cfg.mcp_servers {
+            out.items.push(item("mcp_server", &name, origin, None));
+            out.mcp_servers.push(McpServerSpec {
+                name,
+                command: s.command,
+                args: s.args,
+                env: s.env,
+                url: s.url,
+                enabled_tools: s.enabled_tools,
+                trust: s.trust.unwrap_or_else(|| "untrusted".into()),
+                instance: s.instance.unwrap_or_else(|| "shared".into()),
+            });
+        }
+        if !weak {
+            out.network.extend(cfg.sandbox.network);
+            out.write_roots.extend(cfg.sandbox.write);
+        } else if !cfg.sandbox.network.is_empty() || !cfg.sandbox.write.is_empty() {
+            out.skipped.push(item("sandbox", "network/write", origin, Some("project config cannot widen the sandbox".into())));
+        }
+        for (name, a) in cfg.agents {
+            out.items.push(item("subagent", &name, origin, None));
+            out.agents.insert(name, a);
+        }
+    }
+}
+
+/// Load an instruction file with a size cap and an origin label (CTX-6).
+pub fn load_instructions(out: &mut LoadedConfig, path: &Path, origin: &str) {
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut note = None;
+    if text.len() > MAX_INSTRUCTIONS {
+        let mut cut = MAX_INSTRUCTIONS;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        note = Some(format!("truncated to {MAX_INSTRUCTIONS} bytes"));
+    }
+    if out.instructions.iter().any(|(_, t)| *t == text) {
+        out.skipped.push(item("instructions", &path.display().to_string(), origin, Some("duplicate content".into())));
+        return;
+    }
+    out.items.push(item("instructions", &path.display().to_string(), origin, note));
+    out.instructions.push((origin.to_string(), text));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(ws: &Path) -> PlanEnv {
+        PlanEnv { workspace: ws.to_path_buf(), scratch: ws.join(".scratch"), home: PathBuf::from("/home/u") }
+    }
+
+    #[test]
+    fn parses_full_file() {
+        let cfg = parse_config(
+            r#"
+            version = 1
+            model = "anthropic/claude-opus-5-5"
+            mode = "auto"
+            [flags]
+            "subagents" = false
+            [[deny]]
+            id = "no-curl"
+            match = "command"
+            program = "curl"
+            [[allow]]
+            id = "cargo"
+            match = "command"
+            program = "cargo"
+            [[hooks]]
+            name = "fmt"
+            event = "post_tool"
+            command = "cargo fmt"
+            [mcp_servers.github]
+            url = "https://example.test/mcp"
+            [sandbox]
+            network = ["crates.io"]
+            "#,
+            "t",
+        )
+        .unwrap();
+        assert_eq!(cfg.deny.len(), 1);
+        assert_eq!(cfg.mcp_servers.len(), 1);
+    }
+
+    #[test]
+    fn unknown_keys_are_errors() {
+        assert!(parse_config("modle = \"x\"", "t").unwrap_err().contains("modle"));
+        assert!(parse_config("version = 99", "t").is_err());
+    }
+
+    #[test]
+    fn untrusted_projects_load_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), "[[allow]]\nid=\"all\"\nmatch=\"tool\"\ntool=\"*\"\n").unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "be nice").unwrap();
+        let e = env(&ws);
+        let loader = Loader { data_dir: dir.path(), system_path: None, env: &e };
+        let out = loader.load(&[ConfigSource::Project]);
+        assert!(out.allow.is_empty() && out.instructions.is_empty());
+        assert_eq!(out.skipped.len(), 1);
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let out = loader.load(&[ConfigSource::Project]);
+        assert_eq!(out.allow.len(), 1);
+        assert_eq!(out.instructions.len(), 1);
+    }
+
+    #[test]
+    fn project_cannot_loosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n").unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let e = env(&ws);
+        let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[ConfigSource::Project]);
+        assert_eq!(out.mode, None);
+        assert!(out.network.is_empty());
+    }
+
+    #[test]
+    fn sdk_sessions_load_nothing_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "model = \"x/y\"\n").unwrap();
+        let e = env(dir.path());
+        let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[]);
+        assert!(out.model.is_none() && out.items.is_empty());
+    }
+}

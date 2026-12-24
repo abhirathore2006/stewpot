@@ -1,0 +1,21 @@
+[package]
+name = "stewpot"
+description = "Stewpot Rust SDK: a stable client API over stdio, WebSocket or an in-process engine (SDK-3, SDK-13)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+stewpot-core.workspace = true
+stewpot-protocol.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

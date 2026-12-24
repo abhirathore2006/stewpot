@@ -44,11 +44,10 @@ pub fn static_danger(a: &Action, workspace: &str) -> Option<&'static str> {
                 return Some("recursive or forced deletion outside the workspace");
             }
         }
-        if prog == "git" && argv.iter().any(|x| x == "push") {
-            if argv.iter().any(|x| x == "--force" || x == "-f") {
+        if prog == "git" && argv.iter().any(|x| x == "push")
+            && argv.iter().any(|x| x == "--force" || x == "-f") {
                 return Some("force push");
             }
-        }
         if PERMISSION_TOOLS.contains(&prog) && writes_outside {
             return Some("permission or ownership change outside the workspace");
         }

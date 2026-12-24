@@ -1,12 +1,579 @@
-//! Method dispatch.
+//! Method dispatch. Scopes are already checked by [`Engine::handle`](crate::Engine::handle);
+//! handlers check session visibility and the extra rules some methods carry.
 
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::Value;
-use stewpot_protocol::{ErrorCode, RpcError};
+use stewpot_protocol::*;
 
+use crate::agent::{describe, run_turn, ClientTool};
 use crate::engine::ClientCtx;
+use crate::eventlog::EventMeta;
+use crate::ids::{new_id, new_session_id, now};
 use crate::runtime::Runtime;
+use crate::session::{lock, open_session, IntoProtocol, OpenKind, Session, SessionMeta, TurnHandle};
+use crate::tool::{policy_capabilities, to_action, validate_input};
+
+fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
+    let v = if v.is_null() { Value::Object(Default::default()) } else { v };
+    serde_json::from_value(v).map_err(|e| RpcError::invalid_params(e.to_string()))
+}
+
+fn ok<T: Serialize>(v: T) -> Result<Value, RpcError> {
+    serde_json::to_value(v).map_err(|e| RpcError::internal(e.to_string()))
+}
 
 /// Dispatch one authorised request.
-pub async fn dispatch(_rt: &Runtime, _client: &ClientCtx, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(RpcError::new(ErrorCode::MethodNotFound, format!("{method} is not implemented yet")))
+pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
+        "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
+        "session/create" => ok(session_create(rt, client, params(p)?).await?),
+        "session/resume" => ok(session_resume(rt, client, params(p)?).await?),
+        "session/fork" => ok(session_fork(rt, client, params(p)?).await?),
+        "session/list" => ok(session_list(rt, client, params(p)?)),
+        "session/get" => {
+            let r: SessionRef = params(p)?;
+            ok(info(rt, client, &r.session_id)?)
+        }
+        "session/close" => {
+            let r: SessionRef = params(p)?;
+            session_close(rt, client, &r.session_id).await?;
+            ok(Empty {})
+        }
+        "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
+        "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
+        "turn/interrupt" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            if let Some(t) = lock(&s.turn).as_ref() {
+                t.cancel.cancel();
+            }
+            ok(Empty {})
+        }
+        "turn/steer" => {
+            let r: TurnSteerParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            lock(&s.inbox).push_back((r.text, Provenance::User));
+            ok(Empty {})
+        }
+        "events/subscribe" => ok(events_subscribe(rt, client, params(p)?).await?),
+        "events/read" => {
+            let r: EventsReadParams = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            let events = match rt.live(&r.session_id) {
+                Some(s) => s.log.read_from(r.from_seq).map_err(|e| RpcError::internal(e.to_string()))?,
+                None => crate::eventlog::read_events(&rt.session_dir(&r.session_id).join("events.jsonl"))
+                    .map_err(|e| RpcError::internal(e.to_string()))?
+                    .into_iter()
+                    .filter(|e| e.seq >= r.from_seq)
+                    .collect(),
+            };
+            let limit = r.limit.unwrap_or(u64::MAX) as usize;
+            ok(EventsReadResult { events: events.into_iter().take(limit).collect() })
+        }
+        "approval/respond" => {
+            let r: ApprovalRespondParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            // Single-use, and must match an open request (CSEC-8).
+            let tx = lock(&s.approvals).remove(&r.request_id).ok_or_else(|| RpcError::not_found("no open approval request with that ID"))?;
+            let _ = tx.send(r.decision);
+            ok(Empty {})
+        }
+        "question/respond" => {
+            let r: QuestionRespondParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let tx = lock(&s.questions).remove(&r.request_id).ok_or_else(|| RpcError::not_found("no open question with that ID"))?;
+            let _ = tx.send(r.answer);
+            ok(Empty {})
+        }
+        "tool/register" => {
+            let r: ToolRegisterParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let mut spec = r.spec;
+            spec.kind = ToolKind::Client;
+            jsonschema::JSONSchema::compile(&spec.input_schema).map_err(|e| RpcError::invalid_params(format!("input_schema: {e}")))?;
+            let tool = Arc::new(ClientTool::new(spec.clone()));
+            {
+                let mut notes = vec![];
+                let mut live = lock(&s.live);
+                let current: Vec<_> = live.tools.values().cloned().collect();
+                live.tools = crate::session::select_tools(current, vec![tool], None, &mut notes);
+            }
+            {
+                let mut m = lock(&s.meta);
+                m.client_tools.retain(|t| t.name != spec.name);
+                m.client_tools.push(spec.clone());
+            }
+            s.save_meta();
+            s.emit(
+                EventKind::ConfigChanged { what: format!("client tool {} registered", spec.name), origin: Origin::Client },
+                EventMeta::default().with_client(Some(client.client_id.clone())),
+            );
+            ok(Empty {})
+        }
+        "tool/list" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let tools = lock(&s.live).tools.values().map(|t| t.spec()).collect();
+            ok(ToolListResult { tools })
+        }
+        "tool/result" => {
+            let r: ToolResultParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let tx = lock(&s.client_calls).remove(&r.call_id).ok_or_else(|| RpcError::not_found("no pending client tool call with that ID"))?;
+            let _ = tx.send((r.output, r.is_error));
+            ok(Empty {})
+        }
+        "mode/set" => {
+            let r: ModeSetParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let cur = lock(&s.live).policy.mode().into_protocol();
+            if r.mode.strictness() < cur.strictness() {
+                // Loosening needs its own scope (CSEC-9, POL-18).
+                if !client.has(Scope::ChangeMode) {
+                    return Err(RpcError::forbidden("switching to a less strict mode needs the change_mode scope"));
+                }
+                check_sandbox_ack(rt, &s, r.mode)?;
+            }
+            s.set_mode(r.mode, Origin::Client, Some(client.client_id.clone()))?;
+            ok(s.info())
+        }
+        "policy/get" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let live = lock(&s.live);
+            ok(PolicyGetResult {
+                mode: live.policy.mode().into_protocol(),
+                deny: live.deny_rules.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).collect(),
+                allow: s.cfg.allow.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).collect(),
+                sandbox: rt.cfg.sandbox.name().to_string(),
+            })
+        }
+        "policy/explain" => ok(policy_explain(rt, client, params(p)?).await?),
+        "config/get" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let m = lock(&s.meta).clone();
+            ok(ConfigGetResult {
+                sources: m.params.config_sources.clone(),
+                mode: Some(m.mode),
+                model: Some(m.model.clone()),
+                flags: s.flags.clone(),
+                budgets: m.params.budgets.clone(),
+            })
+        }
+        "config/explain" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            ok(ConfigExplainResult { items: s.cfg.items.clone(), skipped: s.cfg.skipped.clone() })
+        }
+        "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
+        "task/list" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let tasks = lock(&s.tasks).values().cloned().collect();
+            ok(TaskListResult { tasks })
+        }
+        "task/get" => {
+            let r: TaskRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let t = lock(&s.tasks).get(&r.task_id).cloned().ok_or_else(|| RpcError::not_found("no such task"))?;
+            ok(t)
+        }
+        "task/cancel" => {
+            let r: TaskRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::extras::cancel_task(rt, &s, &r.task_id).await?;
+            ok(Empty {})
+        }
+        "message/send" => ok(message_send(rt, client, params(p)?).await?),
+        "scratch/list" => {
+            let r: SessionRef = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            let root = rt.cfg.scratch_dir.join(&r.session_id.0);
+            ok(ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root) })
+        }
+        "scratch/read" => {
+            let r: ScratchReadParams = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            let root = rt.cfg.scratch_dir.join(&r.session_id.0);
+            let path = crate::scratch::resolve(&root, &r.path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
+            let bytes = std::fs::read(&path).map_err(|_| RpcError::not_found("no such scratch file"))?;
+            ok(ScratchReadResult { content: String::from_utf8_lossy(&bytes).into_owned() })
+        }
+        "timer/list" => {
+            let r: SessionRef = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            ok(crate::extras::list_timers(rt, &r.session_id))
+        }
+        "timer/cancel" => {
+            let r: TimerCancelParams = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            crate::extras::cancel_timer(rt, &r.session_id, &r.timer_id)?;
+            ok(Empty {})
+        }
+        "schedule/create" | "schedule/update" => ok(crate::extras::schedule_put(rt, client, params(p)?, method == "schedule/create")?),
+        "schedule/list" => ok(crate::extras::schedule_list(rt, client)),
+        "schedule/delete" => {
+            let r: ScheduleRef = params(p)?;
+            crate::extras::schedule_delete(rt, client, &r.name)?;
+            ok(Empty {})
+        }
+        "schedule/run" => {
+            let r: ScheduleRef = params(p)?;
+            ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
+        }
+        "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
+        other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
+    }
+}
+
+/// Check the client may see the session (CSEC-12). Unknown and invisible look the same.
+pub fn check_visible(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result<SessionMeta, RpcError> {
+    let m = rt.meta(id).ok_or_else(|| RpcError::not_found("no such session"))?;
+    if !client.may_see(&m.owner, id) {
+        return Err(RpcError::not_found("no such session"));
+    }
+    Ok(m)
+}
+
+fn info(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<SessionInfo, RpcError> {
+    let m = check_visible(rt, client, id)?;
+    Ok(match rt.live(id) {
+        Some(s) => s.info(),
+        None => {
+            let state = if m.closed { SessionState::Closed } else { SessionState::Idle };
+            m.info(state, m.last_seq)
+        }
+    })
+}
+
+/// A live session the client may use, resuming it from disk if needed (SID-3, SID-4).
+pub async fn live_session(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<Arc<Session>, RpcError> {
+    let m = check_visible(rt, client, id)?;
+    if let Some(s) = rt.live(id) {
+        return Ok(s);
+    }
+    if m.closed {
+        return Err(RpcError::conflict("the session is closed; resume it first"));
+    }
+    resume_inner(rt, client, m, false).await
+}
+
+async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta, confirm_dangerous: bool) -> Result<Arc<Session>, RpcError> {
+    let _g = rt.open_lock.lock().await;
+    if let Some(s) = rt.live(&m.session_id) {
+        return Ok(s);
+    }
+    m.closed = false;
+    let s = open_session(rt, m, OpenKind::Resume { confirm_dangerous }, Some(client.client_id.clone())).await?;
+    lock(&rt.sessions).insert(s.id.clone(), s.clone());
+    Ok(s)
+}
+
+fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcError> {
+    let acked = lock(&s.meta).params.acknowledge_no_sandbox;
+    if matches!(mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() && !acked {
+        return Err(RpcError::new(
+            ErrorCode::Conflict,
+            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
+        ));
+    }
+    Ok(())
+}
+
+async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
+    let ws = std::path::Path::new(&p.workspace);
+    if !ws.is_absolute() {
+        return Err(RpcError::invalid_params("workspace must be an absolute path"));
+    }
+    if !ws.is_dir() {
+        return Err(RpcError::invalid_params("workspace does not exist or is not a directory"));
+    }
+    let mode = p.mode.unwrap_or(Mode::Manual);
+    // Dangerous mode only by explicit client choice with the mode scope (POL-16, CSEC-9).
+    if mode.strictness() < Mode::Manual.strictness() && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("auto and dangerous modes need the change_mode scope"));
+    }
+    if matches!(mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() && !p.acknowledge_no_sandbox {
+        return Err(RpcError::new(
+            ErrorCode::Conflict,
+            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
+        ));
+    }
+    if let Some(name) = &p.name {
+        if rt.all_meta().iter().any(|m| m.owner == client.owner && m.name.as_deref() == Some(name)) {
+            return Err(RpcError::conflict(format!("a session named {name} already exists")));
+        }
+    }
+    let model = p
+        .model
+        .clone()
+        .or_else(|| rt.cfg.providers.default_model())
+        .ok_or_else(|| RpcError::invalid_params("no model given and no default model configured"))?;
+    let id = new_session_id();
+    let meta = SessionMeta {
+        session_id: id.clone(),
+        owner: client.owner.clone(),
+        name: p.name.clone(),
+        agent: p.agent.clone(),
+        workspace: crate::paths::normalize(ws).display().to_string(),
+        created_at: now(),
+        model,
+        mode,
+        parent: None,
+        params: p,
+        session_approved: vec![],
+        client_tools: vec![],
+        closed: false,
+        last_seq: 0,
+    };
+    let _g = rt.open_lock.lock().await;
+    let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
+    // A config file may set the model or mode for a CLI session that named none.
+    lock(&rt.sessions).insert(id, s.clone());
+    Ok(s.info())
+}
+
+async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeParams) -> Result<SessionInfo, RpcError> {
+    let id = match (&p.session_id, &p.name) {
+        (Some(id), _) => id.clone(),
+        (None, Some(name)) => rt
+            .all_meta()
+            .into_iter()
+            .find(|m| m.owner == client.owner && m.name.as_deref() == Some(name))
+            .map(|m| m.session_id)
+            .ok_or_else(|| RpcError::not_found("no session with that name"))?,
+        (None, None) => return Err(RpcError::invalid_params("give session_id or name")),
+    };
+    let m = check_visible(rt, client, &id)?;
+    if p.confirm_dangerous && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("confirming dangerous mode needs the change_mode scope (SID-11)"));
+    }
+    if let Some(s) = rt.live(&id) {
+        return Ok(s.info());
+    }
+    Ok(resume_inner(rt, client, m, p.confirm_dangerous).await?.info())
+}
+
+async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionForkParams) -> Result<SessionInfo, RpcError> {
+    let parent = check_visible(rt, client, &p.session_id)?;
+    let events = match rt.live(&p.session_id) {
+        Some(s) => s.log.read_from(1),
+        None => crate::eventlog::read_events(&rt.session_dir(&p.session_id).join("events.jsonl")),
+    }
+    .map_err(|e| RpcError::internal(e.to_string()))?;
+    let upto = p.from_seq.unwrap_or_else(|| events.last().map(|e| e.seq).unwrap_or(0));
+    if upto > events.last().map(|e| e.seq).unwrap_or(0) {
+        return Err(RpcError::invalid_params("from_seq is past the end of the log"));
+    }
+    fork_from(rt, client, &parent, &events, upto).await
+}
+
+async fn fork_from(
+    rt: &Arc<Runtime>,
+    client: &ClientCtx,
+    parent: &SessionMeta,
+    events: &[Event],
+    upto: u64,
+) -> Result<SessionInfo, RpcError> {
+    let id = new_session_id();
+    let mut meta = parent.clone();
+    meta.session_id = id.clone();
+    meta.name = None;
+    meta.created_at = now();
+    meta.closed = false;
+    meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
+    meta.last_seq = 0;
+    // A fork gets a copy of the scratchpad (SCR-5).
+    let _ = crate::scratch::copy(&rt.cfg.scratch_dir.join(&parent.session_id.0), &rt.cfg.scratch_dir.join(&id.0));
+    let _g = rt.open_lock.lock().await;
+    let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
+    for e in events.iter().filter(|e| e.seq <= upto) {
+        if matches!(e.kind, EventKind::SessionStarted { .. } | EventKind::ConfigLoaded { .. }) {
+            continue;
+        }
+        s.emit(
+            e.kind.clone(),
+            EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone() },
+        );
+    }
+    crate::agent::recover(&s);
+    let _ = s.log.sync();
+    lock(&rt.sessions).insert(id, s.clone());
+    Ok(s.info())
+}
+
+async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindParams) -> Result<SessionRewindResult, RpcError> {
+    let s = live_session(rt, client, &p.session_id).await?;
+    if lock(&s.turn).is_some() {
+        return Err(RpcError::conflict("a turn is running"));
+    }
+    let cps = crate::checkpoint::Checkpoints::new(&s.dir);
+    let seq = cps.seq_of(&p.checkpoint_id).ok_or_else(|| RpcError::not_found("no such checkpoint"))?;
+    let files = cps.restore(&p.checkpoint_id).map_err(|e| RpcError::internal(e.to_string()))?;
+    s.emit(EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id.clone(), files: files.clone() }, EventMeta::default());
+    let parent = lock(&s.meta).clone();
+    let events = s.log.read_from(1).map_err(|e| RpcError::internal(e.to_string()))?;
+    let info = fork_from(rt, client, &parent, &events, seq).await?;
+    if let Some(fork) = rt.live(&info.session_id) {
+        fork.emit(EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id, files: files.clone() }, EventMeta::default());
+    }
+    Ok(SessionRewindResult { files, session: info })
+}
+
+fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> SessionListResult {
+    let sessions = rt
+        .all_meta()
+        .into_iter()
+        .filter(|m| client.may_see(&m.owner, &m.session_id))
+        .filter(|m| p.workspace.as_ref().is_none_or(|w| {
+            let want = crate::paths::normalize(std::path::Path::new(w)).display().to_string();
+            m.workspace == want || m.workspace == *w
+        }))
+        .filter(|m| p.agent.as_ref().is_none_or(|a| m.agent.as_deref() == Some(a.as_str())))
+        .filter(|m| p.since.as_ref().is_none_or(|t| m.created_at >= *t))
+        .filter(|m| p.until.as_ref().is_none_or(|t| m.created_at < *t))
+        .map(|m| match rt.live(&m.session_id) {
+            Some(s) => s.info(),
+            None => m.info(if m.closed { SessionState::Closed } else { SessionState::Idle }, m.last_seq),
+        })
+        .collect();
+    SessionListResult { sessions }
+}
+
+async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
+    check_visible(rt, client, id)?;
+    let Some(s) = rt.live(id) else {
+        if let Some(mut m) = rt.meta(id) {
+            m.closed = true;
+            let _ = m.save(&rt.session_dir(id));
+        }
+        return Ok(());
+    };
+    if let Some(t) = lock(&s.turn).as_ref() {
+        t.cancel.cancel();
+    }
+    for h in crate::hooks::matching(&s.cfg.hooks, "session_end", None) {
+        let run = crate::hooks::run_hook(h, &serde_json::json!({"event": "session_end", "session_id": id}), &s.env.workspace).await;
+        s.emit(run.event("session_end"), EventMeta::default());
+    }
+    s.emit(EventKind::SessionClosed {}, EventMeta::default().with_client(Some(client.client_id.clone())));
+    lock(&s.meta).closed = true;
+    lock(&s.live).state = SessionState::Closed;
+    s.save_meta();
+    let _ = s.log.sync();
+    if let Some(mcp) = &rt.cfg.mcp {
+        mcp.detach(id).await;
+    }
+    crate::extras::on_close(rt, id);
+    lock(&rt.sessions).remove(id);
+    Ok(())
+}
+
+async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
+    let s = live_session(rt, client, &p.session_id).await?;
+    if let Some(key) = &p.idempotency_key {
+        if let Some(turn) = lock(&s.idempotency).get(key) {
+            return Ok(TurnSendResult { turn_id: turn.clone() });
+        }
+    }
+    let turn_id = new_id("turn");
+    let cancel = tokio_util::sync::CancellationToken::new();
+    {
+        let mut t = lock(&s.turn);
+        if t.is_some() {
+            return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
+        }
+        *t = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
+    }
+    if let Some(key) = p.idempotency_key {
+        lock(&s.idempotency).insert(key, turn_id.clone());
+    }
+    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, Some(client.client_id.clone()), cancel));
+    Ok(TurnSendResult { turn_id })
+}
+
+async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscribeParams) -> Result<EventsSubscribeResult, RpcError> {
+    check_visible(rt, client, &p.session_id)?;
+    let s = live_session(rt, client, &p.session_id).await?;
+    let sub = new_id("sub");
+    // Subscribe first, then replay, so nothing falls in the gap (PROTO-7).
+    let mut rx = s.log.subscribe();
+    let history = s.log.read_from(p.from_seq).map_err(|e| RpcError::internal(e.to_string()))?;
+    let tx = client.outbound.clone();
+    let sub2 = sub.clone();
+    // Hold only the receiver and the log path, never the session: a subscription must not keep a
+    // closed session (and its writer lock) alive. The receiver ends when the session drops.
+    let log_path = s.log.path().to_path_buf();
+    drop(s);
+    let task = tokio::spawn(async move {
+        let mut last = p.from_seq.saturating_sub(1);
+        for e in history {
+            last = e.seq;
+            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                return;
+            }
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if !e.ephemeral && e.seq <= last {
+                        continue;
+                    }
+                    if !e.ephemeral {
+                        last = e.seq;
+                    }
+                    if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // Fell behind: replay durable events from the log to stay ordered and complete.
+                    if let Ok(missed) = crate::eventlog::read_events(&log_path) {
+                        let from = last;
+                        for e in missed.into_iter().filter(|e| e.seq > from) {
+                            last = e.seq;
+                            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                                return;
+                            }
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    rt.add_sub(&client.client_id, sub.clone(), task);
+    Ok(EventsSubscribeResult { subscription: sub })
+}
+
+async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainParams) -> Result<PolicyExplainResult, RpcError> {
+    let s = live_session(rt, client, &p.session_id).await?;
+    let tool = crate::agent::resolve_tool(&s, &p.tool).ok_or_else(|| RpcError::not_found(format!("no tool {}", p.tool)))?;
+    let spec = tool.spec();
+    validate_input(&spec.input_schema, &p.input).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let plan = tool.plan(&p.input, &s.env).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let action = to_action("explain", &spec.name, &plan, &spec.capabilities);
+    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let pol = lock(&s.live).policy.clone();
+    let d = stewpot_policy::decide(&pol, &caps, &action, &[]);
+    let (decision, source, rule, reason) = describe(&d, pol.mode().into_protocol());
+    Ok(PolicyExplainResult { decision, source, rule, reason, effect: plan.effect.unwrap_or(spec.capabilities.effect) })
+}
+
+async fn message_send(rt: &Arc<Runtime>, client: &ClientCtx, p: MessageSendParams) -> Result<MessageSendResult, RpcError> {
+    let to = live_session(rt, client, &p.to).await?;
+    let from = match &p.from {
+        Some(f) => {
+            check_visible(rt, client, f)?;
+            f.0.clone()
+        }
+        None => format!("client:{}", client.client_id),
+    };
+    let message_id = p.message_id.unwrap_or_else(|| new_id("msg"));
+    crate::extras::deliver_message(&to, &message_id, &from, &p.text, 0);
+    Ok(MessageSendResult { message_id })
 }

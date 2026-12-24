@@ -1,0 +1,245 @@
+//! Broker tests: shared instances, multiplexing, reference counts, idle shutdown,
+//! crash restarts, per-session instances and owner isolation.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::*;
+use serde_json::json;
+use stewpot_core::interfaces::McpConnector;
+use stewpot_core::tool::{Tool, ToolError};
+use stewpot_mcp::{BrokerConfig, BrokerEvent, ClientOptions, McpBroker};
+use stewpot_protocol::{McpServerInfo, SessionId};
+use tokio::sync::broadcast;
+
+fn sid(s: &str) -> SessionId {
+    SessionId(s.into())
+}
+
+fn config() -> BrokerConfig {
+    BrokerConfig {
+        idle_timeout: Duration::from_secs(60),
+        restart_initial_backoff: Duration::from_millis(300),
+        client: ClientOptions { discover_timeout: Duration::from_secs(5), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+fn info(broker: &McpBroker, owner: &str, name: &str) -> McpServerInfo {
+    broker.list(owner).into_iter().find(|i| i.name == name).unwrap_or_else(|| panic!("no server {name}"))
+}
+
+async fn next_event<F: Fn(&BrokerEvent) -> bool>(rx: &mut broadcast::Receiver<BrokerEvent>, f: F) -> BrokerEvent {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await {
+                Ok(e) if f(&e) => return e,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("event channel: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("event in time")
+}
+
+#[tokio::test]
+async fn two_sessions_share_one_instance_and_get_their_own_results() {
+    let broker = McpBroker::new(config());
+    let spec = fake_spec("fake", &[]);
+    let a = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let b = broker.connect(&spec, &sid("b"), "alice").await.unwrap();
+
+    let i = info(&broker, "alice", "fake");
+    assert_eq!((i.instance.as_str(), i.state.as_str(), i.sessions, i.scope.as_str()), ("shared", "running", 2, "user"));
+    assert_eq!(broker.list("alice").len(), 1);
+    assert_eq!(pid_of(&a, "fake").await, pid_of(&b, "fake").await);
+
+    // A slow call from A and a fast call from B: B's reply arrives first on the
+    // shared connection, and each goes back to its own caller.
+    let echo_a = find(&a, "mcp.fake.echo").clone();
+    let echo_b = find(&b, "mcp.fake.echo").clone();
+    let slow = tokio::spawn(async move { run(&echo_a, json!({"text": "from-a", "delay_ms": 400})).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let started = Instant::now();
+    assert_eq!(run(&echo_b, json!({"text": "from-b"})).await, "from-b");
+    assert!(started.elapsed() < Duration::from_millis(350), "B waited behind A");
+    assert_eq!(slow.await.unwrap(), "from-a");
+
+    // Many interleaved calls from both sessions.
+    let mut handles = Vec::new();
+    for n in 0..24u64 {
+        let tool: Arc<dyn Tool> = if n % 2 == 0 { find(&a, "mcp.fake.echo").clone() } else { find(&b, "mcp.fake.echo").clone() };
+        handles.push(tokio::spawn(async move {
+            let text = format!("call-{n}");
+            (text.clone(), run(&tool, json!({"text": text, "delay_ms": (24 - n) * 5})).await)
+        }));
+    }
+    for h in handles {
+        let (sent, got) = h.await.unwrap();
+        assert_eq!(sent, got);
+    }
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn refcount_and_idle_shutdown() {
+    let broker = McpBroker::new(BrokerConfig { idle_timeout: Duration::from_millis(300), ..config() });
+    let mut events = broker.subscribe();
+    let spec = fake_spec("fake", &[]);
+    let a = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    // Same session twice: two references, one session.
+    let _a2 = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let b = broker.connect(&spec, &sid("b"), "alice").await.unwrap();
+    assert_eq!(info(&broker, "alice", "fake").sessions, 2);
+    let first_pid = pid_of(&a, "fake").await;
+
+    broker.detach(&sid("a")).await;
+    assert_eq!(info(&broker, "alice", "fake").sessions, 1);
+    // A detached session's tools are refused.
+    let e = find(&a, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+    assert!(matches!(e, ToolError::Failed(ref m) if m.contains("not attached")), "{e:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(info(&broker, "alice", "fake").state, "running");
+    assert_eq!(run(find(&b, "mcp.fake.echo"), json!({"text": "still"})).await, "still");
+
+    // Last session leaves: still running during the idle period, then stopped.
+    broker.detach(&sid("b")).await;
+    let i = info(&broker, "alice", "fake");
+    assert_eq!((i.state.as_str(), i.sessions), ("running", 0));
+    let e = next_event(&mut events, |e| matches!(e, BrokerEvent::Stopped { .. })).await;
+    assert!(matches!(e, BrokerEvent::Stopped { ref reason, .. } if reason == "idle"));
+    assert_eq!(info(&broker, "alice", "fake").state, "stopped");
+
+    // Next use starts it again.
+    let c = broker.connect(&spec, &sid("c"), "alice").await.unwrap();
+    assert_eq!(info(&broker, "alice", "fake").state, "running");
+    assert_ne!(pid_of(&c, "fake").await, first_pid);
+
+    // Reattaching within the idle period keeps the same instance.
+    let pid = pid_of(&c, "fake").await;
+    broker.detach(&sid("c")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let d = broker.connect(&spec, &sid("d"), "alice").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(info(&broker, "alice", "fake").state, "running");
+    assert_eq!(pid_of(&d, "fake").await, pid);
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn crashed_server_is_marked_and_restarted() {
+    let broker = McpBroker::new(config());
+    let mut events = broker.subscribe();
+    let spec = fake_spec("fake", &[]);
+    let a = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let b = broker.connect(&spec, &sid("b"), "alice").await.unwrap();
+    let pid = pid_of(&a, "fake").await;
+
+    let e = find(&a, "mcp.fake.echo").run(json!({"crash": true}), ctx()).await.unwrap_err();
+    assert!(matches!(e, ToolError::Failed(ref m) if m.contains("closed")), "{e:?}");
+
+    let crashed = next_event(&mut events, |e| matches!(e, BrokerEvent::Crashed { .. })).await;
+    let BrokerEvent::Crashed { mut sessions, reason, server, .. } = crashed else { unreachable!() };
+    sessions.sort();
+    assert_eq!(sessions, vec![sid("a"), sid("b")], "every session using it is told");
+    assert_eq!(server, "fake");
+    assert!(reason.contains("exited"), "{reason}");
+    assert_eq!(info(&broker, "alice", "fake").state, "failed");
+
+    // During the backoff, calls are refused with a clear reason.
+    let e = find(&b, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+    assert!(matches!(e, ToolError::Failed(ref m) if m.contains("restarting")), "{e:?}");
+
+    next_event(&mut events, |e| matches!(e, BrokerEvent::Restarted { .. })).await;
+    assert_eq!(info(&broker, "alice", "fake").state, "running");
+    assert_ne!(pid_of(&b, "fake").await, pid);
+    assert_eq!(run(find(&a, "mcp.fake.echo"), json!({"text": "again"})).await, "again");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn per_session_instances_are_separate_processes() {
+    let broker = McpBroker::new(config());
+    let spec = stewpot_protocol::McpServerSpec { instance: "per_session".into(), ..fake_spec("solo", &[]) };
+    let a = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let b = broker.connect(&spec, &sid("b"), "alice").await.unwrap();
+    assert_ne!(pid_of(&a, "solo").await, pid_of(&b, "solo").await);
+    let list = broker.list("alice");
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|i| i.instance == "per_session" && i.sessions == 1 && i.scope == "session"));
+
+    broker.detach(&sid("a")).await;
+    assert_eq!(broker.list("alice").len(), 1);
+    assert_eq!(run(find(&b, "mcp.solo.echo"), json!({"text": "b"})).await, "b");
+
+    // A shared spec mentioning ${workspace} also runs per session (MCP-28).
+    let ws = fake_spec("ws", &["--root=${workspace}"]);
+    let c = broker.connect(&ws, &sid("c"), "alice").await.unwrap();
+    let d = broker.connect(&ws, &sid("d"), "alice").await.unwrap();
+    assert_ne!(pid_of(&c, "ws").await, pid_of(&d, "ws").await);
+    assert!(broker.list("alice").iter().filter(|i| i.name == "ws").all(|i| i.instance == "per_session"));
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn owners_and_configurations_are_isolated() {
+    let broker = McpBroker::new(config());
+    let spec = fake_spec("fake", &[]);
+    let alice = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let bob = broker.connect(&spec, &sid("b"), "bob").await.unwrap();
+    assert_ne!(pid_of(&alice, "fake").await, pid_of(&bob, "fake").await);
+    assert_eq!(broker.list("alice").len(), 1);
+    assert_eq!(broker.list("alice")[0].sessions, 1);
+    assert_eq!(broker.list("bob").len(), 1);
+    assert!(broker.list("mallory").is_empty());
+
+    // Different credentials (env) for the same owner: a separate instance.
+    let mut other = spec.clone();
+    other.env.insert("TOKEN".into(), "different".into());
+    let alice2 = broker.connect(&other, &sid("a2"), "alice").await.unwrap();
+    assert_ne!(pid_of(&alice, "fake").await, pid_of(&alice2, "fake").await);
+    assert_eq!(broker.list("alice").len(), 2);
+
+    // Trust and tool filters are per session and do not split the instance.
+    let filtered = stewpot_protocol::McpServerSpec { trust: "trusted".into(), enabled_tools: vec!["echo".into(), "stats".into()], ..spec };
+    let alice3 = broker.connect(&filtered, &sid("a3"), "alice").await.unwrap();
+    assert_eq!(alice3.len(), 2);
+    assert_eq!(pid_of(&alice3, "fake").await, pid_of(&alice, "fake").await);
+    assert_eq!(find(&alice3, "mcp.fake.echo").spec().capabilities.effect, stewpot_protocol::Effect::ReadOnly);
+    assert_eq!(find(&alice, "mcp.fake.echo").spec().capabilities.effect, stewpot_protocol::Effect::Mutating);
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrency_limit_queues_calls() {
+    let broker = McpBroker::new(BrokerConfig { max_concurrency: 1, ..config() });
+    let spec = fake_spec("fake", &[]);
+    let a = broker.connect(&spec, &sid("a"), "alice").await.unwrap();
+    let b = broker.connect(&spec, &sid("b"), "alice").await.unwrap();
+    let ta = find(&a, "mcp.fake.echo").clone();
+    let tb = find(&b, "mcp.fake.echo").clone();
+    let start = Instant::now();
+    let (ra, rb) = tokio::join!(
+        run(&ta, json!({"text": "a", "delay_ms": 300})),
+        run(&tb, json!({"text": "b", "delay_ms": 300}))
+    );
+    assert_eq!((ra.as_str(), rb.as_str()), ("a", "b"));
+    assert!(start.elapsed() >= Duration::from_millis(590), "calls ran concurrently despite the limit");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_start_is_listed() {
+    let broker = McpBroker::new(config());
+    let mut spec = fake_spec("broken", &[]);
+    spec.command = Some("/nonexistent/stewpot-mcp-no-such-server".into());
+    assert!(broker.connect(&spec, &sid("a"), "alice").await.is_err());
+    let i = info(&broker, "alice", "broken");
+    assert_eq!((i.state.as_str(), i.sessions), ("failed", 0));
+
+    let bad = stewpot_protocol::McpServerSpec { instance: "sometimes".into(), ..fake_spec("bad", &[]) };
+    assert!(broker.connect(&bad, &sid("a"), "alice").await.is_err());
+}

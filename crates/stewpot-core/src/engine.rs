@@ -100,7 +100,7 @@ pub struct ClientCtx {
 impl ClientCtx {
     /// True when the client may see this session at all.
     pub fn may_see(&self, owner: &str, id: &SessionId) -> bool {
-        owner == self.owner && self.sessions.as_ref().map_or(true, |s| s.contains(id))
+        owner == self.owner && self.sessions.as_ref().is_none_or(|s| s.contains(id))
     }
 
     /// True when the client holds `scope`.
@@ -146,7 +146,7 @@ impl Engine {
             flags,
             methods: stewpot_protocol::METHODS
                 .iter()
-                .filter(|m| m.scope.map_or(true, |s| client.has(s)))
+                .filter(|m| m.scope.is_none_or(|s| client.has(s)))
                 .map(|m| m.name.to_string())
                 .collect(),
             client_id: client.client_id.clone(),
