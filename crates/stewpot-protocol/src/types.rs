@@ -81,6 +81,8 @@ pub enum Provenance {
     Web,
     /// Returned by an MCP server.
     McpServer,
+    /// Returned by a client-side tool (CSEC-13).
+    ClientTool,
     /// A message from another session or agent.
     OtherSession,
     /// Configuration imported from another harness.

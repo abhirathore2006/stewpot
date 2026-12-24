@@ -1,7 +1,7 @@
 //! Context assembly: the model's view of a session is a pure function of its
 //! event log (CTX-1, P-4).
 
-use stewpot_protocol::{ContentBlock, Event, EventKind, Message, Role, ToolOutcome};
+use stewpot_protocol::{ContentBlock, Event, EventKind, Message, Provenance, Role, ToolOutcome};
 
 /// The assembled context for one model step.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -75,7 +75,14 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 if let Some(pos) = open_calls.iter().position(|c| *c == id) {
                     open_calls.remove(pos);
                     let is_error = !matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
-                    push_user(&mut msgs, ContentBlock::ToolResult { tool_use_id: id, content: output.clone(), is_error });
+                    // Results from outside parties are labelled as data (P-8, CSEC-13).
+                    let content = match e.provenance {
+                        Provenance::McpServer => label_untrusted("mcp_server", output),
+                        Provenance::ClientTool => label_untrusted("client_tool", output),
+                        Provenance::Web => label_untrusted("web", output),
+                        _ => output.clone(),
+                    };
+                    push_user(&mut msgs, ContentBlock::ToolResult { tool_use_id: id, content, is_error });
                 }
             }
             EventKind::ContextCompacted { summary, through_seq, .. } => {

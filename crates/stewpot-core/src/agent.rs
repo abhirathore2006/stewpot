@@ -851,6 +851,7 @@ fn deliver(
         EventKind::ToolFinished { tool: spec.name.clone(), outcome, output, output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64 },
         meta.clone().with_provenance(match spec.kind {
             ToolKind::Mcp => Provenance::McpServer,
+            ToolKind::Client => Provenance::ClientTool,
             _ => Provenance::Tool,
         }),
     );

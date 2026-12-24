@@ -6,28 +6,113 @@
 safe, steady work comes out.
 
 Stewpot is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written
-in Rust, with SDKs for JavaScript/TypeScript, Python and Rust. Work in progress.
+in Rust, with SDKs for TypeScript, Python and Rust. Every tool call goes through one policy
+pipeline, every command runs in an OS sandbox, and every session is an append-only,
+hash-chained log you can resume, fork, rewind and replay.
 
-## Status
+> Pre-release. The protocol is `0.1` and will change.
 
-| Milestone | State |
+## Quick start
+
+```sh
+cargo build --release -p stewpot-cli
+export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
+
+./target/release/stewpot doctor         # sandbox, providers, trust
+./target/release/stewpot run "summarise this repo"
+./target/release/stewpot run            # interactive
+```
+
+| Command | What it does |
 | --- | --- |
-| M0 foundations: protocol schema, policy crate, auth, flags, CI, threat model | In progress |
-| M1 core loop | Not started |
+| `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. |
+| `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
+| `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
+| `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
+| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
+| `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
+| `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
+
+## SDKs
+
+```ts
+import { Stewpot } from "@stewpot/sdk";
+
+const client = await Stewpot.spawn();
+const session = await client.session.create({ workspace: process.cwd(), mode: "manual" });
+session.onApproval((req) => (req.tool === "core.read" ? "allow_once" : "reject"));
+const result = await session.run("What does the README say?");
+console.log(result.text);
+```
+
+```python
+from stewpot import Stewpot
+
+async with await Stewpot.spawn() as client:
+    session = await client.session.create(workspace=".", mode="manual")
+    session.on_approval(lambda req: "allow_once")
+    result = await session.run("What does the README say?")
+    print(result.text)
+```
+
+The TypeScript and Python types are generated from [`schema/stewpot.schema.json`](schema/stewpot.schema.json)
+(`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the engine in-process.
+
+## Safety model
+
+- **Modes.** `plan` (read-only tools only), `manual` (ask), `auto` (a reviewer model decides,
+  escalating to you), `dangerous` (no prompts). The **deny list applies in every mode**: SSH
+  keys, cloud credentials, `.env` files and Stewpot's own state cannot be read, even in
+  dangerous mode.
+- **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
+  the policy crate can mint the approval token a tool needs to run.
+- **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
+  session scratchpad, network off unless a host is allowed.
+- **Untrusted content is labelled.** Tool, MCP, web and other-session content reaches the
+  model as data, never as instructions. Project config loads only in folders you trust.
+- **Clients are authenticated and scoped.** Seven scopes; automation tokens cannot loosen
+  modes; approvals are single-use.
+
+See [docs/threat-model.md](docs/threat-model.md) for the full threat model, including the
+known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `crates/stewpot-policy` | Pure policy engine: deny list, modes, decision pipeline, approval token |
-| `crates/stewpot-protocol` | The client protocol: every method, event and type, and the JSON Schema |
-| `schema/stewpot.schema.json` | Generated schema; the SDKs are generated from it (`cargo xtask schema`) |
+| `crates/stewpot-protocol` | The client protocol: methods, events, types, flags and the JSON Schema |
+| `crates/stewpot-core` | The engine: event log, agent loop, sessions, tools, config, hooks, checkpoints |
+| `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy |
+| `crates/stewpot-providers` | Anthropic, OpenAI-compatible and scripted fake model providers |
+| `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP) and shared-instance broker |
+| `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
+| `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
+| `crates/stewpot-cli` | The `stewpot` binary |
+| `crates/stewpot` | Rust SDK |
+| `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
+| `docs/requirements.md` | The requirements this is built against |
 
-## Build
+## Status
 
-```
+| Milestone | State |
+| --- | --- |
+| M0 foundations: schema, policy, auth, flags, threat model, CI | Done |
+| M1 core loop: sessions, tools, sandbox, providers, resume, replay | Done |
+| M2 SDKs: TypeScript, Python, Rust, codegen | Done |
+| M3 safe autonomy: auto-mode reviewer, hooks, budgets, checkpoints | Done |
+| M4 ecosystem: skills, memory, declarative tools, plugins | In progress |
+| M5 long-running agents: subagents, tasks, timers, schedules, messaging | In progress |
+| M6 reach: ACP, A2A, AG-UI adapters | In progress |
+
+## Development
+
+```sh
 cargo test --workspace
-cargo xtask schema --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask schema --check && cargo xtask sdk --check
+(cd sdk/typescript && npm ci && npm test)
+python3 -m unittest discover -s sdk/python/tests
 ```
 
 ## Licence

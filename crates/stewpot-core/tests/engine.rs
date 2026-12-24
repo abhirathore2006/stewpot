@@ -374,6 +374,8 @@ async fn client_side_tools_round_trip() {
     }
     let outs = finished_outputs(&out);
     assert_eq!(outs[0], (ToolOutcome::Ok, "42 results".into()));
+    let finished = out.iter().find(|e| matches!(e.kind, EventKind::ToolFinished { .. })).unwrap();
+    assert_eq!(finished.provenance, Provenance::ClientTool);
 }
 
 #[tokio::test]

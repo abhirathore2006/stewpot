@@ -1,0 +1,114 @@
+# Stewpot threat model
+
+Status: living document (CSEC-1). Update it with every protocol change and every new
+transport, tool kind or trust source. Last reviewed for protocol `0.1`.
+
+## What we protect
+
+| Asset | Why it matters |
+|---|---|
+| The user's files outside the workspace | An agent with shell access can read or destroy anything the user can. |
+| Credentials: SSH keys, cloud tokens, `.env` files, the Stewpot token key | Exfiltration is irreversible. |
+| The machine's network position | An agent can reach internal services the user can reach. |
+| Session logs (`~/.stewpot/sessions`) | They hold prompts, file contents and tool output. Tampering hides what an agent did. |
+| Authority to approve and to loosen modes | Whoever holds it controls what runs unattended. |
+
+## Actors and trust levels
+
+| Actor | Trust | Notes |
+|---|---|---|
+| The user at the terminal | Full | Owns the session and answers approvals. |
+| A client process that spawned the core over stdio | Full for that process only | CSEC-2: stdio trust does not extend to anyone else. |
+| A remote client holding a token | Its token's scopes, owner and sessions only | Tokens are signed, expiring and revocable. |
+| The model | **Untrusted** | It proposes tool calls; it never authorises them. |
+| Tool output, files, web pages | **Untrusted data** | May contain prompt injection. |
+| MCP servers | **Untrusted** by default | `trust = "untrusted"` unless the user marks them trusted. |
+| Client-side tool results, hook output | **Untrusted data** (CSEC-13) | Labelled before the model sees them. |
+| Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
+| Imported config from other harnesses | Instructions and deny rules only | Their allow rules, hooks and MCP servers are reported, never applied. |
+| Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
+
+## Trust boundaries
+
+```
+ remote client ──token──▶ [ WebSocket / TLS ]──┐
+ SDK / CLI ────stdio────▶ [ stdio framing ]────┤
+                                                ▼
+                                   ┌──────── Engine ────────┐
+                                   │ scope check per method │
+                                   │ session visibility     │
+                                   │                        │
+   model ◀──context── agent loop ──┤ policy pipeline:       │
+   (untrusted) ──tool calls──▶     │ deny → caps → hooks →  │
+                                   │ allow → mode fallback  │
+                                   │ (ApprovalToken)        │
+                                   └──────────┬─────────────┘
+                                              ▼
+                                  [ sandbox: Seatbelt / bwrap ]
+                                              ▼
+                                       OS, files, network
+```
+
+1. **Transport → engine.** Every request is size- and depth-limited before parsing (CSEC-10), authenticated (CSEC-2), and checked against the method's scope (CSEC-6).
+2. **Engine → session.** A client sees only sessions of its owner, and only those its token names (CSEC-12). Unknown and invisible sessions return the same `not_found`.
+3. **Model → tools.** Every tool call goes through `stewpot_policy::decide`. Only that crate can mint an `ApprovalToken`, and tools run only with the action the token approved.
+4. **Tools → OS.** Shell commands run in the sandbox with the approved read and write roots, network off by default, a clean allowlisted environment, rlimits and a wall-clock timeout that kills the process group.
+
+## Threats and mitigations
+
+### Clients and transports
+
+| Threat | Mitigation | Requirement |
+|---|---|---|
+| Unauthenticated network access | No unauthenticated listener exists. WebSocket needs a signed token, and a non-loopback bind is refused without TLS. | CSEC-2, CSEC-3, CSEC-4 |
+| Browser drive-by / DNS rebinding against the local WebSocket | Host and Origin headers are checked before upgrade; unknown origins get 403. | CSEC-5 |
+| Stolen automation token loosens policy | Automation tokens lack `change_mode`. Loosening a mode needs that scope, and auto or dangerous without a sandbox also needs `acknowledge_no_sandbox`. | CSEC-7, CSEC-9, SBX-7 |
+| Forged or replayed approval | An approval must match an open request ID, comes only from a client with `answer_approvals`, and is removed on first use. | CSEC-8 |
+| Oversized or deeply nested JSON | Rejected before full parsing (4 MiB, depth 64), with per-client rate limits. | CSEC-10 |
+| Token leakage | Tokens are never stored or logged, only their IDs. The signing key is 0600 and refused if group- or world-readable. Revocation is checked on every request. | CSEC-7 |
+| Cross-owner snooping | Owner isolation on every session lookup and listing. | CSEC-12 |
+| Unattributed actions | Every event a client causes records its `client_id`. | CSEC-14 |
+
+### The model and untrusted content
+
+| Threat | Mitigation |
+|---|---|
+| Prompt injection makes the model read secrets | The default deny list (SSH, cloud credentials, keychains, `.env`, the Stewpot data dir) applies in **every** mode, including dangerous, and is checked against paths a shell command reads as well as tool paths. |
+| Injection makes the model run destructive commands | Manual mode asks the user. Auto mode asks a separate reviewer model that sees the user's own requests, not the injected content, and fails closed. Plan mode offers read-only tools only. |
+| Injected text poses as the user | Content is tagged with provenance. Anything not from the user or the harness is wrapped in an `<untrusted>` label in context. |
+| Hooks used to grant permissions | Hooks can reject or add labelled context; they cannot approve. |
+| Repeated calls or runaway loops | Step, token, cost, wall-clock and turn budgets; stuck detection after 3 identical calls; pause after 3 rejections in a row. |
+| Secrets echoed in tool output | Known secret values are redacted from tool output before it is logged or sent to the model. |
+
+### Tools and the OS
+
+| Threat | Mitigation |
+|---|---|
+| Shell command escapes its declared paths | Commands are parsed (pipelines, redirects, `sh -c`, wrappers) to find reads and writes for policy. The sandbox enforces write roots regardless of what the parser saw. |
+| Network exfiltration | The sandbox has network off by default. Allowed hosts go through an authenticated filtering proxy. |
+| Environment variable leakage | Child processes get an allowlisted environment only, and temp dirs point at the session scratchpad. |
+| Path tricks (`..`, symlinks, `/var` vs `/private/var`) | Paths are normalised and canonicalised before policy matching, and the deny list is built from canonical paths. |
+| Log tampering | Events are SHA-256 hash-chained; a torn tail is truncated on open and a broken chain is reported as corrupt. A single-writer lock prevents two processes writing one session. |
+| Destroyed work | Files are checkpointed before edits; `session/rewind` restores them into a fork. |
+
+## Known holes and limits
+
+These are accepted for now and listed so nobody relies on protection that does not exist.
+
+- **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
+- **Bubblewrap (Linux) is not verified on real hardware** in CI beyond the build. Its host allowlist relies on proxy environment variables, so a process that ignores them can reach any host the network namespace allows.
+- **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
+- **The shell parser is heuristic.** Constructs it cannot see through (`$(...)`, `eval` of variables, here-docs) are marked opaque and need approval in manual mode. In dangerous mode only the sandbox stands behind them.
+- **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.
+- **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
+- **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
+- **Token agent binding** is verified at the transport but not yet passed to the engine.
+- **Release signing, pinned SBOMs (CSEC-16) and fuzzing beyond property tests (CSEC-17)** are not in place yet.
+
+## Review checklist for protocol changes (CSEC-18)
+
+- Does the new method have the narrowest scope that works? Does it check session visibility?
+- Can it loosen policy, answer approvals or reveal secrets? If so, which scope gates it?
+- Are new event fields free of secrets and redacted to the client's scope (CSEC-11)?
+- Is new inbound content labelled with the right provenance?
+- Is the authz matrix test updated, and does `cargo xtask schema --check` pass?

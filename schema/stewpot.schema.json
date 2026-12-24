@@ -2667,6 +2667,11 @@
           "type": "string"
         },
         {
+          "const": "client_tool",
+          "description": "Returned by a client-side tool (CSEC-13).",
+          "type": "string"
+        },
+        {
           "const": "other_session",
           "description": "A message from another session or agent.",
           "type": "string"

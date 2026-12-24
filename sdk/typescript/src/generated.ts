@@ -1021,6 +1021,7 @@ export type Provenance =
   | "tool" // Output of a tool.
   | "web" // Fetched from the web.
   | "mcp_server" // Returned by an MCP server.
+  | "client_tool" // Returned by a client-side tool (CSEC-13).
   | "other_session" // A message from another session or agent.
   | "imported_config" // Configuration imported from another harness.
   | "hook" // Added by a hook.
