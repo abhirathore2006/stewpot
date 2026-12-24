@@ -1,0 +1,68 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import _support  # noqa: F401
+
+from stewpot import Stewpot, TransportError, clean_env
+from stewpot.testing import fake_model_script
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fake_core.py")
+OS_ADDED = {"PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING", "LC_CTYPE"}
+
+
+def fake_binary(folder):
+    path = os.path.join(folder, "stewpot")
+    with open(path, "w") as f:
+        f.write(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURE}" "$@"\n')
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+    return path
+
+
+@unittest.skipIf(sys.platform == "win32", "uses a shell script as the fake binary")
+class SpawnTests(unittest.IsolatedAsyncioTestCase):
+    async def test_spawn_args_and_clean_environment(self):
+        d = tempfile.mkdtemp(prefix="stewpot-spawn-")
+        record = os.path.join(d, "record.json")
+        script = fake_model_script([{"text": "hi"}], dir=d)
+        os.environ["STEWPOT_TEST_SECRET"] = "must-not-leak"
+        try:
+            client = await Stewpot.spawn(
+                binary=fake_binary(d), fake_model=script, data_dir=os.path.join(d, "data"), args=["--verbose"],
+                env={"FAKE_CORE_RECORD": record, "ANTHROPIC_API_KEY": "sk-test"}, stderr=subprocess.DEVNULL)
+            self.assertEqual(client.info["client_id"], "stdio")
+            self.assertEqual(await client.request("session/list"), {"sessions": []})
+            await client.close()
+        finally:
+            del os.environ["STEWPOT_TEST_SECRET"]
+        with open(record) as f:
+            rec = json.load(f)
+        self.assertEqual(rec["argv"], ["serve", "--stdio", "--fake-model", script, "--data-dir",
+                                       os.path.join(d, "data"), "--verbose"])
+        env = rec["env"]
+        self.assertNotIn("STEWPOT_TEST_SECRET", env)
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-test")
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+        self.assertEqual(env.get("HOME"), os.environ.get("HOME"))
+        allowed = {"PATH", "HOME", "FAKE_CORE_RECORD", "ANTHROPIC_API_KEY"}
+        leaked = [k for k in env if k not in allowed and k not in OS_ADDED and k in os.environ]
+        self.assertEqual(leaked, [])
+        with open(script) as f:
+            self.assertEqual(json.load(f), {"steps": [{"text": "hi"}]})
+
+    async def test_missing_binary(self):
+        with self.assertRaises(TransportError) as cm:
+            await Stewpot.spawn(binary="/nonexistent/stewpot-binary")
+        self.assertTrue(cm.exception.retryable)
+
+    def test_clean_env(self):
+        env = clean_env({"A": "1"})
+        self.assertEqual(set(env), {"A"} | {k for k in ("PATH", "HOME") if k in os.environ})
+
+
+if __name__ == "__main__":
+    unittest.main()

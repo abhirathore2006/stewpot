@@ -1,0 +1,175 @@
+import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
+
+import { TransportError } from "./errors.js";
+
+/**
+ * A message pipe to the core. Each message is one JSON-RPC object as text; the
+ * transport does its own framing (newlines on stdio, frames on WebSocket).
+ */
+export interface Transport {
+  send(message: string): void;
+  /** Register the receiver. Called once, before any message arrives. */
+  start(handlers: { message(text: string): void; close(error?: Error): void }): void;
+  close(): Promise<void>;
+}
+
+/** Splits a byte stream into newline-delimited messages. */
+export class LineSplitter {
+  private buffer = "";
+
+  /** Feed a chunk and return the complete, non-empty lines it finished. */
+  push(chunk: string): string[] {
+    this.buffer += chunk;
+    const lines = this.buffer.split("\n");
+    this.buffer = lines.pop() ?? "";
+    return lines.map((l) => l.replace(/\r$/, "")).filter((l) => l.trim().length > 0);
+  }
+}
+
+/** Options for {@link StdioTransport.spawn}. */
+export interface StdioSpawnOptions {
+  binary: string;
+  args: string[];
+  /** The complete environment of the child. Nothing else is inherited (CSEC-15). */
+  env: Record<string, string>;
+  stderr?: "inherit" | "ignore" | "pipe";
+  cwd?: string;
+}
+
+/** The core as a child process speaking newline-delimited JSON-RPC on stdio. */
+export class StdioTransport implements Transport {
+  private handlers?: { message(text: string): void; close(error?: Error): void };
+  private closed = false;
+  private readonly early: Array<() => void> = [];
+
+  private constructor(readonly child: ChildProcess) {
+    const split = new LineSplitter();
+    child.stdout!.setEncoding("utf8");
+    child.stdout!.on("data", (chunk: string) => {
+      for (const line of split.push(chunk)) this.dispatch(() => this.handlers!.message(line));
+    });
+    child.on("error", (err) => this.finish(new TransportError(`could not run the core: ${err.message}`)));
+    child.on("exit", (code, signal) =>
+      this.finish(
+        this.closed ? undefined : new TransportError(`the core exited (${signal ?? `code ${code}`})`),
+      ),
+    );
+    child.stdin!.on("error", () => {
+      /* reported through exit */
+    });
+  }
+
+  /** Spawn the core over a private pipe. */
+  static spawn(opts: StdioSpawnOptions): StdioTransport {
+    const child = spawnProcess(opts.binary, opts.args, {
+      env: opts.env,
+      cwd: opts.cwd,
+      stdio: ["pipe", "pipe", opts.stderr ?? "inherit"],
+      windowsHide: true,
+    });
+    return new StdioTransport(child);
+  }
+
+  private dispatch(fn: () => void): void {
+    if (this.handlers) fn();
+    else this.early.push(fn);
+  }
+
+  private finish(error?: Error): void {
+    this.dispatch(() => this.handlers!.close(error));
+  }
+
+  start(handlers: { message(text: string): void; close(error?: Error): void }): void {
+    this.handlers = handlers;
+    for (const fn of this.early.splice(0)) fn();
+  }
+
+  send(message: string): void {
+    if (this.closed || !this.child.stdin?.writable) throw new TransportError("the core is not running");
+    this.child.stdin.write(message + "\n");
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const child = this.child;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.stdin?.end();
+    const kill = setTimeout(() => child.kill("SIGTERM"), 2000);
+    const hardKill = setTimeout(() => child.kill("SIGKILL"), 5000);
+    await exited;
+    clearTimeout(kill);
+    clearTimeout(hardKill);
+  }
+}
+
+/** The subset of the WebSocket API this SDK uses: the browser API and `ws` both have it. */
+interface WebSocketLike {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number): void;
+  addEventListener(type: string, listener: (ev: any) => void): void;
+}
+
+/** A WebSocket connection to a running core. */
+export class WebSocketTransport implements Transport {
+  private handlers?: { message(text: string): void; close(error?: Error): void };
+
+  private constructor(private readonly socket: WebSocketLike) {}
+
+  /**
+   * Open a connection. Uses the global `WebSocket` when present, else the
+   * optional `ws` package, which also sends the token as a bearer header.
+   */
+  static async open(url: string, token?: string): Promise<WebSocketTransport> {
+    const Global = (globalThis as any).WebSocket;
+    let socket: WebSocketLike;
+    if (typeof Global === "function") {
+      socket = new Global(url);
+    } else {
+      const name = "ws";
+      let mod: any;
+      try {
+        mod = await import(name);
+      } catch {
+        throw new TransportError("no WebSocket implementation: install the optional `ws` package");
+      }
+      const WS = mod.WebSocket ?? mod.default;
+      socket = new WS(url, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+    }
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve());
+      socket.addEventListener("error", (ev: any) =>
+        reject(new TransportError(`could not connect to ${url}: ${ev?.message ?? ev?.error?.message ?? "error"}`)),
+      );
+    });
+    return new WebSocketTransport(socket);
+  }
+
+  start(handlers: { message(text: string): void; close(error?: Error): void }): void {
+    this.handlers = handlers;
+    this.socket.addEventListener("message", (ev: any) => {
+      const data = ev.data;
+      const text = typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8");
+      for (const line of text.split("\n")) if (line.trim()) this.handlers!.message(line);
+    });
+    this.socket.addEventListener("close", (ev: any) =>
+      this.handlers!.close(ev?.code === 1000 ? undefined : new TransportError(`connection closed (${ev?.code})`)),
+    );
+  }
+
+  send(message: string): void {
+    if (this.socket.readyState !== 1) throw new TransportError("the connection is not open");
+    this.socket.send(message);
+  }
+
+  async close(): Promise<void> {
+    if (this.socket.readyState === 0 || this.socket.readyState === 1) {
+      await new Promise<void>((resolve) => {
+        this.socket.addEventListener("close", () => resolve());
+        this.socket.close(1000);
+      });
+    }
+  }
+}

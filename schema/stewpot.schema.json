@@ -1425,8 +1425,8 @@
         {
           "description": "A skill body was loaded (SKL-2).",
           "properties": {
-            "hash": {
-              "description": "Content hash.",
+            "content_hash": {
+              "description": "SHA-256 of the skill body. Not `hash`, which is the envelope's chain hash.",
               "type": "string"
             },
             "name": {
@@ -1446,7 +1446,7 @@
             "type",
             "name",
             "origin",
-            "hash"
+            "content_hash"
           ],
           "type": "object"
         },

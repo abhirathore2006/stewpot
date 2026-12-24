@@ -436,8 +436,8 @@ pub enum EventKind {
         name: String,
         /// Where it came from.
         origin: String,
-        /// Content hash.
-        hash: String,
+        /// SHA-256 of the skill body. Not `hash`, which is the envelope's chain hash.
+        content_hash: String,
     },
 
     // ---- Context ----

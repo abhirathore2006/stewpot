@@ -1,0 +1,37 @@
+/**
+ * Stewpot SDK for TypeScript and JavaScript.
+ *
+ * ```ts
+ * import { Stewpot } from "@stewpot/sdk";
+ * const stewpot = await Stewpot.spawn();
+ * const session = await stewpot.session.create({ workspace: process.cwd() });
+ * session.onApproval((req) => (req.tool === "core.read" ? "allow_once" : "reject"));
+ * const result = await session.run("Summarise README.md");
+ * console.log(result.text);
+ * await stewpot.close();
+ * ```
+ */
+export {
+  Stewpot,
+  EventRouter,
+  SDK_VERSION,
+  cleanEnv,
+  type ApprovalHandler,
+  type ClientOptions,
+  type ParamsArgs,
+  type SpawnOptions,
+} from "./client.js";
+export { StewpotError, TransportError } from "./errors.js";
+export { MessageFolder, foldMessages, type FoldedMessage } from "./fold.js";
+export { RpcConnection } from "./rpc.js";
+export {
+  Session,
+  type ClientToolDefinition,
+  type RunOptions,
+  type SendOptions,
+  type ToolCallContext,
+  type TurnResult,
+} from "./session.js";
+export { LineSplitter, StdioTransport, WebSocketTransport, type Transport } from "./transport.js";
+export * from "./generated.js";
+export * as testing from "./testing.js";

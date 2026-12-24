@@ -1,4 +1,7 @@
-//! Repository tasks. `cargo xtask schema` writes the protocol schema.
+//! Repository tasks. `cargo xtask schema` writes the protocol schema;
+//! `cargo xtask sdk` generates the TypeScript and Python SDK types from it.
+
+mod sdk;
 
 use std::path::PathBuf;
 
@@ -25,8 +28,9 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("schema") => schema(args.iter().any(|a| a == "--check")),
+        Some("sdk") => sdk::run(&root(), args.iter().any(|a| a == "--check")),
         _ => {
-            eprintln!("usage: cargo xtask schema [--check]");
+            eprintln!("usage: cargo xtask <schema|sdk> [--check]");
             std::process::exit(2);
         }
     }

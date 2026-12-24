@@ -1,0 +1,284 @@
+import type { ApprovalHandler, Stewpot } from "./client.js";
+import { StewpotError, TransportError } from "./errors.js";
+import { MessageFolder, type FoldedMessage } from "./fold.js";
+import type {
+  ApprovalDecision,
+  CapabilityDecl,
+  Event,
+  EventApprovalRequested,
+  EventToolRequested,
+  Mode,
+  SessionInfo,
+  TurnSendResult,
+} from "./generated.js";
+import { AsyncQueue } from "./queue.js";
+
+/** Options for {@link Session.send} and {@link Session.run}. */
+export interface SendOptions {
+  /** JSON Schema the final answer must match; the core validates and retries (SDK-7). */
+  outputSchema?: unknown;
+  /** Idempotency key (PROTO-12). */
+  idempotencyKey?: string;
+}
+
+/** Options for {@link Session.run}. */
+export interface RunOptions extends SendOptions {
+  /** Called with each event of the turn as it arrives. */
+  onEvent?: (event: Event) => void;
+}
+
+/** The outcome of {@link Session.run}. */
+export interface TurnResult {
+  turnId: string;
+  /** Why the turn ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`. */
+  reason: string;
+  /** Final answer text. */
+  text: string;
+  /** Final answer parsed against the output schema, when one was given. */
+  structured?: unknown;
+  /** Assistant messages, folded from deltas. */
+  messages: FoldedMessage[];
+  /** Every event of the turn, in order. */
+  events: Event[];
+}
+
+/** Context passed to a client-side tool handler. */
+export interface ToolCallContext {
+  session: Session;
+  callId: string;
+  event: EventToolRequested;
+}
+
+/** A tool implemented in this process and called back by the core (SDK-4). */
+export interface ClientToolDefinition<Input = any> {
+  /** Name, such as `app.lookup_order`. */
+  name: string;
+  /** Description shown to the model. */
+  description: string;
+  /** JSON Schema for the input. */
+  inputSchema: unknown;
+  /** Capability declaration; the core enforces it. */
+  capabilities: CapabilityDecl;
+  /** JSON Schema for the output, if any. */
+  outputSchema?: unknown;
+  /** Runs the tool. A string is returned as-is; anything else is sent as JSON. Throwing reports an error. */
+  handler(input: Input, ctx: ToolCallContext): unknown | Promise<unknown>;
+}
+
+/** A live session: send turns, stream events, answer approvals and tool calls. */
+export class Session {
+  /** Universal session ID (SID-1). */
+  readonly id: string;
+  /** Latest description returned by the core. */
+  info: SessionInfo;
+
+  private live?: Promise<void>;
+  private readonly listeners = new Set<AsyncQueue<Event>>();
+  private readonly tools = new Map<string, ClientToolDefinition>();
+  private approval?: ApprovalHandler;
+  private readonly answered = new Set<string>();
+  private ended = false;
+
+  /** @internal Use `client.session.create()` or `client.adopt()`. */
+  constructor(
+    private readonly client: Stewpot,
+    info: SessionInfo,
+  ) {
+    this.id = info.session_id;
+    this.info = info;
+  }
+
+  /** Start a turn. Returns once the core has accepted it; follow it with {@link events}. */
+  send(text: string, opts: SendOptions = {}): Promise<TurnSendResult> {
+    return this.client.request("turn/send", {
+      session_id: this.id,
+      text,
+      ...(opts.outputSchema !== undefined ? { output_schema: opts.outputSchema } : {}),
+      ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+    });
+  }
+
+  /**
+   * Typed event stream (SDK-6). Without `fromSeq` it follows the session's live
+   * stream from now on; with it, the core replays from that sequence number
+   * (PROTO-7). The stream ends when the session closes.
+   */
+  events(opts: { fromSeq?: number } = {}): AsyncIterableIterator<Event> {
+    if (opts.fromSeq === undefined) {
+      const q = this.attach();
+      this.ensureLive().catch((e) => q.end(e));
+      return q;
+    }
+    let subscription: string | undefined;
+    const q = new AsyncQueue<Event>(() => {
+      if (subscription) this.client.router.unregister(subscription);
+    });
+    this.client
+      .request("events/subscribe", { session_id: this.id, from_seq: opts.fromSeq })
+      .then(({ subscription: sub }) => {
+        subscription = sub;
+        this.client.router.register(sub, (e) => {
+          q.push(e);
+          if (e.type === "session.closed") q.end();
+        });
+      })
+      .catch((e) => q.end(e));
+    return q;
+  }
+
+  /** Send a message and wait for the turn to finish, folding deltas into messages. */
+  async run(text: string, opts: RunOptions = {}): Promise<TurnResult> {
+    await this.ensureLive();
+    const q = this.attach();
+    try {
+      const { turn_id } = await this.send(text, opts);
+      const folder = new MessageFolder();
+      const events: Event[] = [];
+      const messages: FoldedMessage[] = [];
+      for await (const e of q) {
+        if (e.turn_id && e.turn_id !== turn_id) continue;
+        if (e.type === "session.closed") throw new StewpotError("conflict", "the session closed during the turn");
+        events.push(e);
+        opts.onEvent?.(e);
+        const m = folder.push(e);
+        if (m) messages.push(m);
+        if (e.type === "turn.finished") {
+          return {
+            turnId: turn_id,
+            reason: e.reason,
+            text: e.result ?? messages.at(-1)?.text ?? "",
+            structured: e.structured ?? undefined,
+            messages,
+            events,
+          };
+        }
+      }
+      throw new TransportError("the event stream ended before the turn finished");
+    } finally {
+      await q.return();
+    }
+  }
+
+  /** Stop the running turn (PROTO-6). */
+  async interrupt(): Promise<void> {
+    await this.client.request("turn/interrupt", { session_id: this.id });
+  }
+
+  /** Queue a message for the next step boundary of the running turn (PROTO-6). */
+  async steer(text: string): Promise<void> {
+    await this.client.request("turn/steer", { session_id: this.id, text });
+  }
+
+  /** Change the permission mode. Loosening needs the change_mode scope (CSEC-9). */
+  async setMode(mode: Mode): Promise<SessionInfo> {
+    this.info = await this.client.request("mode/set", { session_id: this.id, mode });
+    return this.info;
+  }
+
+  /** Answer approval requests for this session with `handler` (POL-9). */
+  onApproval(handler: ApprovalHandler | undefined): void {
+    this.approval = handler;
+    this.refreshHandlers();
+  }
+
+  /** Register a client-side tool and answer the core's calls to it (SDK-4). */
+  async registerTool<Input = any>(tool: ClientToolDefinition<Input>): Promise<void> {
+    await this.ensureLive();
+    await this.client.request("tool/register", {
+      session_id: this.id,
+      spec: {
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema,
+        capabilities: tool.capabilities,
+        kind: "client",
+        ...(tool.outputSchema !== undefined ? { output_schema: tool.outputSchema } : {}),
+      },
+    });
+    this.tools.set(tool.name, tool as ClientToolDefinition);
+  }
+
+  /** Close the session. Event streams end. */
+  async close(): Promise<void> {
+    try {
+      await this.client.request("session/close", { session_id: this.id });
+    } finally {
+      this.finish();
+    }
+  }
+
+  /** @internal Start the live subscription when a handler needs it. */
+  refreshHandlers(): void {
+    if (this.approval ?? this.client.defaultApproval) this.ensureLive().catch(() => undefined);
+  }
+
+  /** @internal */
+  connectionClosed(error?: Error): void {
+    this.finish(error);
+  }
+
+  private attach(): AsyncQueue<Event> {
+    const q = new AsyncQueue<Event>(() => this.listeners.delete(q));
+    if (this.ended) q.end();
+    else this.listeners.add(q);
+    return q;
+  }
+
+  /** One subscription per session feeds every listener and the handlers. */
+  private ensureLive(): Promise<void> {
+    this.live ??= this.client
+      .request("events/subscribe", { session_id: this.id, from_seq: this.info.last_seq + 1 })
+      .then(({ subscription }) => this.client.router.register(subscription, (e) => this.deliver(e)));
+    return this.live;
+  }
+
+  private deliver(e: Event): void {
+    if (e.type === "approval.requested") void this.answerApproval(e);
+    if (e.type === "tool.requested" && e.client_side) void this.answerTool(e);
+    for (const q of this.listeners) q.push(e);
+    if (e.type === "session.closed") this.finish();
+  }
+
+  private async answerApproval(e: EventApprovalRequested): Promise<void> {
+    const handler = this.approval ?? this.client.defaultApproval;
+    if (!handler || this.answered.has(`approval:${e.request_id}`)) return;
+    this.answered.add(`approval:${e.request_id}`);
+    let decision: ApprovalDecision = "reject";
+    try {
+      const d = await handler(e, this);
+      if (d === "allow_once" || d === "allow_session" || d === "reject") decision = d;
+    } catch {
+      decision = "reject";
+    }
+    await this.client
+      .request("approval/respond", { session_id: this.id, request_id: e.request_id, decision })
+      .catch(() => undefined);
+  }
+
+  private async answerTool(e: EventToolRequested): Promise<void> {
+    const tool = this.tools.get(e.tool);
+    const callId = e.call_id;
+    if (!tool || !callId || this.answered.has(`tool:${callId}`)) return;
+    this.answered.add(`tool:${callId}`);
+    let output: string;
+    let isError = false;
+    try {
+      const r = await tool.handler(e.input, { session: this, callId, event: e });
+      output = typeof r === "string" ? r : JSON.stringify(r ?? null);
+    } catch (err) {
+      output = err instanceof Error ? err.message : String(err);
+      isError = true;
+    }
+    await this.client
+      .request("tool/result", { session_id: this.id, call_id: callId, output, is_error: isError })
+      .catch(() => undefined);
+  }
+
+  private finish(error?: Error): void {
+    if (this.ended) return;
+    this.ended = true;
+    for (const q of [...this.listeners]) q.end(error);
+    this.listeners.clear();
+    this.client.forget(this);
+  }
+}

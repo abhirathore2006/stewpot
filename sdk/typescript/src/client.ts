@@ -1,0 +1,240 @@
+import { StewpotError, TransportError } from "./errors.js";
+import {
+  EVENT_TYPES,
+  PROTOCOL_VERSION,
+  type ApprovalDecision,
+  type Event,
+  type EventApprovalRequested,
+  type EventNotification,
+  type InitializeResult,
+  type MethodName,
+  type Methods,
+  type SessionCreateParams,
+  type SessionInfo,
+  type SessionListParams,
+  type SessionListResult,
+  type SessionResumeParams,
+} from "./generated.js";
+import { RpcConnection } from "./rpc.js";
+import { Session } from "./session.js";
+import { StdioTransport, WebSocketTransport, type Transport } from "./transport.js";
+
+/** SDK version, reported to the core in `initialize`. */
+export const SDK_VERSION = "0.1.0";
+
+/** Arguments of `request(method, ...)`: params may be omitted when every field is optional. */
+export type ParamsArgs<M extends MethodName> = {} extends Methods[M]["params"]
+  ? [params?: Methods[M]["params"]]
+  : [params: Methods[M]["params"]];
+
+/** Decides an approval request (POL-9). Throwing or returning anything else rejects. */
+export type ApprovalHandler = (
+  request: EventApprovalRequested,
+  session: Session,
+) => ApprovalDecision | Promise<ApprovalDecision>;
+
+/** Options shared by every way of connecting. */
+export interface ClientOptions {
+  /** Client name reported in `initialize`. */
+  clientName?: string;
+  /** Default approval handler for every session of this client. */
+  onApproval?: ApprovalHandler;
+}
+
+/** Options for {@link Stewpot.spawn}. */
+export interface SpawnOptions extends ClientOptions {
+  /** Path to the `stewpot` binary. Defaults to `stewpot` on PATH. */
+  binary?: string;
+  /** Extra arguments after `serve --stdio`. */
+  args?: string[];
+  /**
+   * Environment variables for the core. The core gets only PATH, HOME and these;
+   * nothing else from this process leaks in (CSEC-15). Pass provider keys here.
+   */
+  env?: Record<string, string>;
+  /** A fake-model script (see `testing.fakeModelScript`): passed as `--fake-model`. */
+  fakeModel?: string;
+  /** State directory: passed as `--data-dir`. */
+  dataDir?: string;
+  /** Working directory of the core. */
+  cwd?: string;
+  /** Where the core's log output goes. Defaults to this process's stderr. */
+  stderr?: "inherit" | "ignore" | "pipe";
+}
+
+type EventSink = (event: Event) => void;
+
+/**
+ * Routes `event` notifications to subscriptions. Events for a subscription that
+ * is not registered yet are held until it is: the core may send events before
+ * the client has read the `events/subscribe` response.
+ */
+export class EventRouter {
+  private readonly sinks = new Map<string, EventSink>();
+  private readonly early = new Map<string, Event[]>();
+  private readonly dropped = new Set<string>();
+  static readonly MAX_EARLY = 10_000;
+  private static readonly KNOWN: ReadonlySet<string> = new Set(EVENT_TYPES);
+
+  register(subscription: string, sink: EventSink): void {
+    this.sinks.set(subscription, sink);
+    const held = this.early.get(subscription);
+    this.early.delete(subscription);
+    for (const e of held ?? []) sink(e);
+  }
+
+  /** Stop delivering; later events for the subscription are discarded. */
+  unregister(subscription: string): void {
+    this.sinks.delete(subscription);
+    this.early.delete(subscription);
+    this.dropped.add(subscription);
+  }
+
+  /** Deliver one notification's params. Unknown event types are skipped (PROTO-4). */
+  dispatch(params: unknown): void {
+    const p = params as Partial<EventNotification> | undefined;
+    if (!p || typeof p.subscription !== "string" || !p.event || typeof p.event !== "object") return;
+    if (!EventRouter.KNOWN.has((p.event as { type?: string }).type ?? "")) return;
+    const sink = this.sinks.get(p.subscription);
+    if (sink) return sink(p.event);
+    if (this.dropped.has(p.subscription)) return;
+    const held = this.early.get(p.subscription) ?? [];
+    if (held.length < EventRouter.MAX_EARLY) held.push(p.event);
+    this.early.set(p.subscription, held);
+  }
+}
+
+/** A connection to the Stewpot core. */
+export class Stewpot {
+  private readonly rpc: RpcConnection;
+  /** @internal */
+  readonly router = new EventRouter();
+  private initResult?: InitializeResult;
+  private readonly sessions = new Set<Session>();
+  /** @internal */
+  defaultApproval?: ApprovalHandler;
+
+  /** Session lifecycle methods. */
+  readonly session = {
+    /** Create a session. `workspace` defaults to the current directory. */
+    create: async (params: Omit<SessionCreateParams, "workspace"> & { workspace?: string } = {}) =>
+      this.adopt(
+        await this.request("session/create", { ...params, workspace: params.workspace ?? process.cwd() }),
+      ),
+    /** Resume (or attach to) a session by ID or name (SID-3, SID-4). */
+    resume: async (params: SessionResumeParams | string) =>
+      this.adopt(
+        await this.request("session/resume", typeof params === "string" ? { session_id: params } : params),
+      ),
+    /** List sessions this client may see. */
+    list: (params: SessionListParams = {}): Promise<SessionListResult> => this.request("session/list", params),
+  };
+
+  /** Build a client on any transport. Most callers want {@link spawn} or {@link connect}. */
+  constructor(transport: Transport, opts: ClientOptions = {}) {
+    this.defaultApproval = opts.onApproval;
+    this.rpc = new RpcConnection(transport, (method, params) => {
+      if (method === "event") this.router.dispatch(params);
+    });
+    this.rpc.onClose((err) => {
+      for (const s of this.sessions) s.connectionClosed(err);
+    });
+  }
+
+  /** Spawn the core as `stewpot serve --stdio` with a clean environment and connect over its pipes. */
+  static async spawn(opts: SpawnOptions = {}): Promise<Stewpot> {
+    const args = ["serve", "--stdio"];
+    if (opts.fakeModel) args.push("--fake-model", opts.fakeModel);
+    if (opts.dataDir) args.push("--data-dir", opts.dataDir);
+    args.push(...(opts.args ?? []));
+    const transport = StdioTransport.spawn({
+      binary: opts.binary ?? "stewpot",
+      args,
+      env: cleanEnv(opts.env),
+      cwd: opts.cwd,
+      stderr: opts.stderr,
+    });
+    return Stewpot.open(transport, opts);
+  }
+
+  /** Connect to a running server over WebSocket. The token authenticates (PROTO-12). */
+  static async connect(url: string, token: string, opts: ClientOptions = {}): Promise<Stewpot> {
+    return Stewpot.open(await WebSocketTransport.open(url, token), opts, token);
+  }
+
+  /** Connect over an existing transport and run `initialize`. */
+  static async open(transport: Transport, opts: ClientOptions = {}, token?: string): Promise<Stewpot> {
+    const client = new Stewpot(transport, opts);
+    try {
+      await client.initialize(opts.clientName, token);
+    } catch (e) {
+      await client.close().catch(() => undefined);
+      throw e;
+    }
+    return client;
+  }
+
+  /** The `initialize` result: negotiated version, scopes, flags and methods. */
+  get info(): InitializeResult {
+    if (!this.initResult) throw new StewpotError("invalid_request", "not initialised");
+    return this.initResult;
+  }
+
+  /** Protocol version this SDK speaks (SDK-10). */
+  static readonly protocolVersion = PROTOCOL_VERSION;
+
+  private async initialize(clientName?: string, token?: string): Promise<InitializeResult> {
+    const result = await this.request("initialize", {
+      protocol_version: PROTOCOL_VERSION,
+      client: { name: clientName ?? "@stewpot/sdk", version: SDK_VERSION },
+      capabilities: { approvals: true, client_tools: true, ui_formats: [] },
+      ...(token ? { token } : {}),
+    });
+    if (result.protocol_version.split(".")[0] !== PROTOCOL_VERSION.split(".")[0]) {
+      throw new StewpotError("version_mismatch", `core speaks ${result.protocol_version}, SDK speaks ${PROTOCOL_VERSION}`);
+    }
+    this.initResult = result;
+    return result;
+  }
+
+  /** Call a protocol method with typed parameters and result. */
+  request<M extends MethodName>(method: M, ...args: ParamsArgs<M>): Promise<Methods[M]["result"]> {
+    return this.rpc.request(method, args[0] ?? {}) as Promise<Methods[M]["result"]>;
+  }
+
+  /** Set the approval handler sessions use when they have none of their own. */
+  onApproval(handler: ApprovalHandler | undefined): void {
+    this.defaultApproval = handler;
+    for (const s of this.sessions) s.refreshHandlers();
+  }
+
+  /** Wrap a session description in a {@link Session}. */
+  adopt(info: SessionInfo): Session {
+    const s = new Session(this, info);
+    this.sessions.add(s);
+    s.refreshHandlers();
+    return s;
+  }
+
+  /** @internal */
+  forget(session: Session): void {
+    this.sessions.delete(session);
+  }
+
+  /** Close the connection; a spawned core is stopped. */
+  async close(): Promise<void> {
+    if (!this.rpc.isClosed) await this.rpc.close();
+  }
+}
+
+/** PATH, HOME and the caller's variables, nothing else (CSEC-15). */
+export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of ["PATH", "HOME"]) {
+    const v = process.env[k];
+    if (v !== undefined) env[k] = v;
+  }
+  return { ...env, ...extra };
+}
+
+export { TransportError };
