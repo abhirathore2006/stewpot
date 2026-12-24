@@ -60,9 +60,15 @@ pub fn is_clean_abs(path: &str) -> bool {
 pub fn is_under(dir: &str, path: &str) -> bool {
     let d = dir.trim_end_matches('/');
     if d.is_empty() {
-        return path.starts_with('/');
+        // `/` is the root of every absolute path, including Windows drive paths (`C:/...`).
+        return path.starts_with('/') || is_drive_path(path);
     }
     path == d || (path.starts_with(d) && path[d.len()..].starts_with('/'))
+}
+
+fn is_drive_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
 
 /// A pattern over resolved absolute paths.
@@ -141,6 +147,15 @@ mod tests {
         assert!(!is_clean_abs("/ws/./a"));
         assert!(!is_clean_abs("/ws//a"));
         assert!(!is_clean_abs("C:\\Users\\u"));
+    }
+
+    #[test]
+    fn root_covers_windows_drive_paths() {
+        assert!(is_under("/", "C:/Users/me/ws/README.md"));
+        assert!(is_under("/", "/home/me"));
+        assert!(!is_under("/", "relative/path"));
+        assert!(is_under("C:/Users/me", "C:/Users/me/ws"));
+        assert!(!is_under("C:/Users/me", "D:/Users/me/ws"));
     }
 
     #[test]
