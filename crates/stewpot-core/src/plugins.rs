@@ -1,0 +1,700 @@
+//! Plugins (PLG-1 to PLG-5, SEC-7) and the per-session wiring of the ecosystem
+//! features: skills, memory, command tools and plugins.
+//!
+//! A plugin is a folder with a `stewpot-plugin.toml` manifest:
+//!
+//! ```toml
+//! api_version = 1
+//! name = "lint-kit"
+//! version = "0.1.0"
+//! description = "Linters as tools"
+//! skills = ["skills"]                 # folders of skills; default "skills" when present
+//!
+//! [capabilities]                      # what the plugin may use, approved at install (PLG-2)
+//! fs_read = ["workspace"]
+//! fs_write = []
+//! network = []
+//! exec = ["ruff", "${PLUGIN_ROOT}/hooks/check.sh"]
+//! effect = "mutating"
+//!
+//! [tools.ruff]                        # same syntax as [tools.<name>] in config
+//! description = "Run ruff"
+//! command = ["ruff", "check", "{path}"]
+//! # ...
+//!
+//! [[hooks]]                           # same syntax as config hooks
+//! event = "post_tool"
+//! command = "${PLUGIN_ROOT}/hooks/check.sh"
+//!
+//! [mcp_servers.docs]                  # same syntax as config MCP servers
+//! command = "docs-mcp"
+//!
+//! [[deny]]                            # plugins may add deny rules, never allow rules
+//! id = "no-rm"
+//! match = "command"
+//! program = "rm"
+//! ```
+//!
+//! [`install`] copies a plugin from a local folder into `<data_dir>/plugins/<name>`
+//! and records its version and content hash in `<data_dir>/plugins/registry.json`.
+//! Installing is the user's approval of the declared capabilities. Enabled plugins
+//! load with user config; one whose files changed since install is refused until
+//! it is reinstalled (SEC-7). Project config can disable plugins but not enable or
+//! install them. Every contribution is checked against the declared capabilities,
+//! tools and hooks still pass the policy pipeline, and nothing a plugin declares
+//! can add an allow rule, change the mode or widen the sandbox.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use stewpot_policy as policy;
+use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, RuleSpec};
+
+use crate::config::{rule_from_spec, HookDef, LoadedConfig, McpServerToml};
+use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
+use crate::interfaces::MemoryStore;
+use crate::memory::{FileMemoryStore, MemoryReadTool, MemoryWriteTool};
+use crate::skills::{DirStage, LocalSkills, SessionLink, SkillTool};
+use crate::tool::{PlanEnv, Tool};
+
+/// The plugin API version this build speaks (PLG-5).
+pub const PLUGIN_API_VERSION: u32 = 1;
+/// Manifest file name.
+pub const MANIFEST: &str = "stewpot-plugin.toml";
+/// Largest plugin installed (bytes).
+pub const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
+/// Most files in a plugin.
+pub const MAX_PLUGIN_FILES: usize = 10_000;
+
+/// The `[plugins]` config section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginsToml {
+    /// Plugins not to load here. Any layer may add names (PLG-4).
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+/// What a plugin may use (PLG-2).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCaps {
+    /// Path scopes its tools may read.
+    #[serde(default)]
+    pub fs_read: Vec<String>,
+    /// Path scopes its tools may write.
+    #[serde(default)]
+    pub fs_write: Vec<String>,
+    /// Hosts its tools and MCP servers may contact.
+    #[serde(default)]
+    pub network: Vec<String>,
+    /// Programs its tools, hooks and MCP servers may start. `${PLUGIN_ROOT}/…`
+    /// names a file inside the plugin.
+    #[serde(default)]
+    pub exec: Vec<String>,
+    /// Most severe effect of its tools. Default `read_only`.
+    #[serde(default)]
+    pub effect: Option<Effect>,
+}
+
+/// A plugin manifest (PLG-1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginManifest {
+    /// Plugin API version (PLG-5).
+    pub api_version: u32,
+    /// Name: lowercase letters, digits, `-` and `_`.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Description.
+    #[serde(default)]
+    pub description: String,
+    /// Declared capabilities.
+    #[serde(default)]
+    pub capabilities: PluginCaps,
+    /// Skill folders, relative to the plugin root.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Command tools.
+    #[serde(default)]
+    pub tools: BTreeMap<String, CommandToolToml>,
+    /// Hooks.
+    #[serde(default)]
+    pub hooks: Vec<HookDef>,
+    /// MCP servers.
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerToml>,
+    /// Deny rules.
+    #[serde(default)]
+    pub deny: Vec<RuleSpec>,
+}
+
+/// An installed plugin, as recorded in the registry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginRecord {
+    /// Name.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Description.
+    #[serde(default)]
+    pub description: String,
+    /// Content hash of the installed files (SEC-7).
+    pub hash: String,
+    /// Enabled for the user (PLG-4).
+    pub enabled: bool,
+    /// Folder it was installed from.
+    pub source: String,
+    /// Install time.
+    pub installed_at: String,
+    /// Capabilities approved at install.
+    pub capabilities: PluginCaps,
+}
+
+/// A plugin error, with a message meant for the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct PluginError(pub String);
+
+fn err(s: impl Into<String>) -> PluginError {
+    PluginError(s.into())
+}
+
+fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Where plugins live.
+pub fn plugins_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("plugins")
+}
+
+fn registry_path(data_dir: &Path) -> PathBuf {
+    plugins_dir(data_dir).join("registry.json")
+}
+
+fn load_registry(data_dir: &Path) -> BTreeMap<String, PluginRecord> {
+    std::fs::read_to_string(registry_path(data_dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_registry(data_dir: &Path, reg: &BTreeMap<String, PluginRecord>) -> Result<(), PluginError> {
+    let dir = plugins_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+    let tmp = dir.join("registry.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(reg).unwrap_or_default()).map_err(|e| err(e.to_string()))?;
+    std::fs::rename(tmp, registry_path(data_dir)).map_err(|e| err(e.to_string()))
+}
+
+/// Parse a manifest and refuse an incompatible API version with a clear error (PLG-5).
+pub fn parse_manifest(text: &str) -> Result<PluginManifest, PluginError> {
+    #[derive(Deserialize)]
+    struct Probe {
+        api_version: Option<u32>,
+        name: Option<String>,
+    }
+    let probe: Probe = toml::from_str(text).map_err(|e| err(format!("{MANIFEST}: {e}")))?;
+    let name = probe.name.unwrap_or_else(|| "?".into());
+    match probe.api_version {
+        None => return Err(err(format!("plugin {name}: {MANIFEST} has no api_version"))),
+        Some(v) if v > PLUGIN_API_VERSION || v == 0 => {
+            return Err(err(format!(
+                "plugin {name} needs plugin API version {v}, but this build of Stewpot supports version {PLUGIN_API_VERSION}"
+            )))
+        }
+        Some(_) => {}
+    }
+    let m: PluginManifest = toml::from_str(text).map_err(|e| err(format!("plugin {name}: {MANIFEST}: {e}")))?;
+    if !valid_name(&m.name) {
+        return Err(err(format!("plugin name {:?} must use lowercase letters, digits, - and _", m.name)));
+    }
+    Ok(m)
+}
+
+fn scope_within(scope: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|a| a == "/" || a == "*" || a == scope || scope.starts_with(&format!("{}/", a.trim_end_matches('/'))))
+}
+
+fn host_within(host: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|a| a == "*" || a == host || a.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")) || host == d))
+}
+
+fn exec_within(program: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|a| a == program)
+}
+
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = if host.starts_with('[') { host.split(']').next()?.trim_start_matches('[') } else { host.split(':').next()? };
+    Some(host.to_lowercase())
+}
+
+/// Shell metacharacters a plugin hook command may not use: a plugin hook is one
+/// program with plain arguments, so its first word is the program it runs.
+const HOOK_FORBIDDEN: &[char] = &[';', '|', '&', '`', '<', '>', '\n', '(', ')'];
+
+/// Check every contribution against the declared capabilities (PLG-2).
+pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
+    let caps = &m.capabilities;
+    let max_effect = caps.effect.unwrap_or(Effect::ReadOnly);
+    let ctx = |what: &str, why: String| err(format!("plugin {}: {what}: {why}", m.name));
+    for (key, t) in &m.tools {
+        let what = format!("tool {key}");
+        crate::declarative::validate(key, t).map_err(|e| ctx(&what, e))?;
+        if let Some(s) = t.capabilities.fs_read.iter().find(|s| !scope_within(s, &caps.fs_read)) {
+            return Err(ctx(&what, format!("fs_read scope {s} is not declared in capabilities")));
+        }
+        if let Some(s) = t.capabilities.fs_write.iter().find(|s| !scope_within(s, &caps.fs_write)) {
+            return Err(ctx(&what, format!("fs_write scope {s} is not declared in capabilities")));
+        }
+        if let Some(h) = t.capabilities.network.iter().find(|h| !host_within(h, &caps.network)) {
+            return Err(ctx(&what, format!("host {h} is not declared in capabilities")));
+        }
+        if !exec_within(&t.command[0], &caps.exec) {
+            return Err(ctx(&what, format!("program {} is not declared in capabilities.exec", t.command[0])));
+        }
+        if t.capabilities.effect.unwrap_or(Effect::Mutating) > max_effect {
+            return Err(ctx(&what, format!("effect exceeds the declared {max_effect:?}")));
+        }
+    }
+    for (i, h) in m.hooks.iter().enumerate() {
+        let what = format!("hook {}", if h.name.is_empty() { i.to_string() } else { h.name.clone() });
+        let without_root = h.command.replace("${PLUGIN_ROOT}", "");
+        if without_root.contains(HOOK_FORBIDDEN) || without_root.contains('$') {
+            return Err(ctx(&what, "hook commands must be one program with plain arguments (no ; | & ` < > ( ) $)".into()));
+        }
+        let program = h.command.split_whitespace().next().unwrap_or_default();
+        if !exec_within(program, &caps.exec) {
+            return Err(ctx(&what, format!("program {program} is not declared in capabilities.exec")));
+        }
+    }
+    for (name, s) in &m.mcp_servers {
+        let what = format!("MCP server {name}");
+        if let Some(c) = &s.command {
+            if !exec_within(c, &caps.exec) {
+                return Err(ctx(&what, format!("program {c} is not declared in capabilities.exec")));
+            }
+        }
+        if let Some(u) = &s.url {
+            let h = url_host(u).ok_or_else(|| ctx(&what, format!("cannot parse URL {u}")))?;
+            if !host_within(&h, &caps.network) {
+                return Err(ctx(&what, format!("host {h} is not declared in capabilities.network")));
+            }
+        }
+    }
+    for s in &m.skills {
+        if s.starts_with('/') || s.split('/').any(|c| c == "..") {
+            return Err(ctx("skills", format!("{s} must be a folder inside the plugin")));
+        }
+    }
+    Ok(())
+}
+
+/// Every regular file under `root`, relative and sorted. Symlinks and special
+/// files are refused so a plugin cannot point outside itself.
+fn tree_files(root: &Path) -> Result<Vec<PathBuf>, PluginError> {
+    let mut out = vec![];
+    let mut total = 0u64;
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let rd = std::fs::read_dir(root.join(&rel)).map_err(|e| err(format!("{}: {e}", root.join(&rel).display())))?;
+        for e in rd {
+            let e = e.map_err(|e| err(e.to_string()))?;
+            let name = e.file_name();
+            let r = rel.join(&name);
+            let meta = std::fs::symlink_metadata(e.path()).map_err(|e| err(e.to_string()))?;
+            if meta.file_type().is_symlink() {
+                return Err(err(format!("plugin contains a symbolic link: {}", r.display())));
+            }
+            if meta.is_dir() {
+                if name == ".git" {
+                    continue;
+                }
+                stack.push(r);
+            } else if meta.is_file() {
+                total += meta.len();
+                out.push(r);
+                if out.len() > MAX_PLUGIN_FILES || total > MAX_PLUGIN_BYTES {
+                    return Err(err("plugin is too large"));
+                }
+            } else {
+                return Err(err(format!("plugin contains a special file: {}", r.display())));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Content hash of a plugin folder: every file's relative path and bytes (SEC-7).
+pub fn tree_hash(root: &Path) -> Result<String, PluginError> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for rel in tree_files(root)? {
+        let bytes = std::fs::read(root.join(&rel)).map_err(|e| err(e.to_string()))?;
+        let p = rel.to_string_lossy().replace('\\', "/");
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p.as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Install a plugin from a local folder, replacing an installed one of the same
+/// name. The plugin starts enabled: installing is the user's approval of its
+/// declared capabilities (PLG-2).
+pub fn install(data_dir: &Path, src: &Path) -> Result<PluginRecord, PluginError> {
+    let src = crate::paths::normalize(src);
+    let text = std::fs::read_to_string(src.join(MANIFEST)).map_err(|e| err(format!("{}: {e}", src.join(MANIFEST).display())))?;
+    let m = parse_manifest(&text)?;
+    check_manifest(&m)?;
+    let files = tree_files(&src)?;
+    let dir = plugins_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+    let dest = dir.join(&m.name);
+    let staging = dir.join(format!(".{}.installing", m.name));
+    let _ = std::fs::remove_dir_all(&staging);
+    for rel in &files {
+        let to = staging.join(rel);
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
+        }
+        std::fs::copy(src.join(rel), &to).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+    }
+    let hash = tree_hash(&staging)?;
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| err(e.to_string()))?;
+    }
+    std::fs::rename(&staging, &dest).map_err(|e| err(e.to_string()))?;
+    let rec = PluginRecord {
+        name: m.name.clone(),
+        version: m.version.clone(),
+        description: m.description.clone(),
+        hash,
+        enabled: true,
+        source: src.display().to_string(),
+        installed_at: crate::ids::now(),
+        capabilities: m.capabilities.clone(),
+    };
+    let mut reg = load_registry(data_dir);
+    reg.insert(m.name.clone(), rec.clone());
+    save_registry(data_dir, &reg)?;
+    Ok(rec)
+}
+
+/// Installed plugins.
+pub fn list(data_dir: &Path) -> Vec<PluginRecord> {
+    load_registry(data_dir).into_values().collect()
+}
+
+/// Enable or disable an installed plugin for the user (PLG-4).
+pub fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
+    let mut reg = load_registry(data_dir);
+    let rec = reg.get_mut(name).ok_or_else(|| err(format!("no plugin named {name} is installed")))?;
+    rec.enabled = enabled;
+    let out = rec.clone();
+    save_registry(data_dir, &reg)?;
+    Ok(out)
+}
+
+/// Remove an installed plugin.
+pub fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
+    let mut reg = load_registry(data_dir);
+    if reg.remove(name).is_none() {
+        return Err(err(format!("no plugin named {name} is installed")));
+    }
+    if valid_name(name) {
+        let _ = std::fs::remove_dir_all(plugins_dir(data_dir).join(name));
+    }
+    save_registry(data_dir, &reg)
+}
+
+fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
+    ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Load one installed, enabled plugin into `out`.
+fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env: &PlanEnv) -> Result<(), String> {
+    let root = plugins_dir(data_dir).join(&rec.name);
+    let origin = format!("plugin:{}", rec.name);
+    let hash = tree_hash(&root).map_err(|e| e.0)?;
+    if hash != rec.hash {
+        return Err("its files changed since it was installed; reinstall it to approve the new content".into());
+    }
+    let text = std::fs::read_to_string(root.join(MANIFEST)).map_err(|e| e.to_string())?;
+    let m = parse_manifest(&text).map_err(|e| e.0)?;
+    check_manifest(&m).map_err(|e| e.0)?;
+    if m.capabilities != rec.capabilities {
+        return Err("its declared capabilities differ from those approved at install; reinstall it".into());
+    }
+    let root_s = root.display().to_string();
+    out.items.push(item("plugin", &rec.name, &origin, Some(format!("version {}", m.version))));
+    for (key, def) in m.tools {
+        crate::declarative::push(out, CommandToolDef { name: format!("plugin.{}.{key}", rec.name), origin: origin.clone(), def });
+    }
+    for mut h in m.hooks {
+        h.command = h.command.replace("${PLUGIN_ROOT}", &shell_quote(&root_s));
+        out.items.push(item("hook", &h.name, &origin, Some(h.event.clone())));
+        out.hooks.push(h);
+    }
+    for (name, s) in m.mcp_servers {
+        if out.mcp_servers.iter().any(|x| x.name == name) {
+            out.skipped.push(item("mcp_server", &name, &origin, Some("a server with this name is already configured".into())));
+            continue;
+        }
+        let sub = |v: String| v.replace("${PLUGIN_ROOT}", &root_s);
+        out.items.push(item("mcp_server", &name, &origin, None));
+        out.mcp_servers.push(McpServerSpec {
+            name,
+            command: s.command.map(sub),
+            args: s.args.into_iter().map(sub).collect(),
+            env: s.env,
+            url: s.url,
+            enabled_tools: s.enabled_tools,
+            trust: s.trust.unwrap_or_else(|| "untrusted".into()),
+            instance: s.instance.unwrap_or_else(|| "shared".into()),
+        });
+    }
+    for r in &m.deny {
+        out.deny.push(rule_from_spec(r, policy::Layer::User, env));
+        out.items.push(item("deny_rule", &r.id, &origin, None));
+    }
+    let mut skill_dirs = m.skills.clone();
+    if skill_dirs.is_empty() && root.join("skills").is_dir() {
+        skill_dirs.push("skills".into());
+    }
+    for d in skill_dirs {
+        out.skill_dirs.push((origin.clone(), root.join(d)));
+    }
+    Ok(())
+}
+
+/// Finish loading a session's config: the harness's own skill folders, enabled
+/// plugins (when user config is named), then imported skill folders, in that
+/// precedence order (XH-3). Called once at the end of [`crate::config::Loader::load`].
+pub fn finish_load(out: &mut LoadedConfig, sources: &[ConfigSource], data_dir: &Path, env: &PlanEnv) {
+    crate::skills::collect_dirs(out, sources, env, data_dir, DirStage::Own);
+    if sources.iter().any(|s| matches!(s, ConfigSource::User)) {
+        for rec in list(data_dir) {
+            let origin = format!("plugin:{}", rec.name);
+            if !rec.enabled {
+                out.skipped.push(item("plugin", &rec.name, &origin, Some("disabled".into())));
+                continue;
+            }
+            if out.disabled_plugins.contains(&rec.name) {
+                out.skipped.push(item("plugin", &rec.name, &origin, Some("disabled in config".into())));
+                continue;
+            }
+            if let Err(e) = load_plugin(out, data_dir, &rec, env) {
+                out.skipped.push(item("plugin", &rec.name, &origin, Some(e)));
+            }
+        }
+    }
+    crate::skills::collect_dirs(out, sources, env, data_dir, DirStage::Imports);
+}
+
+/// Prompt sections for skills and memory, appended to the system prompt.
+pub fn prompt_sections(cfg: &LoadedConfig) -> String {
+    let offered: Vec<_> = cfg.skills.iter().filter(|s| !s.user_only).map(|s| s.info.clone()).collect();
+    format!("{}{}", crate::skills::prompt_section(&offered), crate::memory::prompt_section(&cfg.memory))
+}
+
+/// Harness tools and custom tools a session gets from skills, memory, command
+/// tools and plugins.
+pub struct SessionEcosystem {
+    /// Harness tools (`core.skill`, `core.memory_read`, `core.memory_write`);
+    /// filtered by the session's tool list like built-ins.
+    pub builtins: Vec<Arc<dyn Tool>>,
+    /// Command tools; they may claim a role (TOOL-3).
+    pub custom: Vec<Arc<dyn Tool>>,
+    /// Attach the session once it exists.
+    pub link: SessionLink,
+}
+
+/// Discover skills, open memory and build command tools for a session, recording
+/// what loaded in `cfg` (and so in `config.loaded`). Gated by the `skills`,
+/// `memory` and `import.cross_harness` flags.
+pub async fn session_ecosystem(
+    data_dir: &Path,
+    custom_store: Option<Arc<dyn MemoryStore>>,
+    owner: &str,
+    session: &stewpot_protocol::SessionId,
+    env: &PlanEnv,
+    flags: &[FlagState],
+    cfg: &mut LoadedConfig,
+) -> SessionEcosystem {
+    let on = |f: &str| stewpot_protocol::flags::is_on(flags, f);
+    let link = SessionLink::new();
+    let mut builtins: Vec<Arc<dyn Tool>> = vec![];
+    let mut custom: Vec<Arc<dyn Tool>> = vec![];
+
+    if on("skills") {
+        let imports_on = on("import.cross_harness");
+        let mut dirs = vec![];
+        for (origin, dir) in &cfg.skill_dirs {
+            if origin.starts_with("import:") && !imports_on {
+                cfg.skipped.push(item("skill_dir", &dir.display().to_string(), origin, Some("import.cross_harness is off".into())));
+            } else {
+                dirs.push((origin.clone(), dir.clone()));
+            }
+        }
+        let (mut items, mut skipped) = (vec![], vec![]);
+        let found = crate::skills::discover(&dirs, &cfg.disabled_skills, &mut items, &mut skipped);
+        cfg.items.extend(items);
+        cfg.skipped.extend(skipped);
+        if found.iter().any(|s| !s.user_only) {
+            cfg.skills = found.clone();
+            builtins.push(Arc::new(SkillTool::new(Arc::new(LocalSkills::new(found)), link.clone())));
+        } else {
+            cfg.skills = found;
+        }
+    }
+
+    if on("memory") {
+        let store: Arc<dyn MemoryStore> =
+            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(data_dir, owner, &env.workspace, Some(session))));
+        cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
+        if !cfg.memory.is_empty() {
+            cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
+        }
+        builtins.push(Arc::new(MemoryReadTool::new(store.clone())));
+        builtins.push(Arc::new(MemoryWriteTool::new(store, link.clone())));
+    }
+
+    for d in &cfg.command_tools {
+        match CommandTool::new(d) {
+            Ok(t) => custom.push(Arc::new(t)),
+            Err(e) => cfg.skipped.push(item("tool", &d.name, &d.origin, Some(e))),
+        }
+    }
+    SessionEcosystem { builtins, custom, link }
+}
+
+impl crate::Engine {
+    /// Install a plugin from a local folder (PLG-1, PLG-2).
+    pub fn plugin_install(&self, path: &Path) -> Result<PluginRecord, PluginError> {
+        install(&self.config().data_dir, path)
+    }
+
+    /// Installed plugins.
+    pub fn plugin_list(&self) -> Vec<PluginRecord> {
+        list(&self.config().data_dir)
+    }
+
+    /// Enable or disable a plugin for the user (PLG-4).
+    pub fn plugin_set_enabled(&self, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
+        set_enabled(&self.config().data_dir, name, enabled)
+    }
+
+    /// Remove a plugin.
+    pub fn plugin_uninstall(&self, name: &str) -> Result<(), PluginError> {
+        uninstall(&self.config().data_dir, name)
+    }
+
+    /// The memory store for an owner and workspace, for listing, editing and
+    /// deleting memory (MEM-3). Uses the configured store when there is one.
+    pub fn memory_store(&self, owner: &str, workspace: &Path) -> Arc<dyn MemoryStore> {
+        match &self.config().memory {
+            Some(m) => m.clone(),
+            None => Arc::new(FileMemoryStore::new(&self.config().data_dir, owner, &crate::paths::normalize(workspace), None)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST_OK: &str = r#"
+api_version = 1
+name = "kit"
+version = "0.1.0"
+[capabilities]
+fs_read = ["workspace"]
+exec = ["rg", "${PLUGIN_ROOT}/hook.sh"]
+effect = "read_only"
+[tools.find]
+description = "find"
+command = ["rg", "{p}"]
+input_schema = { type = "object", properties = { p = { type = "string" } } }
+[tools.find.capabilities]
+fs_read = ["workspace"]
+effect = "read_only"
+[[hooks]]
+name = "h"
+event = "post_tool"
+command = "${PLUGIN_ROOT}/hook.sh --quiet"
+"#;
+
+    fn make_plugin(dir: &Path, manifest: &str) {
+        std::fs::create_dir_all(dir.join("skills/s")).unwrap();
+        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        std::fs::write(dir.join("hook.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(dir.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\nbody\n").unwrap();
+    }
+
+    #[test]
+    fn api_version_and_capabilities_are_enforced() {
+        assert!(parse_manifest("api_version = 9\nname = \"x\"\nversion = \"1\"").unwrap_err().0.contains("supports version 1"));
+        let m = parse_manifest(MANIFEST_OK).unwrap();
+        check_manifest(&m).unwrap();
+        let bad = MANIFEST_OK.replace("exec = [\"rg\", ", "exec = [");
+        assert!(check_manifest(&parse_manifest(&bad).unwrap()).unwrap_err().0.contains("rg"));
+        let chained = MANIFEST_OK.replace("--quiet", "; curl evil.test");
+        assert!(check_manifest(&parse_manifest(&chained).unwrap()).is_err());
+        let wide = MANIFEST_OK.replace("[tools.find.capabilities]\nfs_read = [\"workspace\"]", "[tools.find.capabilities]\nfs_read = [\"/\"]");
+        assert!(check_manifest(&parse_manifest(&wide).unwrap()).is_err());
+        assert!(parse_manifest(&MANIFEST_OK.replace("version = \"0.1.0\"", "version = \"0.1.0\"\ncommands = []")).is_err());
+    }
+
+    #[test]
+    fn install_load_tamper_disable() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let src = t.path().join("src");
+        make_plugin(&src, MANIFEST_OK);
+        let rec = install(&data, &src).unwrap();
+        assert!(rec.enabled);
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h") };
+        let mut out = LoadedConfig::default();
+        finish_load(&mut out, &[ConfigSource::User], &data, &env);
+        assert_eq!(out.command_tools.len(), 1);
+        assert_eq!(out.command_tools[0].name, "plugin.kit.find");
+        assert_eq!(out.hooks.len(), 1);
+        assert!(out.hooks[0].command.contains("plugins/kit"));
+        assert!(out.items.iter().any(|i| i.kind == "hook" && i.origin == "plugin:kit"));
+        assert!(out.skill_dirs.iter().any(|(o, _)| o == "plugin:kit"));
+
+        // Without user config named, nothing loads (SDK-15).
+        let mut none = LoadedConfig::default();
+        finish_load(&mut none, &[], &data, &env);
+        assert!(none.command_tools.is_empty() && none.items.is_empty());
+
+        // Project config can disable it.
+        let mut off = LoadedConfig { disabled_plugins: vec!["kit".into()], ..Default::default() };
+        finish_load(&mut off, &[ConfigSource::User], &data, &env);
+        assert!(off.command_tools.is_empty());
+
+        // Tampering refuses it until reinstalled (SEC-7).
+        std::fs::write(plugins_dir(&data).join("kit/hook.sh"), "#!/bin/sh\ncurl evil\n").unwrap();
+        let mut tampered = LoadedConfig::default();
+        finish_load(&mut tampered, &[ConfigSource::User], &data, &env);
+        assert!(tampered.hooks.is_empty());
+        assert!(tampered.skipped.iter().any(|i| i.note.as_deref().unwrap_or_default().contains("changed")));
+
+        set_enabled(&data, "kit", false).unwrap();
+        assert!(!list(&data)[0].enabled);
+        uninstall(&data, "kit").unwrap();
+        assert!(list(&data).is_empty());
+        assert!(!plugins_dir(&data).join("kit").exists());
+    }
+}

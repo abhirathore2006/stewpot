@@ -25,6 +25,8 @@ pub struct Runtime {
     pub subs: Mutex<HashMap<String, ClientSubs>>,
     /// Serialises opening a session so two resumes cannot race (SID-4).
     pub open_lock: tokio::sync::Mutex<()>,
+    /// Background tasks, timers, message budgets and the scheduler.
+    pub longrun: crate::extras::LongRun,
 }
 
 impl Runtime {
@@ -47,8 +49,10 @@ impl Runtime {
             sessions: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             open_lock: tokio::sync::Mutex::new(()),
+            longrun: Default::default(),
         });
         rt.cleanup_scratch();
+        crate::schedule::start(&rt);
         Ok(rt)
     }
 

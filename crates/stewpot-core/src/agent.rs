@@ -809,7 +809,7 @@ async fn execute(
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     let res = tokio::select! {
-        r = tool.run(input, ctx) => r,
+        r = crate::extras::scoped(rt, s, meta, tool.run(input, ctx)) => r,
         _ = tokio::time::sleep(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
         _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
     };

@@ -54,6 +54,9 @@ pub struct EngineConfig {
     pub channel: String,
     /// Default timeout for approval requests.
     pub approval_timeout: std::time::Duration,
+    /// True for the long-lived service process: it runs the scheduler and resumes
+    /// sessions with pending timers at start (AON-1, SCH-8, TMR-6).
+    pub service: bool,
 }
 
 impl EngineConfig {
@@ -76,6 +79,7 @@ impl EngineConfig {
             admin_deny: vec![],
             channel: "nightly".into(),
             approval_timeout: std::time::Duration::from_secs(300),
+            service: false,
         }
     }
 }

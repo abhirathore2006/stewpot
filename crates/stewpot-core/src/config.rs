@@ -105,6 +105,15 @@ pub struct ConfigFile {
     /// Subagent definitions (SUB-3).
     #[serde(default)]
     pub agents: BTreeMap<String, AgentDef>,
+    /// Declarative command tools by name.
+    #[serde(default)]
+    pub tools: BTreeMap<String, crate::declarative::CommandToolToml>,
+    /// Skill settings.
+    #[serde(default)]
+    pub skills: crate::skills::SkillsToml,
+    /// Plugin settings.
+    #[serde(default)]
+    pub plugins: crate::plugins::PluginsToml,
 }
 
 /// An MCP server as written in TOML (name comes from the table key).
@@ -204,6 +213,18 @@ pub struct LoadedConfig {
     pub items: Vec<ConfigItem>,
     /// Skipped items and why.
     pub skipped: Vec<ConfigItem>,
+    /// Skill folders with their origin, in precedence order (XH-3).
+    pub skill_dirs: Vec<(String, PathBuf)>,
+    /// Skill names disabled by any layer.
+    pub disabled_skills: Vec<String>,
+    /// Plugin names disabled by any layer (PLG-4).
+    pub disabled_plugins: Vec<String>,
+    /// Declarative command tools.
+    pub command_tools: Vec<crate::declarative::CommandToolDef>,
+    /// Skills discovered for the session.
+    pub skills: Vec<crate::skills::Skill>,
+    /// Memory entries placed in the system prompt.
+    pub memory: Vec<crate::interfaces::MemoryEntry>,
 }
 
 fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
@@ -311,6 +332,7 @@ impl Loader<'_> {
                 }
             }
         }
+        crate::plugins::finish_load(&mut out, sources, self.data_dir, self.env);
         out
     }
 
@@ -432,6 +454,9 @@ impl Loader<'_> {
             out.items.push(item("subagent", &name, origin, None));
             out.agents.insert(name, a);
         }
+        crate::declarative::collect(out, cfg.tools, origin, weak);
+        out.disabled_skills.extend(cfg.skills.disabled);
+        out.disabled_plugins.extend(cfg.plugins.disabled);
     }
 }
 

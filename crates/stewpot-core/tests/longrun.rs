@@ -1,0 +1,697 @@
+//! End-to-end tests for long-running agents (M5): subagents, background tasks,
+//! messaging, timers and schedules, driven with scripted models.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
+use stewpot_core::{ClientCtx, Engine, EngineConfig};
+use stewpot_protocol::*;
+use tokio::sync::mpsc;
+
+type Reply = dyn Fn(&ModelRequest) -> Message + Send + Sync;
+
+/// A model that answers from a script first, then from a function of the request.
+struct Model {
+    steps: Mutex<VecDeque<Message>>,
+    reply: Box<Reply>,
+    seen: Mutex<Vec<ModelRequest>>,
+}
+
+impl Model {
+    fn scripted(steps: Vec<Message>) -> Arc<Self> {
+        Arc::new(Model { steps: Mutex::new(steps.into()), reply: Box::new(|_| Message::assistant_text("done")), seen: Mutex::new(vec![]) })
+    }
+
+    fn routed(reply: impl Fn(&ModelRequest) -> Message + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Model { steps: Mutex::new(VecDeque::new()), reply: Box::new(reply), seen: Mutex::new(vec![]) })
+    }
+
+    fn saw(&self, needle: &str) -> bool {
+        self.seen.lock().unwrap().iter().any(|r| r.messages.iter().any(|m| m.content.iter().any(|b| block_text(b).contains(needle))))
+    }
+}
+
+fn block_text(b: &ContentBlock) -> String {
+    match b {
+        ContentBlock::ToolResult { content, .. } => content.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+#[async_trait]
+impl ModelProvider for Model {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    async fn complete(&self, req: &ModelRequest, _deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        self.seen.lock().unwrap().push(req.clone());
+        let scripted = self.steps.lock().unwrap().pop_front();
+        let msg = scripted.unwrap_or_else(|| (self.reply)(req));
+        let stop = if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
+        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, ..Default::default() }, model: req.model.clone() })
+    }
+}
+
+fn call(id: &str, name: &str, input: Value) -> Message {
+    Message { role: Role::Assistant, content: vec![ContentBlock::ToolUse { id: id.into(), name: name.into(), input }] }
+}
+
+/// True when the last message of the request ends with a tool result.
+fn answering_tool(req: &ModelRequest) -> bool {
+    req.messages.last().is_some_and(|m| m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })))
+}
+
+fn last_text(req: &ModelRequest) -> String {
+    req.messages.last().map(|m| m.content.iter().map(block_text).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+struct H {
+    engine: Engine,
+    client: ClientCtx,
+    rx: mpsc::UnboundedReceiver<Notification>,
+    ws: PathBuf,
+    root: PathBuf,
+}
+
+fn engine_cfg(root: &std::path::Path, model: Arc<Model>, service: bool) -> EngineConfig {
+    let mut cfg = EngineConfig::from_home();
+    cfg.data_dir = root.join("data");
+    cfg.scratch_dir = root.join("scratch");
+    cfg.home = root.join("home");
+    let mut reg = ProviderRegistry::new();
+    reg.add(model);
+    reg.set_default("fake", "m1");
+    cfg.providers = reg;
+    cfg.approval_timeout = Duration::from_secs(5);
+    cfg.service = service;
+    cfg
+}
+
+fn harness_at(root: &std::path::Path, model: Arc<Model>, service: bool) -> H {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::fs::write(ws.join("README.md"), "hello stewpot\n").unwrap();
+    let engine = Engine::new(engine_cfg(root, model, service)).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let client = ClientCtx {
+        client_id: "c_test".into(),
+        owner: "tester".into(),
+        scopes: Scope::ALL.to_vec(),
+        sessions: None,
+        capabilities: ClientCapabilities { approvals: true, client_tools: true, ui_formats: vec![] },
+        outbound: tx,
+    };
+    H { engine, client, rx, ws, root: root.to_path_buf() }
+}
+
+impl H {
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.engine.handle(&self.client, method, params).await
+    }
+
+    async fn create(&self, extra: Value) -> String {
+        let mut p = json!({"workspace": self.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "dangerous"});
+        if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+        let info = self.call("session/create", p).await.unwrap();
+        let id = info["session_id"].as_str().unwrap().to_string();
+        self.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+        id
+    }
+
+    /// Collect events of every subscribed session until `done` matches one.
+    async fn until(&mut self, secs: u64, done: impl Fn(&Event) -> bool) -> Vec<Event> {
+        let mut out = vec![];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(secs), self.rx.recv()).await.expect("timed out waiting for events").unwrap();
+            let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+            if std::env::var("LR_DEBUG").is_ok() {
+                eprintln!("{} {} {:?}", &ev.event.session_id.0[30..], ev.event.kind.type_name(), serde_json::to_string(&ev.event.kind).unwrap().chars().take(200).collect::<String>());
+            }
+            let hit = done(&ev.event);
+            out.push(ev.event);
+            if hit {
+                return out;
+            }
+        }
+    }
+
+    async fn turn(&mut self, id: &str, text: &str) -> Vec<Event> {
+        self.call("turn/send", json!({"session_id": id, "text": text})).await.unwrap();
+        let sid = id.to_string();
+        self.until(20, move |e| e.session_id.0 == sid && matches!(e.kind, EventKind::TurnFinished { .. })).await
+    }
+
+    async fn events(&self, id: &str) -> Vec<Event> {
+        let r = self.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+        serde_json::from_value::<EventsReadResult>(r).unwrap().events
+    }
+
+    async fn sessions_of_agent(&self, agent: &str) -> Vec<SessionInfo> {
+        let r = self.call("session/list", json!({"agent": agent})).await.unwrap();
+        serde_json::from_value::<SessionListResult>(r).unwrap().sessions
+    }
+}
+
+fn finished_outputs(events: &[Event]) -> Vec<(ToolOutcome, String)> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolFinished { outcome, output, .. } => Some((*outcome, output.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_result(events: &[Event]) -> Option<String> {
+    events.iter().rev().find_map(|e| match &e.kind {
+        EventKind::TurnFinished { result, .. } => result.clone(),
+        _ => None,
+    })
+}
+
+// ------------------------------------------------------------------ subagents
+
+#[tokio::test]
+async fn subagent_returns_its_answer_to_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__agent", json!({"task": "count the files"})),
+        Message::assistant_text("There are 2 files."),
+        Message::assistant_text("The subagent says 2 files."),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "how many files?").await;
+    let outs = finished_outputs(&events);
+    assert_eq!(outs[0].0, ToolOutcome::Ok, "{outs:?}");
+    assert!(outs[0].1.contains("There are 2 files."), "{}", outs[0].1);
+    assert_eq!(turn_result(&events).as_deref(), Some("The subagent says 2 files."));
+    let started = events.iter().find_map(|e| match &e.kind {
+        EventKind::SubagentStarted { child, task, .. } => Some((child.clone(), task.clone())),
+        _ => None,
+    });
+    let (child, task) = started.expect("subagent.started");
+    assert_eq!(task, "count the files");
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::SubagentFinished { ok: true, .. })));
+    // The child is a closed session linked to its parent.
+    let info = h.call("session/get", json!({"session_id": child.0})).await.unwrap();
+    assert_eq!(info["parent"]["kind"], "subagent");
+    assert_eq!(info["parent"]["session_id"], id.as_str());
+    assert_eq!(info["state"], "closed");
+    // The child's usage counts toward the parent's.
+    let usage = events.iter().rev().find_map(|e| match &e.kind {
+        EventKind::UsageUpdated { total, .. } => Some(*total),
+        _ => None,
+    });
+    assert!(usage.unwrap().input_tokens >= 30);
+}
+
+#[tokio::test]
+async fn subagent_policy_is_never_looser() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__agent", json!({"task": "edit the readme", "mode": "plan"})),
+        call("k1", "core__edit", json!({"path": "README.md", "old_string": "hello", "new_string": "bye"})),
+        Message::assistant_text("I could not edit."),
+        Message::assistant_text("ok"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    // The parent is in dangerous mode; the child asked for plan mode and gets it.
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go").await;
+    let child = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let cev = h.events(&child.0).await;
+    let couts = finished_outputs(&cev);
+    assert_eq!(couts[0].0, ToolOutcome::Rejected, "{couts:?}");
+    assert!(std::fs::read_to_string(h.ws.join("README.md")).unwrap().contains("hello"));
+    let info = h.call("session/get", json!({"session_id": child.0})).await.unwrap();
+    assert_eq!(info["mode"], "plan");
+    // An unnamed subagent gets the parent's tools; its mode, not its tool list, blocks the edit.
+    let started_tools = cev.iter().find_map(|e| match &e.kind {
+        EventKind::SessionStarted { tools, .. } => Some(tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>()),
+        _ => None,
+    });
+    assert!(started_tools.unwrap().contains(&"core.edit".to_string()));
+}
+
+#[tokio::test]
+async fn subagent_child_inherits_the_deny_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__agent", json!({"task": "read it"})),
+        call("k1", "core__read", json!({"path": "README.md"})),
+        Message::assistant_text("blocked"),
+        Message::assistant_text("ok"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let readme = std::fs::canonicalize(h.ws.join("README.md")).unwrap().display().to_string();
+    let id = h.create(json!({"deny": [{"id": "no-readme", "match": "path", "path": readme}]})).await;
+    let events = h.turn(&id, "go").await;
+    let child = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let couts = finished_outputs(&h.events(&child.0).await);
+    assert_eq!(couts[0].0, ToolOutcome::Rejected, "{couts:?}");
+    assert!(!couts[0].1.contains("hello stewpot"));
+}
+
+#[tokio::test]
+async fn subagent_nesting_is_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("a0", "core__agent", json!({"task": "level 1"})),
+        call("a1", "core__agent", json!({"task": "level 2"})),
+        call("a2", "core__agent", json!({"task": "level 3"})),
+        call("a3", "core__agent", json!({"task": "level 4"})),
+        Message::assistant_text("leaf"),
+        Message::assistant_text("l2"),
+        Message::assistant_text("l1"),
+        Message::assistant_text("top"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go").await;
+    assert_eq!(turn_result(&events).as_deref(), Some("top"));
+    assert!(model.saw("nest at most 3 deep"));
+}
+
+#[tokio::test]
+async fn background_subagent_reports_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let t = last_text(req);
+        if req.system.contains("subagent working on one task") {
+            Message::assistant_text("child finished the job")
+        } else if t.contains("Background subagent task") {
+            Message::assistant_text("noted the result")
+        } else if answering_tool(req) {
+            Message::assistant_text("waiting")
+        } else {
+            call("c1", "core__agent", json!({"task": "do it", "background": true}))
+        }
+    });
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    let first = h.turn(&id, "go").await;
+    assert_eq!(finished_outputs(&first)[0].0, ToolOutcome::Task);
+    let sid = id.clone();
+    let rest = h
+        .until(20, move |e| e.session_id.0 == sid && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "noted the result"))
+        .await;
+    let all: Vec<Event> = first.into_iter().chain(rest).collect();
+    assert!(all.iter().any(|e| matches!(&e.kind, EventKind::TaskUpdated { task } if task.kind == TaskKind::Subagent && task.state == TaskState::Completed)));
+    assert!(model.saw("child finished the job"));
+}
+
+// ------------------------------------------------------------------ background tasks
+
+#[tokio::test]
+async fn background_shell_task_reports_at_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let t = last_text(req);
+        if t.contains("Background task") {
+            Message::assistant_text("the task said hi")
+        } else if answering_tool(req) {
+            Message::assistant_text("started it")
+        } else {
+            call("c1", "core__shell", json!({"command": "sleep 0.5; echo hi-from-task", "background": true}))
+        }
+    });
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    let first = h.turn(&id, "run it in the background").await;
+    let outs = finished_outputs(&first);
+    assert_eq!(outs[0].0, ToolOutcome::Task, "{outs:?}");
+    assert_eq!(turn_result(&first).as_deref(), Some("started it"));
+    let sid = id.clone();
+    let rest = h
+        .until(20, move |e| e.session_id.0 == sid && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "the task said hi"))
+        .await;
+    let done = rest.iter().find_map(|e| match &e.kind {
+        EventKind::TaskUpdated { task } if task.state.is_terminal() => Some(task.clone()),
+        _ => None,
+    });
+    let done = done.expect("task finished");
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(done.kind, TaskKind::Shell);
+    assert!(done.result_ref.as_deref().unwrap().starts_with("scratch:.tasks/"));
+    // The completion arrived as labelled input at a step boundary.
+    assert!(rest.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("hi-from-task")) && e.provenance == Provenance::Tool));
+    let list: TaskListResult = serde_json::from_value(h.call("task/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert_eq!(list.tasks.len(), 1);
+}
+
+#[tokio::test]
+async fn task_cancel_kills_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        if last_text(req).contains("Background task") {
+            Message::assistant_text("it was cancelled")
+        } else if answering_tool(req) {
+            Message::assistant_text("started")
+        } else {
+            call("c1", "core__shell", json!({"command": "sleep 30", "background": true}))
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let list: TaskListResult = serde_json::from_value(h.call("task/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    let task = &list.tasks[0];
+    assert_eq!(task.state, TaskState::Working);
+    let started = std::time::Instant::now();
+    h.call("task/cancel", json!({"session_id": id, "task_id": task.task_id})).await.unwrap();
+    let t: TaskInfo = serde_json::from_value(h.call("task/get", json!({"session_id": id, "task_id": task.task_id})).await.unwrap()).unwrap();
+    assert_eq!(t.state, TaskState::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Cancelling again is a conflict; unknown tasks are not found.
+    let again = h.call("task/cancel", json!({"session_id": id, "task_id": task.task_id})).await.unwrap_err();
+    assert_eq!(again.kind(), ErrorCode::Conflict);
+    let missing = h.call("task/cancel", json!({"session_id": id, "task_id": "task_nope"})).await.unwrap_err();
+    assert_eq!(missing.kind(), ErrorCode::NotFound);
+}
+
+// ------------------------------------------------------------------ messaging
+
+#[tokio::test]
+async fn message_wakes_the_recipient() {
+    let dir = tempfile::tempdir().unwrap();
+    let target: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let t2 = target.clone();
+    let model = Model::routed(move |req| {
+        let t = last_text(req);
+        if t.contains("Message from") {
+            Message::assistant_text("got the ping")
+        } else if answering_tool(req) {
+            Message::assistant_text("sent")
+        } else {
+            call("c1", "core__message", json!({"to": t2.lock().unwrap().clone(), "text": "ping"}))
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let a = h.create(json!({})).await;
+    let b = h.create(json!({"name": "bee"})).await;
+    *target.lock().unwrap() = "bee".into();
+    let first = h.turn(&a, "say ping to bee").await;
+    assert!(finished_outputs(&first)[0].1.contains("delivered"), "{:?}", finished_outputs(&first));
+    let mut bev = vec![];
+    for _ in 0..100 {
+        bev = h.events(&b).await;
+        if turn_result(&bev).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let received = bev.iter().find_map(|e| match &e.kind {
+        EventKind::MessageReceived { from, hops, text, .. } => Some((from.clone(), *hops, text.clone())),
+        _ => None,
+    });
+    assert_eq!(received, Some((a.clone(), 1, "ping".to_string())));
+    assert_eq!(turn_result(&bev).as_deref(), Some("got the ping"));
+    // The message reached the model labelled as untrusted data.
+    assert!(bev.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("ping")) && e.provenance == Provenance::OtherSession));
+}
+
+#[tokio::test]
+async fn message_loops_stop_at_the_hop_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let t = last_text(req);
+        // Reply to whoever wrote last, forever: the hop limit must stop it.
+        let from = t.split("Message from ").nth(1).and_then(|r| r.split(':').next()).map(String::from);
+        let start = (!answering_tool(req)).then(|| t.split("start:").nth(1).map(|s| s.trim_end_matches(['"', '}']).trim().to_string())).flatten();
+        match from.or(start) {
+            Some(to) => call("c1", "core__message", json!({"to": to, "text": "pong"})),
+            None => Message::assistant_text("ok"),
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let a = h.create(json!({})).await;
+    let b = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": a, "text": format!("start:{b}")})).await.unwrap();
+    let events = h
+        .until(30, |e| matches!(&e.kind, EventKind::ToolFinished { output, .. } if output.contains("over the limit")))
+        .await;
+    let hops: Vec<u32> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::MessageReceived { hops, .. } => Some(*hops),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hops, vec![1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn client_messages_wake_an_idle_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        if last_text(req).contains("hello from the client") {
+            Message::assistant_text("heard you")
+        } else {
+            Message::assistant_text("?")
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let a = h.create(json!({})).await;
+    h.call("message/send", json!({"to": a, "text": "hello from the client", "message_id": "m1"})).await.unwrap();
+    let events = h.until(20, |e| matches!(&e.kind, EventKind::TurnFinished { .. })).await;
+    assert_eq!(turn_result(&events).as_deref(), Some("heard you"));
+    // Duplicates are dropped.
+    h.call("message/send", json!({"to": a, "text": "hello from the client", "message_id": "m1"})).await.unwrap();
+    let received = h.events(&a).await.iter().filter(|e| matches!(e.kind, EventKind::MessageReceived { .. })).count();
+    assert_eq!(received, 1);
+}
+
+// ------------------------------------------------------------------ timers
+
+#[tokio::test]
+async fn timer_fires_and_wakes_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let t = last_text(req);
+        if t.contains("check the build") {
+            Message::assistant_text("woke up and checked")
+        } else if answering_tool(req) {
+            Message::assistant_text("timer set")
+        } else {
+            call("c1", "core__timer", json!({"delay_seconds": 1, "note": "check the build"}))
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    let first = h.turn(&id, "remind me").await;
+    assert!(first.iter().any(|e| matches!(&e.kind, EventKind::TimerSet { note, .. } if note == "check the build")));
+    let timers: TimerListResult = serde_json::from_value(h.call("timer/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert_eq!(timers.timers.len(), 1);
+    let rest = h.until(20, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "woke up and checked")).await;
+    let fired = rest.iter().find(|e| matches!(e.kind, EventKind::TimerFired { .. })).expect("timer.fired");
+    assert_eq!(fired.provenance, Provenance::Trigger);
+    let timers: TimerListResult = serde_json::from_value(h.call("timer/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert!(timers.timers.is_empty());
+}
+
+#[tokio::test]
+async fn timers_can_be_listed_and_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__timer", json!({"delay_seconds": 600, "note": "later"})),
+        Message::assistant_text("set"),
+        call("c2", "core__timer", json!({"delay_seconds": 999_999_999, "note": "too far"})),
+        Message::assistant_text("ok"),
+    ]);
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "set one").await;
+    let timers: TimerListResult = serde_json::from_value(h.call("timer/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert_eq!(timers.timers.len(), 1);
+    let file = h.root.join("data/sessions").join(&id).join("timers.json");
+    assert!(file.exists());
+    h.call("timer/cancel", json!({"session_id": id, "timer_id": timers.timers[0].timer_id})).await.unwrap();
+    let timers: TimerListResult = serde_json::from_value(h.call("timer/list", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert!(timers.timers.is_empty());
+    assert!(!file.exists());
+    let err = h.call("timer/cancel", json!({"session_id": id, "timer_id": "tmr_nope"})).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorCode::NotFound);
+    // Over the maximum duration is refused (TMR-8).
+    let second = h.turn(&id, "set another").await;
+    assert_eq!(finished_outputs(&second)[0].0, ToolOutcome::Error);
+}
+
+#[tokio::test]
+async fn timers_survive_a_service_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let id;
+    {
+        let model = Model::scripted(vec![call("c1", "core__timer", json!({"delay_seconds": 2, "note": "after restart"})), Message::assistant_text("set")]);
+        let mut h = harness_at(dir.path(), model, false);
+        id = h.create(json!({})).await;
+        h.turn(&id, "set a timer").await;
+        h.engine.shutdown().await;
+    }
+    // Past the due time while nothing runs; the service fires it once at start (TMR-6).
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let model = Model::routed(|req| {
+        if last_text(req).contains("after restart") {
+            Message::assistant_text("fired after restart")
+        } else {
+            Message::assistant_text("?")
+        }
+    });
+    let h = harness_at(dir.path(), model, true);
+    let mut fired = 0;
+    for _ in 0..100 {
+        let ev = h.events(&id).await;
+        fired = ev.iter().filter(|e| matches!(e.kind, EventKind::TimerFired { .. })).count();
+        let answered = ev.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "fired after restart"));
+        if fired > 0 && answered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(fired, 1);
+    assert!(!h.root.join("data/sessions").join(&id).join("timers.json").exists());
+}
+
+// ------------------------------------------------------------------ schedules
+
+fn spec(h: &H, name: &str, when: &str) -> Value {
+    json!({"name": name, "when": when, "prompt": "write the nightly report", "workspace": h.ws.display().to_string()})
+}
+
+#[tokio::test]
+async fn schedules_need_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let err = h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorCode::Unavailable);
+    // With a service holding the scheduler lock elsewhere, creation is accepted.
+    let svc = Engine::new(engine_cfg(dir.path(), Model::scripted(vec![]), true)).unwrap();
+    h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap();
+    drop(svc);
+}
+
+#[tokio::test]
+async fn schedule_crud_and_run_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| Message::assistant_text("report written"));
+    let h = harness_at(dir.path(), model, true);
+    let info: ScheduleInfo = serde_json::from_value(h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap()).unwrap();
+    assert!(info.next_fire.as_deref().unwrap().ends_with("03:00:00Z"), "{:?}", info.next_fire);
+    assert_eq!(info.spec.missed, "run_once");
+    assert_eq!(info.spec.overlap, "skip");
+    assert!(info.created_by.contains("tester"));
+    assert_eq!(h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap_err().kind(), ErrorCode::Conflict);
+    assert_eq!(h.call("schedule/update", spec(&h, "missing", "every:1h")).await.unwrap_err().kind(), ErrorCode::NotFound);
+    assert_eq!(h.call("schedule/create", spec(&h, "bad", "weekly")).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    let mut dangerous = spec(&h, "risky", "every:1h");
+    dangerous["mode"] = json!("dangerous");
+    assert_eq!(h.call("schedule/create", dangerous).await.unwrap_err().kind(), ErrorCode::Conflict);
+    h.call("schedule/update", spec(&h, "nightly", "every:2h")).await.unwrap();
+
+    let run: SessionInfo = serde_json::from_value(h.call("schedule/run", json!({"name": "nightly"})).await.unwrap()).unwrap();
+    assert_eq!(run.agent.as_deref(), Some("schedule:nightly"));
+    let mut ok = false;
+    for _ in 0..100 {
+        let ev = h.events(&run.session_id.0).await;
+        if ev.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "report written")) {
+            ok = true;
+            assert!(ev.iter().any(|e| matches!(&e.kind, EventKind::TurnStarted { text, .. } if text == "write the nightly report")));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ok);
+    let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
+    assert_eq!(list.schedules.len(), 1);
+    assert_eq!(list.schedules[0].spec.when, "every:2h");
+    assert_eq!(list.schedules[0].history.len(), 1);
+    assert_eq!(list.schedules[0].history[0].outcome, "ok");
+    h.call("schedule/delete", json!({"name": "nightly"})).await.unwrap();
+    let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
+    assert!(list.schedules.is_empty());
+    assert_eq!(h.call("schedule/delete", json!({"name": "nightly"})).await.unwrap_err().kind(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn one_shot_schedule_fires() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| Message::assistant_text("done"));
+    let h = harness_at(dir.path(), model, true);
+    let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(1);
+    let at = at.format(&time::format_description::well_known::Rfc3339).unwrap();
+    h.call("schedule/create", spec(&h, "soon", &format!("once:{at}"))).await.unwrap();
+    let mut n = 0;
+    for _ in 0..100 {
+        n = h.sessions_of_agent("schedule:soon").await.len();
+        if n > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(n, 1);
+    let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
+    assert!(list.schedules[0].next_fire.is_none());
+}
+
+/// M5 exit criterion: a scheduled agent survives a service restart and fires its missed run once.
+#[tokio::test]
+async fn missed_runs_fire_once_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let h = harness_at(dir.path(), Model::scripted(vec![]), true);
+        h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap();
+        h.engine.shutdown().await;
+    }
+    // Simulate three hours of downtime: three fire times were missed.
+    let file = dir.path().join("data/schedules.json");
+    let mut store: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let fmt = |t: time::OffsetDateTime| t.format(&time::format_description::well_known::Rfc3339).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    store["schedules"][0]["anchor"] = json!(fmt(now - time::Duration::hours(4)));
+    store["schedules"][0]["info"]["next_fire"] = json!(fmt(now - time::Duration::hours(3)));
+    std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+    let model = Model::routed(|_| Message::assistant_text("caught up"));
+    let h = harness_at(dir.path(), model, true);
+    let mut runs = 0;
+    for _ in 0..100 {
+        runs = h.sessions_of_agent("schedule:nightly").await.len();
+        if runs > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(runs, 1);
+    // Give the scheduler a few more ticks: still exactly one run.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(h.sessions_of_agent("schedule:nightly").await.len(), 1);
+    let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
+    let s = &list.schedules[0];
+    let outcomes: Vec<&str> = s.history.iter().map(|r| r.outcome.as_str()).collect();
+    assert_eq!(outcomes.iter().filter(|o| **o == "ok").count(), 1, "{outcomes:?}");
+    assert!(outcomes.contains(&"skipped"), "{outcomes:?}");
+    let next = time::OffsetDateTime::parse(s.next_fire.as_deref().unwrap(), &time::format_description::well_known::Rfc3339).unwrap();
+    assert!(next > time::OffsetDateTime::now_utc());
+}

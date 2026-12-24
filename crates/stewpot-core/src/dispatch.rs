@@ -574,6 +574,6 @@ async fn message_send(rt: &Arc<Runtime>, client: &ClientCtx, p: MessageSendParam
         None => format!("client:{}", client.client_id),
     };
     let message_id = p.message_id.unwrap_or_else(|| new_id("msg"));
-    crate::extras::deliver_message(&to, &message_id, &from, &p.text, 0);
+    crate::extras::deliver_and_wake(rt, &to, &message_id, &from, &p.text, 0);
     Ok(MessageSendResult { message_id })
 }

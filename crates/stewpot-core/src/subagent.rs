@@ -1,0 +1,283 @@
+//! Subagents (SUB-1 to SUB-6): `core.agent` starts a child session that works on
+//! one task and returns its final answer to the parent.
+//!
+//! The child's policy is derived from the parent's and can never be looser
+//! (SUB-2): it inherits the deny list, its mode is at most as permissive, and its
+//! tools are a subset of the parent's. Depth and fan-out are limited (SUB-4).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use stewpot_protocol::{
+    CapabilityDecl, Effect, EventKind, Mode, ParentKind, ParentRef, Scope, TaskInfo, TaskKind, TaskState,
+    ToolKind, ToolSpec,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::eventlog::EventMeta;
+use crate::ids::{new_id, new_session_id, now};
+use crate::runtime::Runtime;
+use crate::session::{lock, mode_to_policy, open_session, IntoProtocol, OpenKind, Session, SessionMeta, TurnHandle};
+use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+
+/// Deepest nesting of subagents below a top-level session (SUB-4).
+pub const MAX_DEPTH: usize = 3;
+/// Most subagents one session may start while it is open (SUB-4).
+pub const MAX_CHILDREN: u32 = 16;
+
+/// The `core.agent` tool.
+pub struct AgentTool;
+
+/// How deep a session is in a subagent tree: 0 for a top-level session.
+pub fn depth(rt: &Runtime, meta: &SessionMeta) -> usize {
+    let mut d = 0;
+    let mut parent = meta.parent.clone();
+    while let Some(p) = parent {
+        if p.kind != ParentKind::Subagent || d > MAX_DEPTH + 1 {
+            break;
+        }
+        d += 1;
+        parent = rt.meta(&p.session_id).and_then(|m| m.parent);
+    }
+    d
+}
+
+fn stricter(a: Mode, b: Mode) -> Mode {
+    if a.strictness() >= b.strictness() {
+        a
+    } else {
+        b
+    }
+}
+
+fn parse_mode(v: &Value) -> Option<Mode> {
+    serde_json::from_value(v.clone()).ok()
+}
+
+/// A started child and what the parent needs to report on it.
+struct Child {
+    session: Arc<Session>,
+    name: String,
+}
+
+async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) -> Result<Child, String> {
+    let pmeta = lock(&parent.meta).clone();
+    if depth(rt, &pmeta) >= MAX_DEPTH {
+        return Err(format!("Subagents may nest at most {MAX_DEPTH} deep; do this task yourself."));
+    }
+    let agent = input.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty());
+    let def = match agent {
+        Some(a) => Some(parent.cfg.agents.get(a).cloned().ok_or_else(|| {
+            let known: Vec<&str> = parent.cfg.agents.keys().map(String::as_str).collect();
+            format!("No subagent named {a}. Configured: {}.", if known.is_empty() { "none".to_string() } else { known.join(", ") })
+        })?),
+        None => None,
+    };
+    {
+        let mut children = lock(&rt.longrun.children);
+        let n = children.entry(parent.id.clone()).or_insert(0);
+        if *n >= MAX_CHILDREN {
+            return Err(format!("This session has already started {MAX_CHILDREN} subagents."));
+        }
+        *n += 1;
+    }
+
+    let (ppol, pdeny, ptools) = {
+        let live = lock(&parent.live);
+        let tools: Vec<(String, ToolSpec)> = live.tools.iter().map(|(n, t)| (n.clone(), t.spec())).collect();
+        (live.policy.clone(), live.deny_rules.clone(), tools)
+    };
+    // Mode: never looser than the parent's (SUB-2).
+    let mut mode = ppol.mode().into_protocol();
+    for m in [def.as_ref().and_then(|d| d.mode), input.get("mode").and_then(parse_mode)].into_iter().flatten() {
+        mode = stricter(mode, m);
+    }
+    // Tools: a subset of the parent's; client tools stay with the parent's client.
+    let allowed: Vec<String> = ptools
+        .iter()
+        .filter(|(_, spec)| spec.kind != ToolKind::Client)
+        .filter(|(name, spec)| match &def {
+            Some(d) if d.tools.is_empty() => spec.capabilities.effect == Effect::ReadOnly,
+            Some(d) => d.tools.iter().any(|t| t == name),
+            None => true,
+        })
+        .map(|(n, _)| n.clone())
+        .collect();
+    let model = def.as_ref().and_then(|d| d.model.clone()).unwrap_or_else(|| pmeta.model.clone());
+    let name = agent.unwrap_or("subagent").to_string();
+
+    let mut params = pmeta.params.clone();
+    params.name = None;
+    params.tools = Some(allowed.clone());
+    params.mode = Some(mode);
+    params.model = Some(model.clone());
+    params.agent = Some(name.clone());
+    params.system_prompt = def.as_ref().map(|d| d.prompt.clone()).filter(|p| !p.trim().is_empty()).or_else(|| {
+        Some("You are a subagent working on one task for another agent. Do the task, then reply with a short, complete \
+              summary of the result; that reply is all the other agent will see."
+            .into())
+    });
+    let meta = SessionMeta {
+        session_id: new_session_id(),
+        owner: pmeta.owner.clone(),
+        name: None,
+        agent: Some(name.clone()),
+        workspace: pmeta.workspace.clone(),
+        created_at: now(),
+        model,
+        mode,
+        parent: Some(ParentRef { session_id: parent.id.clone(), seq: None, kind: ParentKind::Subagent }),
+        params,
+        session_approved: vec![],
+        client_tools: vec![],
+        closed: false,
+        last_seq: 0,
+    };
+    let child = {
+        let _g = rt.open_lock.lock().await;
+        open_session(rt, meta, OpenKind::Create, None).await.map_err(|e| format!("Could not start the subagent: {}", e.message))?
+    };
+    {
+        let mut live = lock(&child.live);
+        let own: Vec<_> = live.deny_rules.iter().filter(|r| !pdeny.iter().any(|d| d.id == r.id)).cloned().collect();
+        live.policy = ppol.derive_child(mode_to_policy(mode), own.clone());
+        let mut deny = pdeny;
+        deny.extend(own);
+        live.deny_rules = deny;
+        live.tools.retain(|n, _| allowed.contains(n));
+    }
+    child.emit(
+        EventKind::ConfigChanged { what: format!("subagent policy derived from {}; tools: {}", parent.id, allowed.join(", ")), origin: stewpot_protocol::Origin::Config },
+        EventMeta::default(),
+    );
+    child.save_meta();
+    lock(&rt.sessions).insert(child.id.clone(), child.clone());
+    Ok(Child { session: child, name })
+}
+
+/// Run the child's one turn and report back to the parent. Returns (ok, summary).
+async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task: String, meta: EventMeta, cancel: CancellationToken) -> (bool, String) {
+    let c = &child.session;
+    let turn_id = new_id("turn");
+    *lock(&c.turn) = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
+    crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, None, cancel).await;
+    let (reason, result) = c
+        .log
+        .read_from(1)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.kind {
+            EventKind::TurnFinished { reason, result, .. } => Some((reason, result)),
+            _ => None,
+        })
+        .unwrap_or_else(|| ("error".into(), None));
+    let ok = reason == "end_turn";
+    let summary = match result {
+        Some(r) if !r.trim().is_empty() => r,
+        _ => format!("The subagent stopped ({reason}) without a result."),
+    };
+    // The child's spending counts toward the parent's budget.
+    let child_usage = lock(&c.live).usage;
+    let total = {
+        let mut live = lock(&parent.live);
+        live.usage.add(&child_usage);
+        live.usage
+    };
+    parent.emit(EventKind::UsageUpdated { call: child_usage, total, cache_broken: false }, meta.clone());
+    parent.emit(EventKind::SubagentFinished { child: c.id.clone(), summary: summary.clone(), ok }, meta);
+    let owner = lock(&c.meta).owner.clone();
+    let client = crate::extras::system_client(&owner, "subagent", vec![Scope::SendTurns]);
+    let _ = crate::extras::call(rt, &client, "session/close", json!({"session_id": c.id})).await;
+    (ok, summary)
+}
+
+#[async_trait]
+impl Tool for AgentTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "core.agent".into(),
+            description: "Start a subagent: a child session with its own context that works on one task and returns \
+                          its final answer to you. Its permissions and tools are never wider than yours. Give a \
+                          complete, self-contained task. Optionally name a configured agent. With background: true it \
+                          runs as a task and its result arrives later."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Complete instruction for the subagent"},
+                    "agent": {"type": "string", "description": "Name of a configured subagent"},
+                    "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the child"},
+                    "background": {"type": "boolean", "description": "Run as a background task"}
+                },
+                "required": ["task"],
+                "additionalProperties": false
+            }),
+            output_schema: None,
+            capabilities: CapabilityDecl {
+                parallel: false,
+                idempotent: false,
+                long_running: true,
+                timeout_ms: Some(3_600_000),
+                max_output: Some(64 * 1024),
+                ..CapabilityDecl::read_only()
+            },
+            role: None,
+            kind: ToolKind::Builtin,
+        }
+    }
+
+    fn plan(&self, input: &Value, _env: &PlanEnv) -> Result<CallPlan, ToolError> {
+        let task = input.get("task").and_then(Value::as_str).unwrap_or_default();
+        if task.trim().is_empty() {
+            return Err(ToolError::InvalidInput("task is empty".into()));
+        }
+        let short: String = task.chars().take(100).collect();
+        let who = input.get("agent").and_then(Value::as_str).map(|a| format!(" {a}")).unwrap_or_default();
+        Ok(CallPlan { summary: format!("subagent{who}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
+    }
+
+    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let h = crate::extras::current().ok_or_else(|| ToolError::Failed("subagents are not available here".into()))?;
+        let task = input.get("task").and_then(Value::as_str).unwrap_or_default().to_string();
+        let child = match start_child(&h.rt, &h.session, &input).await {
+            Ok(c) => c,
+            Err(e) => return Ok(ToolResult::error(e)),
+        };
+        h.session.emit(EventKind::SubagentStarted { child: child.session.id.clone(), name: child.name.clone(), task: task.clone() }, h.meta.clone());
+        if input.get("background").and_then(Value::as_bool) == Some(true) {
+            let (task_id, token) = crate::tasks::register(&h.rt, &h.session, TaskKind::Subagent, format!("subagent {}", child.name));
+            let (rt, parent, tid) = (h.rt.clone(), h.session.clone(), task_id.clone());
+            let (child_id, child_name) = (child.session.id.clone(), child.name.clone());
+            tokio::spawn(async move {
+                let (ok, summary) = run_child(&rt, &parent, &child, task, EventMeta::default(), token.clone()).await;
+                let state = if token.is_cancelled() {
+                    TaskState::Cancelled
+                } else if ok {
+                    TaskState::Completed
+                } else {
+                    TaskState::Failed
+                };
+                let notice = format!("Background subagent task {tid} (session {}) finished:\n{summary}", child.session.id.0);
+                let short: String = summary.chars().take(200).collect();
+                let info = TaskInfo { task_id: tid, kind: TaskKind::Subagent, state, title: format!("subagent {}", child.name), progress: None, result_ref: None, summary: Some(short) };
+                crate::tasks::finish(&rt, &parent, info, notice);
+            });
+            return Ok(ToolResult {
+                output: format!("Started subagent {child_name} (session {}) as background task {task_id}. You will be told when it finishes.", child_id.0),
+                task_id: Some(task_id),
+                ..Default::default()
+            });
+        }
+        // Run in its own task so an interrupt of the parent still lets the child stop
+        // cleanly, report and close, even though this call returns at once.
+        let (rt, parent, meta, cancel) = (h.rt.clone(), h.session.clone(), h.meta.clone(), ctx.cancel.child_token());
+        let name = child.name.clone();
+        let child_id = child.session.id.clone();
+        let (ok, summary) = tokio::spawn(async move { run_child(&rt, &parent, &child, task, meta, cancel).await })
+            .await
+            .unwrap_or_else(|e| (false, format!("The subagent failed: {e}")));
+        Ok(ToolResult { output: format!("Subagent {name} (session {}) {}:\n{summary}", child_id.0, if ok { "finished" } else { "stopped" }), is_error: !ok, ..Default::default() })
+    }
+}

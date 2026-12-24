@@ -180,11 +180,12 @@ pub fn system_prompt(env: &PlanEnv, cfg: &LoadedConfig, extra: Option<&str>, san
         s.push_str(&format!("\n\n<instructions origin=\"{origin}\">\n{text}\n</instructions>"));
     }
     if !cfg.agents.is_empty() {
-        s.push_str("\n\nSubagents you can start with core.subagent:");
+        s.push_str("\n\nSubagents you can start with core.agent:");
         for (name, a) in &cfg.agents {
             s.push_str(&format!("\n- {name}: {}", a.description));
         }
     }
+    s.push_str(&crate::plugins::prompt_sections(cfg));
     if let Some(e) = extra {
         if !e.trim().is_empty() {
             s.push_str("\n\n");
@@ -498,8 +499,11 @@ pub async fn open_session(
             }
         }
     }
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.data_dir, rt.cfg.memory.clone(), &meta.owner, &meta.session_id, &env, &flags, &mut cfg).await;
+    custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));
+    builtins.extend(eco.builtins);
     let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();
@@ -535,6 +539,7 @@ pub async fn open_session(
         log,
     });
 
+    eco.link.attach(&session);
     // Restore totals and recover calls interrupted by a crash (STB-2).
     if resumed {
         crate::agent::recover(&session);
@@ -580,5 +585,6 @@ pub async fn open_session(
     }
     let _ = session.log.sync();
     session.save_meta();
+    crate::extras::on_open(rt, &session);
     Ok(session)
 }

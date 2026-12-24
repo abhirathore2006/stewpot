@@ -105,7 +105,8 @@ impl Tool for ShellTool {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string"},
-                    "timeout_ms": {"type": "integer", "minimum": 100, "description": "Override the default timeout, up to the maximum"}
+                    "timeout_ms": {"type": "integer", "minimum": 100, "description": "Override the default timeout, up to the maximum"},
+                    "background": {"type": "boolean", "description": "Run as a background task: returns a task ID at once and you are told when it finishes"}
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -142,8 +143,9 @@ impl Tool for ShellTool {
         }
         let cwd = env.workspace.clone();
         let short: String = command.chars().take(120).collect();
+        let background = if input.get("background").and_then(Value::as_bool) == Some(true) { "[background] " } else { "" };
         Ok(CallPlan {
-            summary: format!("$ {short}"),
+            summary: format!("{background}$ {short}"),
             reads: reads.iter().map(|r| expand(env, &cwd, r)).collect(),
             writes: writes.iter().map(|w| expand(env, &cwd, w)).collect(),
             pipelines,
@@ -165,6 +167,9 @@ impl Tool for ShellTool {
             ("/bin/sh".to_string(), vec!["-c".to_string(), command.clone()])
         };
         let spec = CommandSpec { program, args, cwd: ctx.env.workspace.clone(), env: Default::default(), stdin: None };
+        if input.get("background").and_then(Value::as_bool) == Some(true) {
+            return crate::tasks::spawn_shell(ctx, spec, &command, u64_arg(&input, "timeout_ms"));
+        }
         let out = ctx.run(spec).await?;
         let mut text = out.output.clone();
         if out.truncated {
