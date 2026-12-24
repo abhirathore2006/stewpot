@@ -1,0 +1,665 @@
+<!-- Copied from the requirements doc https://claude.ai/artifact/8Le8iYMEdZmzt6AwFvGETd on 2026-12-24. The doc is the source of truth. -->
+# Agent harness: protocol and capabilities requirements
+2026-12-21 · @Abhimanyu
+
+## Purpose and scope
+The harness is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written in Rust. This document sets its protocol and capability requirements. Each requirement has an ID; MUST, SHOULD and MAY carry their usual requirement meanings.
+Decided on 21 December 2026: the harness is built from scratch, not as a fork, and the first release covers milestones M0 to M3 plus a basic MCP client.
+In scope:
+- A core library with a versioned client protocol and SDKs for JavaScript/TypeScript, Python and Rust
+- A tool system with declared, enforced capabilities, including user-defined tools
+- Permission modes (manual, auto, plan, dangerous), a deny list and a reviewer model
+- Sandboxing, hooks, plugins, skills, memory and scratchpads
+- Client security from the first commit
+- MCP client and server support at revision 2026-07-28, with the Skills and Tasks extensions and shared global servers
+- Reading configuration and skills written for other harnesses
+- Subagents, background tasks and cross-session messaging
+- Always-on agents, schedules and timers
+- Adapters for AG-UI, A2UI, MCP Apps, A2A and ACP
+- Telemetry, audit, replay, resilience and feature-flagged releases
+Non-goals for the first release:
+- A plugin marketplace
+- A desktop GUI
+- Vector-database memory
+- Multi-agent orchestration beyond subagents and messaging
+- A Rattle implementation of any component
+- Hosting or serving model inference
+
+## Design principles
+Every later requirement follows from these eleven rules; where a requirement and a principle conflict, the principle wins.
+|ID |Principle |
+|P-1 |Library first. The core is an embeddable Rust crate. The CLI, TUI and server use only its public API. |
+|P-2 |Protocol is the source of truth. One typed schema defines every method, event and type. SDKs and reference docs are generated from it. |
+|P-3 |No private access for built-ins. Default tools, memory and sandboxes implement the same interfaces third parties use. |
+|P-4 |Event-sourced sessions. Every step is an event in an append-only log. Resume, fork, replay, audit and telemetry all read that log. |
+|P-5 |Headless by default. The core has no UI assumptions. Approvals and questions are requests that a client answers. |
+|P-6 |Deny beats allow. The deny list is checked first in every mode. Extensions can tighten policy and can never loosen it. |
+|P-7 |Declared is not trusted. A tool’s capability declaration is enforced by the core and the sandbox, not taken on faith. |
+|P-8 |Untrusted content is data. Tool output, web pages, MCP results, messages from other sessions and imported config never carry authority. |
+|P-9 |External protocols are adapters. MCP, A2A, AG-UI and the rest live outside the core and translate to the internal protocol. |
+|P-10 |Platform independent. Linux, macOS and Windows on x86-64 and ARM64 are first-class. Where a sandbox backend is OS-specific, the gap is reported, not hidden. |
+|P-11 |Fail closed. A timeout, crash or malformed reply in any policy component counts as a rejection. |
+
+## Architecture
+The harness has four layers: clients, one authenticated protocol, a Rust core library, and host services behind interfaces.[EMBED ]
+Clients never reach the core directly; every call passes authentication and schema validation first. Inside the core, the policy crate decides every tool call before the tool runtime runs it. External protocols (ACP, AG-UI, A2A) are adapters that sit with the clients and speak the same core protocol as the SDKs.
+
+## Core protocol
+Clients drive the harness through one JSON-RPC 2.0 protocol: they call methods, receive an ordered event stream, and answer requests the core sends them. Method and event names below are proposals to be fixed in the schema.
+|ID |Requirement |
+|PROTO-1 |A single machine-readable schema MUST define all methods, events, requests and types, and MUST be the input for SDK generation. |
+|PROTO-2 |The protocol MUST run over stdio and WebSocket, and SHOULD run over HTTP with server-sent events. The in-process Rust API MUST use the same types. |
+|PROTO-3 |Client and core MUST negotiate a protocol version and a capability set at connect. Within a major version, changes MUST be additive. |
+|PROTO-4 |Receivers MUST ignore unknown fields and MUST be able to skip unknown event types. |
+|PROTO-5 |Sessions MUST support create, resume, fork, list and close. A fork MUST start from any earlier event. |
+|PROTO-6 |A turn MUST support send, interrupt and steer (a message queued for the next step boundary). |
+|PROTO-7 |Events MUST be append-only and carry a per-session sequence number. A client MUST be able to subscribe from any sequence number. |
+|PROTO-8 |Several clients MAY attach to one session. All MUST receive the same ordered events. |
+|PROTO-9 |Requests from core to client (approval, question, client-side tool call) MUST carry an ID and a timeout. On timeout the default MUST be rejection. |
+|PROTO-10 |Mode, policy and configuration changes MUST be methods, and each MUST be recorded as an event with its origin. |
+|PROTO-11 |Errors MUST use typed codes and state whether a retry can succeed. |
+|PROTO-12 |Network transports MUST require authentication, MUST bind to localhost by default, and SHOULD accept idempotency keys on mutating calls. |
+
+### Methods
+|Group |Methods |
+|Session |session/create, session/resume, session/fork, session/list, session/close |
+|Turn |turn/send, turn/interrupt, turn/steer |
+|Events |events/subscribe |
+|Approvals |approval/respond, question/respond |
+|Tools |tool/register, tool/list, tool/result |
+|Policy |mode/set, policy/get, policy/explain |
+|Config |config/get, config/explain |
+|Tasks |task/list, task/get, task/cancel |
+|Messaging |message/send |
+
+### Event envelope
+Every event carries: session ID, sequence number, timestamp, type, the turn and tool-call IDs it belongs to, a provenance label, and trace IDs.
+
+### Event types
+- Lifecycle: session.started, turn.started, turn.finished, error
+- Model: model.delta, model.message, usage.updated
+- Tools: tool.requested, tool.started, tool.output, tool.finished, file.changed
+- Policy: policy.decided, approval.requested, approval.resolved, mode.changed
+- Extensions: hook.ran, skill.loaded
+- Context: context.compacted, checkpoint.created
+- Background: task.updated, message.received, subagent.started, subagent.finished
+- UI: ui.block (a typed payload such as A2UI or MCP Apps content)
+
+### Session identity and resume
+Every session has one universal ID that every client, adapter and log uses, so a session started anywhere can be resumed from anywhere the caller is authorised.
+|ID |Requirement |
+|SID-1 |Every session MUST have one universal ID, a UUIDv7, assigned at creation and never reused. |
+|SID-2 |The same ID MUST be used by the CLI, all SDKs, service mode, adapters, the event log, the scratchpad, telemetry and the audit trail. |
+|SID-3 |session/resume MUST accept the ID from any client with sufficient scope, over any transport. |
+|SID-4 |Resuming a session that is already live MUST attach to it. It MUST NOT create a second writer. |
+|SID-5 |The ID MUST stay stable across restarts, upgrades, and export and import to another machine. |
+|SID-6 |A fork MUST get a new ID and record its parent ID and the event it forked from. A subagent has its own ID linked to its parent. |
+|SID-7 |The ID is an identifier, not a credential. Knowing it grants nothing; token scope decides access. |
+|SID-8 |Adapters MUST map the universal ID to external identifiers (A2A task and context IDs, ACP session IDs) so resume works through any protocol. |
+|SID-9 |The ID SHOULD NOT be sent to MCP servers or remote agents unless configured, since it lets them correlate activity. |
+|SID-10 |A resumed session MUST restore its policy snapshot, tool set, feature flags, open tasks, timers and scratchpad. |
+|SID-11 |A session in dangerous mode MUST have that mode confirmed again on resume by a client holding the mode scope. |
+|SID-12 |Sessions MAY have human-readable names that resolve to the ID. session/list MUST filter by workspace, agent and time. |
+
+## SDK requirements
+The SDK is the product: anything the CLI can do, an SDK user can do with the same calls. The CLI is rebuilt on the SDK as the conformance test for that claim.
+|ID |Requirement |
+|SDK-1 |The JavaScript/TypeScript and Python SDKs MUST be generated from the protocol schema, and the Rust client crate MUST share its types. |
+|SDK-2 |The CLI MUST use only the public protocol. A CLI feature that needs a private call is a defect in the protocol. |
+|SDK-3 |An SDK MUST support three embeddings: spawn the core as a subprocess over stdio, connect to a running server, and (Rust only) link in-process. |
+|SDK-4 |A caller MUST be able to define a tool as a function plus a schema and a capability declaration. The core calls it back over the protocol. |
+|SDK-5 |A caller MUST be able to register hooks, approval handlers and policy callbacks. Callbacks can reject or tighten and cannot grant. |
+|SDK-6 |Events MUST be exposed as a typed async stream, with helpers that fold deltas into complete messages. |
+|SDK-7 |A caller MUST be able to supply a JSON Schema for the final result. The core validates the output and retries on mismatch within the turn budget. |
+|SDK-8 |A caller SHOULD be able to supply out-of-process implementations of the provider, sandbox, memory and reviewer interfaces. |
+|SDK-9 |Each SDK MUST ship a test kit: a scripted fake model, recorded-session fixtures and deterministic replay. |
+|SDK-10 |SDK major versions MUST track protocol major versions. Every SDK MUST report the protocol version it speaks. |
+|SDK-11 |A non-interactive CI mode MUST exist, with exit codes, machine-readable output and no prompts. |
+
+### Languages and isolation
+An SDK session starts from nothing: it sees only the tools, servers and configuration its caller passes in.
+|ID |Requirement |
+|SDK-12 |Three SDKs MUST be first-class: JavaScript/TypeScript (one typed package, usable from plain JavaScript), Python and Rust. |
+|SDK-13 |The Rust SDK MUST be a separate client crate with a stable API, distinct from the internal core crates. It supports in-process and out-of-process use. |
+|SDK-14 |All three SDKs MUST pass the same conformance suite. |
+|SDK-15 |An SDK session MUST NOT load user or project configuration, MCP servers, hooks, plugins, skills, memory or other harnesses’ files unless the caller names each source. A caller MAY name a repository or folder, which loads the configuration found there, such as its MCP server file, subject to the trust rules for imported configuration. |
+|SDK-16 |The core MUST NOT return configuration the caller did not supply. MCP server definitions, credentials, host file paths and other sessions stay hidden. |
+|SDK-17 |config/get and config/explain MUST be scoped to the caller’s own configuration. |
+|SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. |
+|SDK-19 |The administrator-level deny list and security settings MUST still apply to SDK sessions. |
+
+## Tool system
+Every tool, built-in or custom, is the same object: a schema, a capability declaration and an executor. A custom search or edit tool is therefore a drop-in replacement for the built-in one.
+|ID |Requirement |
+|TOOL-1 |A tool MUST declare a namespaced name, a description, an input JSON Schema, capabilities and limits. An output schema is optional. |
+|TOOL-2 |The harness MUST ship built-in tools for four roles: read, search, edit and shell. They MUST use only the public tool interface. |
+|TOOL-3 |A custom tool MAY claim a role and replace the built-in for it. One tool is active per role in a tool set. |
+|TOOL-4 |A tool in the edit role MUST return a structured list of file changes (path, hash before, hash after, diff). Checkpoints, diffs and post-edit hooks depend on it. |
+|TOOL-5 |Tools MUST reach files, network and processes only through a context object supplied by the core, which checks each access against the declaration. |
+|TOOL-6 |Out-of-process and WASM tools MUST run in a sandbox scoped to their declaration. In-process Rust tools are trusted code. |
+|TOOL-7 |MCP tool annotations MUST be mapped into capabilities as hints from an untrusted source, never as grants. |
+|TOOL-8 |Each agent, subagent and mode MUST have a configurable tool set. Plan mode exposes read-only tools only. |
+|TOOL-9 |Tools marked parallel-safe MAY run concurrently. Writers MUST be serialised per path. |
+|TOOL-10 |Every tool MUST honour cancellation and a timeout. A long-running tool MUST return a task handle instead of blocking the turn. |
+|TOOL-11 |Output over the declared cap MUST be truncated, with the full result stored outside the context and a pointer returned. |
+|TOOL-12 |Large catalogues SHOULD load schemas on demand through a tool-search tool. |
+|TOOL-13 |Code mode MAY expose tools as typed functions inside a sandboxed script runtime. Each inner call MUST pass the policy pipeline on its own. |
+|TOOL-14 |Name and role conflicts MUST resolve by explicit precedence, and config/explain MUST show which tool won. |
+
+### Capability declaration
+|Field |Meaning |
+|fs_read |Path scopes the tool may read (workspace, named roots, globs) |
+|fs_write |Path scopes the tool may write |
+|network |Hosts the tool may contact; empty means none |
+|exec |Whether it may start processes, and which binaries |
+|effect |read_only, mutating or destructive |
+|idempotent |Safe to retry after a failure |
+|parallel |Safe to run alongside other calls |
+|long_running |Returns a task handle |
+|secrets |Named credentials it needs from the broker |
+|timeout, max_output |Limits the core enforces |
+
+### Ways to define a tool
+|Route |Runs in |Suited to |
+|Declarative command template |Sandboxed subprocess |Wrapping a CLI, such as a custom grep |
+|SDK function (TypeScript, Python) |The host application |App-specific logic |
+|MCP server |Its own process or remote |Sharing across harnesses |
+|WASM component |Sandboxed runtime |Portable, untrusted distribution |
+|Rust trait |The core process |Performance and deep integration |
+A declarative definition:
+
+## Permissions, modes and policy
+Four modes share one decision pipeline, and the deny list sits above the mode so that no mode, including dangerous, can skip it.
+
+### Modes
+|Mode |Allow rule matches |No rule matches |Reviewer model |Deny list |
+|Manual |Run |Ask the user |Off |Enforced |
+|Auto |Run |Reviewer decides |On |Enforced |
+|Plan |Run if read-only |Reject mutating calls |Off |Enforced |
+|Dangerous |Run |Run |Off |Enforced |
+
+### Decision pipeline
+Every tool call passes these steps in order. The first step that decides ends the pipeline.
+- Deny list. A match rejects.
+- Capability check. A call outside the tool’s declaration or the active tool set rejects.
+- Hooks. A pre-tool hook may reject or narrow the call.
+- Allow rules. A match approves.
+- Mode fallback. Manual asks, auto reviews, plan rejects mutating calls, dangerous approves.
+
+### Requirements
+|ID |Requirement |
+|POL-1 |Every tool call MUST pass the pipeline, including each inner call in code mode and every subagent call. |
+|POL-2 |The executor MUST accept only an approval token that the pipeline alone can create. |
+|POL-3 |The deny list MUST be evaluated first in every mode. A match rejects and nothing overrides it. |
+|POL-4 |Deny and allow rules MUST match on: tool name, parsed command (after shell parsing, including nested shells), resolved read and write paths, network hosts, and MCP server and tool names. |
+|POL-5 |Path and host denies MUST also be enforced by the sandbox whenever a backend is active. |
+|POL-6 |Rules come from system, user, project and session layers. Deny lists are unioned; a lower layer MUST NOT remove a higher layer’s entry. |
+|POL-7 |The deny list MUST NOT be changed by the model, a hook, a plugin, a skill, an MCP server, a message or imported config. Imported config MAY add entries. |
+|POL-8 |Allow rules MUST apply in manual and auto modes. |
+|POL-9 |In manual mode an unmatched call MUST raise an approval request offering allow once, allow for the session, or reject. With no client attached it times out to reject. |
+|POL-10 |In auto mode an unmatched call MUST pass static danger checks and then the reviewer model. |
+|POL-11 |The reviewer MUST sit behind an ActionReviewer interface with a configurable model. |
+|POL-12 |Reviewer input MUST be limited to the user’s requests, the proposed action, its declared capabilities and the working directory. It MUST NOT include raw tool output or fetched content. |
+|POL-13 |The reviewer MUST return allow, reject or escalate with a reason. A timeout, error or malformed verdict counts as reject. |
+|POL-14 |A rejection MUST be returned to the main model with its reason. After three consecutive rejections the turn pauses and asks the user. |
+|POL-15 |Read-only calls MAY skip the reviewer. Calls declared destructive MUST always be reviewed in auto mode. |
+|POL-16 |Dangerous mode MUST be enabled only by an explicit user flag or SDK session option. Config files, the model, hooks, plugins and messages MUST NOT enable it. |
+|POL-17 |Dangerous mode MUST be marked in every audit event and shown to every client. It does not disable the sandbox. |
+|POL-18 |Any actor MAY switch to a stricter mode. Only a user or client MAY switch to a less strict one. |
+|POL-19 |Every decision MUST be logged with its deciding source: deny rule, capability check, hook, allow rule, reviewer or user. |
+|POL-20 |policy/explain MUST return the decision and the deciding rule for a hypothetical call without running it. |
+
+### Static danger checks
+These run before the reviewer in auto mode and reject or escalate without a model call:
+- Piping a download into a shell
+- Recursive or forced deletion outside the workspace
+- Force pushes and history rewrites
+- Writes to credential files, shell profiles or the harness’s own config
+- Changes to permissions or ownership outside the workspace
+- Commands that disable security tooling
+
+## Sandboxing and security
+The sandbox is the security boundary that holds when policy logic or the reviewer is wrong; the other controls here limit what reaches it.
+
+### Sandbox
+|ID |Requirement |
+|SBX-1 |A Sandbox interface MUST support these backends: none, OS-native, container, microVM and remote. |
+|SBX-2 |OS-native backends MUST exist for Linux and macOS in the first release. The Windows backend is an open question. |
+|SBX-3 |The default profile MUST allow writes only inside the workspace and MUST deny network access except to an allowlist. |
+|SBX-4 |Each tool call MUST run under a profile narrowed to that tool’s capability declaration. |
+|SBX-5 |Network egress MUST be enforced inside the sandbox or by a proxy the sandbox cannot bypass. |
+|SBX-6 |Each tool call MUST have CPU, memory, time and output limits. |
+|SBX-7 |Where no backend is available, the harness MUST say so at session start and MUST require explicit acknowledgement before auto or dangerous mode. |
+
+### Security controls
+|ID |Requirement |
+|SEC-1 |Tools MUST obtain credentials by name from a secrets broker. Secret values MUST NOT enter the model context. |
+|SEC-2 |Known secret values MUST be redacted from tool output, logs and telemetry. |
+|SEC-3 |Subprocess environments MUST be built from an allowlist, not inherited whole. |
+|SEC-4 |All content MUST carry a provenance label: user, system, tool, web, MCP server, other session or imported config. |
+|SEC-5 |Once untrusted content is in the context, policy MAY tighten. Calls that combine network access and writes SHOULD then always be reviewed. |
+|SEC-6 |An untrusted project MUST NOT load project config, hooks, MCP servers or plugins. |
+|SEC-7 |Plugins and imported executables MUST be pinned by version and content hash. A changed hash requires re-approval. Signing SHOULD follow. |
+|SEC-8 |The default deny list MUST protect SSH keys, cloud credentials, and the harness’s own config, policy and audit files. |
+|SEC-9 |The audit log SHOULD be hash-chained so that tampering is detectable. |
+
+## Client security
+Client security is part of the first milestone: no build of the harness, including a debug build, accepts a call that is unauthenticated, out of scope or malformed.
+|ID |Requirement |
+|CSEC-1 |A threat model covering clients, transports and trust boundaries MUST exist before the first feature commit and MUST be updated with every protocol change. |
+|CSEC-2 |Every transport MUST authenticate. Over stdio, trust extends only to the spawning process. Local sockets and pipes are owner-only. Network transports need a token or mutual TLS. |
+|CSEC-3 |No build MUST ever open an unauthenticated network listener. |
+|CSEC-4 |Any transport that is not loopback MUST use TLS. |
+|CSEC-5 |WebSocket and HTTP transports MUST check Origin and Host headers, to block cross-site and DNS-rebinding attacks from a browser. |
+|CSEC-6 |Client tokens MUST be scoped. Scopes: read events, send turns, answer approvals, change mode, manage config, manage schedules, administer. |
+|CSEC-7 |Tokens MUST default to least privilege, expire, be revocable, and be bound to named sessions or agents. |
+|CSEC-8 |An approval response MUST come from a client holding the approval scope, MUST match the request ID, and MUST be single-use. |
+|CSEC-9 |Switching to a less strict mode MUST need its own scope, which automation tokens do not get by default. |
+|CSEC-10 |Every inbound message MUST be validated against the schema, with size, depth and rate limits per client. |
+|CSEC-11 |Secret values MUST NOT be sent to any client. Configuration and events are redacted to the client’s scope. |
+|CSEC-12 |A client MUST see only the sessions its token covers. Sessions of different owners are isolated. |
+|CSEC-13 |Tool results and hook outputs supplied by a client MUST be treated as untrusted input. |
+|CSEC-14 |The client identity MUST be recorded on every event it causes. |
+|CSEC-15 |SDKs MUST be secure by default: a clean environment for the spawned core, a private pipe, and no network listener unless asked. |
+|CSEC-16 |SDK and core releases MUST be signed, with pinned dependencies and a published bill of materials. |
+|CSEC-17 |CI MUST run an authentication and authorisation matrix, protocol-parser fuzzing and origin-check tests from the first commit. A failing security test blocks the merge. |
+|CSEC-18 |Protocol changes MUST have a security review, and a vulnerability disclosure policy MUST be published with the first release. |
+
+## Extensibility: interfaces, hooks, plugins and skills
+The core exposes twelve interfaces; hooks, plugins and skills are the three packaged ways to use them without writing Rust.
+
+### Extension interfaces
+|Interface |Replaces or adds |
+|ModelProvider |A model API, including local models |
+|Tool |A tool, in any role |
+|Sandbox |An isolation backend |
+|MemoryStore |Where cross-session memory is kept |
+|ContextStrategy |Compaction and retrieval |
+|PermissionPolicy |Extra policy checks (tighten only) |
+|ActionReviewer |The auto-mode reviewer |
+|TelemetrySink |Where traces, metrics and logs go |
+|Transport |A client transport for the core protocol |
+|SkillSource |Where skills are discovered |
+|ConfigSource |A configuration dialect, including other harnesses’ |
+|ProtocolAdapter |An external protocol such as A2A or AG-UI |
+
+### Hooks
+|ID |Requirement |
+|HOOK-1 |Hooks MUST fire on: session start and end, user prompt submitted, before and after a model call, before and after a tool call, before compaction, subagent start and stop, task update, message received, and turn stop. |
+|HOOK-2 |A hook MAY observe, reject, narrow a call’s input, or add context. Added context is labelled as hook-provided. A hook MUST NOT grant a permission. |
+|HOOK-3 |Hooks MUST be definable as a command (JSON on stdin and stdout), an HTTP or JSON-RPC endpoint, an SDK callback, a WASM component or a Rust function. |
+|HOOK-4 |Every hook MUST have a timeout. A failing or timed-out pre-tool hook rejects the call by default. |
+|HOOK-5 |Hooks MUST run in a deterministic order: by config layer, then by declaration order. Each run is logged as hook.ran. |
+|HOOK-6 |Hook input and output MUST be part of the protocol schema. |
+|HOOK-7 |Event names SHOULD follow the vocabulary Claude Code and Codex share, so hooks written for them import without translation. |
+
+### Plugins
+|ID |Requirement |
+|PLG-1 |A plugin MUST be a bundle with a manifest listing what it contributes: tools, hooks, skills, MCP servers, subagents, commands and adapters. |
+|PLG-2 |The manifest MUST declare the capabilities the plugin needs. The user approves them at install and the core enforces them. |
+|PLG-3 |Four tiers MUST be supported: declarative, out-of-process, WASM and in-process Rust. |
+|PLG-4 |Plugins MUST be enabled or disabled per user, project and session. |
+|PLG-5 |The plugin API MUST be versioned. An incompatible plugin is refused with a clear error. |
+
+### Skills
+|ID |Requirement |
+|SKL-1 |Skills MUST use the Agent Skills format: a folder with a SKILL.md whose frontmatter gives a name and a description. |
+|SKL-2 |Only a skill’s name and description enter the context by default. The body loads when the skill is used, and a skill.loaded event records it. |
+|SKL-3 |Skills MUST be discoverable from local folders, plugins and MCP servers through one SkillSource interface. |
+|SKL-4 |Unknown frontmatter fields MUST be preserved and reported, not dropped. |
+|SKL-5 |A skill MUST NOT grant permissions. Scripts bundled with a skill run as ordinary tool calls through the policy pipeline. |
+|SKL-6 |Each skill MUST carry its origin and a content hash. Skills from MCP servers require per-server opt-in. |
+
+## MCP support
+The harness targets MCP revision 2026-07-28 with the Tasks and Skills extensions, as both client and server. “MCP 2.0” is an informal label for Skills over MCP, Tasks, Elicitation and File Uploads; the protocol itself is versioned by date (specification, changelog).
+|Piece |Status in the spec |Identifier |
+|Core revision |Stable |2026-07-28 |
+|Tasks |Final extension |io.modelcontextprotocol/tasks |
+|Skills over MCP |Final extension |io.modelcontextprotocol/skills |
+|Elicitation |Core feature |Part of the core revision |
+|File Uploads |Experimental extension |Not yet fixed |
+
+### Client
+|ID |Requirement |
+|MCP-1 |The client MUST implement 2026-07-28: stateless requests carrying protocol version and client capabilities in _meta, and server/discover. |
+|MCP-2 |The client MUST support stdio and Streamable HTTP transports. |
+|MCP-3 |The client MUST fall back to the handshake-based 2025-11-25 revision for servers that have not moved, and SHOULD support older ones. |
+|MCP-4 |The harness MUST NOT depend on Roots, Sampling or Logging, which 2026-07-28 deprecates. |
+|MCP-5 |A result with resultType input_required MUST be routed to the client as a question or approval request, then retried with the answer. |
+|MCP-6 |Each MCP extension MUST be a separate module negotiated per server, so new extensions do not change the core. |
+|MCP-7 |Every MCP tool call MUST pass the policy pipeline. Server and tool names are matchable in deny and allow rules. |
+|MCP-8 |Authorization MUST follow the spec, including issuer validation. Tokens live in the secrets broker. |
+|MCP-9 |OpenTelemetry trace context MUST be propagated in _meta so traces span the harness and its servers. |
+|MCP-10 |Server entries MUST record transport, command or URL, an enabled-tools filter and a trust level. |
+
+### Tasks
+|ID |Requirement |
+|MCP-11 |A task handle MUST be written to the session event log when it is created, so the task survives a restart. |
+|MCP-12 |A scheduler MUST poll open tasks and emit task.updated events. Polling MUST NOT block the turn. |
+|MCP-13 |Mid-flight input requests and cancellation MUST be supported. |
+|MCP-14 |MCP tasks, the harness’s own background jobs and subagents MUST share one task abstraction in the client protocol. |
+
+### Skills over MCP
+|ID |Requirement |
+|MCP-15 |Server-published skills MUST load through the SkillSource interface and behave like local skills. |
+|MCP-16 |Server skills are untrusted instructions. They MUST require per-server opt-in and MUST show their origin. |
+|MCP-17 |A skill whose content hash changes MUST be re-approved before use. |
+
+### Other
+|ID |Requirement |
+|MCP-18 |MCP Apps content SHOULD be forwarded as ui.block events to clients that declare they can render it. |
+|MCP-19 |File Uploads MAY be implemented behind a flag while it remains experimental. |
+|MCP-20 |The harness SHOULD run as an MCP server, exposing session start and control as tools and long runs as Tasks. |
+
+### Global servers and shared instances
+A global server is defined once at user or system level and is available to every session. By default one running instance serves all of them through a broker, and sharing can be switched off per server.
+|ID |Requirement |
+|MCP-21 |Servers MUST be definable at system, user, project and session scope. A user-scope (global) server is available to every session of that user with no per-project configuration. |
+|MCP-22 |A global server MUST default to one shared instance. Each server MUST have an instance setting, shared or per_session, that turns sharing off. |
+|MCP-23 |A broker MUST own shared instances: start on first use, count references, shut down after a configurable idle period, and restart with backoff after a crash. |
+|MCP-24 |The broker MUST multiplex sessions over one connection, rewrite request IDs, and route results, progress and input requests only to the originating session. |
+|MCP-25 |Task handles, state handles and cached results MUST be bound to the session that created them. Another session presenting one is refused. |
+|MCP-26 |An instance MUST be shared only among sessions with the same owner, credentials and server configuration. Any difference starts a separate instance. |
+|MCP-27 |Every call through a shared instance MUST still pass the calling session’s own policy pipeline and tool filter. |
+|MCP-28 |A server whose configuration refers to session-specific values (working directory, workspace paths) MUST run per session. The harness SHOULD warn when a shared server speaks a legacy stateful revision. |
+|MCP-29 |Per-server concurrency limits and fair queuing MUST stop one session from starving the others. |
+|MCP-30 |A configuration change MUST start a new instance and drain the old one. A crash MUST surface as an event in every session using the server. |
+|MCP-31 |The broker runs in service mode, or is started by the first session that needs it. If no broker is available, servers fall back to per-session instances with a notice. |
+|MCP-32 |SDK sessions get no global servers unless the caller names them (SDK-15). |
+|MCP-33 |Clients MUST be able to list servers with scope, instance mode, state and attached session count, limited to what their token covers. |
+
+## Cross-harness compatibility
+The harness reads skills and configuration written for other harnesses through read-only adapters, and never writes into their folders. Text imports load once a project is trusted; anything executable arrives disabled until the user approves it.
+
+### Locations to read
+|Ecosystem |Item |Location |
+|Shared |Skills |.agents/skills/, ~/.agents/skills/ |
+|Shared |Instructions |AGENTS.md |
+|Claude Code |Skills |.claude/skills/, ~/.claude/skills/ |
+|Claude Code |Instructions |CLAUDE.md |
+|Claude Code |Path-scoped rules |.claude/rules/*.md |
+|Codex |Skills |.agents/skills/ in every directory up to the repo root, /etc/codex/skills |
+|Codex |Config |.codex/config.toml, ~/.codex/config.toml |
+|Codex |Hooks |hooks.json beside each config layer, or [hooks] in config.toml |
+|Cursor |Skills |.cursor/skills/, ~/.cursor/skills/ |
+|Cursor |Rules |.cursor/rules/*.mdc and *.md, legacy .cursorrules |
+|Cursor |MCP servers |.cursor/mcp.json, ~/.cursor/mcp.json |
+|Cursor |Hooks |.cursor/hooks.json, ~/.cursor/hooks.json |
+Paths come from the Codex configuration docs and two cross-agent guides (dev.to, cubic.dev).
+
+### Normalised model
+Every adapter translates into seven internal types: instructions, path-scoped rules, skills, MCP server definitions, hooks, permissions, and subagents or commands.
+
+### Requirements
+|ID |Requirement |
+|XH-1 |Each ecosystem MUST be a separate ConfigSource adapter, shipped as a plugin, and individually switchable. One setting MUST turn all imports off. |
+|XH-2 |Adapters MUST be read-only. The harness’s own config folder always takes precedence. |
+|XH-3 |Precedence MUST be: own config, then .agents/, then vendor folders in a user-set order; project before home. |
+|XH-4 |The same item found in several folders MUST be loaded once, keyed on resolved path and content hash. |
+|XH-5 |Skill discovery MUST walk from the working directory up to the repo root, as Codex does. |
+|XH-6 |Vendor-specific fields MUST be preserved and reported. Examples: Cursor’s paths, Claude Code’s disable-model-invocation, Codex’s agents/openai.yaml. |
+|XH-7 |Path-scoped rules MUST load when the agent touches a matching path, honouring each dialect’s glob field. |
+|XH-8 |Instructions, rules and skills MUST load only after the project is trusted, each labelled with its origin. |
+|XH-9 |Imported hooks and MCP servers MUST arrive as disabled proposals. The user approves each once; a changed hash needs re-approval. |
+|XH-10 |Imported permissions MUST only tighten. A foreign file MUST NOT add an allow rule or change the mode. |
+|XH-11 |Claude Code and Codex hooks SHOULD map directly. Cursor hooks need event-name and input translation. Unsupported events MUST produce a warning. |
+|XH-12 |config/explain MUST list every imported item, its origin, and every item skipped with the reason. |
+
+## Models, context and memory
+Model access, context assembly and memory are each behind an interface, and all three are deterministic functions of the event log plus configuration.
+
+### Models
+|ID |Requirement |
+|MDL-1 |ModelProvider MUST normalise streaming, tool calling, reasoning content, image input, token usage and cache control across providers. |
+|MDL-2 |Separate models MUST be configurable for the main agent, the reviewer, compaction and each subagent. |
+|MDL-3 |Providers MUST retry transient and rate-limit errors with backoff, and MUST support an ordered fallback chain. |
+|MDL-4 |Local and OpenAI-compatible endpoints MUST be supported. |
+|MDL-5 |The prompt MUST be ordered to keep a stable cacheable prefix. A change that breaks the cache SHOULD be reported in usage.updated. |
+
+### Context
+|ID |Requirement |
+|CTX-1 |The assembled context for any step MUST be reproducible from the event log and MUST be inspectable through the protocol. |
+|CTX-2 |Compaction MUST run at a configurable threshold through the ContextStrategy interface and emit context.compacted. |
+|CTX-3 |Compaction MUST keep user instructions, open tasks and the list of changed files. The original events stay in the log. |
+|CTX-4 |Tool results over a size threshold MUST be stored outside the context with a pointer the agent can read. |
+|CTX-5 |Hard budgets MUST exist for tokens, cost, wall time and turns, per session and per subagent. Reaching one stops the run with an event. |
+|CTX-6 |Instruction files MUST load with a provenance label and a size cap. |
+
+### Memory
+|ID |Requirement |
+|MEM-1 |The default MemoryStore MUST be plain files plus search, with user, project and session scopes. |
+|MEM-2 |A memory write MUST be a tool call that passes the policy pipeline and records its origin. |
+|MEM-3 |Users MUST be able to list, edit and delete memory. |
+|MEM-4 |Memory is data. It MUST NOT change policy, mode or permissions. |
+|MEM-5 |Content derived from untrusted sources MUST keep its label when written to memory, and SHOULD need approval in manual mode. |
+|MEM-6 |Secrets MUST NOT be written to memory. |
+
+### Scratchpads
+A scratchpad is a session’s working space for agent scripts, intermediate files and notes. It lives outside the workspace, so experiments never land in the repository.
+|ID |Requirement |
+|SCR-1 |Each session MUST have a scratch directory keyed by its session ID, outside the workspace, exposed to tools as the named root scratch. |
+|SCR-2 |The scratch root MUST be writable inside the default sandbox profile. Code mode and agent scripts use it as their working directory. |
+|SCR-3 |A script in the scratchpad runs only as an ordinary tool call through the policy pipeline. Writing a script there grants nothing. |
+|SCR-4 |Each scratchpad MUST include a notes file the agent can read and update, which survives compaction. |
+|SCR-5 |The scratchpad MUST persist across resume. A fork gets a copy. |
+|SCR-6 |Scratch files MUST NOT appear in workspace diffs, checkpoints of the repository or commits. |
+|SCR-7 |A subagent MUST have its own scratchpad, which its parent MAY read. Files pass between sessions by reference (MSG-8). |
+|SCR-8 |Named scratchpads shared by several sessions MAY exist. Each session needs explicit permission to join one. |
+|SCR-9 |Size and file-count quotas MUST apply. A retention period after session close MUST be configurable, with cleanup at startup. |
+|SCR-10 |Scratch content enters the context only when the agent reads it, and content from untrusted sources keeps its label. |
+|SCR-11 |Clients MUST be able to list and read a session’s scratchpad within their token’s scope. |
+
+## Subagents, background tasks and cross-session messaging
+Subagents, background work and messages between sessions share two mechanisms: a single task abstraction and a per-session mailbox. Sessions exchange messages and artifacts, never context.
+
+### Subagents
+|ID |Requirement |
+|SUB-1 |A subagent MUST be a child session with its own context, tool set, model and budget. It returns a summary and artifacts to its parent. |
+|SUB-2 |A child’s policy MUST NOT be looser than its parent’s. It inherits the deny list, and its mode is at most as permissive. |
+|SUB-3 |Subagents MUST be definable declaratively (name, description, prompt, tools, model). |
+|SUB-4 |Nesting depth and fan-out MUST be limited by configuration. |
+|SUB-5 |Parallel subagents that edit the same repository SHOULD each work in a separate git worktree. |
+|SUB-6 |Child events MUST link to the parent turn so a client can follow the whole tree. |
+
+### Background tasks
+|ID |Requirement |
+|TASK-1 |One task type MUST cover MCP tasks, long shell commands, subagents and scheduled work. |
+|TASK-2 |A task MUST have an ID, a kind, a state (working, input required, completed, failed, cancelled), progress and a result pointer. |
+|TASK-3 |Tasks MUST persist in the event log. After a restart each is resumed or reported as lost, never silently dropped. |
+|TASK-4 |A task’s completion MUST be delivered at the next step boundary and MAY wake an idle session. |
+|TASK-5 |Clients MUST be able to list, inspect and cancel tasks. |
+
+### Cross-session messaging
+|ID |Requirement |
+|MSG-1 |Each session MUST have an address. message/send appends a message.received event to the recipient’s log. |
+|MSG-2 |Messages MUST be delivered at step boundaries and MUST NOT interrupt a running tool. |
+|MSG-3 |Delivery MUST be at-least-once with message IDs for de-duplication, ordered per sender. |
+|MSG-4 |Local sessions MUST use an in-process broker. Remote peers use A2A. Parent and subagent use the same path. |
+|MSG-5 |A message is untrusted input labelled with its sender. It MUST NOT change the recipient’s mode, permissions or deny list. |
+|MSG-6 |Sending and receiving MUST be permissions, with an allowlist of peers per session. |
+|MSG-7 |Hop counts and a per-session message budget MUST prevent loops between agents. |
+|MSG-8 |Sessions MUST share data by passing files or named artifacts by reference. |
+|MSG-9 |Remote peers MUST be authenticated. A2A agent card signatures MUST be verified when present. |
+
+## Always-on agents, scheduling and timers
+An always-on agent is a session owned by a service process instead of a terminal. Schedules and timers are the two ways it, or any session, acts later. Protocol methods for this section are agent/*, schedule/* and timer/*.
+
+### Always-on agents
+|ID |Requirement |
+|AON-1 |A service mode MUST host many sessions, keep them alive across client disconnects, and install as an OS service on Linux, macOS and Windows. |
+|AON-2 |A supervisor MUST restart a crashed agent with backoff, resume it from its event log, and expose a health check. |
+|AON-3 |A session MUST be startable or wakeable by a trigger: a schedule, a timer, an inbound message, a task completion, a webhook or an adapter event. |
+|AON-4 |Trigger content is untrusted input unless it comes from an authenticated owner. |
+|AON-5 |An unattended agent MUST declare its mode at deployment. Unanswered approvals time out to rejection and MAY be routed to a named client or channel. |
+|AON-6 |Dangerous mode on an unattended agent MUST require an active sandbox. |
+|AON-7 |Per-period budgets (tokens, cost, actions per day) MUST pause the agent and notify its owner when reached. |
+|AON-8 |Each agent MUST have its own credentials from the secrets broker and its own rules. The audit trail attributes every action to the agent and the trigger. |
+|AON-9 |Any agent MUST be pausable and stoppable at once through the protocol. |
+|AON-10 |A long-lived agent SHOULD handle each trigger in a bounded context, using compaction and memory for continuity. |
+|AON-11 |Chat-platform connectors MAY be provided as adapters outside the core. |
+
+### Scheduling
+|ID |Requirement |
+|SCH-1 |Schedules MUST support one-shot times, fixed intervals and cron expressions, each with an IANA time zone. |
+|SCH-2 |Schedules MUST be persisted and survive restarts. |
+|SCH-3 |Each schedule MUST have a missed-run policy (skip, run once, run all) and an overlap policy (skip, queue, replace). Defaults: run once, skip. |
+|SCH-4 |A firing MUST either start a fresh session or resume a named one, as configured. The stored prompt is a complete instruction. |
+|SCH-5 |Clients MUST be able to create, list, update, delete and run a schedule now. |
+|SCH-6 |An agent creating a schedule is a tool call. It MUST pass the policy pipeline and record who asked for it. |
+|SCH-7 |A schedule MUST store the mode, tool set and rules it was created with. A run MUST NOT be looser than its creator was. The current deny list always applies. |
+|SCH-8 |If the service is not running, creating a schedule MUST fail with a clear error instead of being accepted. |
+|SCH-9 |Next fire time and run history MUST be visible. Failed runs notify the owner. |
+
+### Timers
+|ID |Requirement |
+|TMR-1 |Every command and tool call MUST have a timeout: a declared default, with a per-call override up to a configured maximum. |
+|TMR-2 |On timeout the whole process tree MUST be killed and the result MUST say it timed out. |
+|TMR-3 |Deadlines MUST be settable on tasks, turns and sessions, and an idle timeout on sessions. |
+|TMR-4 |A timer tool MUST let the agent ask to be woken after a duration or at a time, with a note. |
+|TMR-5 |A fired timer MUST arrive as a timer.fired event at a step boundary and MAY wake an idle session. |
+|TMR-6 |Timers MUST be durable. One that expired during downtime fires once at restart. |
+|TMR-7 |Durations MUST use a monotonic clock. Absolute times use the wall clock and tolerate clock changes. |
+|TMR-8 |Clients MUST be able to list and cancel timers. Count and maximum duration per session MUST be limited. |
+
+## External protocol adapters
+Each external protocol is a separate adapter crate that translates to the core protocol, so the core depends on none of them and any can be replaced as the protocols change.
+|Protocol |Connects |Harness role |
+|ACP |Agent and code editor |Server |
+|A2A 1.0 |Agent and agent |Server and client |
+|AG-UI |Agent and frontend application |Event server |
+|A2UI |Agent-generated UI components |Emits payloads |
+|MCP Apps |UI shipped by an MCP server |Host that forwards payloads |
+A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A2A specification). AG-UI covers communication with a frontend and A2UI covers generated components; they are complementary (CopilotKit overview).
+|ID |Requirement |
+|ADP-1 |Every adapter MUST implement ProtocolAdapter and MUST use only the public client protocol. |
+|ADP-2 |The core MUST build and run with no adapter present. |
+|ADP-3 |An ACP server adapter SHOULD ship first, to give editor integrations without per-editor work. |
+|ADP-4 |The A2A adapter SHOULD target version 1.0, publish an agent card at /.well-known/agent-card.json, and map sessions and background tasks to A2A tasks. |
+|ADP-5 |As an A2A client, the harness SHOULD reach remote agents either as a tool or as a messaging peer. |
+|ADP-6 |The AG-UI adapter MAY map the event stream to AG-UI events over server-sent events or WebSocket. |
+|ADP-7 |A2UI and MCP Apps content MUST travel as typed ui.block events. A client that cannot render one falls back to its text form. |
+|ADP-8 |Approval and question requests MUST carry through every adapter: an interactive event in AG-UI, an input-required state in A2A, a permission request in ACP. |
+|ADP-9 |Adapters that listen on a network MUST authenticate callers. Content from remote agents is untrusted input. |
+|ADP-10 |Each adapter MUST pin the protocol version it implements and SHOULD run the protocol’s conformance kit where one exists. |
+
+## Telemetry, audit and replay
+The event log is the single record: telemetry is a projection of it, the audit trail is a filtered view of it, and replay re-runs it.
+|ID |Requirement |
+|TEL-1 |Traces, metrics and logs MUST be emitted in OpenTelemetry form through the TelemetrySink interface. |
+|TEL-2 |Spans MUST cover each turn, model call, tool call, hook run and policy decision. |
+|TEL-3 |Remote export MUST be off by default. Prompt and tool content MUST NOT be exported unless the user opts in, and redaction applies first. |
+|TEL-4 |Metrics MUST include tokens in and out, cache reads and writes, cost, latency, tool outcomes, approval counts, reviewer verdicts and compactions. |
+|TEL-5 |The audit trail MUST record every policy decision, mode change, config load, plugin install and approval, each with actor and source. |
+|TEL-6 |Trace context MUST propagate to MCP servers, subagents and A2A peers. |
+|TEL-7 |Replay MUST re-run a recorded session with recorded tool results against a changed prompt, model or policy, and report the differences. |
+|TEL-8 |An evaluation runner SHOULD execute a task suite headless and report pass rate, cost and turn counts. |
+|TEL-9 |Session logs MUST be exportable in a documented format, with a redaction step. Retention MUST be configurable and local by default. |
+
+## Stability and resilience
+A long run must survive a crash, a bad edit, a looping model and a failing dependency without losing work or corrupting the workspace.
+|ID |Requirement |
+|STB-1 |The event log MUST be durable at every step boundary. After a crash, resume continues from the last completed step. |
+|STB-2 |A tool call interrupted by a crash MUST be marked as outcome unknown and reported to the model. It MUST NOT be silently re-run unless declared idempotent. |
+|STB-3 |Files MUST be snapshotted before each edit. Rewind MUST restore both files and conversation to any checkpoint. |
+|STB-4 |Stuck detection MUST catch repeated identical calls, edit and revert cycles, and turns without progress, then pause or stop according to mode. |
+|STB-5 |A configurable check SHOULD run after edits (language-server diagnostics, or a build or test command) and feed its result back to the agent. |
+|STB-6 |Interrupt MUST stop the model stream and running tools within a bounded time and clean up child processes. |
+|STB-7 |Each session log MUST have one writer. Two sessions editing one workspace MUST detect the conflict. |
+|STB-8 |A failing MCP server, provider or sandbox backend MUST surface as an event and MUST NOT end the session. |
+|STB-9 |Configuration MUST be validated at load with precise errors, and MUST be schema-versioned with migrations. |
+|STB-10 |Session logs MUST stay readable by later releases within a major version. |
+|STB-11 |Orphaned processes, worktrees and temporary files MUST be cleaned up at session close and at startup. |
+|STB-12 |Continuous integration MUST run the test and protocol conformance suites on Linux, macOS and Windows. |
+
+## Feature flags and releases
+Every new capability ships behind a named flag with a declared stage, so releases can be frequent while unfinished work stays off by default. Security controls are never flags.
+|ID |Requirement |
+|FLG-1 |A flag registry MUST be part of the protocol schema. Each flag has a name, description, stage, default, owner and target removal release. |
+|FLG-2 |Stages MUST be experimental, beta, stable and deprecated. Experimental flags default to off. A stable flag is removed within two releases. |
+|FLG-3 |Flags MUST be settable in system and user config, by environment variable, by CLI option and as an SDK session option. An administrator MAY lock a flag. |
+|FLG-4 |Project config and imported config MUST NOT turn an experimental flag on. They MAY turn flags off. |
+|FLG-5 |Authentication, the deny list, the policy pipeline, sandbox enforcement and redaction MUST NOT be disableable by any flag. |
+|FLG-6 |A feature that touches a security boundary MUST pass security review before it leaves the experimental stage. |
+|FLG-7 |The active flag set MUST be recorded in session.started and in telemetry. Resume and replay use the recorded set, and report any flag that no longer exists. |
+|FLG-8 |Clients MUST see active flags during capability negotiation. Methods and events behind a flag are marked in the schema and absent when it is off. |
+|FLG-9 |Flag evaluation MUST be local and deterministic by default, with no network call. A remote provider MAY be added through an interface for percentage rollouts. |
+|FLG-10 |CI MUST test every beta flag in both states. |
+|FLG-11 |Releases MUST come in stable, beta and nightly channels with per-channel flag defaults. Version and channel are reported to clients. |
+|FLG-12 |A flag-gated feature SHOULD be switchable off at runtime without a restart. |
+|FLG-13 |Plugins MAY declare their own flags under their namespace. |
+
+## Verification strategy
+The harness is written in Rust, with verification effort concentrated on one small policy crate. Rattle, the proof-carrying language Anthropic published on 17 December 2026, is kept as a possible later target for that crate only.
+
+### Why Rattle is not the implementation language
+|Constraint |Detail from the Rattle docs |
+|Platform |x86-64 Linux is the only target |
+|Standard library |Cannot start a process; only some system calls; no mmap or io_uring |
+|Ecosystem |No package manager, procedural macros or build scripts |
+|Foreign code |A foreign function’s contract is taken as an axiom, and no theorem then covers the executable |
+|Maturity |A research preview whose threat model lists known holes, including stale proof caches that accepted false statements |
+Source: the Rattle repository (README, language guide and threat model).
+
+### Requirements
+|ID |Requirement |
+|VER-1 |Rule matching, the decision pipeline, mode rules and the approval token MUST live in one policy crate. |
+|VER-2 |The policy crate MUST do no I/O, MUST forbid unsafe, MUST NOT use async, and MUST keep dependencies minimal. |
+|VER-3 |The approval token type MUST be constructible only inside the policy crate, and the executor MUST require it. |
+|VER-4 |The policy crate, command parser, path resolver and protocol parsers MUST have property tests and fuzzing. |
+|VER-5 |The invariants below SHOULD be checked with a Rust verification tool. Kani is the candidate. |
+|VER-6 |The policy crate SHOULD stay within a Rust subset that Rattle can express: no procedural macros, no foreign calls. |
+
+### Invariants to check
+- A deny-list match rejects in every mode.
+- No approval token exists without a completed pipeline run for that exact call.
+- Output from a hook, plugin or reviewer can move a decision only toward rejection.
+- A child session’s policy is never looser than its parent’s.
+- A switch to a less strict mode has a user or client origin.
+
+### What this does not cover
+Verification here says nothing about model behaviour, the host’s I/O code or the sandbox backends. Those rely on testing, the sandbox boundary and review.
+
+### When to revisit Rattle
+- It gains maintained releases or targets beyond x86-64 Linux
+- A customer or compliance need calls for machine-checked proofs down to the binary
+
+## Milestones
+Seven milestones in order, with client security and the policy crate in the first one so that nothing is built on an unprotected protocol.
+- M0, foundations and security baseline. Protocol schema and event types, threat model, client authentication with scoped tokens, the policy crate with deny list and approval token, the feature-flag registry, and CI with fuzzing on three operating systems. Exit: tests show every unauthenticated or out-of-scope call is refused and the deny-list invariants hold.
+- M1, core loop. Sessions with universal IDs, the event log, scratchpads, one model provider, the four built-in tools, manual mode and the scripted fake model. Exit: a recorded session replays deterministically.
+- M2, SDKs. Generated JavaScript/TypeScript and Python SDKs, the Rust client crate, SDK isolation, and the CLI rebuilt on the SDK. Exit: the CLI uses no private call, and an SDK session loads no ambient configuration.
+- M3, safe autonomy. Linux and macOS sandboxes, auto mode with the reviewer, plan and dangerous modes, hooks, checkpoints, stuck detection and budgets. Exit: a red-team suite of dangerous commands is rejected in auto mode and blocked by the deny list in dangerous mode.
+- M4, ecosystem. MCP 2026-07-28 client with Tasks and Skills, global servers with shared instances, custom tools (declarative, SDK and WASM), plugins, and the cross-harness adapters. Exit: a project configured for another harness runs with its skills and instructions imported and its hooks awaiting approval.
+- M5, long-running agents. Subagents, the task abstraction, timers, schedules, service mode for always-on agents, and cross-session messaging. Exit: a scheduled agent survives a service restart and fires its missed run once.
+- M6, reach. ACP, A2A and AG-UI adapters, MCP server mode, a Windows sandbox backend, replay and the evaluation runner. Exit: each adapter passes its protocol’s conformance tests where they exist.
+
+## Open questions and items to verify
+Fifteen points need a decision or a check against primary documentation before the affected section is final.
+
+### Decisions
+- Product name and licence.
+- Windows sandbox backend.
+- WASM runtime and component-model version for plugins and tools.
+- Script runtime for code mode.
+- Default reviewer model and its per-session cost budget.
+- Whether dangerous mode may ever run with no sandbox, and whether that needs a second explicit flag.
+- SDK isolation, decided on 21 December 2026: SDK sessions load no ambient configuration unless the caller names a source, which may be a repository or folder, and the core returns no configuration the caller did not supply.
+- The original request named a protocol “agi”; this document reads it as A2UI. Confirm.
+- Universal session ID: this document defines its own UUIDv7-based ID. Confirm no external cross-harness session standard was meant.
+- Shared MCP instances outside service mode: confirm that the first session may start the broker automatically.
+
+### To verify
+- Skills over MCP method names. Secondary sources report skills/list, skills/get and delivery through resources/read; check against the extension’s own specification (SEP-2640).
+- Coverage of 2026-07-28, Tasks and Skills in the official Rust MCP SDK.
+- Claude Code’s current locations for settings, hooks, subagents and MCP server definitions, before the adapter is written.
+- The ACP version to target and its permission-request shape.
+- Kani’s fit for the five policy invariants, or an alternative Rust verification tool.
+
+## Sources
+- Model Context Protocol specification, 2026-07-28 and its changelog
+- A2A specification
+- Rattle repository
+- Harness Engineering: a source-code study of eleven coding agents
+- Codex advanced configuration
+- One SKILL.md, many agents and Agent skills across coding agents
+- MCP vs. A2A vs. AG-UI
