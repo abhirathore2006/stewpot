@@ -143,15 +143,27 @@ fn scan(path: &Path) -> Result<(Vec<Event>, u64), LogError> {
     Ok((out, len))
 }
 
+/// Lock attempts (25 ms apart) before a log counts as open elsewhere.
+const LOCK_RETRIES: u32 = 20;
+
 impl EventLog {
     /// Open (creating if needed) the log in `dir`, taking the writer lock.
     pub fn open(dir: &Path, session_id: SessionId) -> Result<Self, LogError> {
         std::fs::create_dir_all(dir)?;
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("writer.lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(LogError::Locked),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        // A child process between fork and exec briefly holds a copy of this descriptor, and
+        // with it the lock. Retry for a short, bounded time before calling the log taken.
+        let mut attempts = 0;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if attempts < LOCK_RETRIES => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Err(LogError::Locked),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
         let path = dir.join("events.jsonl");
         let (existing, verified_len) = scan(&path)?;
