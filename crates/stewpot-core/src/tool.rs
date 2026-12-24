@@ -244,6 +244,12 @@ impl ToolContext {
 
 /// Expand one path scope from a declaration into policy patterns.
 pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
+    // Windows verbatim paths (`\\?\C:\x`, `\\?\UNC\host\share`) are not globs, whatever the `?` says.
+    let unverbatim = match scope.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => scope.strip_prefix(r"\\?\").unwrap_or(scope).to_string(),
+    };
+    let scope = unverbatim.as_str();
     let ws = to_policy_path(&env.workspace);
     let scratch = to_policy_path(&env.scratch);
     let home = to_policy_path(&env.home);
@@ -342,6 +348,14 @@ mod tests {
 
     fn env(dir: &std::path::Path) -> PlanEnv {
         PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf() }
+    }
+
+    #[test]
+    fn verbatim_windows_paths_are_not_globs() {
+        let dir = tempfile::tempdir().unwrap();
+        for p in [r"\\?\C:\Users\me\.ssh", r"\\?\UNC\host\share\x"] {
+            assert!(!matches!(expand_path_scope(p, &env(dir.path())), policy::PathPattern::Glob(_)), "{p}");
+        }
     }
 
     #[test]
