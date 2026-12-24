@@ -43,7 +43,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --locked
-      - run: cargo test --workspace --locked
+      # Report every failing suite, not just the first, while Windows support matures.
+      - run: cargo test --workspace --locked --no-fail-fast
 
   msrv:
     runs-on: ubuntu-latest
