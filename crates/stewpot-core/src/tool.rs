@@ -353,6 +353,13 @@ mod tests {
         // A rule naming the folder by any spelling matches the canonical paths tools report.
         let p = expand_path_scope(&real.display().to_string(), &env(dir.path()));
         assert_eq!(p, policy::PathPattern::Under(canonical.clone()));
+        // `canonicalize` spells it `\\?\C:\...` on Windows; the rule must still match what
+        // a tool resolves for the same folder.
+        let verbatim = std::fs::canonicalize(&real).unwrap().display().to_string();
+        let ws = normalize(dir.path());
+        let tool_path = to_policy_path(&env(&ws).resolve("real"));
+        let p = expand_path_scope(&verbatim, &env(dir.path()));
+        assert_eq!(p, policy::PathPattern::Under(tool_path), "rule from {verbatim}");
         #[cfg(unix)]
         {
             let link = dir.path().join("link");
