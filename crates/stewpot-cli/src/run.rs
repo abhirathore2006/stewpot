@@ -43,6 +43,12 @@ pub struct RunArgs {
     /// Model, as provider/model or a bare model name.
     #[arg(long)]
     pub model: Option<String>,
+    /// Turn a feature flag on, such as `tools.code_mode`. May be repeated
+    #[arg(long, value_name = "FLAG")]
+    pub enable: Vec<String>,
+    /// Turn a feature flag off. May be repeated
+    #[arg(long, value_name = "FLAG")]
+    pub disable: Vec<String>,
     /// Model for the auto-mode reviewer (default: the session model).
     #[arg(long)]
     pub reviewer_model: Option<String>,
@@ -340,7 +346,15 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     for eco in &a.imports {
         sources.push(json!({"kind": "import", "ecosystem": eco}));
     }
+    let known = stewpot_protocol::flags::registry();
+    if let Some(f) = a.enable.iter().chain(&a.disable).find(|f| !known.iter().any(|d| d.name == **f)) {
+        let names: Vec<_> = known.iter().map(|d| d.name.as_str()).collect();
+        return Err(anyhow!("unknown flag {f}; known flags: {}", names.join(", ")));
+    }
+    let set = |names: &[String], on: bool| names.iter().map(|n| json!({"name": n, "enabled": on, "source": "cli"})).collect::<Vec<_>>();
+    let flags = [set(&a.enable, true), set(&a.disable, false)].concat();
     let mut p = json!({
+        "flags": flags,
         "workspace": workspace.display().to_string(),
         "mode": a.mode,
         "config_sources": sources,

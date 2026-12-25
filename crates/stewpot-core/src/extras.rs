@@ -79,6 +79,9 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
     if on("timers") {
         tools.push(Arc::new(crate::timers::TimerTool));
     }
+    if on("tools.code_mode") {
+        tools.push(Arc::new(crate::code::CodeTool));
+    }
     tools
 }
 

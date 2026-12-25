@@ -195,9 +195,14 @@ pub fn tool_defs(s: &Session) -> Vec<ToolDef> {
 }
 
 /// Outcome of one call, for the loop's bookkeeping.
-struct CallDone {
-    rejected: bool,
+pub(crate) struct CallDone {
     signature: String,
+    /// True when the call ran and succeeded.
+    pub(crate) ok: bool,
+    /// The output as the model would see it: redacted and truncated.
+    pub(crate) output: String,
+    /// Where the tool runs, when it is known.
+    pub(crate) kind: Option<ToolKind>,
 }
 
 /// Run one turn to completion.
@@ -380,7 +385,8 @@ pub async fn run_turn(
             let calls = batch.iter().map(|(id, name, input)| async {
                 let done = handle_call(&rt, &s, &turn_id, id, name, input.clone(), &cancel, client.clone()).await;
                 // Checked at once: a later approval in the same batch resets the count.
-                let pause = done.rejected && lock(&s.live).rejections_paused();
+                // Scripts reject on behalf of their own calls, so the outer call may be fine.
+                let pause = lock(&s.live).rejections_paused();
                 (done, pause)
             });
             for (done, pause) in futures::future::join_all(calls).await {
@@ -537,11 +543,13 @@ pub fn signature(tool: &str, input: &Value) -> String {
     format!("{tool}|{}", serde_json::to_string(input).unwrap_or_default())
 }
 
-fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, output: String, started: Instant) {
+/// Record a call that ended without running, and return its text.
+fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, output: String, started: Instant) -> String {
     s.emit(
-        EventKind::ToolFinished { tool: tool.into(), outcome, output, output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64 },
+        EventKind::ToolFinished { tool: tool.into(), outcome, output: output.clone(), output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64 },
         meta.clone(),
     );
+    output
 }
 
 /// Most calls to run at once.
@@ -562,6 +570,23 @@ fn batch_len(s: &Session, next: &[(String, String, Value)]) -> usize {
     next.iter().take(MAX_PARALLEL).take_while(|(_, name, _)| safe(name)).count().max(1)
 }
 
+/// A tool call made by a script (code mode), through the same path as a direct one. `outer` is
+/// the script's own call.
+pub(crate) fn inner_call(
+    rt: Arc<Runtime>,
+    s: Arc<Session>,
+    outer: EventMeta,
+    call_id: String,
+    name: String,
+    input: Value,
+    cancel: CancellationToken,
+) -> futures::future::BoxFuture<'static, CallDone> {
+    Box::pin(async move {
+        let turn = outer.turn_id.unwrap_or_default();
+        handle_call(&rt, &s, &turn, &call_id, &name, input, &cancel, outer.client_id).await
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_call(
     rt: &Arc<Runtime>,
@@ -577,8 +602,8 @@ async fn handle_call(
     let meta = EventMeta::call(turn_id, call_id).with_client(client);
     let Some(tool) = resolve_tool(s, name) else {
         s.emit(EventKind::ToolRequested { tool: name.into(), input: input.clone(), client_side: false }, meta.clone());
-        finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
-        return CallDone { rejected: false, signature: signature(name, &input) };
+        let output = finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
+        return CallDone { signature: signature(name, &input), ok: false, output, kind: None };
     };
     let spec = tool.spec();
     let sig = signature(&spec.name, &input);
@@ -590,14 +615,14 @@ async fn handle_call(
         if client_side {
             s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
         }
-        finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-        return CallDone { rejected: false, signature: sig };
+        let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
+        return CallDone { signature: sig, ok: false, output, kind: None };
     }
     let plan = match tool.plan(&input, &s.env) {
         Ok(p) => p,
         Err(e) => {
-            finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-            return CallDone { rejected: false, signature: sig };
+            let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
+            return CallDone { signature: sig, ok: false, output, kind: None };
         }
     };
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
@@ -695,14 +720,14 @@ async fn handle_call(
             if client_side {
                 s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
             }
-            finished(s, &meta, &spec.name, ToolOutcome::Rejected, format!("Rejected by policy ({by}): {}", r.reason), started);
-            return CallDone { rejected: true, signature: sig };
+            let output = finished(s, &meta, &spec.name, ToolOutcome::Rejected, format!("Rejected by policy ({by}): {}", r.reason), started);
+            return CallDone { signature: sig, ok: false, output, kind: None };
         }
         _ => unreachable!("loop exits only on a final decision"),
     };
     if !token.authorizes(&action) {
-        finished(s, &meta, &spec.name, ToolOutcome::Error, "internal error: approval does not match the call".into(), started);
-        return CallDone { rejected: false, signature: sig };
+        let output = finished(s, &meta, &spec.name, ToolOutcome::Error, "internal error: approval does not match the call".into(), started);
+        return CallDone { signature: sig, ok: false, output, kind: None };
     }
 
     // Checkpoint before edits (STB-3).
@@ -722,7 +747,8 @@ async fn handle_call(
         execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
     };
     let secrets = rt.cfg.secrets.known_values();
-    deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
+    let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
+    let output = deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
 
     for h in matching(&s.cfg.hooks, "post_tool", Some(&spec.name)) {
         let payload = serde_json::json!({"event": "post_tool", "session_id": s.id, "tool": spec.name, "input": input});
@@ -732,7 +758,7 @@ async fn handle_call(
             lock(&s.inbox).push_back((c, Provenance::Hook));
         }
     }
-    CallDone { rejected: false, signature: sig }
+    CallDone { signature: sig, ok, output, kind: Some(spec.kind) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -870,11 +896,11 @@ fn deliver(
     started: Instant,
     call_id: &str,
     secrets: &[String],
-) {
-    let (raw, changes, task_id) = match result {
-        Ok(r) => (r.output, r.changes, r.task_id),
-        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None),
-        Err(e) => (e.to_string(), vec![], None),
+) -> String {
+    let (raw, changes, task_id, provenance) = match result {
+        Ok(r) => (r.output, r.changes, r.task_id, r.provenance),
+        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None),
+        Err(e) => (e.to_string(), vec![], None, None),
     };
     let text = redact(&raw, secrets);
     let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
@@ -883,14 +909,15 @@ fn deliver(
         s.emit(EventKind::FileChanged { change: c }, meta.clone());
     }
     s.emit(
-        EventKind::ToolFinished { tool: spec.name.clone(), outcome, output, output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64 },
+        EventKind::ToolFinished { tool: spec.name.clone(), outcome, output: output.clone(), output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64 },
         meta.clone().with_provenance(match spec.kind {
             ToolKind::Mcp => Provenance::McpServer,
             ToolKind::Client => Provenance::ClientTool,
-            _ => Provenance::Tool,
+            _ => provenance.unwrap_or(Provenance::Tool),
         }),
     );
     let _ = s.log.sync();
+    output
 }
 
 /// Truncate output over the cap, storing the full text in the scratchpad (TOOL-11, CTX-4).

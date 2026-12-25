@@ -103,6 +103,8 @@ pub struct ToolResult {
     pub changes: Vec<FileChange>,
     /// Task ID, for long-running tools.
     pub task_id: Option<String>,
+    /// Where the output came from, when that is not the tool itself.
+    pub provenance: Option<stewpot_protocol::Provenance>,
 }
 
 impl ToolResult {

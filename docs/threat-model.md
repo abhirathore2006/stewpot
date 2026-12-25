@@ -110,6 +110,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 
 - **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
 - **Unrestricted network includes local Unix sockets.** A session allowed any host can also connect to socket files such as Docker's, on macOS and Linux. With no network or a host allowlist, they are blocked.
+- **Code mode runs QuickJS inside the harness process.** Scripts have no file, network or process access and are limited in memory and time, but QuickJS is C code: a memory-safety bug in it would expose the harness itself, outside the sandbox. It is experimental and off by default.
 - **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
 - **The shell parser is heuristic.** Constructs it cannot see through (`$(...)`, `eval` of variables, here-docs) are marked opaque and need approval in manual mode. In dangerous mode only the sandbox stands behind them.
 - **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.

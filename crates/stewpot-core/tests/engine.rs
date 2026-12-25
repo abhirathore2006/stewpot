@@ -48,6 +48,7 @@ fn call(id: &str, name: &str, input: Value) -> Message {
 
 /// Reports whether another call ran at the same time.
 struct Meet {
+    kind: ToolKind,
     name: &'static str,
     parallel: bool,
     running: Arc<AtomicUsize>,
@@ -63,7 +64,7 @@ impl Tool for Meet {
             output_schema: None,
             capabilities: CapabilityDecl { parallel: self.parallel, ..CapabilityDecl::read_only() },
             role: None,
-            kind: ToolKind::Builtin,
+            kind: self.kind,
         }
     }
     fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
@@ -127,8 +128,9 @@ fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>
     cfg.mcp = Some(Arc::new(EchoMcp));
     let running = Arc::new(AtomicUsize::new(0));
     cfg.extra_tools = vec![
-        Arc::new(Meet { name: "test.meet", parallel: true, running: running.clone() }),
-        Arc::new(Meet { name: "test.meet_serial", parallel: false, running }),
+        Arc::new(Meet { kind: ToolKind::Builtin, name: "test.meet", parallel: true, running: running.clone() }),
+        Arc::new(Meet { kind: ToolKind::Builtin, name: "test.meet_serial", parallel: false, running: running.clone() }),
+        Arc::new(Meet { kind: ToolKind::Mcp, name: "mcp.test.data", parallel: false, running }),
     ];
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -621,4 +623,108 @@ async fn mcp_sharing_flag_controls_instances() {
         let events = h.turn(&id, "hi", None).await;
         assert!(format!("{events:?}").contains(want), "expected {want}");
     }
+}
+
+fn code_flag() -> Value {
+    json!([{"name": "tools.code_mode", "enabled": true, "source": "session"}])
+}
+
+/// The result of the script call `c1`, as the model saw it.
+fn script_result(model: &Scripted) -> String {
+    let seen = model.seen.lock().unwrap();
+    let blocks = seen.last().unwrap().messages.iter().flat_map(|m| &m.content);
+    let mut results = blocks.filter_map(|b| match b {
+        ContentBlock::ToolResult { tool_use_id, content, .. } => Some((tool_use_id.clone(), content.clone())),
+        _ => None,
+    });
+    let first = results.next().unwrap();
+    assert_eq!(first.0, "c1");
+    assert!(results.next().is_none(), "the script's own calls must not reach the model");
+    first.1
+}
+
+#[tokio::test]
+async fn scripts_go_through_policy_call_by_call() {
+    let script = r#"
+        const text = tools.core__read({path: "README.md"});
+        tools.core__edit({path: "copy.txt", new_string: text.includes("stewpot") ? "found" : "missing"});
+        try { tools.core__read({path: "~/.ssh/id_ed25519"}) } catch (e) { print("denied:", e.message) }
+        try { tools.core__code({script: "1"}) } catch (e) { print("nested:", e.message) }
+        return "finished";
+    "#;
+    let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"flags": code_flag()})).await;
+    let events = h.turn(&id, "go", Some("allow_once")).await;
+
+    assert_eq!(std::fs::read_to_string(h.ws.join("copy.txt")).unwrap(), "found");
+    let approvals = events.iter().filter(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })).count();
+    // Manual mode asks about the script, then about each call it makes that policy has not decided.
+    assert_eq!(approvals, 3);
+    let seen = script_result(&model);
+    assert!(seen.contains("denied: Rejected by policy (DenyRule") && !seen.contains("SECRET KEY"), "{seen}");
+    assert!(seen.contains("nested: No tool named core__code") && seen.contains("finished"), "{seen}");
+    // Each inner call is on the record under the script's call.
+    let inner: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolFinished { tool, outcome, .. } => Some((e.call_id.clone().unwrap(), tool.clone(), *outcome)),
+            _ => None,
+        })
+        .collect();
+    let want = [
+        ("c1.1", "core.read", ToolOutcome::Ok),
+        ("c1.2", "core.edit", ToolOutcome::Ok),
+        ("c1.3", "core.read", ToolOutcome::Rejected),
+        ("c1", "core.code", ToolOutcome::Ok),
+    ];
+    assert_eq!(inner, want.map(|(id, t, o)| (id.to_string(), t.to_string(), o)));
+}
+
+#[tokio::test]
+async fn a_script_cannot_push_past_rejections_or_plan_mode() {
+    let script = r#"for (let i = 0; i < 50; i++) { try { tools.core__edit({path: `f${i}`, new_string: "x"}) } catch (e) {} }"#;
+    for mode in ["manual", "plan"] {
+        let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+        let mut h = harness(model.clone());
+        let allow = json!([{"id": "code", "match": "tool", "tool": "core.code"}]);
+        let id = h.create(json!({"flags": code_flag(), "mode": mode, "allow": allow})).await;
+        let events = h.turn(&id, "go", Some("reject")).await;
+        assert_eq!(turn_result(&events).0, "paused", "{mode}");
+        let rejected = finished_outputs(&events).iter().filter(|(o, _)| *o == ToolOutcome::Rejected).count();
+        assert_eq!(rejected, 3, "{mode}");
+        assert!(!h.ws.join("f0").exists());
+    }
+}
+
+#[tokio::test]
+async fn script_results_keep_the_untrusted_label() {
+    for (script, labelled) in [("return tools.mcp__test__data({})", true), ("return 1", false)] {
+        let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+        let mut h = harness(model.clone());
+        let id = h.create(json!({"flags": code_flag()})).await;
+        h.turn(&id, "go", Some("allow_once")).await;
+        let seen = script_result(&model);
+        assert_eq!(seen.contains("mcp_server"), labelled, "{seen}");
+    }
+}
+
+#[tokio::test]
+async fn code_mode_is_off_by_default() {
+    let mut h = harness(Scripted::new(vec![call("c1", "core__code", json!({"script": "return 1"}))]));
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go", None).await;
+    assert!(finished_outputs(&events)[0].1.contains("Unknown tool"));
+}
+
+#[tokio::test]
+async fn a_script_has_a_call_limit() {
+    let script = r#"for (;;) { try { tools.core__read({path: "README.md"}) } catch (e) {} }"#;
+    let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+    let mut h = harness(model.clone());
+    let allow = json!([{"id": "all", "match": "tool", "tool": "core.*"}]);
+    let id = h.create(json!({"flags": code_flag(), "allow": allow})).await;
+    let events = h.turn(&id, "go", None).await;
+    assert!(script_result(&model).contains("more than 200 tool calls"));
+    assert_eq!(finished_outputs(&events).len(), 201);
 }

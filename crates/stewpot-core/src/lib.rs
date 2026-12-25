@@ -31,6 +31,7 @@ pub mod skills;
 pub mod tool;
 pub mod tools;
 
+mod code;
 mod dispatch;
 mod extras;
 mod messaging;

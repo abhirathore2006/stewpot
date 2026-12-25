@@ -4226,6 +4226,14 @@
       "stage": "beta"
     },
     {
+      "default": false,
+      "description": "Let the model write scripts that call tools",
+      "name": "tools.code_mode",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "experimental"
+    },
+    {
       "default": true,
       "description": "Connect to MCP servers",
       "name": "mcp.client",
