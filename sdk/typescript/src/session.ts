@@ -247,8 +247,9 @@ export class Session {
     try {
       const d = await handler(e, this);
       if (d === "allow_once" || d === "allow_session" || d === "reject") decision = d;
-    } catch {
-      decision = "reject";
+      else console.error(`stewpot: the approval handler returned ${String(d)}; rejecting ${e.tool}`);
+    } catch (err) {
+      console.error(`stewpot: the approval handler failed; rejecting ${e.tool}:`, err);
     }
     await this.client
       .request("approval/respond", { session_id: this.id, request_id: e.request_id, decision })

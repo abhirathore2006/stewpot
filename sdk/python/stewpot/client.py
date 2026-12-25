@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import (
@@ -46,7 +47,11 @@ SDK_VERSION = "0.1.0"
 
 #: Decides an approval request (POL-9); may be sync or async. Raising, or
 #: returning anything but a valid decision, rejects.
-ApprovalHandler = Callable[[EventApprovalRequested, "Session"], Union[ApprovalDecision, Awaitable[ApprovalDecision]]]
+#: Takes the request, and the session if it has a second parameter.
+ApprovalHandler = Union[
+    Callable[[EventApprovalRequested], Union[ApprovalDecision, Awaitable[ApprovalDecision]]],
+    Callable[[EventApprovalRequested, "Session"], Union[ApprovalDecision, Awaitable[ApprovalDecision]]],
+]
 
 _KNOWN_EVENTS = frozenset(EVENT_TYPES)
 _DECISIONS = ("allow_once", "allow_session", "reject")
@@ -141,6 +146,20 @@ class EventStream:
         while not self._queue.empty():
             self._queue.get_nowait()
         self.end()
+
+
+_log = logging.getLogger("stewpot")
+
+
+def _call_approval(handler: Any, request: Any, session: Any) -> Any:
+    """Call an approval handler that takes ``(request)`` or ``(request, session)``."""
+    try:
+        inspect.signature(handler).bind(request, session)
+    except TypeError:
+        return handler(request)
+    except ValueError:  # no signature to look at
+        pass
+    return handler(request, session)
 
 
 @dataclass
@@ -424,11 +443,13 @@ class Session:
         self._answered.add(key)
         decision: ApprovalDecision = "reject"
         try:
-            d = await _maybe_await(handler(e, self))
+            d = await _maybe_await(_call_approval(handler, e, self))
             if d in _DECISIONS:
                 decision = d
+            else:
+                _log.error("approval handler returned %r, not one of %s; rejecting", d, ", ".join(sorted(_DECISIONS)))
         except Exception:
-            decision = "reject"
+            _log.exception("approval handler failed; rejecting %s", e.get("tool"))
         try:
             await self._client.request(
                 "approval/respond", {"session_id": self.id, "request_id": e["request_id"], "decision": decision}

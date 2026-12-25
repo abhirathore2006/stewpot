@@ -121,10 +121,22 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             c.emit(approval("r1", "core.read"))
             c.emit(approval("r2", "core.edit"))
             c.emit(approval("r3", "core.shell"))
-            await until(lambda: len(c.calls("approval/respond")) == 3)
+            with self.assertLogs("stewpot", "ERROR") as logs:
+                await until(lambda: len(c.calls("approval/respond")) == 3)
+            self.assertEqual(len(logs.records), 2)  # "maybe", and the raised error
             await asyncio.sleep(0.02)
             got = sorted((p["request_id"], p["decision"], p["session_id"]) for p in c.calls("approval/respond"))
             self.assertEqual(got, [("r1", "allow_once", SID), ("r2", "reject", SID), ("r3", "reject", SID)])
+
+    async def test_approval_handler_may_take_only_the_request(self):
+        c = core()
+        async with await c.connect() as client:
+            s = await client.session.create()
+            s.on_approval(lambda req: "allow_once")
+            await until(lambda: len(c.subscriptions) == 1)
+            c.emit(approval("r", "x"))
+            await until(lambda: len(c.calls("approval/respond")) == 1)
+            self.assertEqual(c.calls("approval/respond")[0]["decision"], "allow_once")
 
     async def test_client_level_approval_handler(self):
         c = core()
