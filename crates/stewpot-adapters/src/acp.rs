@@ -504,6 +504,7 @@ impl Conn {
             flag: FLAG_ACP,
             operator_enabled: self.cfg.operator_enabled,
             mcp_servers: self.mcp_servers(params),
+            name: None,
         };
         let info = create_session(&self.engine, &self.ctx, spec).await?;
         self.attach(&info.session_id, info.workspace.clone(), info.last_seq + 1).await?;

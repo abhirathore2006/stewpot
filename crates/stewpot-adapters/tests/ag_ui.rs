@@ -91,8 +91,15 @@ async fn requests_need_a_valid_token() {
 
 #[tokio::test]
 async fn run_streams_text_events() {
+    // Clients choose thread IDs; the official one uses UUIDs, which look like session IDs.
+    for thread in ["thread-a", "0f8fad5b-d9cb-469f-a165-70867728950e", "01a2ae88-9dd9-761e-af63-acfbb8ac42dc"] {
+        run_streams_text_events_on(thread).await;
+    }
+}
+
+async fn run_streams_text_events_on(thread: &str) {
     let s = start(Scripted::new(vec![Message::assistant_text("hi there"), Message::assistant_text("again")]), true).await;
-    let r = s.client.post(format!("{}/ag-ui", s.url)).bearer_auth(&s.token).json(&input("thread-a", "hello")).send().await.unwrap();
+    let r = s.client.post(format!("{}/ag-ui", s.url)).bearer_auth(&s.token).json(&input(thread, "hello")).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200);
     assert_eq!(r.headers()["content-type"], "text/event-stream");
     let events = read_events(r, |_| {}).await;
@@ -100,13 +107,13 @@ async fn run_streams_text_events() {
         types(&events),
         vec!["RUN_STARTED", "STATE_SNAPSHOT", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]
     );
-    assert_eq!(events[0]["threadId"], "thread-a");
+    assert_eq!(events[0]["threadId"], thread);
     assert_eq!(events[0]["runId"], "run-1");
     assert_eq!(events[3]["delta"], "hi there");
     let session = events[1]["snapshot"]["stewpot"]["sessionId"].as_str().unwrap().to_string();
 
     // The same thread maps to the same session.
-    let r = s.client.post(format!("{}/ag-ui", s.url)).bearer_auth(&s.token).json(&input("thread-a", "more")).send().await.unwrap();
+    let r = s.client.post(format!("{}/ag-ui", s.url)).bearer_auth(&s.token).json(&input(thread, "more")).send().await.unwrap();
     let events = read_events(r, |_| {}).await;
     assert_eq!(events[1]["snapshot"]["stewpot"]["sessionId"], session.as_str());
     assert!(events.iter().any(|e| e["delta"] == "again"));

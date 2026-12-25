@@ -661,6 +661,7 @@ async fn start(
                 flag: FLAG_A2A,
                 operator_enabled: opts.operator_enabled,
                 mcp_servers: vec![],
+                name: None,
             };
             create_session(engine, ctx, spec).await?
         }

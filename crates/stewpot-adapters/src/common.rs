@@ -99,6 +99,8 @@ pub(crate) struct OpenSpec<'a> {
     pub flag: &'static str,
     pub operator_enabled: bool,
     pub mcp_servers: Vec<McpServerSpec>,
+    /// A name to find the session by later.
+    pub name: Option<String>,
 }
 
 fn adapter_disabled(flag: &str) -> RpcError {
@@ -120,6 +122,9 @@ pub(crate) async fn create_session(engine: &Engine, ctx: &ClientCtx, spec: OpenS
     });
     if spec.operator_enabled {
         p["flags"] = json!([{"name": spec.flag, "enabled": true, "source": "cli"}]);
+    }
+    if let Some(n) = spec.name {
+        p["name"] = json!(n);
     }
     if let Some(m) = spec.defaults.mode {
         p["mode"] = serde_json::to_value(m).unwrap_or(Value::Null);
@@ -146,7 +151,28 @@ pub(crate) async fn resume_session(
     flag: &'static str,
     operator_enabled: bool,
 ) -> Result<SessionInfo, RpcError> {
-    let info: SessionInfo = call(engine, ctx, "session/resume", json!({"session_id": id})).await?;
+    resume_with(engine, ctx, json!({"session_id": id}), flag, operator_enabled).await
+}
+
+/// [`resume_session`] by name.
+pub(crate) async fn resume_named(
+    engine: &Engine,
+    ctx: &ClientCtx,
+    name: &str,
+    flag: &'static str,
+    operator_enabled: bool,
+) -> Result<SessionInfo, RpcError> {
+    resume_with(engine, ctx, json!({"name": name}), flag, operator_enabled).await
+}
+
+async fn resume_with(
+    engine: &Engine,
+    ctx: &ClientCtx,
+    params: Value,
+    flag: &'static str,
+    operator_enabled: bool,
+) -> Result<SessionInfo, RpcError> {
+    let info: SessionInfo = call(engine, ctx, "session/resume", params).await?;
     check_flag(engine, ctx, &info, flag, operator_enabled).await?;
     Ok(info)
 }

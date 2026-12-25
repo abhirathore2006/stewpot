@@ -30,10 +30,10 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use stewpot_auth::TokenInfo;
 use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::{Event, EventKind, Mode, RpcError, SessionId, SessionInfo, ToolOutcome, TurnSendResult};
+use stewpot_protocol::{ErrorCode, Event, EventKind, Mode, RpcError, SessionId, SessionInfo, ToolOutcome, TurnSendResult};
 use tokio::sync::mpsc;
 
-use crate::common::{self, create_session, decision_str, fork_ctx, http_status, parse_decision, resume_session, OpenSpec, FLAG_AG_UI};
+use crate::common::{self, create_session, decision_str, fork_ctx, http_status, parse_decision, resume_named, resume_session, OpenSpec, FLAG_AG_UI};
 use crate::http::{error_response, json_response, sse_frame, sse_response, HttpState, Resp};
 
 /// The `@ag-ui/core` event schema version this mapping was written against (ADP-10).
@@ -416,11 +416,28 @@ fn rpc_error_response(e: &RpcError) -> Resp {
 /// new session.
 async fn open_thread(st: &Arc<HttpState>, opts: &AgUiOptions, ctx: &ClientCtx, thread_id: &str) -> Result<SessionInfo, RpcError> {
     let engine = &st.engine;
-    let as_session = SessionId(thread_id.to_string());
-    let known = lock(&st.ag_ui.threads).get(&(ctx.owner.clone(), thread_id.to_string())).cloned();
-    let existing = known.or_else(|| as_session.is_well_formed().then_some(as_session));
-    if let Some(id) = existing {
+    let key = (ctx.owner.clone(), thread_id.to_string());
+    let known = lock(&st.ag_ui.threads).get(&key).cloned();
+    if let Some(id) = known {
         return resume_session(engine, ctx, &id, FLAG_AG_UI, opts.operator_enabled).await;
+    }
+    // Clients make up thread IDs, usually UUIDs, which look like session IDs. So one that is
+    // not a session is a new thread, unless an earlier process named a session after it.
+    let as_session = SessionId(thread_id.to_string());
+    if as_session.is_well_formed() {
+        match resume_session(engine, ctx, &as_session, FLAG_AG_UI, opts.operator_enabled).await {
+            Err(e) if e.kind() == ErrorCode::NotFound => {}
+            other => return other,
+        }
+    }
+    let name = format!("ag-ui:{thread_id}");
+    match resume_named(engine, ctx, &name, FLAG_AG_UI, opts.operator_enabled).await {
+        Err(e) if e.kind() == ErrorCode::NotFound => {}
+        Err(e) => return Err(e),
+        Ok(info) => {
+            lock(&st.ag_ui.threads).insert(key, info.session_id.clone());
+            return Ok(info);
+        }
     }
     let ws = st
         .cfg
@@ -434,9 +451,10 @@ async fn open_thread(st: &Arc<HttpState>, opts: &AgUiOptions, ctx: &ClientCtx, t
         flag: FLAG_AG_UI,
         operator_enabled: opts.operator_enabled,
         mcp_servers: vec![],
+        name: Some(name),
     };
     let info = create_session(engine, ctx, spec).await?;
-    lock(&st.ag_ui.threads).insert((ctx.owner.clone(), thread_id.to_string()), info.session_id.clone());
+    lock(&st.ag_ui.threads).insert(key, info.session_id.clone());
     Ok(info)
 }
 
