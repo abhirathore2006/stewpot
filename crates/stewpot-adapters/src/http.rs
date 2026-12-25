@@ -367,12 +367,13 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
         return json_response(200, &a2a::agent_card(state));
     }
     let Some(token) = token else { return unauthorized("missing bearer token") };
+    let a2a_version = req.headers().get("a2a-version").and_then(|v| v.to_str().ok()).map(String::from);
     let body = match Limited::new(req.into_body(), state.cfg.max_body_bytes).collect().await {
         Ok(b) => b.to_bytes(),
         Err(_) => return error_response(413, "request body too large or unreadable"),
     };
     match target {
-        Target::A2a => a2a::handle_rpc(state, &token, &body).await,
+        Target::A2a => a2a::handle_rpc(state, &token, a2a_version.as_deref(), &body).await,
         Target::AgUiRun => ag_ui::handle_run(state, &token, &body).await,
         Target::AgUiApproval => ag_ui::handle_approval(state, &token, &body).await,
         Target::Card => error_response(404, "not found"),

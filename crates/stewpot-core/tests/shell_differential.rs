@@ -162,6 +162,8 @@ fn every_program_is_listed(base: &Path, c: &str) -> Result<bool, String> {
         }
     }
     let listed: Vec<&str> = p.pipelines.iter().flatten().map(|a| a[0].rsplit('/').next().unwrap()).collect();
+    let mut writes = classify_command(&p).2;
+    writes.extend(p.redirect_writes.iter().cloned());
     let mut any = false;
     for shell in ["/bin/bash", "/bin/sh"] {
         let cwd = tempfile::Builder::new().prefix("c").tempdir_in(base).unwrap();
@@ -177,9 +179,9 @@ fn every_program_is_listed(base: &Path, c: &str) -> Result<bool, String> {
         }
         for e in std::fs::read_dir(cwd.path()).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            // `nohup` writes its own output file, only to a terminal.
-            if name != "a" && !p.redirect_writes.contains(&name) {
-                return Err(format!("{shell} wrote {name:?}, listed {:?}", p.redirect_writes));
+            // Mostly redirections, but `env -i` clears PATH, so the real `cp` can run.
+            if name != "a" && !writes.contains(&name) {
+                return Err(format!("{shell} wrote {name:?}, listed {writes:?}"));
             }
         }
     }
@@ -230,29 +232,56 @@ fn snapshot(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
     }
 }
 
+/// Files that running `c` in a fresh workspace adds, changes or removes.
+fn effects(base: &Path, c: &str, fresh: bool) -> Vec<String> {
+    let cwd = base.join("ws");
+    if fresh && cwd.exists() {
+        std::fs::remove_dir_all(&cwd).unwrap();
+    }
+    if !cwd.exists() {
+        std::fs::create_dir(&cwd).unwrap();
+        // No background maintenance: it would change files while other commands run.
+        let setup = "printf 'b\\na\\na\\n' > a; echo b > b; git init -q -b main . && git config gc.auto 0 && \
+                     git config maintenance.auto false && git config user.name t && git config user.email t@example.com && \
+                     git add a && git commit -qm x; echo c >> a";
+        run("/bin/sh", setup, &cwd, "/usr/bin:/bin", base);
+        assert!(cwd.join(".git/refs/heads/main").exists(), "git setup failed");
+    }
+    let (mut before, mut after) = Default::default();
+    snapshot(&cwd, &cwd, &mut before);
+    run("/bin/sh", c, &cwd, "/usr/bin:/bin", base);
+    snapshot(&cwd, &cwd, &mut after);
+    let changed = after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.clone());
+    let removed = before.keys().filter(|k| !after.contains_key(*k)).map(|k| format!("{k} (removed)"));
+    changed.chain(removed).collect()
+}
+
 #[test]
 fn read_only_commands_change_nothing() {
     search(readers, |base, c| {
         if classify_command(&parse(c)).0 != Effect::ReadOnly {
             return Ok(false);
         }
-        let cwd = base.join("ws");
-        if !cwd.exists() {
-            std::fs::create_dir(&cwd).unwrap();
-            let setup = "printf 'b\\na\\na\\n' > a; echo b > b; git init -q -b main . && git -c user.name=t -c user.email=t@example.com add a && \
-                         git -c user.name=t -c user.email=t@example.com commit -qm x; echo c >> a";
-            run("/bin/sh", setup, &cwd, "/usr/bin:/bin", base);
-            assert!(cwd.join(".git/refs/heads/main").exists(), "git setup failed");
+        let first = effects(base, c, false);
+        if first.is_empty() {
+            return Ok(true);
         }
-        let (mut before, mut after) = Default::default();
-        snapshot(&cwd, &cwd, &mut before);
-        run("/bin/sh", c, &cwd, "/usr/bin:/bin", base);
-        snapshot(&cwd, &cwd, &mut after);
-        if before != after {
-            let changed: Vec<_> = after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.clone()).collect();
-            std::fs::remove_dir_all(&cwd).unwrap();
-            return Err(format!("read-only command changed {changed:?}"));
+        // The workspace is shared between cases, so check that this command is the cause.
+        let alone = effects(base, c, true);
+        if alone.is_empty() {
+            println!("not caused by {c:?}: {first:?}");
+            return Ok(true);
         }
-        Ok(true)
+        Err(format!("read-only command changed {alone:?}"))
     });
+}
+
+/// The check itself notices each kind of change.
+#[test]
+fn effects_are_noticed() {
+    let base = tempfile::tempdir().unwrap();
+    assert_eq!(effects(base.path(), "cat a", true), Vec::<String>::new());
+    assert_eq!(effects(base.path(), "echo x > f", true), ["f"]);
+    assert_eq!(effects(base.path(), "echo x > a", true), ["a"]);
+    assert_eq!(effects(base.path(), "rm b", true), ["b (removed)"]);
 }

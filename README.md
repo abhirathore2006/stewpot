@@ -91,7 +91,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP) and shared-instance broker |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
-| `crates/stewpot-adapters` | ACP (stdio), A2A and AG-UI (HTTP) adapters over the public engine API |
+| `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, and AG-UI (HTTP) adapters over the public engine API |
 | `crates/stewpot-cli` | The `stewpot` binary |
 | `crates/stewpot` | Rust SDK |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |

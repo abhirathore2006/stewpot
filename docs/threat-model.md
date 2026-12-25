@@ -121,7 +121,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Plugin hooks run unsandboxed**, like all hooks; the program allowlist and hash pin are the only gate.
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met). Time zones are UTC or fixed offsets only.
-- **Adapter protocol details** (ACP field names, A2A 1.0 method names, AG-UI version) were written without conformance kits and may drift from the published specs.
+- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A push notifications, file parts, gRPC and REST are not supported.
 - **Release signing and pinned SBOMs (CSEC-16)** are not in place yet.
 - **Fuzzing (CSEC-17) is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.
 

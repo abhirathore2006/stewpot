@@ -83,7 +83,9 @@ fn short(a: &str, letters: &str) -> bool {
 fn is_read_only(name: &str, argv: &[String]) -> bool {
     let args = argv.get(1..).unwrap_or_default();
     let no = |letters: &str, long: &[&str]| !args.iter().any(|a| short(a, letters) || long.iter().any(|l| a.starts_with(l)));
-    let operands = || args.iter().filter(|a| !a.starts_with('-'));
+    // `-` is an operand (standard input), and so is everything after `--`.
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let operands = || args[..end].iter().filter(|a| *a == "-" || !a.starts_with('-')).chain(args.iter().skip(end + 1));
     match name {
         "git" => git_read_only(args),
         "find" => no("", &["-delete", "-exec", "-ok", "-fprint", "-fls"]),
@@ -300,7 +302,7 @@ mod tests {
     #[test]
     fn readers_that_can_write_are_not_read_only() {
         for c in [
-            "sort -o f a", "sort -uo f a", "sort --out=f a", "uniq a b", "git diff --output=f", "git branch -D main", "git branch new",
+            "sort -o f a", "sort -uo f a", "sort --out=f a", "uniq a b", "uniq - b", "uniq -- a -b", "git diff --output=f", "git branch -D main", "git branch new",
             "git tag v1", "git remote add a b", "sed -n 'w f' a", "sed -ni p a", "sed 1e a", "sed 's/a/b/w f' a", "sed -f s a",
             "find . -fprintf f x", "X=-delete; find . $X", "PATH=. ls", "GIT_EXTERNAL_DIFF=x git diff", "tree -o f",
             "rg --pre x y", "env PATH=. ls", "date -s 1", "hostname x", "ls | xargs find .",

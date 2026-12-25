@@ -11,7 +11,10 @@
 //! | `tasks/get`             | the adapter's task record                          |
 //! | `tasks/cancel`          | `turn/interrupt`                                   |
 //! | `tasks/resubscribe`     | SSE from the task's current state                  |
+//! | `ListTasks` (1.0 only)  | the caller's task records                          |
 //! | `input-required` state  | `approval.requested` / `question.requested`; the remote answers with a message on the same task, mapped to `approval/respond` / `question/respond` |
+//!
+//! A2A 1.0 and 0.3 share the endpoint; the table uses the 0.3 names.
 //!
 //! The agent card is served at [`AGENT_CARD_PATH`]. Content from remote agents is
 //! untrusted input (ADP-9): sessions opened here carry a system prompt saying so,
@@ -37,9 +40,11 @@ use crate::common::{
 use crate::http::{json_response, sse_frame, sse_response, HttpState, Resp};
 
 /// A2A protocol version implemented (ADP-10). The method and field names below
-/// are those of the A2A 0.3 JSON-RPC binding; the 1.0 method aliases are
-/// accepted too.
+/// are those of the A2A 0.3 JSON-RPC binding. The 1.0 binding is served on the same
+/// endpoint: its method names select it, and [`v1`] converts messages at the edge.
 pub const A2A_PROTOCOL_VERSION: &str = "0.3.0";
+/// The newer A2A version served on the same endpoint.
+pub const A2A_V1_PROTOCOL_VERSION: &str = "1.0";
 /// Where the agent card is published.
 pub const AGENT_CARD_PATH: &str = "/.well-known/agent-card.json";
 /// The card path used before A2A 0.3.
@@ -59,14 +64,20 @@ pub mod method {
     pub const TASKS_RESUBSCRIBE: &str = "tasks/resubscribe";
     /// Prefix of the push-notification methods, which are not supported.
     pub const PUSH_PREFIX: &str = "tasks/pushNotificationConfig/";
-    /// A2A 1.0 aliases.
+    /// A2A 1.0 name of `message/send`. The 1.0 methods also use the 1.0 message format.
     pub const V1_SEND: &str = "SendMessage";
-    /// A2A 1.0 alias of `message/stream`.
+    /// A2A 1.0 name of `message/stream`.
     pub const V1_STREAM: &str = "SendStreamingMessage";
-    /// A2A 1.0 alias of `tasks/get`.
+    /// A2A 1.0 name of `tasks/get`.
     pub const V1_GET: &str = "GetTask";
-    /// A2A 1.0 alias of `tasks/cancel`.
+    /// A2A 1.0 name of `tasks/cancel`.
     pub const V1_CANCEL: &str = "CancelTask";
+    /// A2A 1.0 name of `tasks/resubscribe`.
+    pub const V1_SUBSCRIBE: &str = "SubscribeToTask";
+    /// List tasks (1.0 only).
+    pub const V1_LIST: &str = "ListTasks";
+    /// Get the extended agent card (1.0); there is none.
+    pub const V1_EXTENDED_CARD: &str = "GetExtendedAgentCard";
 }
 
 /// Task states.
@@ -97,6 +108,12 @@ pub mod error_code {
     pub const PUSH_NOT_SUPPORTED: i64 = -32003;
     /// The operation is not supported.
     pub const UNSUPPORTED_OPERATION: i64 = -32004;
+    /// A message part has a type we do not accept.
+    pub const CONTENT_TYPE_NOT_SUPPORTED: i64 = -32005;
+    /// There is no extended agent card.
+    pub const NO_EXTENDED_CARD: i64 = -32007;
+    /// The `A2A-Version` header names a version we do not speak.
+    pub const VERSION_NOT_SUPPORTED: i64 = -32009;
 }
 
 /// System prompt added to sessions opened through A2A (ADP-9).
@@ -139,7 +156,7 @@ impl Default for A2aOptions {
     }
 }
 
-/// The agent card (A2A 0.3 field names).
+/// The agent card, readable by 1.0 clients (`supportedInterfaces`) and 0.3 ones (`url`).
 pub(crate) fn agent_card(st: &HttpState) -> Value {
     let o = st.cfg.a2a.clone().unwrap_or_default();
     let url = format!("{}{}", st.base_url, o.path);
@@ -150,6 +167,10 @@ pub(crate) fn agent_card(st: &HttpState) -> Value {
         "url": url,
         "preferredTransport": "JSONRPC",
         "additionalInterfaces": [{"url": url, "transport": "JSONRPC"}],
+        "supportedInterfaces": [
+            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": A2A_V1_PROTOCOL_VERSION},
+            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
+        ],
         "version": env!("CARGO_PKG_VERSION"),
         "provider": {"organization": "stewpot", "url": st.base_url},
         "capabilities": {"streaming": true, "pushNotifications": false, "stateTransitionHistory": false},
@@ -161,8 +182,9 @@ pub(crate) fn agent_card(st: &HttpState) -> Value {
             "description": "Reads, searches and edits files and runs commands in a sandboxed workspace, under the operator's policy.",
             "tags": ["coding", "files", "shell"],
         }],
-        "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
+        "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "httpAuthSecurityScheme": {"scheme": "bearer"}}},
         "security": [{"bearer": []}],
+        "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
     })
 }
 
@@ -495,8 +517,155 @@ fn rpc_err(id: &Value, e: A2aError) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": err})
 }
 
-/// Handle one JSON-RPC request on the A2A endpoint.
-pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, body: &[u8]) -> Resp {
+/// Conversion between the 0.3 message format, used throughout this module, and 1.0.
+///
+/// 1.0 drops the `kind` tags (the field that is present says what a value is), and
+/// spells enums as `ROLE_USER` and `TASK_STATE_WORKING`.
+mod v1 {
+    use super::*;
+
+    pub fn is_method(m: &str) -> bool {
+        m.starts_with(|c: char| c.is_ascii_uppercase())
+    }
+
+    pub fn state(s: &str) -> String {
+        format!("TASK_STATE_{}", s.to_ascii_uppercase().replace('-', "_"))
+    }
+
+    /// A 1.0 message from a client, in the 0.3 format.
+    pub fn message_in(m: &mut Value) {
+        if let Some(o) = m.as_object_mut() {
+            o.insert("kind".into(), json!("message"));
+            o.insert("role".into(), json!(if o.get("role") == Some(&json!("ROLE_AGENT")) { "agent" } else { "user" }));
+        }
+        for p in m.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(o) = p.as_object_mut() else { continue };
+            let kind = ["text", "data"].into_iter().find(|k| o.contains_key(*k)).unwrap_or("file");
+            o.insert("kind".into(), json!(kind));
+        }
+    }
+
+    fn message_out(m: &mut Value) {
+        let role = if m["role"] == "agent" { "ROLE_AGENT" } else { "ROLE_USER" };
+        m["role"] = json!(role);
+        untag(m);
+        parts_out(m);
+    }
+
+    fn untag(v: &mut Value) {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("kind");
+            o.remove("final");
+        }
+    }
+
+    fn parts_out(v: &mut Value) {
+        v.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten().for_each(untag);
+    }
+
+    /// A task or stream event in the 1.0 format.
+    pub fn out(mut v: Value) -> Value {
+        untag(&mut v);
+        if let Some(s) = v.pointer("/status/state").and_then(Value::as_str).map(state) {
+            v["status"]["state"] = json!(s);
+        }
+        if let Some(m) = v.pointer_mut("/status/message") {
+            message_out(m);
+        }
+        v.get_mut("history").and_then(Value::as_array_mut).into_iter().flatten().for_each(message_out);
+        v.get_mut("artifacts").and_then(Value::as_array_mut).into_iter().flatten().for_each(parts_out);
+        if let Some(a) = v.get_mut("artifact") {
+            parts_out(a);
+        }
+        v
+    }
+
+    /// The same, named by type as in `SendMessageResponse` and `StreamResponse`.
+    pub fn wrapped(v: Value) -> Value {
+        let name = match v["kind"].as_str() {
+            Some("status-update") => "statusUpdate",
+            Some("artifact-update") => "artifactUpdate",
+            _ => "task",
+        };
+        json!({name: out(v)})
+    }
+
+    /// 1.0 errors carry a list of typed details.
+    pub fn error(mut e: A2aError) -> A2aError {
+        let reason = match e.code {
+            error_code::TASK_NOT_FOUND => "TASK_NOT_FOUND",
+            error_code::TASK_NOT_CANCELABLE => "TASK_NOT_CANCELABLE",
+            error_code::PUSH_NOT_SUPPORTED => "PUSH_NOTIFICATION_NOT_SUPPORTED",
+            error_code::UNSUPPORTED_OPERATION => "UNSUPPORTED_OPERATION",
+            error_code::CONTENT_TYPE_NOT_SUPPORTED => "CONTENT_TYPE_NOT_SUPPORTED",
+            error_code::NO_EXTENDED_CARD => "EXTENDED_AGENT_CARD_NOT_CONFIGURED",
+            error_code::VERSION_NOT_SUPPORTED => "VERSION_NOT_SUPPORTED",
+            _ => {
+                e.data = None;
+                return e;
+            }
+        };
+        e.data = Some(json!([{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "a2a-protocol.org"}]));
+        e
+    }
+
+    fn parse_time(t: &str) -> Option<time::OffsetDateTime> {
+        time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok()
+    }
+
+    /// `ListTasks`: the caller's tasks, most recently updated first.
+    pub fn list(st: &HttpState, ctx: &ClientCtx, params: &Value) -> Result<Value, A2aError> {
+        let s = |k: &str| params.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+        let size = match params.get("pageSize").and_then(Value::as_i64) {
+            None | Some(0) => 50,
+            Some(n @ 1..=100) => n as usize,
+            Some(_) => return Err(A2aError::invalid_params("pageSize must be 1 to 100")),
+        };
+        let from: usize = match s("pageToken") {
+            Some(t) => t.parse().map_err(|_| A2aError::invalid_params("unknown pageToken"))?,
+            None => 0,
+        };
+        let since = match s("statusTimestampAfter") {
+            Some(t) => Some(
+                parse_time(t).ok_or_else(|| A2aError::invalid_params("statusTimestampAfter is not a timestamp"))?,
+            ),
+            None => None,
+        };
+        let status = s("status").filter(|v| *v != "TASK_STATE_UNSPECIFIED");
+        let mut found: Vec<(String, Arc<Task>)> = lock(&st.a2a.tasks)
+            .values()
+            .filter(|t| ctx.may_see(&t.owner, &t.context_id) && s("contextId").is_none_or(|c| c == t.context_id.0))
+            .filter_map(|t| {
+                let d = lock(&t.data);
+                let recent = since.is_none_or(|s| parse_time(&d.timestamp).is_some_and(|ts| ts >= s));
+                (recent && status.is_none_or(|s| s == state(d.state))).then(|| (d.timestamp.clone(), t.clone()))
+            })
+            .collect();
+        found.sort_by(|a, b| (&b.0, &b.1.id).cmp(&(&a.0, &a.1.id)));
+        let total = found.len();
+        let history = history_length(params).unwrap_or(0);
+        let artifacts = params.get("includeArtifacts").and_then(Value::as_bool).unwrap_or(false);
+        let tasks: Vec<Value> = found
+            .iter()
+            .skip(from)
+            .take(size)
+            .map(|(_, t)| {
+                let mut v = out(t.snapshot(Some(history)));
+                if !artifacts {
+                    v.as_object_mut().map(|o| o.remove("artifacts"));
+                }
+                v
+            })
+            .collect();
+        let end = from.saturating_add(tasks.len());
+        let next = if end < total { end.to_string() } else { String::new() };
+        Ok(json!({"tasks": tasks, "nextPageToken": next, "pageSize": size, "totalSize": total}))
+    }
+}
+
+/// Handle one JSON-RPC request on the A2A endpoint. `version` is the `A2A-Version`
+/// header.
+pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: Option<&str>, body: &[u8]) -> Resp {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return json_response(200, &rpc_err(&Value::Null, A2aError::new(-32700, "parse error"))),
@@ -505,34 +674,50 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, body: &[u
     let Some(m) = req.get("method").and_then(|m| m.as_str()) else {
         return json_response(200, &rpc_err(&id, A2aError::new(-32600, "invalid request")));
     };
-    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let mut params = req.get("params").cloned().unwrap_or(Value::Null);
+    let is_v1 = v1::is_method(m);
+    let fail = |e: A2aError| json_response(200, &rpc_err(&id, if is_v1 { v1::error(e) } else { e }));
+    let known = |v: &str| v.is_empty() || ["0.3", "1.0"].iter().any(|k| v == *k || v.strip_prefix(k).is_some_and(|r| r.starts_with('.')));
+    if let Some(v) = version.map(str::trim).filter(|v| !known(v)) {
+        return fail(A2aError::new(error_code::VERSION_NOT_SUPPORTED, format!("A2A version {v} is not supported; use 1.0 or 0.3")));
+    }
+    if is_v1 {
+        if let Some(m) = params.get_mut("message") {
+            v1::message_in(m);
+        }
+    }
     let (ctx, _rx) = st.ctx(token);
     let opts = st.cfg.a2a.clone().unwrap_or_default();
     let r: Result<Value, A2aError> = match m {
         method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &params).await {
             Ok((task, _)) => {
-                let blocking = params.pointer("/configuration/blocking").and_then(|b| b.as_bool()).unwrap_or(true);
-                if blocking {
+                let option = |k: &str| params.pointer(&format!("/configuration/{k}")).and_then(|b| b.as_bool());
+                let wait = if is_v1 { !option("returnImmediately").unwrap_or(false) } else { option("blocking").unwrap_or(true) };
+                if wait {
                     task.settle(opts.blocking_timeout).await;
                 }
-                Ok(task.snapshot(history_length(&params)))
+                let snap = task.snapshot(history_length(&params));
+                return json_response(200, &rpc_ok(&id, if is_v1 { v1::wrapped(snap) } else { snap }));
             }
             Err(e) => Err(e),
         },
         method::MESSAGE_STREAM | method::V1_STREAM => {
             return match start(st, &opts, &ctx, &params).await {
-                Ok((task, rx)) => stream_task(id, task, rx),
-                Err(e) => json_response(200, &rpc_err(&id, e)),
+                Ok((task, rx)) => stream_task(id, task, rx, is_v1),
+                Err(e) => fail(e),
             };
         }
-        method::TASKS_RESUBSCRIBE => {
+        method::TASKS_RESUBSCRIBE | method::V1_SUBSCRIBE => {
             let tid = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
             return match st.a2a.get(&ctx, tid) {
+                Some(task) if is_v1 && is_terminal(task.state()) => {
+                    fail(A2aError::new(error_code::UNSUPPORTED_OPERATION, "the task has finished; use GetTask"))
+                }
                 Some(task) => {
                     let rx = task.updates.subscribe();
-                    stream_task(id, task, rx)
+                    stream_task(id, task, rx, is_v1)
                 }
-                None => json_response(200, &rpc_err(&id, A2aError::task_not_found())),
+                None => fail(A2aError::task_not_found()),
             };
         }
         method::TASKS_GET | method::V1_GET => {
@@ -540,35 +725,37 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, body: &[u
             st.a2a.get(&ctx, tid).map(|t| t.snapshot(history_length(&params))).ok_or_else(A2aError::task_not_found)
         }
         method::TASKS_CANCEL | method::V1_CANCEL => cancel(st, &ctx, &params).await,
-        m if m.starts_with(method::PUSH_PREFIX) => {
+        method::V1_LIST => return v1::list(st, &ctx, &params).map_or_else(fail, |v| json_response(200, &rpc_ok(&id, v))),
+        method::V1_EXTENDED_CARD => Err(A2aError::new(error_code::NO_EXTENDED_CARD, "there is no extended agent card")),
+        m if m.starts_with(method::PUSH_PREFIX) || is_v1 && m.contains("TaskPushNotificationConfig") => {
             Err(A2aError::new(error_code::PUSH_NOT_SUPPORTED, "push notifications are not supported"))
         }
         _ => Err(A2aError::new(-32601, format!("method not found: {m}"))),
     };
-    let body = match r {
-        Ok(v) => rpc_ok(&id, v),
-        Err(e) => rpc_err(&id, e),
-    };
-    json_response(200, &body)
+    match r {
+        Ok(v) => json_response(200, &rpc_ok(&id, if is_v1 { v1::out(v) } else { v })),
+        Err(e) => fail(e),
+    }
 }
 
 fn history_length(params: &Value) -> Option<usize> {
-    params.get("historyLength").and_then(|h| h.as_u64()).map(|h| h as usize)
+    params.get("historyLength").or_else(|| params.pointer("/configuration/historyLength")).and_then(|h| h.as_u64()).map(|h| h as usize)
 }
 
 /// Answer a streaming request: the task first, then its updates until one is final.
-fn stream_task(id: Value, task: Arc<Task>, mut rx: broadcast::Receiver<Value>) -> Resp {
+fn stream_task(id: Value, task: Arc<Task>, mut rx: broadcast::Receiver<Value>, is_v1: bool) -> Resp {
+    let shape = move |v: Value| if is_v1 { v1::wrapped(v) } else { v };
     let (tx, body_rx) = mpsc::channel(64);
     tokio::spawn(async move {
         let snap = task.snapshot(None);
-        if tx.send(sse_frame(&rpc_ok(&id, snap))).await.is_err() || is_terminal(task.state()) {
+        if tx.send(sse_frame(&rpc_ok(&id, shape(snap)))).await.is_err() || is_terminal(task.state()) {
             return;
         }
         loop {
             match rx.recv().await {
                 Ok(ev) => {
                     let last = ev.get("final").and_then(|f| f.as_bool()).unwrap_or(false);
-                    if tx.send(sse_frame(&rpc_ok(&id, ev))).await.is_err() || last {
+                    if tx.send(sse_frame(&rpc_ok(&id, shape(ev)))).await.is_err() || last {
                         return;
                     }
                 }
@@ -606,7 +793,7 @@ fn parse_message(params: &Value) -> Result<Incoming, A2aError> {
                 }
             }
             Some("data") => data.push(p.get("data").cloned().unwrap_or(Value::Null)),
-            Some("file") => return Err(A2aError::new(-32005, "file parts are not supported")),
+            Some("file") => return Err(A2aError::new(error_code::CONTENT_TYPE_NOT_SUPPORTED, "file parts are not supported")),
             _ => {}
         }
     }

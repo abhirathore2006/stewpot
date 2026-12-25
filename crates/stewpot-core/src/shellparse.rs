@@ -69,7 +69,7 @@ fn program_name(s: &str) -> &str {
 struct Lexer {
     toks: Vec<Tok>,
     opaque: bool,
-    /// A variable we know the value of was used (`$HOME`, `$PWD`).
+    /// Something we know the value of was expanded (`$HOME`, `$PWD`, `~`).
     expands: bool,
     cur: String,
     in_word: bool,
@@ -221,6 +221,8 @@ fn tokenize(input: &str) -> Lexer {
                     lx.cur.clear();
                     lx.in_word = false;
                 }
+                // `{fd}>file`: bash opens a descriptor, dash passes an argument.
+                lx.opaque |= matches!(c, '<' | '>') && lx.in_word && lx.cur.starts_with('{') && lx.cur.ends_with('}');
                 // `a=(…)` is an array.
                 lx.opaque |= c == '(' && lx.in_word;
                 lx.flush();
@@ -247,6 +249,7 @@ fn tokenize(input: &str) -> Lexer {
                 // `{a,b}` and `{1..3}` become several words.
                 lx.opaque |= lx.brace && matches!(c, ',' | '.');
                 lx.brace |= c == '{';
+                lx.expands |= c == '~' && !lx.in_word;
                 lx.cur.push(c);
                 lx.in_word = true;
             }
@@ -333,9 +336,19 @@ fn parse_depth(input: &str, depth: usize) -> ParsedCommand {
             }
             Tok::Op(op @ (">" | ">>" | "&>" | ">&")) => match iter.next() {
                 Some(Tok::Word(target, _)) => {
-                    if op == ">&" && target.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                    // `2>&1`, `2>&-` and `2>&1-` name descriptors; `>&1-2` is a file.
+                    let fd = target.strip_suffix('-').unwrap_or(&target);
+                    if op == ">&" && fd.chars().all(|c| c.is_ascii_digit()) {
                         continue;
                     }
+                    // bash reads `>&-cmd` as `>&-` and then a new word.
+                    out.opaque |= op == ">&" && target.starts_with('-');
+                    // `$$` makes the name unknown.
+                    out.opaque |= target.contains(['$', '`']);
+                    // bash expands the word after `>&` twice, so there even quoted text can
+                    // run a command: accept plain names only.
+                    out.opaque |= matches!(op, ">&" | "&>")
+                        && !target.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+@%:,=".contains(c));
                     if target != "/dev/null" {
                         out.redirect_writes.push(target);
                     }
@@ -398,7 +411,8 @@ fn follow(argv: &[String], depth: usize) -> ParsedCommand {
             None => out.opaque |= !(argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "--help")),
         }
     } else if name == "eval" {
-        merge(&mut out, parse_depth(&argv[1..].join(" "), depth + 1));
+        let skip = if argv.get(1).is_some_and(|a| a == "--") { 2 } else { 1 };
+        merge(&mut out, parse_depth(&argv[skip..].join(" "), depth + 1));
     } else if name == "find" {
         for (i, a) in argv.iter().enumerate() {
             if matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
@@ -593,7 +607,7 @@ mod tests {
         for c in [
             "sudo -u root rm x", "sudo -nu root -- rm x", "if true; then rm x; fi", "! rm x", "{ rm x; }", "$'\\x72m' x",
             "\"r\\\nm\" x", "/bin/r? x", "{rm,x}", "X+=1 rm x", "X[0]=1 rm x", "echo rm x | bash", "bash -x s.sh",
-            "bash -c -x 'rm x'", "bash -o errexit -c 'rm x'", "env a.b=1 rm x", "env -S 'rm x'", "env - rm x", "time -p X=1 rm x", "time ! rm x", "a &> f rm x", "a &> f 2>&1 rm x", "timeout -k 1 5 rm x",
+            "bash -c -x 'rm x'", "bash -o errexit -c 'rm x'", "env a.b=1 rm x", "env -S 'rm x'", "env - rm x", "time -p X=1 rm x", "time ! rm x", "eval -- rm x", ">&-bash -c 'rm x'", "echo a >&'x$(rm x)'", "a &> f rm x", "a &> f 2>&1 rm x", "timeout -k 1 5 rm x",
             "timeout --kill-after 1 5 rm x", "xargs -I Z rm Z", "f() { rm x; }; f", "function f { rm x; }; f",
             "case a in a) rm x;; esac", "for i in 1; do rm x; done", "(rm x)", "a=rm; $a x", "find . -exec rm {} \\;",
             "coproc rm x", "trap 'rm x' EXIT", "nice -n 5 rm x", "exec -a ls rm x", "true && time -p rm x", "command -- rm x",
@@ -616,6 +630,7 @@ mod tests {
         }
         assert_eq!(parse("cat \"$HOME/.ssh/id_rsa\"").pipelines[0][0][1], "~/.ssh/id_rsa");
         assert!(parse("HOME=-delete; find . $HOME").opaque);
+        assert!(parse("HOME=x; cat ~/f").opaque);
     }
 
     proptest::proptest! {

@@ -80,6 +80,8 @@ async fn every_request_needs_a_valid_token() {
     assert_eq!(card["protocolVersion"], "0.3.0");
     assert_eq!(card["capabilities"]["streaming"], true);
     assert_eq!(card["url"], format!("{}/a2a", s.url));
+    assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
+    assert_eq!(card["supportedInterfaces"][0]["url"], card["url"]);
     assert_eq!(card["securitySchemes"]["bearer"]["scheme"], "bearer");
 
     // DNS rebinding: a foreign Host header is refused before auth.
@@ -159,6 +161,85 @@ async fn stream_emits_task_then_updates_and_context_continues() {
     let r = s.rpc("message/send", json!({"message": m})).await;
     assert_eq!(r["result"]["contextId"], context_id.as_str());
     assert_eq!(r["result"]["status"]["message"]["parts"][0]["text"], "second answer");
+}
+
+/// No 0.3 spelling may be left in a 1.0 answer.
+fn assert_v1(v: &Value) {
+    let text = v.to_string();
+    for old in ["\"kind\"", "\"final\"", "\"role\":\"user\"", "\"role\":\"agent\"", "\"state\":\"c", "\"state\":\"w", "\"state\":\"i"] {
+        assert!(!text.contains(old), "{old} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn version_1_uses_its_own_message_format() {
+    let model = Scripted::new(vec![
+        call("c1", "core.read", json!({"path": "README.md"})),
+        Message::assistant_text("It says hello."),
+        Message::assistant_text("streamed"),
+    ]);
+    let s = start(model, true).await;
+    let msg = |parts: Value| json!({"messageId": uuid(), "role": "ROLE_USER", "parts": parts});
+    let r = s.rpc("SendMessage", json!({"message": msg(json!([{"text": "what does it say?"}]))})).await;
+    assert_v1(&r);
+    let task = &r["result"]["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_INPUT_REQUIRED", "{r}");
+    assert_eq!(task["history"][0]["role"], "ROLE_USER");
+    assert_eq!(task["status"]["message"]["role"], "ROLE_AGENT");
+    let id = task["id"].clone();
+
+    let mut answer = msg(json!([{"data": {"decision": "allow_once"}}]));
+    answer["taskId"] = id.clone();
+    let r = s.rpc("SendMessage", json!({"message": answer})).await;
+    assert_v1(&r);
+    assert_eq!(r["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED", "{r}");
+
+    let r = s.rpc("GetTask", json!({"id": id, "historyLength": 1})).await;
+    assert_v1(&r);
+    assert_eq!(r["result"]["history"].as_array().unwrap().len(), 1);
+    // The same task still reads as 0.3 for a 0.3 client.
+    let r = s.rpc("tasks/get", json!({"id": id})).await;
+    assert_eq!(r["result"]["history"][0]["role"], "user");
+    assert_eq!(r["result"]["history"][0]["parts"][0]["kind"], "text");
+
+    let body = json!({"jsonrpc": "2.0", "id": 7, "method": "SendStreamingMessage", "params": {"message": msg(json!([{"text": "go"}]))}});
+    let r = s.client.post(format!("{}/a2a", s.url)).header("a2a-version", "1.0").bearer_auth(&s.token).json(&body).send().await.unwrap();
+    let text = r.text().await.unwrap();
+    let events: Vec<Value> = text.split("\n\n").filter_map(|f| f.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
+    events.iter().for_each(assert_v1);
+    assert!(events[0]["result"]["task"].is_object());
+    assert!(events.iter().any(|e| e["result"]["artifactUpdate"]["artifact"]["parts"][0]["text"].is_string()));
+    assert_eq!(events.last().unwrap()["result"]["statusUpdate"]["status"]["state"], "TASK_STATE_COMPLETED");
+
+    // Listing, one per page, without artifacts unless asked.
+    let r = s.rpc("ListTasks", json!({"pageSize": 1})).await;
+    assert_v1(&r);
+    assert_eq!((r["result"]["totalSize"].as_u64(), r["result"]["nextPageToken"].as_str()), (Some(2), Some("1")), "{r}");
+    assert!(r["result"]["tasks"][0].get("artifacts").is_none());
+    let r = s.rpc("ListTasks", json!({"pageSize": 1, "pageToken": "1", "includeArtifacts": true})).await;
+    assert_eq!(r["result"]["nextPageToken"], "");
+    assert!(r["result"]["tasks"][0]["artifacts"].is_array());
+    let r = s.rpc("ListTasks", json!({"status": "TASK_STATE_WORKING"})).await;
+    assert_eq!(r["result"]["totalSize"], 0);
+    // Another user sees none of them.
+    let (other, _) = s.issuer.issue("someone-else", &presets::automation(), None, None, None).unwrap();
+    let (_, r) = s.rpc_with(Some(&other), "ListTasks", json!({})).await;
+    assert_eq!(r["result"]["totalSize"], 0);
+
+    for (method, params, code, reason) in [
+        ("GetTask", json!({"id": "none"}), -32001, "TASK_NOT_FOUND"),
+        ("SubscribeToTask", json!({"id": id}), -32004, "UNSUPPORTED_OPERATION"),
+        ("CancelTask", json!({"id": id}), -32002, "TASK_NOT_CANCELABLE"),
+        ("CreateTaskPushNotificationConfig", json!({}), -32003, "PUSH_NOTIFICATION_NOT_SUPPORTED"),
+        ("SendMessage", json!({"message": msg(json!([{"url": "https://x.test/f"}]))}), -32005, "CONTENT_TYPE_NOT_SUPPORTED"),
+    ] {
+        let r = s.rpc(method, params).await;
+        assert_eq!(r["error"]["code"], code, "{method}: {r}");
+        assert_eq!(r["error"]["data"][0]["reason"], reason);
+    }
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "GetTask", "params": {"id": id}});
+    let r = s.client.post(format!("{}/a2a", s.url)).header("a2a-version", "2.0").bearer_auth(&s.token).json(&body).send().await.unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["error"]["code"], -32009);
 }
 
 #[tokio::test]
