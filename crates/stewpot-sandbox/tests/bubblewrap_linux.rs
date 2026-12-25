@@ -249,7 +249,7 @@ async fn any_network_allows_curl_to_a_local_server() {
 }
 
 #[tokio::test]
-async fn hosts_network_is_filtered_by_the_proxy() {
+async fn hosts_network_goes_only_through_the_filtering_proxy() {
     let Some(curl) = curl() else {
         eprintln!("curl not installed; skipping");
         return;
@@ -270,7 +270,29 @@ async fn hosts_network_is_filtered_by_the_proxy() {
     let out = run(&sb, spec(curl, &["-sS", "--fail", "--max-time", "5", &url], ws.path()), &p).await;
     assert_ne!(out.status, Some(0), "{}", out.output);
     assert!(out.output.contains("403"), "{}", out.output);
-    // Known gap (see the module docs): a command that ignores the proxy is not blocked yet.
+    // Bypassing the proxy reaches nothing, neither the host's loopback nor the outside.
+    for url in [format!("http://localhost:{port}/"), format!("http://127.0.0.1:{port}/"), "http://1.1.1.1/".into()] {
+        let out = run(&sb, spec(curl, &["-sS", "--noproxy", "*", "--max-time", "5", &url], ws.path()), &p).await;
+        assert_ne!(out.status, Some(0), "{url}: {}", out.output);
+        assert!(!out.output.contains("hello"));
+    }
+}
+
+#[tokio::test]
+async fn hosts_network_keeps_the_file_system_limits() {
+    let ws = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join(".env"), "TOKEN=abc").unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::Hosts(vec!["localhost".into()]));
+    p.deny_paths = vec![ws.path().join(".env")];
+    let outside = other.path().join("outside");
+    let script = format!("cat .env; touch {}; touch inside", outside.display());
+    let out = run(&sb, spec("/bin/sh", &["-c", &script], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert!(ws.path().join("inside").exists());
+    assert!(!outside.exists());
+    assert!(!out.output.contains("TOKEN"));
 }
 
 #[tokio::test]

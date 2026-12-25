@@ -111,9 +111,20 @@ pub struct ProxyHandle {
     token: String,
     allow: HostAllowlist,
     cancel: CancellationToken,
+    /// The private network namespace the proxy listens in, if any.
+    #[cfg(target_os = "linux")]
+    netns: Option<crate::netns::NetNs>,
 }
 
 impl ProxyHandle {
+    /// The process holding the proxy's private network namespace, for `nsenter -t`.
+    pub(crate) fn netns_pid(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        return self.netns.as_ref().map(|n| n.pid());
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// The loopback port the proxy listens on.
     pub fn port(&self) -> u16 {
         self.port
@@ -183,7 +194,37 @@ impl HostFilterProxy {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, hosts)
+    }
+
+    /// Like [`start_on_thread`](Self::start_on_thread), listening on loopback inside a new
+    /// private network namespace that has no other way out.
+    #[cfg(target_os = "linux")]
+    fn start_isolated<I, S>(hosts: I) -> io::Result<(ProxyHandle, u16)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let (ns, listener) = crate::netns::NetNs::create()?;
+        let (mut handle, port) = Self::serve_on_thread(listener, hosts)?;
+        handle.netns = Some(ns);
+        Ok((handle, port))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start_isolated<I, S>(_hosts: I) -> io::Result<(ProxyHandle, u16)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "network namespaces need Linux"))
+    }
+
+    fn serve_on_thread<I, S>(std_listener: std::net::TcpListener, hosts: I) -> io::Result<(ProxyHandle, u16)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         std_listener.set_nonblocking(true)?;
         let (handle, state) = Self::prepare(hosts, std_listener.local_addr()?.port());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -209,9 +250,20 @@ impl HostFilterProxy {
         let token: String =
             rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
         let state = Arc::new(State { allow: allow.clone(), expected_auth: basic_auth(&token) });
-        (ProxyHandle { port, token, allow, cancel: CancellationToken::new() }, state)
+        let handle = ProxyHandle {
+            port,
+            token,
+            allow,
+            cancel: CancellationToken::new(),
+            #[cfg(target_os = "linux")]
+            netns: None,
+        };
+        (handle, state)
     }
 }
+
+/// Whether the proxy is isolated in its own network namespace, and its host set.
+type PoolKey = (bool, Vec<String>);
 
 /// Proxies shared per distinct host set.
 ///
@@ -220,7 +272,7 @@ impl HostFilterProxy {
 /// live as long as the pool.
 #[derive(Debug, Default)]
 pub struct ProxyPool {
-    proxies: Mutex<HashMap<Vec<String>, Arc<ProxyHandle>>>,
+    proxies: Mutex<HashMap<PoolKey, Arc<ProxyHandle>>>,
 }
 
 impl ProxyPool {
@@ -231,12 +283,24 @@ impl ProxyPool {
 
     /// The proxy for this host set, started on first use.
     pub fn get(&self, hosts: &[String]) -> Result<Arc<ProxyHandle>, SandboxError> {
-        let key = HostAllowlist::new(hosts).entries();
+        self.get_or_start(hosts, false)
+    }
+
+    /// Like [`get`](Self::get), but listening inside a private network namespace (Linux only).
+    pub(crate) fn get_isolated(&self, hosts: &[String]) -> Result<Arc<ProxyHandle>, SandboxError> {
+        self.get_or_start(hosts, true)
+    }
+
+    fn get_or_start(&self, hosts: &[String], isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+        let entries = HostAllowlist::new(hosts).entries();
+        let key = (isolated, entries.clone());
         let mut map = self.proxies.lock().map_err(|_| SandboxError("proxy pool lock poisoned".into()))?;
         if let Some(h) = map.get(&key) {
             return Ok(h.clone());
         }
-        let (handle, _port) = HostFilterProxy::start_on_thread(&key)
+        let started =
+            if isolated { HostFilterProxy::start_isolated(&entries) } else { HostFilterProxy::start_on_thread(&entries) };
+        let (handle, _port) = started
             .map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?;
         let handle = Arc::new(handle);
         map.insert(key, handle.clone());

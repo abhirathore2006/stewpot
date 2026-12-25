@@ -14,10 +14,10 @@
 //!   directories of a denied path are bound onto themselves so they cannot be renamed.
 //! - `--chdir` to the command's working directory.
 //!
-//! Known gap: `Hosts` needs `--share-net` so the command can reach the proxy on the host's
-//! loopback, which means the proxy is advisory there: a command that ignores `HTTP(S)_PROXY`
-//! can connect directly. Closing it needs a private network namespace bridged to the proxy
-//! over a Unix socket; until then this backend does not fully meet SBX-5 for `Hosts`.
+//! With `Hosts`, the whole `bwrap` command runs through `nsenter` inside a private network
+//! namespace where the filtering proxy's port is the only thing to connect to (see `netns`).
+//! `--share-net` then shares that namespace, not the host's, so ignoring `HTTP(S)_PROXY` gets a
+//! command nowhere (SBX-5). When the namespace cannot be created, the command does not run.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,8 +34,13 @@ const SYSTEM_READ_PATHS: &[&str] =
 
 /// Find `bwrap` on the PATH of this process.
 pub fn find_bwrap() -> Option<PathBuf> {
+    find_program("bwrap")
+}
+
+/// Find a program on the PATH of this process.
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join("bwrap")).find(|c| c.is_file())
+    std::env::split_paths(&path).map(|d| d.join(name)).find(|c| c.is_file())
 }
 
 fn path_string(p: &Path) -> Result<String, SandboxError> {
@@ -166,17 +171,28 @@ impl Sandbox for BubblewrapSandbox {
     }
 
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
-        let args = self.build_args(&cmd, profile)?;
+        let mut args = self.build_args(&cmd, profile)?;
+        let mut program = path_string(&self.bwrap)?;
         let mut env = cmd.env;
         if let NetworkAccess::Hosts(h) = &profile.network {
             if !h.is_empty() {
-                let proxy = self.proxies.get(h)?;
+                let proxy = self.proxies.get_isolated(h)?;
                 env.remove("NO_PROXY");
                 env.remove("no_proxy");
                 env.extend(proxy.proxy_env());
+
+                let pid = proxy.netns_pid().ok_or_else(|| SandboxError("the egress proxy is not isolated".into()))?;
+                let nsenter = find_program("nsenter")
+                    .ok_or_else(|| SandboxError("limiting network hosts needs `nsenter` (util-linux)".into()))?;
+                let mut outer: Vec<String> =
+                    ["--user", "--net", "--preserve-credentials", "--target"].map(String::from).to_vec();
+                outer.extend([pid.to_string(), "--".into(), program]);
+                outer.append(&mut args);
+                program = path_string(&nsenter)?;
+                args = outer;
             }
         }
-        Ok(CommandSpec { program: path_string(&self.bwrap)?, args, cwd: cmd.cwd, env, stdin: cmd.stdin })
+        Ok(CommandSpec { program, args, cwd: cmd.cwd, env, stdin: cmd.stdin })
     }
 }
 
@@ -277,11 +293,11 @@ mod tests {
     }
 
     #[test]
-    fn wrap_sets_program_and_proxy_env() {
+    fn wrap_runs_bwrap_directly_without_hosts() {
         let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
-        let w = sb.wrap(cmd(), &profile(NetworkAccess::Hosts(vec!["a.com".into()]))).unwrap();
+        let w = sb.wrap(cmd(), &profile(NetworkAccess::None)).unwrap();
         assert_eq!(w.program, "/usr/bin/bwrap");
-        assert!(w.env.get("HTTPS_PROXY").is_some_and(|u| u.contains("@127.0.0.1:")));
+        assert!(!w.env.contains_key("HTTPS_PROXY"));
         assert_eq!(w.args.last().map(String::as_str), Some("a b"));
     }
 

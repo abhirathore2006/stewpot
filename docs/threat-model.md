@@ -109,7 +109,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 These are accepted for now and listed so nobody relies on protection that does not exist.
 
 - **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
-- **The Linux host allowlist is advisory.** Filesystem limits and full network blocking are tested with real commands under Bubblewrap, but the host allowlist relies on proxy environment variables, so a process that ignores them can reach any host the network namespace allows.
+- **Linux commands can reach local Unix sockets.** Even with the network off, a sandboxed command can connect to any socket file the user may use, such as Docker's, which can amount to control of the host. macOS blocks this.
 - **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
 - **The shell parser is heuristic.** Constructs it cannot see through (`$(...)`, `eval` of variables, here-docs) are marked opaque and need approval in manual mode. In dangerous mode only the sandbox stands behind them.
 - **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.

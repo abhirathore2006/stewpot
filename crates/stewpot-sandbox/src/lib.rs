@@ -18,6 +18,8 @@
 #![warn(missing_docs)]
 
 mod bubblewrap;
+#[cfg(target_os = "linux")]
+mod netns;
 mod paths;
 mod proxy;
 mod seatbelt;
@@ -104,10 +106,8 @@ pub fn availability_report() -> String {
         lines.push("  windows: no backend exists yet (not relevant on this OS)".into());
     }
     lines.push("  container, microVM, remote: not implemented".into());
-    if cfg!(target_os = "linux") {
-        lines.push(
-            "  note: on Linux, NetworkAccess::Hosts shares the host network, so the egress proxy is advisory".into(),
-        );
+    if cfg!(target_os = "linux") && bubblewrap::find_program("nsenter").is_none() {
+        lines.push("  note: `nsenter` (util-linux) is missing, so commands limited to certain hosts cannot run".into());
     }
 
     let chosen = detect();

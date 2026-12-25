@@ -1926,6 +1926,7 @@ name = "stewpot-sandbox"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "rand 0.8.8",
  "stewpot-core",
  "tempfile",
