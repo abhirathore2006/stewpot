@@ -18,6 +18,9 @@
 //! namespace where the filtering proxy's port is the only thing to connect to (see `netns`).
 //! `--share-net` then shares that namespace, not the host's, so ignoring `HTTP(S)_PROXY` gets a
 //! command nowhere (SBX-5). When the namespace cannot be created, the command does not run.
+//!
+//! Unless the network is `Any`, a seccomp filter also refuses Unix sockets, which no network
+//! namespace covers and which could reach the likes of Docker (see `seccomp`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -173,6 +176,10 @@ impl Sandbox for BubblewrapSandbox {
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
         let mut args = self.build_args(&cmd, profile)?;
         let mut program = path_string(&self.bwrap)?;
+        #[cfg(target_os = "linux")]
+        if profile.network != NetworkAccess::Any {
+            args.splice(0..0, ["--seccomp".to_string(), "3".to_string()]);
+        }
         let mut env = cmd.env;
         if let NetworkAccess::Hosts(h) = &profile.network {
             if !h.is_empty() {
@@ -191,6 +198,17 @@ impl Sandbox for BubblewrapSandbox {
                 program = path_string(&nsenter)?;
                 args = outer;
             }
+        }
+        #[cfg(target_os = "linux")]
+        if profile.network != NetworkAccess::Any {
+            let filter =
+                crate::seccomp::filter_path().map_err(|e| SandboxError(format!("cannot create seccomp filter: {e}")))?;
+            // `sh` only opens the filter as descriptor 3; everything else is passed through as is.
+            let mut outer: Vec<String> = ["-c", r#"exec 3<"$0" && exec "$@""#].map(String::from).to_vec();
+            outer.extend([filter, program]);
+            outer.append(&mut args);
+            program = "/bin/sh".into();
+            args = outer;
         }
         Ok(CommandSpec { program, args, cwd: cmd.cwd, env, stdin: cmd.stdin })
     }
@@ -293,9 +311,9 @@ mod tests {
     }
 
     #[test]
-    fn wrap_runs_bwrap_directly_without_hosts() {
+    fn wrap_runs_bwrap_directly_with_any_network() {
         let sb = BubblewrapSandbox::with_program("/usr/bin/bwrap");
-        let w = sb.wrap(cmd(), &profile(NetworkAccess::None)).unwrap();
+        let w = sb.wrap(cmd(), &profile(NetworkAccess::Any)).unwrap();
         assert_eq!(w.program, "/usr/bin/bwrap");
         assert!(!w.env.contains_key("HTTPS_PROXY"));
         assert_eq!(w.args.last().map(String::as_str), Some("a b"));

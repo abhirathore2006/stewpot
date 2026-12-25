@@ -323,3 +323,35 @@ async fn common_tools_run_under_the_profile() {
     assert_eq!(out.status, Some(0), "{}", out.output);
     assert_eq!(out.output.trim(), "a");
 }
+
+#[tokio::test]
+async fn unix_sockets_are_out_of_reach_without_full_network() {
+    let ws = tempfile::tempdir().unwrap();
+    let path = ws.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let _ = s.write_all(b"REACHED").await;
+        }
+    });
+    let Some(sb) = sandbox().await else { return };
+    let connect = "import socket\ns = socket.socket(socket.AF_UNIX)\ns.connect('daemon.sock')\nprint(s.recv(9))";
+    for (network, reachable) in [
+        (NetworkAccess::None, false),
+        (NetworkAccess::Hosts(vec!["localhost".into()]), false),
+        (NetworkAccess::Any, true),
+    ] {
+        let p = profile(vec![ws.path().to_path_buf()], network);
+        let out = run(&sb, spec("python3", &["-c", connect], ws.path()), &p).await;
+        assert_eq!(out.output.contains("REACHED"), reachable, "{:?}: {}", p.network, out.output);
+        assert!(reachable || out.output.contains("PermissionError"), "{}", out.output);
+    }
+    // Pairs within the command still work; io_uring, which could open sockets unseen, does not.
+    let script = "import socket, ctypes, os\na, b = socket.socketpair()\na.send(b'hi')\nprint(b.recv(2))\n\
+                  libc = ctypes.CDLL(None, use_errno=True)\n\
+                  print(libc.syscall(425, 1, None), os.strerror(ctypes.get_errno()))";
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    let out = run(&sb, spec("python3", &["-c", script], ws.path()), &p).await;
+    assert!(out.output.contains("b'hi'"), "{}", out.output);
+    assert!(out.output.contains("-1 Function not implemented"), "{}", out.output);
+}

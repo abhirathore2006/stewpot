@@ -23,6 +23,8 @@ mod netns;
 mod paths;
 mod proxy;
 mod seatbelt;
+#[cfg(target_os = "linux")]
+mod seccomp;
 
 use std::sync::Arc;
 
