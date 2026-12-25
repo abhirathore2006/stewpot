@@ -96,6 +96,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot` | Rust SDK |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
+| `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 
 ## Status
 
@@ -105,9 +106,9 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | M1 core loop: sessions, tools, sandbox, providers, resume, replay | Done |
 | M2 SDKs: TypeScript, Python, Rust, codegen | Done |
 | M3 safe autonomy: auto-mode reviewer, hooks, budgets, checkpoints | Done |
-| M4 ecosystem: skills, memory, declarative tools, plugins | Done |
-| M5 long-running agents: subagents, tasks, timers, schedules, messaging | Done |
-| M6 reach: ACP, A2A, AG-UI adapters | Done |
+| M4 ecosystem: MCP client, skills, memory, declarative tools, plugins | Partly done |
+| M5 long-running agents: subagents, tasks, timers, schedules, messaging | Partly done |
+| M6 reach: ACP, A2A, AG-UI adapters | Partly done |
 
 Code mode (TOOL-13) is experimental and off by default. Turn it on with
 `stewpot run --enable tools.code_mode`: the model can then write a JavaScript program that calls
@@ -116,8 +117,15 @@ its tools, and each call passes the same policy checks as a direct one.
 Tool search (TOOL-12) is experimental too: with `--enable tools.search` and more than 20 outside
 tools, the model sees a search tool instead of the whole catalogue.
 
-Not built yet: MCP file uploads, scratchpads shared
-between sessions, and a Windows sandbox.
+Not built yet:
+
+- **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
+  MCP Apps, file uploads, and Stewpot as an MCP server.
+- **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
+- **Always-on:** named agents (`agent/*`), webhooks, health checks, named time zones in schedules.
+- **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
+
+[docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.
 
 ## Development
 
