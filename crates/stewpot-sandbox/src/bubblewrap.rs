@@ -10,7 +10,8 @@
 //! - Writes: `--bind` of each write root (which must exist).
 //! - `deny_paths` (POL-5), mounted last so they cover the binds: an existing directory gets an
 //!   empty read-only `--tmpfs`; an existing file gets `--ro-bind /dev/null`. A deny path that
-//!   does not exist when the command starts has nothing to hide and is skipped.
+//!   does not exist when the command starts has nothing to hide and is skipped. Writable parent
+//!   directories of a denied path are bound onto themselves so they cannot be renamed.
 //! - `--chdir` to the command's working directory.
 //!
 //! Known gap: `Hosts` needs `--share-net` so the command can reach the proxy on the host's
@@ -18,6 +19,7 @@
 //! can connect directly. Closing it needs a private network namespace bridged to the proxy
 //! over a Unix socket; until then this backend does not fully meet SBX-5 for `Hosts`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -99,6 +101,7 @@ impl BubblewrapSandbox {
         }
         a.extend(["--dev", "/dev", "--proc", "/proc"].map(String::from));
 
+        let mut write_roots = Vec::new();
         for w in &profile.write_roots {
             let w = canonicalize_lossy(w)?;
             if !w.exists() {
@@ -106,14 +109,43 @@ impl BubblewrapSandbox {
             }
             let s = path_string(&w)?;
             a.extend(["--bind".to_string(), s.clone(), s]);
+            write_roots.push(w);
         }
 
+        // Sorted so a parent comes before its children. A path below a denied directory is
+        // already hidden, and mounting over it inside the read-only tmpfs would fail.
+        let mut denies = BTreeSet::new();
         for d in &profile.deny_paths {
             let d = canonicalize_lossy(d)?;
-            let s = path_string(&d)?;
+            if d.exists() {
+                denies.insert(d);
+            }
+        }
+        let all = denies.clone();
+        denies.retain(|d| !d.ancestors().skip(1).any(|p| all.contains(p)));
+
+        // A mount point cannot be renamed, but its parent directories can, which would leave
+        // the denied path under a new name for the next command. Pin each writable parent by
+        // making it a mount point as well.
+        let mut pins = BTreeSet::new();
+        for d in &denies {
+            let parents = d.ancestors().skip(1);
+            pins.extend(
+                parents
+                    .filter(|p| write_roots.iter().any(|w| p.starts_with(w)) && !write_roots.iter().any(|w| w == p))
+                    .map(Path::to_path_buf),
+            );
+        }
+        for p in &pins {
+            let s = path_string(p)?;
+            a.extend(["--bind".to_string(), s.clone(), s]);
+        }
+
+        for d in &denies {
+            let s = path_string(d)?;
             if d.is_dir() {
                 a.extend(["--tmpfs".to_string(), s.clone(), "--remount-ro".to_string(), s]);
-            } else if d.exists() {
+            } else {
                 a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s]);
             }
         }

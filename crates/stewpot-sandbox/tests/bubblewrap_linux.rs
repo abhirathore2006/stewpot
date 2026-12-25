@@ -1,0 +1,303 @@
+//! Real runs of the Bubblewrap backend through `stewpot_core::sandbox::run_command`.
+//!
+//! Tests skip when `bwrap` is missing or cannot create namespaces, unless
+//! `STEWPOT_REQUIRE_BWRAP` is set (CI and `scripts/linux-test.sh` set it).
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use stewpot_core::sandbox::{
+    allowlisted_env, run_command, CommandSpec, ExecOutput, NetworkAccess, ResourceLimits, Sandbox, SandboxProfile,
+};
+use stewpot_sandbox::BubblewrapSandbox;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+fn profile(write_roots: Vec<PathBuf>, network: NetworkAccess) -> SandboxProfile {
+    SandboxProfile {
+        read_roots: vec![],
+        write_roots,
+        deny_paths: vec![],
+        network,
+        limits: ResourceLimits { wall: Duration::from_secs(30), ..Default::default() },
+    }
+}
+
+fn spec(program: &str, args: &[&str], cwd: &Path) -> CommandSpec {
+    CommandSpec {
+        program: program.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: cwd.to_path_buf(),
+        env: allowlisted_env(&[]),
+        stdin: None,
+    }
+}
+
+async fn run(sb: &BubblewrapSandbox, cmd: CommandSpec, p: &SandboxProfile) -> ExecOutput {
+    let wrapped = sb.wrap(cmd, p).expect("wrap");
+    run_command(&wrapped, &p.limits, &CancellationToken::new(), None).await.expect("spawn")
+}
+
+async fn sandbox() -> Option<BubblewrapSandbox> {
+    let problem = match BubblewrapSandbox::detect() {
+        None => "bwrap is not installed".to_string(),
+        Some(sb) => {
+            let out = run(&sb, spec("true", &[], Path::new("/")), &profile(vec![], NetworkAccess::None)).await;
+            if out.status == Some(0) {
+                return Some(sb);
+            }
+            format!("bwrap cannot run here: {}", out.output)
+        }
+    };
+    assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none(), "{problem}");
+    eprintln!("{problem}; skipping");
+    None
+}
+
+fn curl() -> Option<&'static str> {
+    ["/usr/bin/curl", "/opt/homebrew/bin/curl", "/usr/local/bin/curl"].into_iter().find(|p| Path::new(p).is_file())
+}
+
+/// A local HTTP server answering `hello` to every request.
+async fn origin() -> u16 {
+    let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn writes_only_inside_write_roots() {
+    let ws = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+
+    let inside = ws.path().join("inside");
+    let out = run(&sb, spec("touch", &[inside.to_str().unwrap()], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert!(inside.exists());
+
+    let outside = other.path().join("outside");
+    let out = run(&sb, spec("touch", &[outside.to_str().unwrap()], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0));
+    assert!(out.output.contains("Read-only file system"), "{}", out.output);
+    assert!(!outside.exists());
+
+    // Shell redirection to /dev/null and a nested directory inside the root both work.
+    let out = run(&sb, spec("/bin/sh", &["-c", "mkdir -p a/b && echo x > a/b/f && echo y > /dev/null && cat a/b/f"], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert_eq!(out.output.trim(), "x");
+}
+
+#[tokio::test]
+async fn write_root_with_quotes_in_its_name() {
+    let base = tempfile::tempdir().unwrap();
+    let ws = base.path().join(r#"we"ird\ dir"#);
+    std::fs::create_dir(&ws).unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.clone()], NetworkAccess::None);
+    let f = ws.join("f");
+    let out = run(&sb, spec("touch", &[f.to_str().unwrap()], &ws), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    let sibling = base.path().join("sibling");
+    let out = run(&sb, spec("touch", &[sibling.to_str().unwrap()], &ws), &p).await;
+    assert_ne!(out.status, Some(0));
+}
+
+#[tokio::test]
+async fn deny_path_inside_workspace_is_unreadable_and_unwritable() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir(ws.path().join("secrets")).unwrap();
+    std::fs::write(ws.path().join("secrets/key"), "TOPSECRET").unwrap();
+    std::fs::write(ws.path().join(".env"), "TOKEN=abc").unwrap();
+    std::fs::write(ws.path().join("public"), "hello").unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.deny_paths = vec![ws.path().join("secrets"), ws.path().join(".env")];
+
+    let out = run(&sb, spec("cat", &["public"], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+
+    for target in ["secrets/key", ".env"] {
+        let out = run(&sb, spec("cat", &[target], ws.path()), &p).await;
+        assert_ne!(out.status, Some(0), "{target} was readable");
+        assert!(!out.output.contains("TOPSECRET") && !out.output.contains("TOKEN"), "{}", out.output);
+    }
+    let out = run(&sb, spec("/bin/sh", &["-c", "echo pwned > .env"], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0));
+    assert_eq!(std::fs::read_to_string(ws.path().join(".env")).unwrap(), "TOKEN=abc");
+    let out = run(&sb, spec("ls", &["secrets"], ws.path()), &p).await;
+    // A denied directory looks empty.
+    assert_eq!(out.output.trim(), "");
+    // A hard link or a symlink does not give a second name that escapes the rule.
+    let out = run(&sb, spec("/bin/sh", &["-c", "ln .env hl; cat hl; ln -s secrets/key sl; cat sl"], ws.path()), &p).await;
+    assert!(!out.output.contains("TOPSECRET") && !out.output.contains("TOKEN"), "{}", out.output);
+}
+
+#[tokio::test]
+async fn deny_path_cannot_be_moved_out_from_under_the_rule() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("conf/creds")).unwrap();
+    std::fs::write(ws.path().join("conf/creds/key"), "TOPSECRET").unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.deny_paths = vec![ws.path().join("conf/creds")];
+    let out = run(&sb, spec("/bin/sh", &["-c", "mv conf moved; cat moved/creds/key"], ws.path()), &p).await;
+    assert!(!out.output.contains("TOPSECRET"), "{}", out.output);
+    assert!(ws.path().join("conf/creds/key").exists());
+    // Nor does a later command, with fresh mounts, find the secret under a new name.
+    let out = run(&sb, spec("/bin/sh", &["-c", "cat moved/creds/key"], ws.path()), &p).await;
+    assert!(!out.output.contains("TOPSECRET"), "{}", out.output);
+    // The directory around the denied path stays writable.
+    let out = run(&sb, spec("/bin/sh", &["-c", "echo ok > conf/other && cat conf/other"], ws.path()), &p).await;
+    assert_eq!(out.output.trim(), "ok");
+}
+
+#[tokio::test]
+async fn nested_deny_paths_still_start() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir(ws.path().join("secrets")).unwrap();
+    std::fs::write(ws.path().join("secrets/key"), "TOPSECRET").unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.deny_paths = vec![ws.path().join("secrets"), ws.path().join("secrets/key")];
+    let out = run(&sb, spec("/bin/sh", &["-c", "cat secrets/key; echo started"], ws.path()), &p).await;
+    assert!(out.output.contains("started"), "{}", out.output);
+    assert!(!out.output.contains("TOPSECRET"), "{}", out.output);
+}
+
+#[tokio::test]
+async fn whole_file_system_is_readable_when_read_roots_is_empty() {
+    let ws = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    let out = run(&sb, spec("cat", &["/etc/hosts"], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert!(out.output.contains("localhost"));
+}
+
+#[tokio::test]
+async fn read_roots_limit_reads() {
+    let ws = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("mine"), "MINE").unwrap();
+    std::fs::write(other.path().join("theirs"), "THEIRS").unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![], NetworkAccess::None);
+    p.read_roots = vec![ws.path().to_path_buf()];
+    let out = run(&sb, spec("cat", &["mine"], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert!(out.output.contains("MINE"));
+    let theirs = other.path().join("theirs");
+    let out = run(&sb, spec("cat", &[theirs.to_str().unwrap()], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0));
+    assert!(!out.output.contains("THEIRS"));
+}
+
+#[tokio::test]
+async fn no_network_blocks_curl() {
+    let Some(curl) = curl() else {
+        eprintln!("curl not installed; skipping");
+        return;
+    };
+    let ws = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    let out = run(&sb, spec(curl, &["-sS", "--max-time", "5", "http://example.com"], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0), "{}", out.output);
+    assert!(!out.output.contains("Example Domain"));
+
+    // Loopback is network too.
+    let port = origin().await;
+    let url = format!("http://127.0.0.1:{port}/");
+    let out = run(&sb, spec(curl, &["-sS", "--max-time", "5", &url], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0), "{}", out.output);
+    assert!(!out.output.contains("hello"));
+}
+
+#[tokio::test]
+async fn any_network_allows_curl_to_a_local_server() {
+    let Some(curl) = curl() else {
+        eprintln!("curl not installed; skipping");
+        return;
+    };
+    let ws = tempfile::tempdir().unwrap();
+    let port = origin().await;
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::Any);
+    let url = format!("http://127.0.0.1:{port}/");
+    let out = run(&sb, spec(curl, &["-sS", "--max-time", "5", &url], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert_eq!(out.output, "hello");
+}
+
+#[tokio::test]
+async fn hosts_network_is_filtered_by_the_proxy() {
+    let Some(curl) = curl() else {
+        eprintln!("curl not installed; skipping");
+        return;
+    };
+    let ws = tempfile::tempdir().unwrap();
+    let port = origin().await;
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::Hosts(vec!["localhost".into()]));
+
+    // Allowed host, through the proxy from the environment.
+    let url = format!("http://localhost:{port}/");
+    let out = run(&sb, spec(curl, &["-sS", "--max-time", "5", &url], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert_eq!(out.output, "hello");
+
+    // Same server under a name that is not allowlisted: the proxy refuses it.
+    let url = format!("http://127.0.0.1:{port}/");
+    let out = run(&sb, spec(curl, &["-sS", "--fail", "--max-time", "5", &url], ws.path()), &p).await;
+    assert_ne!(out.status, Some(0), "{}", out.output);
+    assert!(out.output.contains("403"), "{}", out.output);
+    // Known gap (see the module docs): a command that ignores the proxy is not blocked yet.
+}
+
+#[tokio::test]
+async fn timeout_still_kills_a_sandboxed_sleep() {
+    let ws = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.limits.wall = Duration::from_millis(500);
+    let start = Instant::now();
+    let out = run(&sb, spec("/bin/sh", &["-c", "(sleep 2; touch orphan) & sleep 30; echo never"], ws.path()), &p).await;
+    assert!(out.timed_out);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(!out.output.contains("never"));
+    // The background child died with the PID namespace.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!ws.path().join("orphan").exists());
+}
+
+#[tokio::test]
+async fn common_tools_run_under_the_profile() {
+    let ws = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    let p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    let script = "set -e; id -un >/dev/null; date >/dev/null; ls / >/dev/null; \
+                  printf 'b\\na\\n' | sort | head -1; git --version >/dev/null 2>&1 || true; \
+                  python3 -c 'print(1)' >/dev/null 2>&1 || true";
+    let out = run(&sb, spec("/bin/sh", &["-c", script], ws.path()), &p).await;
+    assert_eq!(out.status, Some(0), "{}", out.output);
+    assert_eq!(out.output.trim(), "a");
+}

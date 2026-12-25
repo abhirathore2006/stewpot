@@ -109,7 +109,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 These are accepted for now and listed so nobody relies on protection that does not exist.
 
 - **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
-- **Bubblewrap (Linux) is not verified on real hardware** in CI beyond the build. Its host allowlist relies on proxy environment variables, so a process that ignores them can reach any host the network namespace allows.
+- **The Linux host allowlist is advisory.** Filesystem limits and full network blocking are tested with real commands under Bubblewrap, but the host allowlist relies on proxy environment variables, so a process that ignores them can reach any host the network namespace allows.
 - **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
 - **The shell parser is heuristic.** Constructs it cannot see through (`$(...)`, `eval` of variables, here-docs) are marked opaque and need approval in manual mode. In dangerous mode only the sandbox stands behind them.
 - **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.
