@@ -1,112 +1,150 @@
 # Cloud and always-on capabilities
 
-Status: **proposal, 26 December 2026. Nothing here is approved or built unless "Today" says so.**
+Status: **proposal, 26 December 2026. The direction is the owner's; the staging and details are proposed. Nothing here
+is built unless "Today" says so.**
 
-"Today" was checked against the code. Statements about other systems come from their documentation, or
-for OpenWorker from reading its source; none of them was run. Priorities are a recommendation.
+"Today" was checked against the code. Statements about other systems come from their documentation, or for OpenWorker
+from reading its source; none of them was run.
 
 ## The idea
 
-An always-on agent is a durable identity that wakes on events, not a process that never stops
-([Cloudflare][cf]). The systems studied converge on three parts that can each fail and be replaced alone
-([Anthropic][ma]):
+**Each person runs their own Stewpot in the cloud, and controls all of it.** They reach it from the web, the command
+line or a desktop app. Their agents keep working while they are away, work together, and publish what they make.
+
+Decided by the owner:
+
+- Individuals set up and use their own installation. A shared, hosted service is not a goal for now.
+- Storage is the local disk by default. Postgres, S3-compatible object storage and others can replace it.
+- Agents can publish artifacts. Hosting small apps may follow.
+- Access from the web, our CLI and a custom desktop app. (Requirements v1 listed a desktop GUI as out of scope; this
+  replaces that.)
+- Agents and sessions communicate, so orchestration works out of the box.
 
 ```
-clients, webhooks, schedules
-            |
-      API servers (any number, no state)
-            |
-   durable store: session log, queue, timers      object storage: files, snapshots
-            |
-      workers (run the agent loop, claim one session at a time)
-            |
-      one sandbox per session (runs commands, holds no secrets)
+ web app      CLI      desktop app      SDKs            visitors to published artifacts
+    \          |           |            /                            |
+     one signed-in API (the same one for all)             separate address, no access to the API
+                \                                                    /
+                 Stewpot server: agents, schedules, webhooks, orchestration, artifacts
+                 |                        |                         |
+        store (files; or Postgres)   objects (disk; or S3)   sandbox for each session
 ```
 
-The local, single-binary mode stays. It uses the same interfaces with files or SQLite behind them.
+An always-on agent is a saved identity that wakes on events, not a process that never stops ([Cloudflare][cf]). The
+session log, the agent loop and the sandbox stay separate, so one can fail without losing the others ([Anthropic][ma]).
 
-## Stage 1: one trusted team, self-hosted
+## Stage 1: your own Stewpot in the cloud
+
+### Setup and storage
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-1 | **Durable store behind an interface** | Missing. Logs, schedules, tokens and memory are local files | A store interface; local files or SQLite, and Postgres. Same order and hashes on both |
-| CLD-2 | **One writer per session, across machines** | Partial. A file lock, on one machine only | A lease with a number that rises on each claim, checked on every append, so a paused worker cannot write late |
-| CLD-3 | **Any worker can continue a session** | Partial. Resume from the log works in a new process | Remove state held only in memory, such as pending approvals and message idempotency keys |
-| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown" | Pass idempotency keys to tools; limit repeated recovery of a turn that keeps crashing |
-| CLD-5 | **Remote sandbox** | Missing. The interface only wraps a local command | An interface to start, run, stream, cancel, copy files and stop; a container backend first |
-| CLD-6 | **Workspace snapshots in object storage** | Partial. Local checkpoints before edits | Snapshots tied to a position in the log, restored into a new sandbox |
+| CLD-17 | **Easy install** | Missing. Development image only | One small image and a Compose file, first-run setup, upgrades |
+| CLD-1 | **Replaceable storage** | Missing. Logs, schedules, tokens and memory are read and written as files directly | One interface for records and one for files, with the local disk as default. One shared test suite that every backend must pass |
+| CLD-33 | **Postgres and S3-compatible backends** | Missing | Built on CLD-1; moving between backends without losing the hash chain |
+| CLD-34 | **Backup, restore and export** | Missing | One command each; a restore must not restart paused agents |
+| CLD-18 | **Event format ready for growth** | Partial. Versioned protocol, sequence, hash chain | Agent, cause, owner and writer number on events from the start |
+| CLD-15 | **Safe restarts** | Missing. No health check or clean stop on SIGTERM | Health checks; finish or save the current step, then stop |
+| CLD-35 | **Sandbox that works inside a container** | Partial. Works in Docker only with security options loosened | A setup that is safe by default on common hosts, and a clear refusal when it is not |
+
+### Always-on agents
+
+| ID | Capability | Today | What is needed |
+| --- | --- | --- | --- |
+| CLD-13 | **Named agents** | Missing. The planned `agent/*` methods do not exist | Create, pause, resume, stop; each with its own mode, rules, credentials and budget; restart after a crash |
+| CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
+| CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
+| CLD-9 | **Approvals that wait for days** | Partial. Expire to "reject" after 5 minutes by default; held in memory | Saved, survive a restart, answerable from any client |
+| CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
+| CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session | Daily limits per agent; stop everything at once, subagents included |
+| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown" | Limit repeated recovery of a turn that keeps crashing |
+
+### Orchestration
+
+| ID | Capability | Today | What is needed |
+| --- | --- | --- | --- |
+| CLD-36 | **Agents that message each other** | Partial. Between one owner's sessions, with hop and message limits | Ask and wait for the reply; address a named agent; save messages for one that is asleep; a list of allowed peers |
+| CLD-37 | **Shared task list** | Partial. A task belongs to the session that started it | Agents add, claim, finish and hand over tasks, with dependencies; only one agent can claim each |
+| CLD-38 | **Ready-made patterns** | Partial. One agent can start subagents, up to 16, 3 levels deep | Fan out and collect, pipeline, reviewer, and lead with workers, from the SDKs and by agents |
+| CLD-39 | **One view of the whole team** | Partial. Child sessions record their parent | See who is doing what, waiting for whom, and the cost; pause or stop the whole tree |
+| CLD-40 | **Passing work by reference** | Missing | Agents share artifacts instead of pasting content. A message never grants permission |
+
+### Artifacts
+
+| ID | Capability | Today | What is needed |
+| --- | --- | --- | --- |
+| CLD-41 | **Create and keep artifacts** | Missing | Pages, documents, images and files, with versions and a record of which session made them |
+| CLD-42 | **Publish** | Missing | Private by default; then a link or public. Publishing is an action the permission rules cover; unpublish at once |
+| CLD-43 | **Safe viewing** | Missing | A separate address from the API, so a page made by an agent can never act as the signed-in owner |
+
+### Access and control
+
+| ID | Capability | Today | What is needed |
+| --- | --- | --- | --- |
+| CLD-44 | **Web app** | Missing | Sessions, agents, tasks, approvals, artifacts, schedules, budgets and settings; usable on a phone |
+| CLD-45 | **CLI for a remote Stewpot** | Missing. The CLI runs locally | `stewpot connect`, then the same commands against the server |
+| CLD-46 | **Sign-in for one owner** | Partial. Scoped, expiring, revocable tokens | Browser sign-in with a passkey, a list of signed-in devices, revoke each |
+| CLD-8, 19 | **Leave and come back** | Partial. SDKs can connect and read events from a position | Automatic reconnect; no duplicate sessions on retry; the same SDK calls locally and remotely |
+| CLD-20 | **Sign-in to remote MCP servers** | Missing | OAuth and stored tokens |
 | CLD-7 | **Secrets stay out of the sandbox** | Partial. Host allowlist proxy, no credential insertion | The proxy adds the real credential for approved hosts only |
-| CLD-8 | **Start a run and leave** | Partial. Reading events from a position and message idempotency keys work | Idempotent session creation; keys that survive a restart; reconnect tested across servers |
-| CLD-9 | **Approvals that wait for days at no cost** | Partial. Approvals expire to "reject", but the turn waits in memory | Store the request, free the worker, re-check policy when answered, send it to a named person or channel |
-| CLD-10 | **Schedules that work across servers** | Partial. Cron, missed-run and overlap rules work on one machine | Fire from the shared store; named time zones; tell the owner when a run fails |
-| CLD-11 | **Signed inbound webhooks** | Missing | Verify the signature, drop duplicates, queue durably, label the content untrusted |
-| CLD-12 | **Outbound webhooks** | Missing | Signed notices for finished, failed and approval needed; retries; protection against internal addresses |
-| CLD-13 | **Always-on agents as named objects** | Missing. The planned `agent/*` methods do not exist | Create, pause, resume, stop; own mode, rules, credentials and budget; restart with backoff |
-| CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session | Limits per day and per agent; stop everything at once, subagents included |
-| CLD-15 | **Safe deploys** | Missing. No health check or clean stop on SIGTERM | Health and readiness checks; stop taking work, then finish or hand over the current step |
-| CLD-16 | **Metrics and traces** | Missing. The interface exists with no exporter | OpenTelemetry export without prompt content; queue depth, oldest waiting item, cost |
-| CLD-17 | **Production image and Compose file** | Missing. Development image only | Small non-root image, example with Postgres and object storage, tested backup and restore |
-| CLD-18 | **Event format ready for growth** | Partial. Versioned protocol, sequence and hash chain | Tenant, project, agent version, claim number and cause on events, even with one tenant |
-| CLD-19 | **Same SDK, local or remote** | Partial. SDKs can spawn locally or connect | One session API for both, with automatic reconnect |
-| CLD-20 | **Sign-in to remote MCP servers** | Missing | OAuth and stored tokens; hosted agents cannot use local browser sessions |
 
-## Stage 2: many customers
-
-| ID | Capability | Today | What is needed |
-| --- | --- | --- | --- |
-| CLD-21 | **Organisations, projects and roles** | Partial. Owners and scoped tokens | Enforced on every path, with quotas and rate limits per tenant |
-| CLD-22 | **Company sign-in (OIDC)** | Missing | Group-to-role mapping; an agent's schedules stop or move when its owner leaves |
-| CLD-23 | **Stronger sandbox (gVisor, Kata or microVM)** | Missing | Belongs in stage 1 if untrusted people or code will run on it |
-| CLD-24 | **Versioned agents and rollback** | Missing | Fixed versions of agent and environment; sessions pinned, with a way to migrate them |
-| CLD-25 | **Sessions that last for weeks** | Partial. Compaction works; the log is one growing file | Log segments and snapshots that keep the hash chain checkable |
-| CLD-26 | **Memory that can be reviewed** | Partial. Entries record their origin | Versions, undo, and rules for what untrusted content may write |
-| CLD-27 | **Retention, deletion and audit export** | Missing | Encrypt each session with its own key, so deleting the key deletes the content without breaking the chain |
-| CLD-28 | **Chat and email connectors** | Missing | Slack first; verified senders; approvals from chat need an explicit choice, not free text |
-| CLD-29 | **Kubernetes (Helm) install** | Missing | Upgrades that do not strand running sessions |
-
-## Stage 3: scale
+## Stage 2: more reach
 
 | ID | Capability | Today |
 | --- | --- | --- |
-| CLD-30 | **Autoscaling, scale to zero and warm sandboxes** | Missing |
-| CLD-31 | **Several regions and data residency** | Missing |
-| CLD-32 | **Hosted service: billing, abuse handling, admin console** | Missing |
+| CLD-47 | **Desktop app**, using the same API as the web app; works with a local or a remote Stewpot | Missing |
+| CLD-48 | **Mini apps:** artifacts with a backend. Each needs its own sandbox, data, limits, permissions and off switch | Missing |
+| CLD-28 | **Chat and email:** Slack first; approvals need an explicit choice, not free text | Missing |
+| CLD-5, 6 | **Remote sandboxes** and workspace snapshots | Missing; local checkpoints only |
+| CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
+| CLD-16 | **Metrics and traces** through OpenTelemetry | Missing; the interface exists |
+| CLD-24 | **Agent versions and rollback** | Missing |
+| CLD-25, 26 | **Sessions that last for weeks**, and memory that can be reviewed and undone | Partial |
+| CLD-49 | **Agents on different Stewpots working together**, over A2A | Partial. Others can call Stewpot; it cannot call them |
+
+## Stage 3: only if it is needed
+
+| ID | Capability | Today |
+| --- | --- | --- |
+| CLD-2, 3 | **More than one server:** a rising claim number checked on every append, so a paused server cannot write late | Partial; one machine only |
+| CLD-21, 22 | **Several people:** organisations, roles, company sign-in | Partial; owners and scoped tokens |
+| CLD-27 | **Retention rules and encrypted deletion** | Missing |
+| CLD-29, 30, 31 | **Kubernetes, autoscaling, several regions** | Missing |
+| CLD-32 | **Hosted service** | Missing; not a goal for now |
+
+## Suggested order
+
+1. **Storage:** CLD-18, 1, 15. Everything else saves data through it.
+2. **Agents and orchestration:** CLD-13, 36, 37, 9, 14, 38, 39
+3. **Artifacts and web:** CLD-41, 40, 42, 43, 46, 44
+4. **Cloud setup:** CLD-17, 35, 45, 8, 34, 33
+5. **Triggers and sign-in:** CLD-10, 11, 12, 20, 7, 4
+
+**Exit test for stage 1:** a person installs Stewpot on a small server, starts a team of agents from the web, and closes
+the laptop. The server is killed several times. The work finishes with every log intact and no action silently
+repeated, approvals reach the owner, and the result is published to a link.
+
+## Working assumptions
+
+Change any of these; the first two are costly to change later.
+
+1. The event format carries an owner from the start, though each installation has one.
+2. Every client uses the same public API. The web and desktop apps get no private access.
+3. An unanswered approval becomes "reject". After a crash, the agent asks before repeating anything not known to be safe.
+4. Visitors to a published artifact can only view it. They cannot run code or talk to an agent until CLD-48.
 
 ## From OpenWorker
 
 [OpenWorker][ow] (MIT, SDK in beta) has a Rust engine with a similar aim.
 
-- **Borrow:** session leases with a rising claim number checked on each event commit; workers that pull work; approvals
-  and cancels handled ahead of queued turns; an "outcome unknown" result; the same SDK objects locally and remotely.
+- **Borrow:** the same SDK objects locally and remotely; approvals and cancels handled ahead of queued turns; an
+  "outcome unknown" result; and, for stage 3, session leases with a rising claim number.
 - **Do better:** its agent-made schedules appear to fire only in the single-host mode, and no webhook or chat trigger
-  was found in the Rust engine. Its upgrade guide keeps old worker pools running for old sessions.
+  was found in the Rust engine.
 - **Test for these reported problems:** an unanswered approval blocking later scheduled runs ([#228][ow228]); failed
   runs recorded as "ok" ([#655][ow655]); a loop that scanned every idle session each second ([#1040][ow1040]);
-  "no, don't approve" read as approval ([#520][ow520]).
-
-## Hard to change later
-
-Settle these before building: the event format, who owns a session and how appends work, the line between agent loop
-and sandbox, whether a secret may ever enter a sandbox, and the tenant fields in IDs.
-
-## Decisions needed
-
-1. **First user.** Recommended: one trusted team per deployment, with tenant fields in the format from the start.
-2. **Store.** Recommended: Postgres and S3-compatible storage. A separate workflow engine would be a second source of truth.
-3. **Untrusted code.** If the public can run code on it, CLD-23 moves to stage 1.
-4. **Unanswered approvals and unknown outcomes.** Recommended: expire to "reject", and pause and ask before repeating
-   anything not known to be safe to repeat.
-5. **Self-hosted only, or a hosted service too.** Hosting brings stage 2 forward.
-
-## Suggested order
-
-1. CLD-18, 1, 2, 3 and 4: the store and safe handover
-2. CLD-5, 6 and 7: remote sandboxes
-3. CLD-13, 10, 9, 14, 11 and 12: always-on agents
-4. CLD-8, 15, 16, 17, 19 and 20: operating it
-
-**Exit test for stage 1:** kill workers at every step of a long run. The log must stay one unbroken chain, and no
-action with side effects may repeat silently.
+  waiting on a blocked child using up the lead's budget ([#1074][ow1074]); "no, don't approve" read as approval
+  ([#520][ow520]).
 
 ## Other sources
 
@@ -120,6 +158,7 @@ action with side effects may repeat silently.
 [ow228]: https://github.com/andrewyng/openworker/issues/228
 [ow655]: https://github.com/andrewyng/openworker/issues/655
 [ow1040]: https://github.com/andrewyng/openworker/issues/1040
+[ow1074]: https://github.com/andrewyng/openworker/issues/1074
 [ow520]: https://github.com/andrewyng/openworker/issues/520
 [hb]: https://platform.claude.com/docs/en/api/beta/environments/work/heartbeat
 [fence]: https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
