@@ -19,3 +19,6 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

@@ -71,6 +71,16 @@ jobs:
       - run: cargo xtask schema --check
       - run: cargo xtask sdk --check
 
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target/fuzz
+      - run: scripts/fuzz.sh 60
+
   sdk-typescript:
     runs-on: ubuntu-latest
     steps:

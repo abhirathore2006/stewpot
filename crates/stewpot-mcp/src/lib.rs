@@ -24,6 +24,8 @@ mod transport;
 pub use broker::{BrokerConfig, BrokerEvent, ConnectOptions, McpBroker, ServerState};
 pub use client::{CallOptions, ClientOptions, McpClient};
 pub use error::McpError;
+#[cfg(fuzzing)]
+pub use jsonrpc::fuzz_message;
 pub use revision::Negotiated;
 pub use tools::{CallTarget, McpTool, RemoteTool, ToolAnnotations, WrapOptions};
 pub use transport::CloseReason;

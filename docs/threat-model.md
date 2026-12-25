@@ -112,7 +112,8 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Unrestricted network includes local Unix sockets.** A session allowed any host can also connect to socket files such as Docker's, on macOS and Linux. With no network or a host allowlist, they are blocked.
 - **Code mode runs QuickJS inside the harness process.** Scripts have no file, network or process access and are limited in memory and time, but QuickJS is C code: a memory-safety bug in it would expose the harness itself, outside the sandbox. It is experimental and off by default.
 - **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
-- **The shell parser is heuristic.** Constructs it cannot see through (`$(...)`, `eval` of variables, here-docs) are marked opaque and need approval in manual mode. In dangerous mode only the sandbox stands behind them.
+- **The shell parser is heuristic.** Anything it cannot see through (`$(...)`, unknown variables, here-docs, scripts, `xargs`) is marked opaque: it is never read-only, needs approval in manual mode, and is not covered by an allow rule for a single program. In dangerous mode only the sandbox stands behind it, so a deny rule for a *command* can be avoided there, for example with `$(...)`. Generated commands are compared with real `bash` and `dash` in `tests/shell_differential.rs`; that finds gaps but does not prove there are none.
+- **Relative paths after `cd` are resolved from the workspace.** `cd /x && cat y` is checked as `<workspace>/y`. The sandbox still enforces the real path.
 - **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
 - **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
@@ -121,7 +122,8 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met). Time zones are UTC or fixed offsets only.
 - **Adapter protocol details** (ACP field names, A2A 1.0 method names, AG-UI version) were written without conformance kits and may drift from the published specs.
-- **Release signing, pinned SBOMs (CSEC-16) and fuzzing beyond property tests (CSEC-17)** are not in place yet.
+- **Release signing and pinned SBOMs (CSEC-16)** are not in place yet.
+- **Fuzzing (CSEC-17) is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.
 
 ## Review checklist for protocol changes (CSEC-18)
 

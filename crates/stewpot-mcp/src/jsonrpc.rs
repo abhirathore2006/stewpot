@@ -109,6 +109,18 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// Handle a server message as the client does, for `fuzz/`.
+#[cfg(fuzzing)]
+pub fn fuzz_message(v: Value) {
+    for m in unbatch(v) {
+        match classify(m) {
+            Incoming::Request { id, method } => drop(reply_to_server_request(&id, &method)),
+            Incoming::Response { body, .. } => drop(into_result(body)),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

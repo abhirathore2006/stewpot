@@ -33,3 +33,6 @@ name = "stewpot-mcp-fake-server"
 path = "tests/fixtures/fake_server.rs"
 test = false
 doc = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

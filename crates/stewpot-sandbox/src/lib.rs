@@ -32,6 +32,8 @@ use stewpot_core::sandbox::{NoSandbox, Sandbox};
 
 pub use bubblewrap::{find_bwrap, BubblewrapSandbox};
 pub use paths::canonicalize_lossy;
+#[cfg(fuzzing)]
+pub use proxy::fuzz_request;
 pub use proxy::{HostAllowlist, HostFilterProxy, ProxyHandle, ProxyPool, PROXY_USER};
 pub use seatbelt::{build_profile as seatbelt_profile, sbpl_string, SeatbeltSandbox, SANDBOX_EXEC};
 

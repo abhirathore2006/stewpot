@@ -1,0 +1,3 @@
+GET http://u@example.com:81/a?b HTTP/1.1
+Host: example.com
+Proxy-Authorization: Basic x

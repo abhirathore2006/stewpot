@@ -1,0 +1,1 @@
+env A=1 timeout 5 bash -c "rm -rf $HOME/x | tee f" && sed -n 1,5p a > b 2>&1; find . -exec rm {} \;

@@ -14,6 +14,8 @@ pub struct ParsedCommand {
     pub redirect_reads: Vec<String>,
     /// Files redirected to (`> file`, `>> file`, `2> file`).
     pub redirect_writes: Vec<String>,
+    /// Variables the command sets (`FOO=1 cmd`, `export FOO=1`).
+    pub assigns: Vec<String>,
     /// True when part of the command could not be analysed.
     pub opaque: bool,
     /// Background jobs (`&`).
@@ -22,101 +24,187 @@ pub struct ParsedCommand {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tok {
-    Word(String),
+    /// A word, and whether it had quoting before any `=`. A quoted word is never a
+    /// keyword or an assignment.
+    Word(String, bool),
     Op(&'static str),
 }
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 
+/// Programs that run another command, with their one-letter options that take a value.
+const WRAPPERS: &[(&str, &str)] = &[
+    ("env", "uCP"),
+    ("sudo", "ghpCTrtUDRu"),
+    ("doas", "uC"),
+    ("nohup", ""),
+    ("time", "fo"),
+    ("nice", "n"),
+    ("ionice", "cnpPu"),
+    ("timeout", "ks"),
+    ("xargs", "InPLdEasRJS"),
+    ("command", ""),
+    ("builtin", ""),
+    ("busybox", ""),
+    ("exec", "a"),
+    ("setsid", ""),
+    ("stdbuf", "ioe"),
+];
+
+/// Keywords that a command follows.
+const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "fi", "while", "until", "do", "done", "esac", "{", "}", "!"];
+
+/// Builtins that set variables, so later expansions are unknown.
+const SETTERS: &[&str] = &[
+    "export", "declare", "typeset", "local", "readonly", "read", "mapfile", "readarray", "getopts", "let", "set", "unset",
+];
+
+/// Commands that run text or change what later names mean.
+const OPAQUE_PROGRAMS: &[&str] = &[".", "source", "trap", "alias", "case", "select", "function", "coproc", "enable", "hash"];
+
 fn program_name(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
-/// Tokenize. Returns tokens and whether something opaque was seen.
-fn tokenize(input: &str) -> (Vec<Tok>, bool) {
-    let mut toks = vec![];
-    let mut opaque = false;
-    let mut cur = String::new();
-    let mut in_word = false;
+struct Lexer {
+    toks: Vec<Tok>,
+    opaque: bool,
+    /// A variable we know the value of was used (`$HOME`, `$PWD`).
+    expands: bool,
+    cur: String,
+    in_word: bool,
+    quoted: bool,
+    brace: bool,
+}
+
+impl Lexer {
+    fn flush(&mut self) {
+        if self.in_word {
+            self.toks.push(Tok::Word(std::mem::take(&mut self.cur), self.quoted));
+        }
+        self.in_word = false;
+        self.quoted = false;
+        self.brace = false;
+    }
+
+    fn quote(&mut self) {
+        self.in_word = true;
+        if !self.cur.contains('=') {
+            self.quoted = true;
+        }
+    }
+
+    /// Handle a `$` at `i`; returns the index after what was consumed.
+    fn dollar(&mut self, chars: &[char], i: usize, in_quotes: bool) -> usize {
+        self.in_word = true;
+        let next = chars.get(i + 1).copied();
+        match next {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                    j += 1;
+                }
+                let name: String = chars[i + 1..j].iter().collect();
+                self.expands = true;
+                match name.as_str() {
+                    // At the start of a word, resolve it so path rules see the real path.
+                    "HOME" if self.cur.is_empty() => self.cur.push('~'),
+                    "PWD" if self.cur.is_empty() => self.cur.push('.'),
+                    _ => {
+                        self.opaque |= !matches!(name.as_str(), "HOME" | "PWD");
+                        self.cur.push('$');
+                        self.cur.push_str(&name);
+                    }
+                }
+                return j;
+            }
+            // `$(…)`, `${…}`, `$[…]`, positional and list parameters.
+            Some('(' | '{' | '[' | '@' | '*' | '!' | '-' | '0'..='9') => self.opaque = true,
+            // `$'…'` and `$"…"` rewrite their contents.
+            Some('\'' | '"') if !in_quotes => self.opaque = true,
+            Some(c @ ('?' | '$' | '#')) => {
+                self.cur.push('$');
+                self.cur.push(c);
+                return i + 2;
+            }
+            _ => {}
+        }
+        self.cur.push('$');
+        i + 1
+    }
+}
+
+/// Tokenize. Anything whose meaning is not visible in the text sets `opaque`.
+fn tokenize(input: &str) -> Lexer {
+    let mut lx =
+        Lexer { toks: vec![], opaque: false, expands: false, cur: String::new(), in_word: false, quoted: false, brace: false };
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
-    let flush = |cur: &mut String, in_word: &mut bool, toks: &mut Vec<Tok>| {
-        if *in_word {
-            toks.push(Tok::Word(std::mem::take(cur)));
-            *in_word = false;
-        }
-    };
     while i < chars.len() {
         let c = chars[i];
         match c {
             '\\' => {
-                if i + 1 < chars.len() {
-                    if chars[i + 1] != '\n' {
-                        cur.push(chars[i + 1]);
-                        in_word = true;
+                match chars.get(i + 1) {
+                    Some('\n') => {}
+                    Some(n) => {
+                        lx.quote();
+                        lx.cur.push(*n);
                     }
-                    i += 2;
-                } else {
-                    i += 1;
+                    None => lx.opaque = true,
                 }
+                i += 2;
                 continue;
             }
             '\'' => {
-                in_word = true;
+                lx.quote();
                 i += 1;
                 while i < chars.len() && chars[i] != '\'' {
-                    cur.push(chars[i]);
+                    lx.cur.push(chars[i]);
                     i += 1;
                 }
-                if i >= chars.len() {
-                    opaque = true;
-                }
-                i += 1;
-                continue;
+                lx.opaque |= i >= chars.len();
             }
             '"' => {
-                in_word = true;
+                lx.quote();
                 i += 1;
                 while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '"' | '\\' | '$' | '`') {
-                        cur.push(chars[i + 1]);
-                        i += 2;
-                        continue;
+                    match (chars[i], chars.get(i + 1)) {
+                        ('\\', Some('\n')) => i += 2,
+                        ('\\', Some(n @ ('"' | '\\' | '$' | '`'))) => {
+                            lx.cur.push(*n);
+                            i += 2;
+                        }
+                        ('$', _) => i = lx.dollar(&chars, i, true),
+                        (other, _) => {
+                            lx.opaque |= other == '`';
+                            lx.cur.push(other);
+                            i += 1;
+                        }
                     }
-                    if chars[i] == '`' || (chars[i] == '$' && i + 1 < chars.len() && chars[i + 1] == '(') {
-                        opaque = true;
-                    }
-                    cur.push(chars[i]);
-                    i += 1;
                 }
-                if i >= chars.len() {
-                    opaque = true;
-                }
-                i += 1;
+                lx.opaque |= i >= chars.len();
+            }
+            '$' => {
+                i = lx.dollar(&chars, i, false);
                 continue;
             }
             '`' => {
-                opaque = true;
-                cur.push(c);
-                in_word = true;
+                lx.opaque = true;
+                lx.cur.push(c);
+                lx.in_word = true;
             }
-            '$' if i + 1 < chars.len() && chars[i + 1] == '(' => {
-                opaque = true;
-                cur.push(c);
-                in_word = true;
-            }
-            '<' | '>' if i + 1 < chars.len() && chars[i + 1] == '(' => {
+            '<' | '>' if chars.get(i + 1) == Some(&'(') => {
                 // Process substitution.
-                opaque = true;
-                cur.push(c);
-                in_word = true;
+                lx.opaque = true;
+                lx.cur.push(c);
+                lx.in_word = true;
             }
-            ' ' | '\t' => flush(&mut cur, &mut in_word, &mut toks),
+            ' ' | '\t' => lx.flush(),
             '\n' | ';' => {
-                flush(&mut cur, &mut in_word, &mut toks);
-                toks.push(Tok::Op(";"));
+                lx.flush();
+                lx.toks.push(Tok::Op(";"));
             }
-            '#' if !in_word => {
+            '#' if !lx.in_word => {
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;
                 }
@@ -124,15 +212,19 @@ fn tokenize(input: &str) -> (Vec<Tok>, bool) {
             }
             '|' | '&' | '<' | '>' | '(' | ')' => {
                 // A digit-only word right before a redirection is a file descriptor.
-                let fd_prefix = (c == '>' || c == '<') && in_word && cur.chars().all(|d| d.is_ascii_digit());
+                let fd_prefix = (c == '>' || c == '<')
+                    && lx.in_word
+                    && !lx.quoted
+                    && !lx.cur.is_empty()
+                    && lx.cur.chars().all(|d| d.is_ascii_digit());
                 if fd_prefix {
-                    cur.clear();
-                    in_word = false;
-                } else {
-                    flush(&mut cur, &mut in_word, &mut toks);
+                    lx.cur.clear();
+                    lx.in_word = false;
                 }
-                let next = chars.get(i + 1).copied();
-                let op: &'static str = match (c, next) {
+                // `a=(…)` is an array.
+                lx.opaque |= c == '(' && lx.in_word;
+                lx.flush();
+                let op: &'static str = match (c, chars.get(i + 1).copied()) {
                     ('|', Some('|')) => "||",
                     ('&', Some('&')) => "&&",
                     ('>', Some('>')) => ">>",
@@ -144,60 +236,92 @@ fn tokenize(input: &str) -> (Vec<Tok>, bool) {
                     ('>', _) => ">",
                     ('<', _) => "<",
                     ('(', _) => "(",
-                    (')', _) => ")",
-                    _ => unreachable!(),
+                    _ => ")",
                 };
-                if op == "(" || op == ")" {
-                    // Subshells: their commands are still listed, which is what policy needs.
-                    i += 1;
-                    continue;
-                }
-                toks.push(Tok::Op(op));
+                lx.opaque |= op == "(" && chars.get(i + 1) == Some(&'(');
+                lx.toks.push(Tok::Op(op));
                 i += op.len();
                 continue;
             }
             _ => {
-                cur.push(c);
-                in_word = true;
+                // `{a,b}` and `{1..3}` become several words.
+                lx.opaque |= lx.brace && matches!(c, ',' | '.');
+                lx.brace |= c == '{';
+                lx.cur.push(c);
+                lx.in_word = true;
             }
         }
         i += 1;
     }
-    flush(&mut cur, &mut in_word, &mut toks);
-    (toks, opaque)
+    lx.flush();
+    lx
 }
 
-/// Parse a command string, following nested shells up to `depth` levels.
+/// Parse a command string, following nested shells and wrappers.
+///
+/// The contract, checked against a real shell by `tests/shell_differential.rs`: every
+/// program the command runs is listed in `pipelines`, or `opaque` is set.
 pub fn parse(input: &str) -> ParsedCommand {
     parse_depth(input, 0)
 }
 
+const MAX_DEPTH: usize = 4;
+
 fn parse_depth(input: &str, depth: usize) -> ParsedCommand {
     let mut out = ParsedCommand::default();
-    if depth > 4 {
+    if depth > MAX_DEPTH {
         out.opaque = true;
         return out;
     }
-    let (toks, opaque) = tokenize(input);
-    out.opaque = opaque;
+    let lx = tokenize(input);
+    out.opaque = lx.opaque;
     let mut pipeline: Vec<Vec<String>> = vec![];
     let mut stage: Vec<String> = vec![];
-    let mut iter = toks.into_iter().peekable();
+    // After `&> file`: bash reads more arguments, but dash has already started a new command.
+    let mut after_amp = false;
+    let mut iter = lx.toks.into_iter();
     let end_stage = |stage: &mut Vec<String>, pipeline: &mut Vec<Vec<String>>| {
         if !stage.is_empty() {
             pipeline.push(std::mem::take(stage));
         }
     };
     while let Some(t) = iter.next() {
+        match &t {
+            Tok::Word(..) => out.opaque |= after_amp,
+            Tok::Op(op) => after_amp = *op == "&>" || after_amp && op.contains(['<', '>']),
+        }
         match t {
-            Tok::Word(w) => {
-                // Leading VAR=value assignments are not the program.
-                if stage.is_empty() && is_assignment(&w) {
-                    continue;
+            Tok::Word(w, quoted) => {
+                if stage.is_empty() && !quoted {
+                    // Leading VAR=value assignments are not the program.
+                    if is_assignment(&w) {
+                        out.assigns.push(w);
+                        continue;
+                    }
+                    match w.as_str() {
+                        w if KEYWORDS.contains(&w) => continue,
+                        "coproc" => {
+                            out.opaque = true;
+                            continue;
+                        }
+                        "function" => {
+                            out.opaque = true;
+                            iter.next();
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
                 stage.push(w);
             }
-            Tok::Op("|") => end_stage(&mut stage, &mut pipeline),
+            Tok::Op("(") => {
+                // After a word this defines a function (or an array); its body still follows.
+                if !stage.is_empty() {
+                    out.opaque = true;
+                    stage.clear();
+                }
+            }
+            Tok::Op(")" | "|") => end_stage(&mut stage, &mut pipeline),
             Tok::Op(op @ (";" | "&&" | "||" | "&")) => {
                 if op == "&" {
                     out.background = true;
@@ -208,7 +332,7 @@ fn parse_depth(input: &str, depth: usize) -> ParsedCommand {
                 }
             }
             Tok::Op(op @ (">" | ">>" | "&>" | ">&")) => match iter.next() {
-                Some(Tok::Word(target)) => {
+                Some(Tok::Word(target, _)) => {
                     if op == ">&" && target.chars().all(|c| c.is_ascii_digit() || c == '-') {
                         continue;
                     }
@@ -219,15 +343,14 @@ fn parse_depth(input: &str, depth: usize) -> ParsedCommand {
                 _ => out.opaque = true,
             },
             Tok::Op("<") => match iter.next() {
-                Some(Tok::Word(target)) => out.redirect_reads.push(target),
+                Some(Tok::Word(target, _)) => out.redirect_reads.push(target),
                 _ => out.opaque = true,
             },
-            Tok::Op("<<") => {
+            Tok::Op(_) => {
                 // Here-docs feed text we do not analyse.
                 out.opaque = true;
                 iter.next();
             }
-            Tok::Op(_) => out.opaque = true,
         }
     }
     end_stage(&mut stage, &mut pipeline);
@@ -235,59 +358,144 @@ fn parse_depth(input: &str, depth: usize) -> ParsedCommand {
         out.pipelines.push(pipeline);
     }
 
-    // Follow nested shells: `bash -c "..."`, `eval "..."`, `env ... cmd`, `xargs cmd`, `sudo cmd`.
     let mut nested = vec![];
-    for p in &out.pipelines {
-        for argv in p {
-            let Some(prog) = argv.first() else { continue };
-            let name = program_name(prog);
-            if SHELLS.contains(&name) {
-                if let Some(pos) = argv.iter().position(|a| a == "-c" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c'))) {
-                    if let Some(script) = argv.get(pos + 1) {
-                        nested.push(parse_depth(script, depth + 1));
-                    } else {
-                        out.opaque = true;
-                    }
-                } else if argv.len() > 1 && !argv[1].starts_with('-') {
-                    // `bash script.sh`: the script's contents are not visible here.
-                    out.opaque = true;
-                }
-            } else if name == "eval" {
-                nested.push(parse_depth(&argv[1..].join(" "), depth + 1));
-            } else if matches!(name, "env" | "sudo" | "doas" | "nohup" | "time" | "nice" | "timeout" | "xargs" | "command" | "exec" | "stdbuf") {
-                // The wrapped command runs too: list it as its own pipeline.
-                let rest: Vec<String> = argv
-                    .iter()
-                    .skip(1)
-                    .skip_while(|a| a.starts_with('-') || is_assignment(a) || a.chars().all(|c| c.is_ascii_digit() || c == '.' || c == 's'))
-                    .cloned()
-                    .collect();
-                if !rest.is_empty() {
-                    let inner = parse_depth(&shell_join(&rest), depth + 1);
-                    nested.push(inner);
+    for argv in out.pipelines.iter().flatten() {
+        nested.push(follow(argv, depth));
+    }
+    for n in nested {
+        merge(&mut out, n);
+    }
+    // A known variable is no longer known once something may have set it.
+    out.opaque |= lx.expands && !out.assigns.is_empty();
+    out
+}
+
+fn merge(out: &mut ParsedCommand, n: ParsedCommand) {
+    out.pipelines.extend(n.pipelines);
+    out.redirect_reads.extend(n.redirect_reads);
+    out.redirect_writes.extend(n.redirect_writes);
+    out.assigns.extend(n.assigns);
+    out.opaque |= n.opaque;
+    out.background |= n.background;
+}
+
+/// What running `argv` runs in turn: `bash -c "…"`, `eval …`, `env … cmd`, `find -exec cmd`.
+fn follow(argv: &[String], depth: usize) -> ParsedCommand {
+    let mut out = ParsedCommand::default();
+    let Some(prog) = argv.first() else { return out };
+    let name = program_name(prog);
+    // A program named by a pattern or a variable could be anything.
+    if OPAQUE_PROGRAMS.contains(&name) || (prog.contains(['*', '?', '[', '$', '~']) && !matches!(name, "[" | "[[")) {
+        out.opaque = true;
+    }
+    if SETTERS.contains(&name) || (name == "printf" && argv.get(1).is_some_and(|a| a.starts_with("-v"))) {
+        out.assigns.push(argv.join(" "));
+    }
+    if SHELLS.contains(&name) {
+        match shell_script(argv) {
+            Some(script) => merge(&mut out, parse_depth(script, depth + 1)),
+            // A script file, or commands on stdin: not visible here.
+            None => out.opaque |= !(argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "--help")),
+        }
+    } else if name == "eval" {
+        merge(&mut out, parse_depth(&argv[1..].join(" "), depth + 1));
+    } else if name == "find" {
+        for (i, a) in argv.iter().enumerate() {
+            if matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                let cmd: Vec<String> = argv[i + 1..].iter().take_while(|a| *a != ";" && *a != "+").cloned().collect();
+                add_command(&mut out, cmd, depth);
+            }
+        }
+    } else if let Some((_, values)) = WRAPPERS.iter().find(|(w, _)| *w == name) {
+        // xargs adds arguments from its input.
+        out.opaque |= name == "xargs";
+        let mut i = 1;
+        while let Some(a) = argv.get(i).filter(|a| a.starts_with('-')) {
+            i += 1;
+            // `env -` is `env -i`.
+            if a == "-" {
+                continue;
+            }
+            if a == "--" {
+                break;
+            }
+            if a.starts_with("--") {
+                // Without `=`, the next word may be this option's value.
+                out.opaque |= !a.contains('=') || a.starts_with("--s");
+                continue;
+            }
+            // `env -S text`, `sudo -s` and `sudo -i` run a shell or split text.
+            out.opaque |= (name == "env" && a.contains('S')) || (name == "sudo" && a.contains(['s', 'i']));
+            if let Some(pos) = a[1..].find(|c| values.contains(c)) {
+                if pos + 2 == a.len() {
+                    i += 1;
                 }
             }
         }
-    }
-    for n in nested {
-        out.pipelines.extend(n.pipelines);
-        out.redirect_reads.extend(n.redirect_reads);
-        out.redirect_writes.extend(n.redirect_writes);
-        out.opaque |= n.opaque;
-        out.background |= n.background;
+        if matches!(name, "env" | "sudo" | "doas") {
+            while let Some(a) = argv.get(i).filter(|a| a.contains('=')) {
+                out.assigns.push(a.clone());
+                i += 1;
+            }
+        }
+        if name == "time" {
+            // In bash `time` is a keyword: keywords and assignments may still follow.
+            while let Some(a) = argv.get(i).filter(|a| is_assignment(a) || KEYWORDS.contains(&a.as_str())) {
+                if is_assignment(a) {
+                    out.assigns.push(a.clone());
+                }
+                i += 1;
+            }
+        }
+        if name == "timeout" {
+            i += 1;
+        }
+        add_command(&mut out, argv.get(i..).unwrap_or_default().to_vec(), depth);
     }
     out
 }
 
-fn is_assignment(w: &str) -> bool {
-    match w.split_once('=') {
-        Some((name, _)) => {
-            !name.is_empty()
-                && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        }
-        None => false,
+/// List a command that another one runs, and what it runs in turn.
+fn add_command(out: &mut ParsedCommand, argv: Vec<String>, depth: usize) {
+    if argv.is_empty() {
+        return;
     }
+    if depth >= MAX_DEPTH {
+        out.opaque = true;
+    } else {
+        merge(out, follow(&argv, depth + 1));
+    }
+    out.pipelines.push(vec![argv]);
+}
+
+/// The script given to a shell with `-c`.
+fn shell_script(argv: &[String]) -> Option<&String> {
+    let mut has_c = false;
+    let mut i = 1;
+    while let Some(a) = argv.get(i).filter(|a| a.len() > 1 && a.starts_with(['-', '+'])) {
+        i += 1;
+        if a == "--" {
+            break;
+        }
+        if a.starts_with("--") {
+            i += matches!(a.as_str(), "--rcfile" | "--init-file") as usize;
+            continue;
+        }
+        has_c |= a.starts_with('-') && a.contains('c');
+        i += a.contains(['o', 'O']) as usize;
+    }
+    argv.get(i).filter(|_| has_c)
+}
+
+/// `NAME=value`, `NAME+=value` or `NAME[i]=value`.
+fn is_assignment(w: &str) -> bool {
+    let Some((name, _)) = w.split_once('=') else { return false };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let name = match name.split_once('[') {
+        Some((n, rest)) if rest.ends_with(']') => n,
+        _ => name,
+    };
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Quote argv back into one shell string.
@@ -318,7 +526,8 @@ mod tests {
         assert_eq!(p.pipelines.len(), 1);
         assert_eq!(p.pipelines[0].len(), 2);
         assert_eq!(p.pipelines[0][1], vec!["bash"]);
-        assert!(!p.opaque);
+        // What bash reads from the pipe is not visible.
+        assert!(p.opaque);
     }
 
     #[test]
@@ -376,6 +585,37 @@ mod tests {
     fn comments() {
         let p = parse("ls # rm -rf /");
         assert_eq!(progs(&p), vec!["ls"]);
+    }
+
+    /// Every one of these runs `rm`: it must be listed, or the command marked opaque.
+    #[test]
+    fn rm_cannot_hide() {
+        for c in [
+            "sudo -u root rm x", "sudo -nu root -- rm x", "if true; then rm x; fi", "! rm x", "{ rm x; }", "$'\\x72m' x",
+            "\"r\\\nm\" x", "/bin/r? x", "{rm,x}", "X+=1 rm x", "X[0]=1 rm x", "echo rm x | bash", "bash -x s.sh",
+            "bash -c -x 'rm x'", "bash -o errexit -c 'rm x'", "env a.b=1 rm x", "env -S 'rm x'", "env - rm x", "time -p X=1 rm x", "time ! rm x", "a &> f rm x", "a &> f 2>&1 rm x", "timeout -k 1 5 rm x",
+            "timeout --kill-after 1 5 rm x", "xargs -I Z rm Z", "f() { rm x; }; f", "function f { rm x; }; f",
+            "case a in a) rm x;; esac", "for i in 1; do rm x; done", "(rm x)", "a=rm; $a x", "find . -exec rm {} \\;",
+            "coproc rm x", "trap 'rm x' EXIT", "nice -n 5 rm x", "exec -a ls rm x", "true && time -p rm x", "command -- rm x",
+            "~/rm x",
+        ] {
+            let p = parse(c);
+            assert!(p.opaque || progs(&p).iter().any(|p| p == "rm"), "{c}: {p:?}");
+        }
+        // Quoted keywords are ordinary programs.
+        assert_eq!(progs(&parse("'then' rm x")), vec!["then"]);
+    }
+
+    #[test]
+    fn everyday_commands_stay_visible() {
+        for c in [
+            "cargo test 2>&1 | tail -5", "make &> log; ls", "git commit -m 'fix: a (b)'", "echo \"exit $?\"", "ls $HOME/src", "FOO=1 make -j4",
+            "cd src && ls *.rs", "for i in 1 2; do ls; done", "awk '{print $1}' f", "timeout 5 cargo build", "git show HEAD@{1}",
+        ] {
+            assert!(!parse(c).opaque, "{c}");
+        }
+        assert_eq!(parse("cat \"$HOME/.ssh/id_rsa\"").pipelines[0][0][1], "~/.ssh/id_rsa");
+        assert!(parse("HOME=-delete; find . $HOME").opaque);
     }
 
     proptest::proptest! {

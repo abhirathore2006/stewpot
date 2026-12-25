@@ -1,0 +1,67 @@
+# Coverage-guided fuzz targets (CSEC-17, VER-4). Run them with scripts/fuzz.sh.
+[package]
+name = "stewpot-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+stewpot-core = { path = "../crates/stewpot-core" }
+stewpot-mcp = { path = "../crates/stewpot-mcp" }
+stewpot-policy = { path = "../crates/stewpot-policy" }
+stewpot-protocol = { path = "../crates/stewpot-protocol" }
+stewpot-providers = { path = "../crates/stewpot-providers" }
+stewpot-sandbox = { path = "../crates/stewpot-sandbox" }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+codegen-units = 1
+strip = "debuginfo"
+
+[[bin]]
+name = "shell"
+path = "fuzz_targets/shell.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "sse"
+path = "fuzz_targets/sse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "proxy"
+path = "fuzz_targets/proxy.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mcp"
+path = "fuzz_targets/mcp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "paths"
+path = "fuzz_targets/paths.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "frontmatter"
+path = "fuzz_targets/frontmatter.rs"
+test = false
+doc = false
+

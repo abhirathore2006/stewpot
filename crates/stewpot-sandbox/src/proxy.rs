@@ -360,6 +360,10 @@ impl Request<'_> {
 }
 
 fn parse_head(head: &str) -> Option<Request<'_>> {
+    // A bare CR or LF would be a line break to some servers: a header we did not see.
+    if head.split("\r\n").any(|l| l.contains(['\r', '\n', '\0'])) {
+        return None;
+    }
     let mut lines = head.split("\r\n");
     let mut parts = lines.next()?.split(' ');
     let method = parts.next().filter(|s| !s.is_empty())?;
@@ -374,7 +378,11 @@ fn parse_head(head: &str) -> Option<Request<'_>> {
             continue;
         }
         let (k, v) = line.split_once(':')?;
-        headers.push((k.trim(), v.trim()));
+        // `Name : value` and folded lines are read differently by different servers.
+        if k.is_empty() || k.contains([' ', '\t']) {
+            return None;
+        }
+        headers.push((k, v.trim()));
     }
     Some(Request { method, target, version, headers })
 }
@@ -417,6 +425,21 @@ fn parse_absolute_http(target: &str) -> Option<(String, u16, String)> {
     }
     let (host, port) = split_host_port(authority, Some(80))?;
     Some((host, port, path))
+}
+
+/// The request parsers, for `fuzz/`.
+#[cfg(fuzzing)]
+pub fn fuzz_request(head: &str) {
+    let Some(r) = parse_head(head) else { return };
+    let target = split_host_port(r.target, None).map(|(h, p)| (h, p, String::new())).or_else(|| parse_absolute_http(r.target));
+    let fields = r.headers.iter().flat_map(|(k, v)| [*k, *v]).chain([r.method, r.target, r.version]);
+    for f in fields {
+        assert!(!f.contains(['\r', '\n', '\0']), "line break in {f:?}");
+    }
+    if let Some((host, _, path)) = target {
+        assert!(!host.is_empty() && !host.contains(['/', '@', ' ']), "bad host {host:?}");
+        assert!(!path.contains(' '), "bad path {path:?}");
+    }
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -502,9 +525,12 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
     if connect {
         client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
     } else {
-        let mut out = format!("{} {} {}\r\n", req.method, path, req.version);
+        // The Host header is ours, so a request cannot name a site other than the one checked.
+        let name = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+        let name = if port == 80 { name } else { format!("{name}:{port}") };
+        let mut out = format!("{} {} {}\r\nHost: {name}\r\n", req.method, path, req.version);
         for (k, v) in &req.headers {
-            let drop = ["proxy-authorization", "proxy-connection", "connection", "keep-alive"]
+            let drop = ["host", "proxy-authorization", "proxy-connection", "connection", "keep-alive"]
                 .iter()
                 .any(|h| k.eq_ignore_ascii_case(h));
             if !drop {
@@ -561,6 +587,25 @@ mod tests {
         assert_eq!(parse_absolute_http("http://allowed.com@evil.net/"), Some(("evil.net".into(), 80, "/".into())));
         assert_eq!(parse_absolute_http("https://example.com/"), None);
         assert_eq!(parse_absolute_http("/relative"), None);
+    }
+
+    #[test]
+    fn ambiguous_heads_are_refused() {
+        assert!(parse_head("GET http://a/ HTTP/1.1\r\nX: 1\r\nY: 2").is_some());
+        for h in ["X: 1\nHost: evil", "X: 1\rHost: evil", "X : 1", " folded: 1", ": 1", "X"] {
+            assert!(parse_head(&format!("GET http://a/ HTTP/1.1\r\n{h}")).is_none(), "{h:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn host_header_is_the_checked_host() {
+        let (origin_port, mut seen) = origin().await;
+        let (proxy, port) = HostFilterProxy::start(["localhost"]).await.unwrap();
+        let auth = proxy.proxy_authorization();
+        let req = format!("GET http://localhost:{origin_port}/ HTTP/1.1\r\nHost: evil.test\r\nProxy-Authorization: {auth}\r\n\r\n");
+        assert!(exchange(port, req).await.ends_with("hello"));
+        let head = seen.recv().await.unwrap();
+        assert!(head.contains(&format!("Host: localhost:{origin_port}\r\n")) && !head.contains("evil"), "{head}");
     }
 
     #[test]

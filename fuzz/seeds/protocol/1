@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"turn/send","params":{"session_id":"s","text":"hi"}}

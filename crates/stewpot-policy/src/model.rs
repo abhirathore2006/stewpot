@@ -162,18 +162,18 @@ pub enum Matcher {
 }
 
 impl Matcher {
+    /// Whether this is a command rule that matches `argv`.
+    fn matches_command(&self, argv: &[String]) -> bool {
+        let (Matcher::Command { program, args }, Some(prog)) = (self, argv.first()) else { return false };
+        (glob_match(program, prog) || glob_match(program, program_name(prog)))
+            && args.iter().all(|g| argv.iter().skip(1).any(|arg| glob_match(g, arg)))
+    }
+
     /// Whether the action triggers this matcher.
     pub fn matches(&self, a: &Action) -> bool {
         match self {
             Matcher::Tool(g) => glob_match(g, &a.tool),
-            Matcher::Command { program, args } => a.commands().any(|argv| {
-                let Some(prog) = argv.first() else { return false };
-                let prog_ok = glob_match(program, prog) || glob_match(program, program_name(prog));
-                prog_ok
-                    && args
-                        .iter()
-                        .all(|g| argv.iter().skip(1).any(|arg| glob_match(g, arg)))
-            }),
+            Matcher::Command { .. } => a.commands().any(|argv| self.matches_command(argv)),
             Matcher::Read(p) => a.reads.iter().any(|x| p.matches(x)),
             Matcher::Write(p) => a.writes.iter().any(|x| p.matches(x)),
             Matcher::Path(p) => a.reads.iter().chain(a.writes.iter()).any(|x| p.matches(x)),
@@ -274,9 +274,39 @@ impl AllowList {
         Ok(())
     }
 
-    /// First rule the action matches, if any.
+    /// A rule that allows the action, if the rules cover everything it does.
+    ///
+    /// A deny rule fires when any part of an action matches; an allow rule must not. A
+    /// tool or MCP rule covers the whole call. Otherwise, a call that runs commands
+    /// needs a command rule for each one, and any other call needs a rule for every
+    /// path and host it touches. So allowing `git` does not allow `git status; rm x`.
     pub fn first_match(&self, a: &Action) -> Option<&Rule> {
-        self.rules.iter().find(|r| r.matcher.matches(a))
+        let whole = |r: &&Rule| matches!(r.matcher, Matcher::Tool(_) | Matcher::Mcp { .. }) && r.matcher.matches(a);
+        if let Some(r) = self.rules.iter().find(whole) {
+            return Some(r);
+        }
+        if a.mcp.is_some() {
+            return None;
+        }
+        let find = |f: &dyn Fn(&Matcher) -> bool| self.rules.iter().find(|r| f(&r.matcher));
+        let mut parts: Vec<Option<&Rule>> = vec![];
+        if a.pipelines.is_empty() {
+            for x in &a.reads {
+                parts.push(find(&|m| matches!(m, Matcher::Read(p) | Matcher::Path(p) if p.matches(x))));
+            }
+            for x in &a.writes {
+                parts.push(find(&|m| matches!(m, Matcher::Write(p) | Matcher::Path(p) if p.matches(x))));
+            }
+            for x in &a.hosts {
+                parts.push(find(&|m| matches!(m, Matcher::Host(h) if h.matches(x))));
+            }
+        } else {
+            for argv in a.commands() {
+                parts.push(find(&|m| m.matches_command(argv)));
+            }
+        }
+        let covering: Option<Vec<&Rule>> = parts.into_iter().collect();
+        covering?.first().copied()
     }
 }
 

@@ -19,7 +19,7 @@ const READ_ONLY: &[&str] = &[
     "true", "false", "test", "[", "basename", "dirname", "realpath", "readlink", "sort", "uniq", "cut", "tr", "diff",
     "cmp", "comm", "jq", "md5sum", "sha256sum", "shasum", "nl", "column", "fold", "seq", "sleep", "hostname", "cd",
 ];
-const GIT_READ_ONLY: &[&str] = &["status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "describe", "remote", "tag"];
+const GIT_READ_ONLY: &[&str] = &["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe"];
 /// Programs whose non-flag arguments are paths they write.
 const WRITERS: &[&str] = &["rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "chmod", "chown", "chgrp", "ln", "truncate", "dd", "install", "shred", "unlink"];
 
@@ -27,21 +27,13 @@ const WRITERS: &[&str] = &["rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "
 pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>) {
     let mut reads = p.redirect_reads.clone();
     let mut writes = p.redirect_writes.clone();
-    let mut read_only = !p.opaque && writes.is_empty();
+    let mut read_only = !p.opaque && writes.is_empty() && p.assigns.is_empty();
     let mut destructive = false;
     for argv in p.pipelines.iter().flatten() {
         let Some(prog) = argv.first() else { continue };
         let name = prog.rsplit('/').next().unwrap_or(prog);
         let args: Vec<&String> = argv.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
-        let ro = if name == "git" {
-            argv.get(1).is_some_and(|sub| GIT_READ_ONLY.contains(&sub.as_str()))
-        } else if name == "find" {
-            !argv.iter().any(|a| a == "-delete" || a.starts_with("-exec") || a.starts_with("-ok") || a == "-fprint")
-        } else if name == "sed" {
-            !argv.iter().any(|a| a.starts_with("-i") || a == "--in-place")
-        } else {
-            READ_ONLY.contains(&name)
-        };
+        let ro = is_read_only(name, argv);
         if !ro {
             read_only = false;
         }
@@ -52,14 +44,17 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
                 _ => args.iter().map(|s| (*s).clone()).collect(),
             };
             writes.extend(targets);
+            if name == "dd" {
+                reads.extend(argv.iter().filter_map(|a| a.strip_prefix("if=").map(String::from)));
+            }
             if name == "cp" || name == "install" {
                 reads.extend(args.iter().take(args.len().saturating_sub(1)).map(|s| (*s).clone()));
             }
-        } else if name == "sed" && !ro {
+        } else if name == "sed" && argv.iter().any(|a| a.starts_with("--i") || short(a, "i")) {
             writes.extend(args.iter().skip(1).map(|s| (*s).clone()));
         } else {
             // Arguments that look like paths are reads, so deny rules on paths apply (POL-4).
-            reads.extend(args.iter().filter(|a| looks_like_path(a)).map(|s| (*s).clone()));
+            reads.extend(argv.iter().skip(1).filter_map(|a| path_in(a)));
         }
         if name == "rm" && argv.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && (a.contains('r') || a.contains('R') || a.contains('f')))
             || matches!(name, "shred" | "mkfs" | "dd")
@@ -76,6 +71,93 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
         Effect::Mutating
     };
     (effect, reads, writes)
+}
+
+/// Whether `a` is a group of one-letter options containing any of `letters`.
+fn short(a: &str, letters: &str) -> bool {
+    a.starts_with('-') && !a.starts_with("--") && a.contains(|c| letters.contains(c))
+}
+
+/// Whether this command only reads. Many readers can also write, or run another
+/// program, when given the right option; long options can be abbreviated.
+fn is_read_only(name: &str, argv: &[String]) -> bool {
+    let args = argv.get(1..).unwrap_or_default();
+    let no = |letters: &str, long: &[&str]| !args.iter().any(|a| short(a, letters) || long.iter().any(|l| a.starts_with(l)));
+    let operands = || args.iter().filter(|a| !a.starts_with('-'));
+    match name {
+        "git" => git_read_only(args),
+        "find" => no("", &["-delete", "-exec", "-ok", "-fprint", "-fls"]),
+        "sed" => sed_read_only(args),
+        "sort" => no("o", &["--o", "--co"]),
+        "uniq" => operands().count() <= 1,
+        "tree" => no("oR", &["--o"]),
+        "file" => no("C", &["--c"]),
+        "rg" => no("", &["--pre", "--hostname-bin"]),
+        "ag" => no("", &["--pa"]),
+        "less" | "more" => no("oO", &["--log", "--LOG", "+"]),
+        "printf" => no("v", &[]),
+        "date" => no("s", &["--s"]) && operands().all(|a| a.starts_with('+')),
+        "hostname" => no("Fb", &["--f", "--b"]) && operands().count() == 0,
+        _ => READ_ONLY.contains(&name),
+    }
+}
+
+/// Whether `sed` has only harmless scripts, and only `-n`, `-E`, `-r`, `-s`, `-u` or `-e` options.
+fn sed_read_only(args: &[String]) -> bool {
+    let mut scripts = vec![];
+    let mut first = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "-e" {
+            scripts.extend(it.next());
+        } else if a.starts_with('-') && a.len() > 1 {
+            if a.starts_with("--") || !a[1..].chars().all(|c| "nErsu".contains(c)) {
+                return false;
+            }
+        } else if first.is_none() {
+            first = Some(a);
+        }
+    }
+    if scripts.is_empty() {
+        scripts.extend(first);
+    }
+    !scripts.is_empty() && scripts.iter().all(|s| sed_script_reads(s))
+}
+
+/// Whether a `sed` script is only line selections (`1,5p`, `$d`) or one plain
+/// substitution. Others may write files (`w`) or run commands (`e`).
+fn sed_script_reads(s: &str) -> bool {
+    if let Some(rest) = s.strip_prefix('s') {
+        let Some(d) = rest.chars().next().filter(|c| c.is_ascii_punctuation() && *c != '\\') else { return false };
+        if rest.contains(['\n', '\\']) {
+            return false;
+        }
+        let parts: Vec<&str> = rest[1..].split(d).collect();
+        return parts.len() == 3 && parts[2].chars().all(|c| c.is_ascii_digit() || matches!(c, 'g' | 'p' | 'i' | 'I'));
+    }
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | ';' | ' ' | 'p' | 'd' | 'q' | '='))
+}
+
+fn git_read_only(args: &[String]) -> bool {
+    let Some((sub, rest)) = args.split_first() else { return false };
+    let only = |ok: &[&str]| rest.iter().all(|a| ok.contains(&a.as_str()));
+    match sub.as_str() {
+        "branch" => only(&["-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose", "--list", "--show-current", "--no-color"]),
+        "tag" => only(&["-l", "--list", "-n"]),
+        "remote" => only(&["-v", "--verbose"]) || rest.first().is_some_and(|a| a == "get-url"),
+        s => GIT_READ_ONLY.contains(&s) && !rest.iter().any(|a| a.starts_with("--ou") || a.starts_with("--ext")),
+    }
+}
+
+/// The path an argument names, including `--opt=path` and `-Xpath`.
+fn path_in(a: &str) -> Option<String> {
+    let v = match (a.starts_with('-'), a.split_once('=')) {
+        (true, Some((_, v))) => v,
+        (true, None) if !a.starts_with("--") => &a[a.find('/')?..],
+        (true, None) => return None,
+        _ => a,
+    };
+    looks_like_path(v).then(|| v.to_string())
 }
 
 fn looks_like_path(a: &str) -> bool {
@@ -138,6 +220,13 @@ impl Tool for ShellTool {
         let parsed = parse(command);
         let (effect, reads, writes) = classify_command(&parsed);
         let mut pipelines = parsed.pipelines.clone();
+        // An allow rule must cover every entry here, so list what runs besides plain commands.
+        // A rule for `git` then does not allow `git $(…)`, `PATH=. git` or `git log > file`.
+        if parsed.opaque {
+            pipelines.push(vec![vec!["(unparsed)".into()]]);
+        }
+        pipelines.extend(parsed.assigns.iter().map(|a| vec![vec!["(assignment)".into(), a.clone()]]));
+        pipelines.extend(parsed.redirect_writes.iter().map(|w| vec![vec!["(redirect)".into(), w.clone()]]));
         if pipelines.is_empty() {
             pipelines.push(vec![vec!["sh".into()]]);
         }
@@ -206,6 +295,25 @@ mod tests {
         assert_eq!(classify("echo $(id)").0, Effect::Destructive);
         assert_eq!(classify("find . -name x -delete").0, Effect::Mutating);
         assert_eq!(classify("sed -n 1p f").0, Effect::ReadOnly);
+    }
+
+    #[test]
+    fn readers_that_can_write_are_not_read_only() {
+        for c in [
+            "sort -o f a", "sort -uo f a", "sort --out=f a", "uniq a b", "git diff --output=f", "git branch -D main", "git branch new",
+            "git tag v1", "git remote add a b", "sed -n 'w f' a", "sed -ni p a", "sed 1e a", "sed 's/a/b/w f' a", "sed -f s a",
+            "find . -fprintf f x", "X=-delete; find . $X", "PATH=. ls", "GIT_EXTERNAL_DIFF=x git diff", "tree -o f",
+            "rg --pre x y", "env PATH=. ls", "date -s 1", "hostname x", "ls | xargs find .",
+        ] {
+            assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");
+        }
+        for c in [
+            "sort -u a", "uniq -c", "git branch -a", "git log --oneline -5", "git remote -v", "sed 's/a/b/g' f", "sed -n '1,5p' f",
+            "sed -n -e 1p f", "date +%s", "find . -name '*.rs' | head", "env ls", "grep -rn 'x' src",
+        ] {
+            assert_eq!(classify(c).0, Effect::ReadOnly, "{c}");
+        }
+        assert_eq!(classify("grep --file=/k/id -f/k/two x").1, vec!["/k/id", "/k/two"]);
     }
 
     #[test]
