@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use stewpot_core::provider::{ModelProvider, ProviderRegistry};
+use stewpot_core::reviewer::ModelReviewer;
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::{ClientCapabilities, Notification, Scope};
 use tokio::sync::mpsc;
@@ -68,11 +69,13 @@ pub fn engine_ext(common: &Common, reviewer_model: Option<String>, service: bool
     cfg.service = service;
     cfg.providers = providers(common)?;
     cfg.sandbox = stewpot_sandbox::detect();
-    if let Some(model) = reviewer_model.or_else(|| cfg.providers.default_model()) {
-        if let Some((p, m)) = cfg.providers.resolve(&model) {
-            cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::new(p, m)));
+    cfg.reviewer = Some(Arc::new(match reviewer_model {
+        Some(model) => {
+            let (p, m) = cfg.providers.resolve(&model).with_context(|| format!("no provider for reviewer model {model}"))?;
+            ModelReviewer::new(p, m)
         }
-    }
+        None => ModelReviewer::for_session(cfg.providers.clone()),
+    }));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
     Engine::new(cfg)
 }

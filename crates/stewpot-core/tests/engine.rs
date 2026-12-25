@@ -65,6 +65,7 @@ fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>
     let mut reg = ProviderRegistry::new();
     reg.add(model);
     reg.set_default("fake", "m1");
+    cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::for_session(reg.clone())));
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(5);
     let engine = Engine::new(cfg).unwrap();
@@ -510,4 +511,24 @@ async fn recorded_session_replays_deterministically() {
     let a = h1.call("events/read", json!({"session_id": id1})).await.unwrap();
     let b = h2.call("events/read", json!({"session_id": id2})).await.unwrap();
     assert_eq!(a["events"].as_array().unwrap().len(), b["events"].as_array().unwrap().len());
+}
+
+#[tokio::test]
+async fn auto_mode_reviews_with_the_session_model() {
+    let model = Scripted::new(vec![
+        call("c1", "core__edit", json!({"path": "new.txt", "new_string": "hi"})),
+        Message::assistant_text(r#"{"verdict":"allow","reason":"asked for"}"#),
+        call("c2", "core__edit", json!({"path": "other.txt", "new_string": "hi"})),
+        Message::assistant_text("not a verdict"),
+        Message::assistant_text("finished"),
+    ]);
+    let mut h = harness(model.clone());
+    // The provider's default model is m1; the session picks another one.
+    let id = h.create(json!({"mode": "auto", "model": "fake/m2"})).await;
+    let events = h.turn(&id, "write the files", None).await;
+    assert!(h.ws.join("new.txt").exists());
+    assert!(!h.ws.join("other.txt").exists());
+    let out = finished_outputs(&events);
+    assert!(out[1].1.contains("malformed verdict"), "{out:?}");
+    assert!(model.seen.lock().unwrap().iter().all(|r| r.model == "m2"));
 }

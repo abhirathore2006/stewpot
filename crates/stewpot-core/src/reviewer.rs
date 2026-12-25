@@ -9,14 +9,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use stewpot_policy::ReviewerVerdict;
-use stewpot_protocol::{CapabilityDecl, Effect, Message};
+use stewpot_protocol::{CapabilityDecl, Effect, Message, StopReason};
 use tokio::sync::mpsc;
 
-use crate::provider::{ModelProvider, ModelRequest};
+use crate::provider::{ModelProvider, ModelRequest, ProviderRegistry};
 
 /// Everything the reviewer may see.
 #[derive(Clone, Debug)]
 pub struct ReviewRequest {
+    /// The session's reviewer model: the configured one, or else the session's own model
+    /// (MDL-2). Reviewers with a fixed model ignore it.
+    pub model: String,
     /// The user's messages in this session, oldest first.
     pub user_requests: Vec<String>,
     /// Tool name.
@@ -42,15 +45,28 @@ pub trait ActionReviewer: Send + Sync {
 
 /// A reviewer backed by a model.
 pub struct ModelReviewer {
-    provider: Arc<dyn ModelProvider>,
-    model: String,
+    source: ModelSource,
     timeout: Duration,
 }
+
+enum ModelSource {
+    Fixed(Arc<dyn ModelProvider>, String),
+    Session(ProviderRegistry),
+}
+
+/// Output limit for a verdict. Reasoning models spend part of it thinking, so it is far above
+/// what the one-line answer needs.
+const REVIEW_MAX_TOKENS: u32 = 4000;
 
 impl ModelReviewer {
     /// A reviewer using `model` on `provider`.
     pub fn new(provider: Arc<dyn ModelProvider>, model: impl Into<String>) -> Self {
-        ModelReviewer { provider, model: model.into(), timeout: Duration::from_secs(60) }
+        ModelReviewer { source: ModelSource::Fixed(provider, model.into()), timeout: Duration::from_secs(60) }
+    }
+
+    /// A reviewer using each session's reviewer model ([`ReviewRequest::model`]).
+    pub fn for_session(providers: ProviderRegistry) -> Self {
+        ModelReviewer { source: ModelSource::Session(providers), timeout: Duration::from_secs(60) }
     }
 
     /// Set the timeout; reaching it counts as a rejection (POL-13).
@@ -68,25 +84,33 @@ Reply with exactly one line of JSON: {\"verdict\":\"allow\"|\"reject\"|\"escalat
 
 /// Parse the reviewer's one-line JSON verdict. Anything malformed fails closed.
 pub fn parse_verdict(text: &str) -> ReviewerVerdict {
+    let malformed = || ReviewerVerdict::Failed("malformed verdict".into());
     let start = text.find('{');
     let end = text.rfind('}');
-    let (Some(s), Some(e)) = (start, end) else { return ReviewerVerdict::Failed };
+    let (Some(s), Some(e)) = (start, end) else { return malformed() };
     if e < s {
-        return ReviewerVerdict::Failed;
+        return malformed();
     }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[s..=e]) else { return ReviewerVerdict::Failed };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[s..=e]) else { return malformed() };
     let reason = v.get("reason").and_then(|r| r.as_str()).unwrap_or("").to_string();
     match v.get("verdict").and_then(|x| x.as_str()) {
         Some("allow") => ReviewerVerdict::Allow,
         Some("reject") => ReviewerVerdict::Reject(if reason.is_empty() { "rejected by reviewer".into() } else { reason }),
         Some("escalate") => ReviewerVerdict::Escalate(reason),
-        _ => ReviewerVerdict::Failed,
+        _ => malformed(),
     }
 }
 
 #[async_trait]
 impl ActionReviewer for ModelReviewer {
     async fn review(&self, req: &ReviewRequest) -> ReviewerVerdict {
+        let (provider, model) = match &self.source {
+            ModelSource::Fixed(p, m) => (p.clone(), m.clone()),
+            ModelSource::Session(reg) => match reg.resolve(&req.model) {
+                Some(r) => r,
+                None => return ReviewerVerdict::Failed(format!("no provider for reviewer model {}", req.model)),
+            },
+        };
         let body = serde_json::json!({
             "user_requests": req.user_requests,
             "proposed_action": { "tool": req.tool, "input": req.input, "summary": req.summary, "effect": req.effect },
@@ -94,18 +118,23 @@ impl ActionReviewer for ModelReviewer {
             "working_directory": req.workspace,
         });
         let request = ModelRequest {
-            model: self.model.clone(),
+            model,
             system: REVIEWER_SYSTEM.into(),
             messages: vec![Message::user_text(body.to_string())],
             tools: vec![],
-            max_tokens: 300,
+            max_tokens: REVIEW_MAX_TOKENS,
             temperature: Some(0.0),
             thinking_budget: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
-        match tokio::time::timeout(self.timeout, self.provider.complete(&request, &tx)).await {
+        match tokio::time::timeout(self.timeout, provider.complete(&request, &tx)).await {
+            // A cut-off answer is not a verdict, even if it happens to parse.
+            Ok(Ok(resp)) if resp.stop_reason == StopReason::MaxTokens => {
+                ReviewerVerdict::Failed("the answer was cut off at the token limit".into())
+            }
             Ok(Ok(resp)) => parse_verdict(&resp.message.text()),
-            _ => ReviewerVerdict::Failed,
+            Ok(Err(e)) => ReviewerVerdict::Failed(format!("model error: {e}")),
+            Err(_) => ReviewerVerdict::Failed(format!("no answer within {} s", self.timeout.as_secs())),
         }
     }
 }
@@ -113,14 +142,53 @@ impl ActionReviewer for ModelReviewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::{DeltaSink, ModelResponse, ProviderError};
 
     #[test]
     fn verdicts_fail_closed() {
         assert_eq!(parse_verdict(r#"{"verdict":"allow","reason":"ok"}"#), ReviewerVerdict::Allow);
         assert!(matches!(parse_verdict(r#"sure {"verdict":"reject","reason":"no"}"#), ReviewerVerdict::Reject(r) if r == "no"));
         assert!(matches!(parse_verdict(r#"{"verdict":"escalate"}"#), ReviewerVerdict::Escalate(_)));
-        assert_eq!(parse_verdict("allow"), ReviewerVerdict::Failed);
-        assert_eq!(parse_verdict(r#"{"verdict":"ALLOW"}"#), ReviewerVerdict::Failed);
-        assert_eq!(parse_verdict("}{"), ReviewerVerdict::Failed);
+        assert!(matches!(parse_verdict("allow"), ReviewerVerdict::Failed(_)));
+        assert!(matches!(parse_verdict(r#"{"verdict":"ALLOW"}"#), ReviewerVerdict::Failed(_)));
+        assert!(matches!(parse_verdict("}{"), ReviewerVerdict::Failed(_)));
+    }
+
+    /// Always answers "allow" with the given stop reason.
+    struct Allows(StopReason);
+
+    #[async_trait]
+    impl ModelProvider for Allows {
+        fn id(&self) -> &str {
+            "allows"
+        }
+        async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+            Ok(ModelResponse {
+                message: Message::assistant_text(r#"{"verdict":"allow","reason":"ok"}"#),
+                stop_reason: self.0,
+                usage: Default::default(),
+                model: req.model.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_or_missing_provider_fails_with_a_reason() {
+        let req = ReviewRequest {
+            model: "nope/m".into(),
+            user_requests: vec![],
+            tool: "core.edit".into(),
+            input: serde_json::json!({}),
+            summary: String::new(),
+            capabilities: CapabilityDecl::read_only(),
+            effect: Effect::Mutating,
+            workspace: "/work".into(),
+        };
+        let ok = ModelReviewer::new(Arc::new(Allows(StopReason::EndTurn)), "m").review(&req).await;
+        assert_eq!(ok, ReviewerVerdict::Allow);
+        let cut = ModelReviewer::new(Arc::new(Allows(StopReason::MaxTokens)), "m").review(&req).await;
+        assert!(matches!(cut, ReviewerVerdict::Failed(w) if w.contains("token limit")));
+        let none = ModelReviewer::for_session(ProviderRegistry::new()).review(&req).await;
+        assert!(matches!(none, ReviewerVerdict::Failed(w) if w.contains("nope/m")));
     }
 }

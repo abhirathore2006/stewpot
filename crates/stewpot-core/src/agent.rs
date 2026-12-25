@@ -600,6 +600,7 @@ async fn handle_call(
                     Some(r) => {
                         let events = s.log.read_from(1).unwrap_or_default();
                         let req = ReviewRequest {
+                            model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
                             user_requests: user_requests(&events),
                             tool: spec.name.clone(),
                             input: input.clone(),
@@ -610,7 +611,7 @@ async fn handle_call(
                         };
                         tokio::select! {
                             v = r.review(&req) => v,
-                            _ = cancel.cancelled() => ReviewerVerdict::Failed,
+                            _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()),
                         }
                     }
                     None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),

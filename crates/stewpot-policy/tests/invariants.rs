@@ -157,7 +157,7 @@ proptest! {
     fn failures_fail_closed(a in action()) {
         let p = policy(Mode::Auto, false);
         if let Decision::NeedsReview(pending) = decide(&p, &open_caps(), &a, &[]) {
-            prop_assert!(is_rejected(&pending.resolve(&p, ReviewerVerdict::Failed)));
+            prop_assert!(is_rejected(&pending.resolve(&p, ReviewerVerdict::Failed("error".into()))));
         }
         if let Decision::NeedsReview(pending) = decide(&p, &open_caps(), &a, &[]) {
             prop_assert!(is_rejected(&pending.resolve(&p, ReviewerVerdict::Reject("no".into()))));

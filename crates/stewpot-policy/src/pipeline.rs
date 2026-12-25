@@ -149,8 +149,8 @@ pub enum ReviewerVerdict {
     Reject(String),
     /// The reviewer is unsure; ask the user.
     Escalate(String),
-    /// Timeout, error or malformed output. Treated as a rejection (POL-13).
-    Failed,
+    /// Timeout, error or malformed output, and why. Treated as a rejection (POL-13).
+    Failed(String),
 }
 
 /// A session's policy: mode, deny list, allow rules and workspace root.
@@ -330,7 +330,7 @@ impl PendingReview {
             ReviewerVerdict::Allow => approve(policy, &self.action, Source::Reviewer),
             ReviewerVerdict::Reject(why) => reject(Source::Reviewer, why),
             ReviewerVerdict::Escalate(_) => Decision::NeedsUser(PendingUser { action: self.action }),
-            ReviewerVerdict::Failed => reject(Source::Reviewer, "reviewer failed; rejecting"),
+            ReviewerVerdict::Failed(why) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
         }
     }
 }
