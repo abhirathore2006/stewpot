@@ -83,6 +83,7 @@ pub fn recover(s: &Session) {
             }
             EventKind::TurnFinished { .. } => turn_open = None,
             EventKind::ToolRequested { tool, .. } => {
+                live.loaded.insert(tool.clone());
                 if let Some(c) = &e.call_id {
                     open.push((c.clone(), tool.clone(), e.turn_id.clone()));
                 }
@@ -182,16 +183,9 @@ pub fn resolve_tool(s: &Session, name: &str) -> Option<Arc<dyn Tool>> {
     live.tools.iter().find(|(n, _)| wire_name(n) == name).map(|(_, t)| t.clone())
 }
 
-/// Tools offered to the model. Plan mode offers read-only tools only (TOOL-8).
+/// Tools offered to the model.
 pub fn tool_defs(s: &Session) -> Vec<ToolDef> {
-    let live = lock(&s.live);
-    let plan = live.policy.mode() == policy::Mode::Plan;
-    live.tools
-        .values()
-        .map(|t| t.spec())
-        .filter(|spec| !plan || spec.capabilities.effect == Effect::ReadOnly)
-        .map(|spec| ToolDef { name: wire_name(&spec.name), description: spec.description, input_schema: spec.input_schema })
-        .collect()
+    crate::toolsearch::shown(&lock(&s.live))
 }
 
 /// Outcome of one call, for the loop's bookkeeping.
@@ -607,6 +601,7 @@ async fn handle_call(
     };
     let spec = tool.spec();
     let sig = signature(&spec.name, &input);
+    lock(&s.live).loaded.insert(spec.name.clone());
     let client_side = spec.kind == ToolKind::Client;
     if !client_side {
         s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());

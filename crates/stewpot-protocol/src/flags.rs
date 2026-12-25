@@ -71,6 +71,7 @@ pub fn registry() -> Vec<FlagDef> {
         def("context.compaction", "Compact the context when it passes the threshold", Beta, true),
         def("tools.parallel", "Run parallel-safe tool calls concurrently", Beta, true),
         def("tools.code_mode", "Let the model write scripts that call tools", Experimental, false),
+        def("tools.search", "Show large tool catalogues on demand through a search tool", Experimental, false),
         def("mcp.client", "Connect to MCP servers", Beta, true),
         def("mcp.shared_instances", "Share one instance of a global MCP server across sessions", Beta, true),
         def("skills", "Discover and load Agent Skills", Beta, true),

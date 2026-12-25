@@ -110,6 +110,10 @@ struct H {
 }
 
 fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>) -> H {
+    harness_tools(dir, model, scopes, vec![])
+}
+
+fn harness_tools(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>, tools: Vec<Arc<dyn Tool>>) -> H {
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(ws.join("README.md"), "hello stewpot\n").unwrap();
@@ -132,6 +136,7 @@ fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>
         Arc::new(Meet { kind: ToolKind::Builtin, name: "test.meet_serial", parallel: false, running: running.clone() }),
         Arc::new(Meet { kind: ToolKind::Mcp, name: "mcp.test.data", parallel: false, running }),
     ];
+    cfg.extra_tools.extend(tools);
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let client = ClientCtx {
@@ -727,4 +732,59 @@ async fn a_script_has_a_call_limit() {
     let events = h.turn(&id, "go", None).await;
     assert!(script_result(&model).contains("more than 200 tool calls"));
     assert_eq!(finished_outputs(&events).len(), 201);
+}
+
+/// A tool from an MCP server that answers with its own name.
+struct Named(String, &'static str);
+
+#[async_trait]
+impl Tool for Named {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.0.clone(),
+            description: self.1.into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            capabilities: CapabilityDecl::read_only(),
+            role: None,
+            kind: ToolKind::Mcp,
+        }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan::default())
+    }
+    async fn run(&self, _: Value, _: ToolContext) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::ok(format!("ran {}", self.0)))
+    }
+}
+
+#[tokio::test]
+async fn large_catalogues_are_found_by_search() {
+    for (count, flag, hidden) in [(40, true, true), (40, false, false), (5, true, false)] {
+        let mut tools: Vec<Arc<dyn Tool>> =
+            (0..count).map(|i| Arc::new(Named(format!("mcp.crm.op{i}"), "Does a thing")) as Arc<dyn Tool>).collect();
+        tools.push(Arc::new(Named("mcp.crm.create_ticket".into(), "Open a support ticket")));
+        let model = Scripted::new(vec![
+            call("s1", "core__tool_search", json!({"query": "create a ticket"})),
+            call("s2", "mcp__crm__create_ticket", json!({})),
+        ]);
+        let mut h = harness_tools(tempfile::tempdir().unwrap(), model.clone(), Scope::ALL.to_vec(), tools);
+        let id = h.create(json!({"flags": [{"name": "tools.search", "enabled": flag, "source": "session"}]})).await;
+        let events = h.turn(&id, "go", Some("allow_once")).await;
+
+        let seen = model.seen.lock().unwrap();
+        let shown = |i: usize, name: &str| seen[i].tools.iter().any(|t| t.name == name);
+        assert_eq!(shown(0, "mcp__crm__create_ticket"), !hidden);
+        assert_eq!(shown(0, "core__tool_search"), hidden);
+        assert!(shown(0, "core__read"));
+        assert_eq!(seen[0].system.contains("mcp.crm (41)"), hidden);
+        if hidden {
+            let search = seen[0].tools.iter().find(|t| t.name == "core__tool_search").unwrap();
+            assert!(search.description.contains("mcp.crm (41)"), "{}", search.description);
+            // Only the match is added, and its description stays labelled as outside data.
+            assert!(shown(1, "mcp__crm__create_ticket") && !shown(1, "mcp__crm__op1"));
+            assert!(format!("{:?}", seen[1].messages).contains("mcp_server"));
+        }
+        assert_eq!(finished_outputs(&events)[1], (ToolOutcome::Ok, "ran mcp.crm.create_ticket".into()));
+    }
 }

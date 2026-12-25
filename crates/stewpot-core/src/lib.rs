@@ -40,6 +40,7 @@ mod schedule;
 mod subagent;
 mod tasks;
 mod timers;
+mod toolsearch;
 
 pub use engine::{ClientCtx, Engine, EngineConfig};
 pub use stewpot_policy as policy;

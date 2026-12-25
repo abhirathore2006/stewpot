@@ -113,7 +113,10 @@ Code mode (TOOL-13) is experimental and off by default. Turn it on with
 `stewpot run --enable tools.code_mode`: the model can then write a JavaScript program that calls
 its tools, and each call passes the same policy checks as a direct one.
 
-Not built yet: tool search (TOOL-12), MCP file uploads, scratchpads shared
+Tool search (TOOL-12) is experimental too: with `--enable tools.search` and more than 20 outside
+tools, the model sees a search tool instead of the whole catalogue.
+
+Not built yet: MCP file uploads, scratchpads shared
 between sessions, and a Windows sandbox.
 
 ## Development

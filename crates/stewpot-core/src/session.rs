@@ -105,6 +105,8 @@ pub struct Live {
     pub session_approved: HashSet<String>,
     /// Consecutive rejections in the current turn (POL-14).
     pub rejection_count: u32,
+    /// Outside tools found by a search or already used, shown to the model (TOOL-12).
+    pub loaded: std::collections::BTreeSet<String>,
 }
 
 /// A running turn.
@@ -511,7 +513,8 @@ pub async fn open_session(
     let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();
-    let prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
+    let mut prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
+    prompt.push_str(&crate::toolsearch::notice(&tools).unwrap_or_default());
 
     let resumed = matches!(kind, OpenKind::Resume { .. });
     let session = Arc::new(Session {
@@ -527,6 +530,7 @@ pub async fn open_session(
             turns: 0,
             session_approved: meta.session_approved.iter().cloned().collect(),
             rejection_count: 0,
+            loaded: Default::default(),
         }),
         cfg,
         flags: flags.clone(),
