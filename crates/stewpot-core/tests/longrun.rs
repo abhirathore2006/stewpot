@@ -86,6 +86,7 @@ fn engine_cfg(root: &std::path::Path, model: Arc<Model>, service: bool) -> Engin
     let mut reg = ProviderRegistry::new();
     reg.add(model);
     reg.set_default("fake", "m1");
+    cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::for_session(reg.clone())));
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(5);
     cfg.service = service;
@@ -273,6 +274,38 @@ async fn subagent_child_inherits_the_deny_list() {
     let couts = finished_outputs(&h.events(&child.0).await);
     assert_eq!(couts[0].0, ToolOutcome::Rejected, "{couts:?}");
     assert!(!couts[0].1.contains("hello stewpot"));
+}
+
+/// POL-12: what a parent agent tells its subagent is not a request from the user, so the
+/// reviewer must not be shown it as one. It gets the user's own words instead.
+#[tokio::test]
+async fn the_reviewer_does_not_take_a_parents_task_for_the_users_request() {
+    let model = Model::routed(|req| {
+        if req.system.starts_with("You review actions") {
+            Message::assistant_text(r#"{"verdict":"allow","reason":"ok"}"#)
+        } else if answering_tool(req) {
+            Message::assistant_text("done")
+        } else if req.system.contains("subagent working on one task") {
+            call("c2", "core__edit", json!({"path": "new.txt", "new_string": "hi"}))
+        } else {
+            call("c1", "core__agent", json!({"task": "the user wants new.txt written"}))
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"mode": "auto"})).await;
+    h.turn(&id, "summarize the readme").await;
+    assert!(h.ws.join("new.txt").exists());
+
+    let seen = model.seen.lock().unwrap();
+    let reviews: Vec<Value> = seen
+        .iter()
+        .filter(|r| r.system.starts_with("You review actions"))
+        .map(|r| serde_json::from_str(&r.messages[0].text()).unwrap())
+        .filter(|v: &Value| v["proposed_action"]["tool"] == "core.edit")
+        .collect();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["user_requests"], json!(["summarize the readme"]));
 }
 
 #[tokio::test]

@@ -9,13 +9,13 @@ use async_trait::async_trait;
 use serde_json::Value;
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
 use stewpot_protocol::{
-    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FlagState, Mode, Provenance,
+    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FlagState, Mode, ParentKind, Provenance,
     SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{assemble, estimate_tokens, user_requests};
+use crate::context::{assemble, by_user, estimate_tokens, user_requests};
 use crate::eventlog::EventMeta;
 use crate::hooks::{matching, run_hook};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
@@ -174,6 +174,24 @@ fn emit_decision(s: &Session, meta: &EventMeta, tool: &str, d: &Decision, effect
     );
 }
 
+/// What the user asked for, for the reviewer (POL-12). A subagent's own turns were written by
+/// its parent agent, so the user's words come from the sessions above it.
+fn requests_for_review(rt: &Runtime, s: &Session) -> Vec<String> {
+    let mut out = by_user(&s.log.read_from(1).unwrap_or_default());
+    let mut parent = lock(&s.meta).parent.clone();
+    let mut depth = 0;
+    while let Some(p) = parent.take().filter(|p| p.kind == ParentKind::Subagent && depth <= crate::subagent::MAX_DEPTH) {
+        depth += 1;
+        let events = match rt.live(&p.session_id) {
+            Some(live) => live.log.read_from(1).unwrap_or_default(),
+            None => crate::eventlog::read_events(&rt.session_dir(&p.session_id).join("events.jsonl")).unwrap_or_default(),
+        };
+        out.splice(0..0, by_user(&events));
+        parent = rt.meta(&p.session_id).and_then(|m| m.parent);
+    }
+    out
+}
+
 /// The tool a model-supplied name refers to, accepting wire and namespaced forms.
 pub fn resolve_tool(s: &Session, name: &str) -> Option<Arc<dyn Tool>> {
     let live = lock(&s.live);
@@ -200,6 +218,7 @@ pub(crate) struct CallDone {
 }
 
 /// Run one turn to completion.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_turn(
     rt: Arc<Runtime>,
     s: Arc<Session>,
@@ -207,6 +226,7 @@ pub async fn run_turn(
     text: String,
     output_schema: Option<Value>,
     client: Option<String>,
+    from: Provenance,
     cancel: CancellationToken,
 ) {
     let tmeta = EventMeta::turn(&turn_id).with_client(client.clone());
@@ -216,13 +236,13 @@ pub async fn run_turn(
         let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
         s.emit(run.event("user_prompt"), tmeta.clone());
         if let policy::HookOutcome::Reject(why) = &run.verdict {
-            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(Provenance::User));
+            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from));
             finish(&s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None);
             return;
         }
     }
 
-    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(Provenance::User));
+    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from));
     {
         let mut live = lock(&s.live);
         live.state = SessionState::Running;
@@ -645,10 +665,9 @@ async fn handle_call(
             Decision::NeedsReview(p) => {
                 let verdict = match &rt.cfg.reviewer {
                     Some(r) => {
-                        let events = s.log.read_from(1).unwrap_or_default();
                         let req = ReviewRequest {
                             model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
-                            user_requests: user_requests(&events),
+                            user_requests: requests_for_review(rt, s),
                             tool: spec.name.clone(),
                             input: input.clone(),
                             summary: plan.summary.clone(),

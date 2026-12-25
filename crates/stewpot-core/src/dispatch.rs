@@ -492,7 +492,7 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
     if let Some(key) = p.idempotency_key {
         lock(&s.idempotency).insert(key, turn_id.clone());
     }
-    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, Some(client.client_id.clone()), cancel));
+    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, Some(client.client_id.clone()), Provenance::User, cancel));
     Ok(TurnSendResult { turn_id })
 }
 

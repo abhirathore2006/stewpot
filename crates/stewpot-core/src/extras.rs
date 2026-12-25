@@ -130,7 +130,7 @@ pub(crate) fn wake(rt: &Arc<Runtime>, s: &Arc<Session>, why: String) {
         }
         *t = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
     }
-    tokio::spawn(crate::agent::run_turn(rt.clone(), s.clone(), turn_id, why, None, None, cancel));
+    tokio::spawn(crate::agent::run_turn(rt.clone(), s.clone(), turn_id, why, None, None, Provenance::System, cancel));
 }
 
 fn wake_when_idle(rt: &Arc<Runtime>, s: &Arc<Session>, why: String) {

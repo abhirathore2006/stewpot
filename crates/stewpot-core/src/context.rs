@@ -117,7 +117,21 @@ pub fn assemble(events: &[Event]) -> Assembled {
     out
 }
 
-/// The user's own messages, for the reviewer (POL-12): turn texts only, never tool output.
+/// Messages written by the user themselves, for the reviewer (POL-12). Leaves out turns that a
+/// parent agent or the harness started.
+pub fn by_user(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e.provenance == Provenance::User)
+        .filter_map(|e| match &e.kind {
+            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every instruction this session was given, kept through compaction: turn texts, including a
+/// subagent's task, and trusted input. Never tool output. For the reviewer use [`by_user`].
 pub fn user_requests(events: &[Event]) -> Vec<String> {
     events
         .iter()

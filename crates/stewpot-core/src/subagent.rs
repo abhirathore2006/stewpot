@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_protocol::{
-    CapabilityDecl, Effect, EventKind, Mode, ParentKind, ParentRef, Scope, TaskInfo, TaskKind, TaskState,
+    CapabilityDecl, Effect, EventKind, Mode, ParentKind, ParentRef, Provenance, Scope, TaskInfo, TaskKind, TaskState,
     ToolKind, ToolSpec,
 };
 use tokio_util::sync::CancellationToken;
@@ -161,7 +161,7 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     let c = &child.session;
     let turn_id = new_id("turn");
     *lock(&c.turn) = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
-    crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, None, cancel).await;
+    crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, None, Provenance::OtherSession, cancel).await;
     let (reason, result) = c
         .log
         .read_from(1)
