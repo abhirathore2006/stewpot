@@ -1,12 +1,14 @@
 //! End-to-end engine tests with a scripted model.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry, StreamDelta};
+use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
 use tokio::sync::mpsc;
@@ -44,6 +46,60 @@ fn call(id: &str, name: &str, input: Value) -> Message {
     Message { role: Role::Assistant, content: vec![ContentBlock::ToolUse { id: id.into(), name: name.into(), input }] }
 }
 
+/// Reports whether another call ran at the same time.
+struct Meet {
+    name: &'static str,
+    parallel: bool,
+    running: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for Meet {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.into(),
+            description: "test".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            capabilities: CapabilityDecl { parallel: self.parallel, ..CapabilityDecl::read_only() },
+            role: None,
+            kind: ToolKind::Builtin,
+        }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan { summary: "meet".into(), ..Default::default() })
+    }
+    async fn run(&self, _: Value, _: ToolContext) -> Result<ToolResult, ToolError> {
+        self.running.fetch_add(1, SeqCst);
+        let mut met = false;
+        for _ in 0..100 {
+            met = self.running.load(SeqCst) > 1;
+            if met {
+                // Stay long enough for the other call to see this one.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.running.fetch_sub(1, SeqCst);
+        Ok(ToolResult::ok(if met { "met" } else { "alone" }))
+    }
+}
+
+/// Echoes the instance mode it was asked for as an error, which `config/loaded` reports.
+struct EchoMcp;
+
+#[async_trait]
+impl stewpot_core::interfaces::McpConnector for EchoMcp {
+    async fn connect(&self, spec: &McpServerSpec, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        anyhow::bail!("instance={}", spec.instance)
+    }
+    async fn detach(&self, _: &SessionId) {}
+    fn list(&self, _: &str) -> Vec<McpServerInfo> {
+        vec![]
+    }
+}
+
 struct H {
     engine: Engine,
     client: ClientCtx,
@@ -68,6 +124,12 @@ fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>
     cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::for_session(reg.clone())));
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(5);
+    cfg.mcp = Some(Arc::new(EchoMcp));
+    let running = Arc::new(AtomicUsize::new(0));
+    cfg.extra_tools = vec![
+        Arc::new(Meet { name: "test.meet", parallel: true, running: running.clone() }),
+        Arc::new(Meet { name: "test.meet_serial", parallel: false, running }),
+    ];
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let client = ClientCtx {
@@ -531,4 +593,32 @@ async fn auto_mode_reviews_with_the_session_model() {
     let out = finished_outputs(&events);
     assert!(out[1].1.contains("malformed verdict"), "{out:?}");
     assert!(model.seen.lock().unwrap().iter().all(|r| r.model == "m2"));
+}
+
+#[tokio::test]
+async fn parallel_safe_calls_run_together() {
+    for (tool, flag, want) in [("test__meet", true, "met"), ("test__meet", false, "alone"), ("test__meet_serial", true, "alone")] {
+        let calls = ["a", "b"].map(|id| ContentBlock::ToolUse { id: id.into(), name: tool.into(), input: json!({"n": id}) });
+        let mut h = harness(Scripted::new(vec![Message { role: Role::Assistant, content: calls.to_vec() }]));
+        let id = h.create(json!({"flags": [{"name": "tools.parallel", "enabled": flag, "source": "session"}]})).await;
+        let events = h.turn(&id, "go", Some("allow_once")).await;
+        let out: Vec<_> = finished_outputs(&events).into_iter().map(|(_, o)| o).collect();
+        assert_eq!(out, [want, want], "{tool} parallel={flag}");
+        assert_eq!(turn_result(&events).0, "end_turn");
+    }
+}
+
+#[tokio::test]
+async fn mcp_sharing_flag_controls_instances() {
+    for (flag, want) in [(true, "instance=shared"), (false, "instance=per_session")] {
+        let mut h = harness(Scripted::new(vec![]));
+        let id = h
+            .create(json!({
+                "mcp_servers": [{"name": "docs", "command": "docs"}],
+                "flags": [{"name": "mcp.shared_instances", "enabled": flag, "source": "session"}]
+            }))
+            .await;
+        let events = h.turn(&id, "hi", None).await;
+        assert!(format!("{events:?}").contains(want), "expected {want}");
+    }
 }

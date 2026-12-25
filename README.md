@@ -109,6 +109,9 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | M5 long-running agents: subagents, tasks, timers, schedules, messaging | Done |
 | M6 reach: ACP, A2A, AG-UI adapters | Done |
 
+Not built yet: code mode (TOOL-13), tool search (TOOL-12), MCP file uploads, scratchpads shared
+between sessions, and a Windows sandbox.
+
 ## Development
 
 ```sh

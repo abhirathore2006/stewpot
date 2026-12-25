@@ -4226,36 +4226,12 @@
       "stage": "beta"
     },
     {
-      "default": false,
-      "description": "Expose tools as typed functions in a sandboxed script runtime",
-      "name": "tools.code_mode",
-      "owner": "core",
-      "remove_by": "1.0",
-      "stage": "experimental"
-    },
-    {
-      "default": false,
-      "description": "Load large tool catalogues on demand through a tool-search tool",
-      "name": "tools.search",
-      "owner": "core",
-      "remove_by": "1.0",
-      "stage": "experimental"
-    },
-    {
       "default": true,
       "description": "Connect to MCP servers",
       "name": "mcp.client",
       "owner": "core",
       "remove_by": "1.0",
       "stage": "beta"
-    },
-    {
-      "default": false,
-      "description": "MCP File Uploads extension",
-      "name": "mcp.file_uploads",
-      "owner": "core",
-      "remove_by": "1.0",
-      "stage": "experimental"
     },
     {
       "default": true,
@@ -4349,14 +4325,6 @@
       "default": false,
       "description": "AG-UI event adapter",
       "name": "adapters.ag_ui",
-      "owner": "core",
-      "remove_by": "1.0",
-      "stage": "experimental"
-    },
-    {
-      "default": false,
-      "description": "Named scratchpads shared by several sessions",
-      "name": "scratch.shared",
       "owner": "core",
       "remove_by": "1.0",
       "stage": "experimental"

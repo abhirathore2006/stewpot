@@ -488,7 +488,11 @@ pub async fn open_session(
         if let Some(mcp) = &rt.cfg.mcp {
             let mut servers = cfg.mcp_servers.clone();
             servers.extend(meta.params.mcp_servers.iter().cloned());
-            for s in servers {
+            let share = stewpot_protocol::flags::is_on(&flags, "mcp.shared_instances");
+            for mut s in servers {
+                if !share {
+                    s.instance = "per_session".into();
+                }
                 match mcp.connect(&s, &meta.session_id, &meta.owner).await {
                     Ok(tools) => {
                         cfg.items.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("{} tools", tools.len())) });

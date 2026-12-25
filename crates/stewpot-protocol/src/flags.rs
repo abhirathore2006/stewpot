@@ -63,16 +63,14 @@ fn def(name: &str, description: &str, stage: FlagStage, default: bool) -> FlagDe
     }
 }
 
-/// Every flag this build knows. Experimental flags default to off (FLG-2).
+/// Every flag this build knows. A flag is listed only once the code it controls exists, so a
+/// session never reports a capability it lacks. Experimental flags default to off (FLG-2).
 pub fn registry() -> Vec<FlagDef> {
     use FlagStage::*;
     vec![
         def("context.compaction", "Compact the context when it passes the threshold", Beta, true),
         def("tools.parallel", "Run parallel-safe tool calls concurrently", Beta, true),
-        def("tools.code_mode", "Expose tools as typed functions in a sandboxed script runtime", Experimental, false),
-        def("tools.search", "Load large tool catalogues on demand through a tool-search tool", Experimental, false),
         def("mcp.client", "Connect to MCP servers", Beta, true),
-        def("mcp.file_uploads", "MCP File Uploads extension", Experimental, false),
         def("mcp.shared_instances", "Share one instance of a global MCP server across sessions", Beta, true),
         def("skills", "Discover and load Agent Skills", Beta, true),
         def("memory", "Cross-session memory store and tools", Beta, true),
@@ -85,7 +83,6 @@ pub fn registry() -> Vec<FlagDef> {
         def("adapters.acp", "ACP server adapter", Experimental, false),
         def("adapters.a2a", "A2A adapter", Experimental, false),
         def("adapters.ag_ui", "AG-UI event adapter", Experimental, false),
-        def("scratch.shared", "Named scratchpads shared by several sessions", Experimental, false),
     ]
 }
 
@@ -181,10 +178,10 @@ mod tests {
 
     #[test]
     fn project_cannot_enable_experimental() {
-        let (s, _) = resolve(&[set("tools.code_mode", true, FlagSource::Project)], &[]);
-        assert!(!is_on(&s, "tools.code_mode"));
-        let (s, _) = resolve(&[set("tools.code_mode", true, FlagSource::User)], &[]);
-        assert!(is_on(&s, "tools.code_mode"));
+        let (s, _) = resolve(&[set("adapters.acp", true, FlagSource::Project)], &[]);
+        assert!(!is_on(&s, "adapters.acp"));
+        let (s, _) = resolve(&[set("adapters.acp", true, FlagSource::User)], &[]);
+        assert!(is_on(&s, "adapters.acp"));
     }
 
     #[test]

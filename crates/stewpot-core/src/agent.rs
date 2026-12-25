@@ -363,7 +363,8 @@ pub async fn run_turn(
 
         let mut paused = false;
         let mut stuck = false;
-        for (i, (id, name, input)) in uses.iter().enumerate() {
+        let mut i = 0;
+        while i < uses.len() {
             if cancel.is_cancelled() {
                 for (id2, name2, _) in &uses[i..] {
                     s.emit(
@@ -373,16 +374,24 @@ pub async fn run_turn(
                 }
                 break 'turn ("interrupted", None, None);
             }
-            let done = handle_call(&rt, &s, &turn_id, id, name, input.clone(), &cancel, client.clone()).await;
-            recent.push_back(done.signature);
-            if recent.len() > STUCK_REPEATS {
-                recent.pop_front();
-            }
-            if recent.len() == STUCK_REPEATS && recent.iter().all(|x| *x == recent[0]) {
-                stuck = true;
-            }
-            if done.rejected && lock(&s.live).rejections_paused() {
-                paused = true;
+            // Neighbouring parallel-safe calls run together; anything else runs alone, in order.
+            let batch = &uses[i..i + batch_len(&s, &uses[i..])];
+            i += batch.len();
+            let calls = batch.iter().map(|(id, name, input)| async {
+                let done = handle_call(&rt, &s, &turn_id, id, name, input.clone(), &cancel, client.clone()).await;
+                // Checked at once: a later approval in the same batch resets the count.
+                let pause = done.rejected && lock(&s.live).rejections_paused();
+                (done, pause)
+            });
+            for (done, pause) in futures::future::join_all(calls).await {
+                recent.push_back(done.signature);
+                if recent.len() > STUCK_REPEATS {
+                    recent.pop_front();
+                }
+                if recent.len() == STUCK_REPEATS && recent.iter().all(|x| *x == recent[0]) {
+                    stuck = true;
+                }
+                paused |= pause;
             }
         }
         if paused {
@@ -533,6 +542,24 @@ fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, out
         EventKind::ToolFinished { tool: tool.into(), outcome, output, output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64 },
         meta.clone(),
     );
+}
+
+/// Most calls to run at once.
+const MAX_PARALLEL: usize = 8;
+
+/// How many of the next calls may run together (TOOL-9): a run of read-only calls to tools
+/// declared parallel-safe, or else one.
+fn batch_len(s: &Session, next: &[(String, String, Value)]) -> usize {
+    if !stewpot_protocol::flags::is_on(&s.flags, "tools.parallel") {
+        return 1;
+    }
+    let safe = |name: &str| {
+        resolve_tool(s, name).is_some_and(|t| {
+            let c = t.spec().capabilities;
+            c.parallel && c.effect == Effect::ReadOnly
+        })
+    };
+    next.iter().take(MAX_PARALLEL).take_while(|(_, name, _)| safe(name)).count().max(1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -740,8 +767,15 @@ async fn ask_user(
         _ = tokio::time::sleep(timeout) => None,
         _ = cancel.cancelled() => None,
     };
-    lock(&s.approvals).remove(&request_id);
-    lock(&s.live).state = SessionState::Running;
+    // Another call in the same batch may still be waiting for its own answer.
+    let others = {
+        let mut open = lock(&s.approvals);
+        open.remove(&request_id);
+        !open.is_empty()
+    };
+    if !others {
+        lock(&s.live).state = SessionState::Running;
+    }
     s.emit(
         EventKind::ApprovalResolved { request_id, decision: answer.unwrap_or(ApprovalDecision::Reject), timed_out: answer.is_none() },
         meta.clone(),
