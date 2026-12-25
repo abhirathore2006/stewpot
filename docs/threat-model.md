@@ -114,7 +114,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Sandbox deny paths are literal**, not globs. Glob deny rules are enforced by policy only.
 - **The shell parser is heuristic.** Anything it cannot see through (`$(...)`, unknown variables, here-docs, scripts, `xargs`) is marked opaque: it is never read-only, needs approval in manual mode, and is not covered by an allow rule for a single program. In dangerous mode only the sandbox stands behind it, so a deny rule for a *command* can be avoided there, for example with `$(...)`. Generated commands are compared with real `bash` and `dash` in `tests/shell_differential.rs`; that finds gaps but does not prove there are none.
 - **Relative paths after `cd` are resolved from the workspace.** `cd /x && cat y` is checked as `<workspace>/y`. The sandbox still enforces the real path.
-- **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this.
+- **The reviewer is a model.** A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this. For a subagent, the user's requests come from the session at the top of the tree; what a parent agent tells its subagent is not shown as a request from the user.
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
 - **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
 - **Token agent binding** is verified at the transport but not yet passed to the engine.

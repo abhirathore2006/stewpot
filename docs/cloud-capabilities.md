@@ -19,6 +19,8 @@ Decided by the owner:
 - Access from the web, our CLI and a custom desktop app. (Requirements v1 listed a desktop GUI as out of scope; this
   replaces that.)
 - Agents and sessions communicate, so orchestration works out of the box.
+- The user can make one agent the leader, and the leader can take decisions.
+- In auto mode a model the user chooses checks commands before they run.
 
 ```
  web app      CLI      desktop app      SDKs            visitors to published artifacts
@@ -69,6 +71,24 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-39 | **One view of the whole team** | Partial. Child sessions record their parent | See who is doing what, waiting for whom, and the cost; pause or stop the whole tree |
 | CLD-40 | **Passing work by reference** | Missing | Agents share artifacts instead of pasting content. A message never grants permission |
 
+| CLD-50 | **A leader that takes decisions** | Missing. A parent agent can start subagents, but cannot approve their actions | The user names the leader and sets its authority. See below |
+
+**What a leader may do.** Plan, assign and reorder work, start and stop workers, answer their questions, accept or
+return results, and approve worker actions inside the authority the user gave it.
+
+**What it may not do.** Approve something it could not do itself, change deny rules or modes, raise a budget, or widen
+its own authority. Destructive actions and publishing go to the user unless the user has delegated them. The auto mode check
+still applies to approved actions. Each decision is logged as the leader's, with its reason, and the user can overrule it.
+
+### Safe auto mode
+
+| ID | Capability | Today | What is needed |
+| --- | --- | --- | --- |
+| CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects | A test set of safe and dangerous commands, to measure how often a given model is wrong |
+| CLD-52 | **Choose the mode and the reviewer model** | Partial. Mode: CLI, config, SDKs. Reviewer model: CLI and config only | Set the reviewer per session and per agent through the API, SDKs and web app |
+| CLD-53 | **Choose how much is checked** | Partial. Read-only actions, and non-destructive ones matching an allow rule, skip the model | A "check everything" setting, and the user's own guidance for the reviewer |
+| CLD-54 | **Explain and account for each check** | Partial. Verdicts are logged. When the reviewer asks the user, its reason is dropped, and its token use is not counted | Show the reason in the approval request; count reviewer cost in budgets |
+
 ### Artifacts
 
 | ID | Capability | Today | What is needed |
@@ -115,7 +135,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 ## Suggested order
 
 1. **Storage:** CLD-18, 1, 15. Everything else saves data through it.
-2. **Agents and orchestration:** CLD-13, 36, 37, 9, 14, 38, 39
+2. **Agents and orchestration:** CLD-52, 53, 54, 51, 13, 36, 37, 9, 14, 50, 38, 39
 3. **Artifacts and web:** CLD-41, 40, 42, 43, 46, 44
 4. **Cloud setup:** CLD-17, 35, 45, 8, 34, 33
 5. **Triggers and sign-in:** CLD-10, 11, 12, 20, 7, 4
