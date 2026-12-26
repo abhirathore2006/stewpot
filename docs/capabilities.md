@@ -14,7 +14,7 @@ code and its tests on 27 December 2026.
 | [Core protocol](#core-protocol) | 11 | 0 | 1 | 0 |
 | [Session identity](#session-identity) | 10 | 1 | 1 | 0 |
 | [SDKs](#sdks) | 11 | 0 | 7 | 1 |
-| [Tools](#tools) | 13 | 0 | 1 | 0 |
+| [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 12 | 1 | 2 | 1 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
@@ -38,7 +38,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 0 | 5 |
-| **All 371** | **223** | **16** | **91** | **41** |
+| **All 371** | **224** | **16** | **90** | **41** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,12 +55,11 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
-| 2 | **MCP servers and hooks run outside the sandbox** (TOOL-6), and the servers without a limit on memory (SBX-6) | A bad package from npm can read everything the user can | Medium |
-| 3 | **Rewind covers only the edit tool** (STB-3) | What a shell command deletes does not come back | Medium |
-| 4 | **Two sessions in one folder do not notice each other**, and there are no separate copies to work in (STB-7, SUB-5, CLD-55) | Agents can undo each other's work | Medium |
-| 5 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 6 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 7 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 2 | **Rewind covers only the edit tool** (STB-3) | What a shell command deletes does not come back | Medium |
+| 3 | **Two sessions in one folder do not notice each other**, and there are no separate copies to work in (STB-7, SUB-5, CLD-55) | Agents can undo each other's work | Medium |
+| 4 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
+| 5 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
+| 6 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -176,7 +175,7 @@ What each asks for: [requirements.md](requirements.md#tool-system).
 | TOOL-3 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | TOOL-4 | Built | `engine::edits_checkpoint_and_rewind` |
 | TOOL-5 | Built | `invariants::capability_check_rejects_out_of_scope_calls`, `ecosystem::declarative_tools_run_argv_through_policy` |
-| TOOL-6 | Partial | Command tools run in the sandbox: `ecosystem::project_tools_cannot_widen_the_sandbox`. Local MCP servers run outside it, and there are no WASM tools |
+| TOOL-6 | Built | Command tools: `ecosystem::project_tools_cannot_widen_the_sandbox`. Local MCP servers: `confined::a_server_reaches_nothing_it_was_not_given`, `confined::only_named_hosts_are_reached_and_a_refused_one_is_named`, `confined::what_was_refused_can_be_allowed_with_the_text_shown`. Hooks: `cli::hooks_run_in_the_sandbox_and_only_the_user_opens_it`. There are no WASM tools |
 | TOOL-7 | Built | `mcp-tools::annotations_only_tighten`, `mcp-client::wrapped_tools_map_annotations_by_trust` |
 | TOOL-8 | Built | `engine::plan_mode_rejects_edits_and_hides_mutating_tools`, `longrun::a_subagent_can_be_described_in_the_configuration` |
 | TOOL-9 | Built | `engine::parallel_safe_calls_run_together`, `longrun::edits_of_one_file_are_not_lost` |
@@ -224,11 +223,11 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
-| SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers have no limit on memory, processor time or processes. On Windows only time and output are limited |
+| SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
 | SEC-1 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value` |
 | SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `secrets::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
-| SEC-3 | Built | `sandbox::environment_is_not_inherited`, `mcp-client::stdio_environment_is_allowlisted` |
+| SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
 | SEC-5 | Missing | Only memory records whether untrusted content was in the context |
 | SEC-6 | Built | `config::untrusted_projects_load_nothing`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
@@ -695,6 +694,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | anthropic-body | [crates/stewpot-providers/src/anthropic.rs](../crates/stewpot-providers/src/anthropic.rs) |
 | openai | [crates/stewpot-providers/tests/openai.rs](../crates/stewpot-providers/tests/openai.rs) |
 | broker | [crates/stewpot-mcp/tests/broker.rs](../crates/stewpot-mcp/tests/broker.rs) |
+| confined | [crates/stewpot-mcp/tests/confined.rs](../crates/stewpot-mcp/tests/confined.rs) |
 | broker-keys | [crates/stewpot-mcp/src/broker.rs](../crates/stewpot-mcp/src/broker.rs) |
 | mcp-client | [crates/stewpot-mcp/tests/client.rs](../crates/stewpot-mcp/tests/client.rs) |
 | mcp-sign-in | [crates/stewpot-mcp/tests/sign_in.rs](../crates/stewpot-mcp/tests/sign_in.rs) |

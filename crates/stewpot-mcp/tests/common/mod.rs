@@ -29,6 +29,7 @@ pub fn fake_spec(name: &str, args: &[&str]) -> McpServerSpec {
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "shared".into(),
+        sandbox: None,
     }
 }
 
@@ -58,6 +59,8 @@ pub fn ctx() -> ToolContext {
         sandbox: Arc::new(NoSandbox),
         profile: SandboxProfile {
             credentials: None,
+            exceptions: vec![],
+            refused: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

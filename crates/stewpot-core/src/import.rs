@@ -155,7 +155,9 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
     let (found, not) = find_hooks(ecosystem, ws, &env.home);
     for h in found {
         if approved.contains(&h.id) {
-            out.add_hook(h.def, &origin);
+            let mut def = h.def;
+            def.extra.from = crate::confine::Whose::Approved(h.id);
+            out.add_hook(def, &origin);
         } else {
             let what = format!("{} {}", h.def.event, h.def.name);
             skipped(out, "hook", &what, &origin, "not approved; look at it with `stewpot hooks` and approve it to use it (XH-9)");
@@ -322,7 +324,7 @@ fn handler(event: &str, matcher: Option<&Value>, h: &Value) -> Result<HookDef, (
         block_on_failure: text("onFailure") == Some("block"),
         ..Default::default()
     };
-    Ok(HookDef { name, event: event.into(), command, args, matcher, timeout_ms, extra })
+    Ok(HookDef { name, event: event.into(), command, args, matcher, timeout_ms, sandbox: None, extra })
 }
 
 /// Translate a Claude Code deny pattern such as `Bash(curl:*)`, `Read(./.env)` or

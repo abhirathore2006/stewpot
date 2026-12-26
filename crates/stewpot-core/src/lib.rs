@@ -15,6 +15,7 @@ pub mod backup;
 pub mod board;
 pub mod checkpoint;
 pub mod config;
+pub mod confine;
 pub mod context;
 pub mod declarative;
 pub mod engine;

@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
 use stewpot_core::config::Loader;
+use stewpot_core::confine::{self, Around};
 use stewpot_core::tool::PlanEnv;
 use stewpot_mcp::sign_in::{prepare, sign_out, PrepareError, SignInOptions};
 use stewpot_mcp::{ClientOptions, McpClient, SignIns};
@@ -70,7 +71,8 @@ pub struct LoginArgs {
     paste: bool,
 }
 
-fn servers(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, Vec<McpServerSpec>)> {
+/// The servers of a folder, and for each program on this computer what it may use.
+fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, Vec<(McpServerSpec, String)>)> {
     let cfg = setup::engine_config(common)?;
     let ws = match workspace {
         Some(p) => std::path::absolute(p)?,
@@ -79,7 +81,24 @@ fn servers(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, Vec<
     let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
     let system = cfg!(unix).then(|| PathBuf::from("/etc/stewpot/config.toml"));
     let loaded = Loader { data_dir: &cfg.data_dir, system_path: system, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
-    Ok((cfg.data_dir, loaded.mcp_servers))
+    let mut deny = stewpot_core::policy::default_deny(&cfg.home.display().to_string(), &cfg.data_dir.display().to_string());
+    deny.extend(loaded.deny.iter().cloned());
+    let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
+    let around = Around { sandbox: &sandbox, home: &cfg.home, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };
+    let servers = loaded.mcp_servers.iter().map(|s| {
+        let reach = match confine::server(&around, &loaded.sandbox_allow, s).sandbox {
+            Some(c) => format!("In the sandbox. {}", c.reach()),
+            None => "Outside the sandbox: it can do what you can.".into(),
+        };
+        (s.spec.clone(), reach)
+    });
+    let servers = servers.collect();
+    Ok((cfg.data_dir, servers))
+}
+
+fn servers(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, Vec<McpServerSpec>)> {
+    let (dir, all) = with_reach(common, workspace)?;
+    Ok((dir, all.into_iter().map(|s| s.0).collect()))
 }
 
 /// The address a sign-in is kept under, as the sign-in itself writes it.
@@ -97,14 +116,14 @@ fn minutes(until: u64) -> String {
 }
 
 fn list(common: &Common, workspace: Option<PathBuf>) -> Result<()> {
-    let (dir, servers) = servers(common, workspace)?;
+    let (dir, servers) = with_reach(common, workspace)?;
     if servers.is_empty() {
         println!("No MCP servers are configured for this folder.");
     }
     let mut kept = stewpot_auth::mcp_sign_ins(&dir);
-    for s in &servers {
+    for (s, reach) in &servers {
         let Some(url) = &s.url else {
-            println!("{:<20} runs {}", clean(&s.name), clean(s.command.as_deref().unwrap_or("nothing")));
+            println!("{:<20} runs {}\n{:<20} {}", clean(&s.name), clean(s.command.as_deref().unwrap_or("nothing")), "", clean(reach));
             continue;
         };
         println!("{:<20} {}", clean(&s.name), clean(url));

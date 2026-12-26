@@ -548,7 +548,8 @@ fn a_schedule_is_managed_and_its_requests_answered_from_the_command_line() {
     assert!(ok(&["schedules", "list"]).contains("no schedules"));
 }
 
-/// A program that Stewpot starts can make its own terminal, and still not answer.
+/// A program that Stewpot starts can make its own terminal, and still not answer, even outside the
+/// sandbox.
 #[test]
 fn what_stewpot_started_cannot_answer_a_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -566,7 +567,7 @@ fn what_stewpot_started_cannot_answer_a_request() {
     let py = format!("import pty\ndef read(fd):\n    import os\n    d = os.read(fd, 1024)\n    open({:?}, 'ab').write(d)\n    return d\npty.spawn([{exe:?}, '--data-dir', {:?}, 'approvals', 'answer', {id:?}], read)\n", p.join("said"), p.join("data"));
     std::fs::write(p.join("try.py"), py).unwrap();
     std::fs::create_dir_all(p.join("other")).unwrap();
-    std::fs::write(p.join("other/config.toml"), format!("[[hooks]]\nevent = \"stop\"\ncommand = \"python3 {} < /dev/null\"\n", p.join("try.py").display())).unwrap();
+    std::fs::write(p.join("other/config.toml"), format!("[[hooks]]\nevent = \"stop\"\ncommand = \"python3 {} < /dev/null\"\nsandbox = {{ off = true }}\n", p.join("try.py").display())).unwrap();
     std::fs::write(p.join("run.json"), json!({"steps": [{"text": "hi"}]}).to_string()).unwrap();
     let o = Command::new(exe).arg("--data-dir").arg(p.join("other")).arg("--scratch-dir").arg(p.join("scratch2")).arg("--fake-model").arg(p.join("run.json"))
         .args(["run", "hello"]).current_dir(p.join("ws")).stdin(std::process::Stdio::null()).output().unwrap();

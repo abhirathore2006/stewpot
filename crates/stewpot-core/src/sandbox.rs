@@ -60,13 +60,69 @@ pub struct SandboxProfile {
     pub write_roots: Vec<PathBuf>,
     /// Paths neither readable nor writable, from the deny list (POL-5).
     pub deny_paths: Vec<PathBuf>,
+    /// Places inside `deny_paths` that are open after all, and whether for writing too. A denied
+    /// path inside one of them stays denied.
+    pub exceptions: Vec<(PathBuf, bool)>,
     /// Network access.
     pub network: NetworkAccess,
     /// Credentials the backend's proxy adds to the command's requests. The command never has them.
     pub credentials: Option<crate::credentials::CredentialAccess>,
+    /// Where the backend's proxy writes down the hosts it refused. With it, a command that may reach
+    /// no host gets a proxy too.
+    pub refused: Option<Refused>,
     /// Limits.
     pub limits: ResourceLimits,
 }
+
+/// Hosts that the proxy refused to one program, and the proxy itself, which ends with it.
+#[derive(Clone, Default)]
+pub struct Refused(std::sync::Arc<std::sync::Mutex<RefusedInner>>);
+
+#[derive(Default)]
+struct RefusedInner {
+    hosts: std::collections::BTreeSet<String>,
+    kept: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl Refused {
+    fn inner(&self) -> std::sync::MutexGuard<'_, RefusedInner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write down a host. A program can ask for any name, so there is a limit.
+    pub fn add(&self, host: &str) {
+        let mut i = self.inner();
+        let plain = !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b));
+        if plain && i.hosts.len() < 10 {
+            i.hosts.insert(host.to_string());
+        }
+    }
+
+    /// The hosts so far.
+    pub fn hosts(&self) -> Vec<String> {
+        self.inner().hosts.iter().cloned().collect()
+    }
+
+    /// Keep `x` until the program is started again or forgotten.
+    pub fn keep(&self, x: impl std::any::Any + Send) {
+        let before = self.inner().kept.replace(Box::new(x));
+        drop(before);
+    }
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Refused").field(&self.hosts()).finish()
+    }
+}
+
+impl PartialEq for Refused {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Refused {}
 
 /// A command to run.
 #[derive(Clone, Debug, PartialEq, Eq)]

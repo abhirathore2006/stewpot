@@ -13,6 +13,7 @@ use stewpot_protocol::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::confine::{Around, Loaded, Whose};
 use crate::config::{rule_from_spec, LoadedConfig, Loader};
 use crate::eventlog::{EventLog, EventMeta, LogError};
 use crate::paths::normalize;
@@ -404,6 +405,8 @@ impl Session {
             deny_paths,
             network,
             credentials: None,
+            exceptions: vec![],
+            refused: None,
             limits: ResourceLimits {
                 wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
@@ -716,15 +719,34 @@ pub async fn open_session(
     if stewpot_protocol::flags::is_on(&flags, "mcp.client") {
         if let Some(mcp) = &rt.cfg.mcp {
             let mut servers = cfg.mcp_servers.clone();
-            servers.extend(meta.params.mcp_servers.iter().cloned());
+            servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![] }));
+            let around = Around {
+                sandbox: &rt.cfg.sandbox,
+                home: &env.home,
+                data_dir: &rt.cfg.data_dir,
+                owner: &meta.owner,
+                deny: &deny_rules,
+                limits: cfg.command_limits(),
+            };
             let share = stewpot_protocol::flags::is_on(&flags, "mcp.shared_instances");
             for mut s in servers {
                 if !share {
-                    s.instance = "per_session".into();
+                    s.spec.instance = "per_session".into();
                 }
-                match mcp.connect(&s, &meta.session_id, &meta.owner).await {
+                crate::confine::for_session(&mut s.spec, &env.workspace);
+                let run = match s.spec.command {
+                    Some(_) => crate::confine::server(&around, &cfg.sandbox_allow, &s),
+                    None => Default::default(),
+                };
+                let s = s.spec;
+                match mcp.connect(&s, &run, &meta.session_id, &meta.owner).await {
                     Ok(tools) => {
-                        cfg.items.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("{} tools", tools.len())) });
+                        let how = match (&run.sandbox, &s.command) {
+                            (Some(c), _) => format!(", in the sandbox. {}", c.reach()),
+                            (None, Some(_)) => ", outside the sandbox".into(),
+                            _ => String::new(),
+                        };
+                        cfg.items.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("{} tools{how}", tools.len())) });
                         custom.extend(tools);
                     }
                     Err(e) => cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("connect failed: {e}")) }),

@@ -236,6 +236,8 @@ pub fn read(root: &Path, data: &Path) -> Result<Plugin, PluginError> {
                                 origin: format!("plugin:{name}"),
                                 env: place.vars().into(),
                                 cwd: Some(root.to_path_buf()),
+                                from: crate::confine::Whose::Plugin(name.clone()),
+                                own: vec![(root.to_path_buf(), false), (data.to_path_buf(), true)],
                                 ..Default::default()
                             };
                             hooks.push(HookDef { name: format!("{name}/{label}"), event: event.clone(), command, args: Some(place.args(v)), extra, ..Default::default() });
@@ -343,6 +345,7 @@ impl Place<'_> {
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "shared".into(),
+            sandbox: None,
         };
         if name.trim().is_empty() {
             return Err("has no name".into());

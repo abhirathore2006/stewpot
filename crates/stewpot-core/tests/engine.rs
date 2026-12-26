@@ -141,7 +141,7 @@ struct EchoMcp;
 
 #[async_trait]
 impl stewpot_core::interfaces::McpConnector for EchoMcp {
-    async fn connect(&self, spec: &McpServerSpec, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+    async fn connect(&self, spec: &McpServerSpec, _: &stewpot_core::confine::ServerRun, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
         anyhow::bail!("instance={}", spec.instance)
     }
     async fn detach(&self, _: &SessionId) {}

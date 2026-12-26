@@ -24,8 +24,10 @@ use stewpot_protocol::{ParentKind, SessionId, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::HookDef;
+use crate::confine::{Around, Confined, Whose};
 use crate::eventlog::EventMeta;
 use crate::runtime::Runtime;
+use crate::tool::Tool;
 use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, ResourceLimits};
 use crate::session::{lock, Session};
 use crate::shellparse;
@@ -91,6 +93,10 @@ pub struct HookExtra {
     pub block_on_failure: bool,
     /// Files it runs, with the SHA-256 the user approved.
     pub pinned: Vec<(PathBuf, String)>,
+    /// Whose it is, which decides what gives it more in the sandbox.
+    pub from: Whose,
+    /// Its own folders inside Stewpot's, and whether it may write there.
+    pub own: Vec<(PathBuf, bool)>,
 }
 
 /// The result of running one hook.
@@ -249,7 +255,25 @@ pub(crate) fn condition_fits(rule: &str, names: &[String], input: &Value, worksp
 
 /// Run one hook of Stewpot's own events.
 pub async fn run_hook(hook: &HookDef, payload: &Value, cwd: &Path) -> HookRun {
-    run(hook, &hook.event, payload, cwd, &ResourceLimits::default(), &CancellationToken::new()).await
+    run(hook, &hook.event, payload, cwd, &How::default(), &CancellationToken::new()).await
+}
+
+/// What a session lets its hooks use.
+#[derive(Default)]
+struct How {
+    limits: ResourceLimits,
+    /// The sandbox, and the folder for temporary files.
+    sandbox: Option<(Confined, PathBuf)>,
+}
+
+fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
+    let limits = s.cfg.command_limits();
+    let deny = lock(&s.live).deny_rules.clone();
+    let owner = lock(&s.meta).owner.clone();
+    let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };
+    let command = s.profile_for(&crate::tools::ShellTool.spec());
+    let tmp = s.env.scratch.join("tmp");
+    How { limits, sandbox: crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command).map(|c| (c, tmp)) }
 }
 
 /// How long a hook may take.
@@ -277,15 +301,28 @@ struct Printed {
     both: String,
 }
 
-async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits: &ResourceLimits, cancel: &CancellationToken) -> HookRun {
+async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> HookRun {
     let start = Instant::now();
     let name = if hook.name.is_empty() { hook.command.chars().take(40).collect() } else { hook.name.clone() };
-    let mut run = match print(hook, event, payload, cwd, limits, cancel).await {
+    let printed = print(hook, event, payload, cwd, how, cancel).await;
+    let stderr = printed.as_ref().map(|p| p.stderr.clone()).unwrap_or_default();
+    let mut run = match printed {
         Err(why) => HookRun::failed(why),
         Ok(p) if hook.extra.portable => portable_result(event, &p),
         Ok(p) if SHARED_EVENTS.contains(&event) => shared_result(event, &p),
         Ok(p) => own_result(&p, &name),
     };
+    // It may have failed because of the sandbox, or gone on without what it could not do.
+    if let Some((sandbox, _)) = &how.sandbox {
+        let said = if run.verdict == HookOutcome::Failed { run.message.clone().unwrap_or_default() + "\n" + &stderr } else { stderr };
+        if matches!(run.verdict, HookOutcome::Failed | HookOutcome::Continue) && sandbox.looks_refused(&said) {
+            let help = sandbox.help(&said);
+            run.message = Some(match run.message.take() {
+                Some(m) => format!("{}\n{help}", cut(&m, 1000)),
+                None => format!("{}\n{help}", cut(said.trim(), 500)),
+            });
+        }
+    }
     if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {
         run.verdict = HookOutcome::Reject(format!("the hook failed, and it is set to block then: {}", run.message.take().unwrap_or_default()));
     }
@@ -295,7 +332,7 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits: &
     run
 }
 
-async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits: &ResourceLimits, cancel: &CancellationToken) -> Result<Printed, String> {
+async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> Result<Printed, String> {
     for (file, hash) in &hook.extra.pinned {
         if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
             return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
@@ -316,10 +353,20 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits:
     }
     env.extend(hook.extra.env.clone());
     let cwd = hook.extra.cwd.clone().unwrap_or_else(|| cwd.to_path_buf());
-    let cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()) };
+    if let Some((_, tmp)) = &how.sandbox {
+        let _ = std::fs::create_dir_all(tmp);
+        for k in ["TMPDIR", "TMP", "TEMP"] {
+            env.entry(k.into()).and_modify(|v| *v = tmp.display().to_string()).or_insert_with(|| tmp.display().to_string());
+        }
+    }
+    let program_name = program.clone();
+    let mut cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()) };
+    if let Some((sandbox, _)) = &how.sandbox {
+        cmd = sandbox.wrap(cmd, &hook.extra.env).map_err(|e| format!("{e}. {}", sandbox.help("")))?;
+    }
     let own = !SHARED_EVENTS.contains(&event);
     let wall = time_limit(hook, event);
-    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..limits.clone() };
+    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..how.limits.clone() };
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let start = Instant::now();
     let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), &|| std::time::Duration::ZERO, |is_err, bytes| {
@@ -327,7 +374,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits:
         to.extend_from_slice(&bytes[..bytes.len().min(MAX_OUTPUT.saturating_sub(to.len()))]);
     })
     .await
-    .map_err(|e| format!("could not start {}: {e}", cmd.program))?;
+    .map_err(|e| format!("could not start {program_name}: {e}"))?;
     if out.cancelled {
         return Err("cancelled".into());
     }
@@ -630,16 +677,16 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
             _ => continue,
         };
         if h.extra.background {
-            let (h, s, meta) = (h.clone(), s.clone(), meta.clone());
+            let (h, s, meta, how) = (h.clone(), s.clone(), meta.clone(), how(rt, s, h));
             tokio::spawn(async move {
-                let run = run(&h, event, &payload, &s.env.workspace, &s.cfg.command_limits(), &CancellationToken::new()).await;
+                let run = run(&h, event, &payload, &s.env.workspace, &how, &CancellationToken::new()).await;
                 // It came too late to decide anything.
                 let only_said = HookRun { verdict: if run.verdict == HookOutcome::Failed { HookOutcome::Failed } else { HookOutcome::Continue }, add_context: None, stop: None, updated_input: None, ..run };
                 s.emit(only_said.event(event), meta);
             });
             continue;
         }
-        let run = run(h, event, &payload, &s.env.workspace, &s.cfg.command_limits(), cancel).await;
+        let run = run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await;
         s.emit(run.event(event), meta.clone());
         runs.push(run);
     }

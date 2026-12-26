@@ -3362,7 +3362,7 @@
           ]
         },
         "cwd": {
-          "description": "Working folder of a stdio server; by default the one Stewpot runs in.",
+          "description": "Working folder of a stdio server. By default a folder of its own, for a project's server the\nproject; without a sandbox the one Stewpot runs in.",
           "type": [
             "string",
             "null"
@@ -3399,6 +3399,17 @@
         "name": {
           "description": "Name used in tool names and rules.",
           "type": "string"
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxGrant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a stdio server may use besides its own folder (TOOL-6)."
         },
         "trust": {
           "default": "untrusted",
@@ -4410,6 +4421,38 @@
       ],
       "type": "object"
     },
+    "SandboxGrant": {
+      "additionalProperties": false,
+      "description": "What a program that runs beside the agent, such as a local MCP server, may use besides what the\nsandbox gives it anyway.",
+      "properties": {
+        "network": {
+          "description": "Hosts it may reach, such as `api.example.com` or `*.example.com`; `*` means the whole network.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "off": {
+          "description": "Run it outside the sandbox, with everything the user can do.",
+          "type": "boolean"
+        },
+        "read": {
+          "description": "Files and folders it may read: absolute, or starting with `~/`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write": {
+          "description": "Files and folders it may read and change.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ScheduleInfo": {
       "description": "A schedule and its state (SCH-9).",
       "properties": {
@@ -4775,7 +4818,7 @@
         },
         "mcp_servers": {
           "default": [],
-          "description": "MCP servers to connect besides those of the loaded configuration. Needs the administer scope:\none with a command is a program that runs as the user, outside the sandbox.",
+          "description": "MCP servers to connect besides those of the loaded configuration. Needs the administer scope:\none with a command is a program on this computer, and its entry says what the sandbox lets it do.",
           "items": {
             "$ref": "#/$defs/McpServerSpec"
           },

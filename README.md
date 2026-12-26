@@ -420,7 +420,8 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed. Hooks and local MCP servers run outside it.
+  session scratchpad, network off unless a host is allowed. Hooks may do the same. Each local MCP server has
+  [only its own folder and what you give it](docs/mcp.md#what-a-server-on-this-computer-may-use).
 - **Limits.** A command and all it starts may use only so much memory, processor time and processes,
   [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.
 - **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
@@ -445,8 +446,8 @@ command that goes over one is ended with everything it started, and you and the 
 
 It works on macOS and Linux, with or without a sandbox, for commands, declared tools and hooks. Stewpot looks at the processes
 two to ten times a second, because neither system can limit a group of them everywhere without root. So a command that takes
-gigabytes within a tenth of a second gets further than its limit first. MCP servers are not limited, and on Windows only time
-and output are.
+gigabytes within a tenth of a second gets further than its limit first. Local MCP servers have the limits on memory
+and processes, but none on processor time, as they run for long. On Windows only time and output are limited.
 
 ## Layout
 
@@ -502,7 +503,7 @@ largest gaps in order. In short, not built yet:
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
-- **Other:** limits on the memory of MCP servers, releases, separate copies of a workspace for agents that work side by side,
+- **Other:** releases, separate copies of a workspace for agents that work side by side,
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

@@ -29,6 +29,7 @@ tokio-util = { workspace = true, features = ["codec"] }
 tracing.workspace = true
 
 [dev-dependencies]
+stewpot-sandbox.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]

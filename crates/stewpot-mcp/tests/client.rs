@@ -466,7 +466,7 @@ async fn servers_can_ask_the_user() {
 async fn a_question_does_not_hold_the_servers_place() {
     let mock = mock_http(HttpMode { stateless: true, ..Default::default() }).await;
     let broker = McpBroker::new(BrokerConfig { max_concurrency: 1, ..Default::default() });
-    let tools = broker.connect(&http_spec("web", &mock.url), &SessionId("s1".into()), "me").await.unwrap();
+    let tools = broker.connect(&http_spec("web", &mock.url), &Default::default(), &SessionId("s1".into()), "me").await.unwrap();
     let echo = find(&tools, "mcp.web.echo").clone();
     let form = json!([{"message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}}]);
     let user = User::new(vec![accept(json!({}))], 800);

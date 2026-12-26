@@ -154,6 +154,23 @@ fn memory_for(total: u64) -> u64 {
 /// `over` is set before that, because the caller may notice that the command is gone before this
 /// returns.
 pub(crate) async fn watch(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
+    watch_every(root, limits, over, Duration::from_millis(500)).await
+}
+
+/// As for a command, but for a program that runs for hours, such as an MCP server: it is looked at
+/// every two seconds while it is far from its limits. `over` is set before it is ended.
+pub async fn watch_server(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
+    watch_every(root, limits, over, Duration::from_secs(2)).await
+}
+
+/// End a program and all it started, as far as they can be found.
+pub fn end_all(root: u32) {
+    if root > 1 {
+        sys::end(root, &sys::look(root, None).pids);
+    }
+}
+
+async fn watch_every(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>, longest: Duration) {
     let l = (limits.memory_bytes, limits.cpu_secs, limits.processes);
     if root <= 1 || l == (None, None, None) {
         return std::future::pending().await;
@@ -185,7 +202,7 @@ pub(crate) async fn watch(root: u32, limits: &ResourceLimits, over: Arc<OnceLock
             return;
         }
         // Looking takes a few milliseconds, so it is done less often once nothing is near.
-        pause = Duration::from_millis(100).max(if near { Duration::ZERO } else { (pause * 2).min(Duration::from_millis(500)) });
+        pause = Duration::from_millis(100).max(if near { Duration::ZERO } else { (pause * 2).min(longest) });
     }
 }
 

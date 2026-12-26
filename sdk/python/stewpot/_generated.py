@@ -1784,7 +1784,8 @@ class _McpServerSpecOptional(TypedDict, total=False):
     #: Command for stdio servers.
     command: Optional[str]
 
-    #: Working folder of a stdio server; by default the one Stewpot runs in.
+    #: Working folder of a stdio server. By default a folder of its own, for a project's server the
+    #: project; without a sandbox the one Stewpot runs in.
     cwd: Optional[str]
 
     #: Tools to expose; empty means all.
@@ -1798,6 +1799,9 @@ class _McpServerSpecOptional(TypedDict, total=False):
 
     #: `shared` or `per_session` (MCP-22).
     instance: str
+
+    #: What a stdio server may use besides its own folder (TOOL-6).
+    sandbox: Optional[SandboxGrant]
 
     #: Trust level: `untrusted` (default) or `trusted`.
     trust: str
@@ -2305,6 +2309,24 @@ RuleSpec = Union[
 ]
 
 
+class SandboxGrant(TypedDict, total=False):
+    """What a program that runs beside the agent, such as a local MCP server, may use besides what the
+    sandbox gives it anyway.
+    """
+
+    #: Hosts it may reach, such as `api.example.com` or `*.example.com`; `*` means the whole network.
+    network: List[str]
+
+    #: Run it outside the sandbox, with everything the user can do.
+    off: bool
+
+    #: Files and folders it may read: absolute, or starting with `~/`.
+    read: List[str]
+
+    #: Files and folders it may read and change.
+    write: List[str]
+
+
 class _ScheduleInfoOptional(TypedDict, total=False):
     #: Recent runs, newest first.
     history: List[ScheduleRun]
@@ -2486,7 +2508,7 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     idempotency_key: Optional[str]
 
     #: MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
-    #: one with a command is a program that runs as the user, outside the sandbox.
+    #: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
     mcp_servers: List[McpServerSpec]
 
     #: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16).

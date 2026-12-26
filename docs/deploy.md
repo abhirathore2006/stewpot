@@ -88,7 +88,7 @@ Without a container: `stewpot backup <file>`, `stewpot restore <file>`, `stewpot
 | Sessions with their logs, checkpoints and timers | Your project folders (`/work`) and scratchpads, except their notes file |
 | Agents, tasks, messages, schedules, spending | Access tokens, signed-in browsers and webhooks |
 | Artifacts and the links to published ones | Model keys and the ChatGPT sign-in |
-| Memory, skills, plugins, `config.toml`, trusted folders | Files that are links; it lists what it left out |
+| Memory, skills, plugins, `config.toml`, trusted folders | The [own folders of MCP servers](mcp.md#what-a-server-on-this-computer-may-use), and files that are links; it lists what it left out |
 
 - **Secrets are left out** unless you pass `--with-secrets`, which adds the access tokens, signed-in browsers, model keys and
   ChatGPT sign-in. Whoever has such a file can act as you. Every backup holds what was said in your sessions, and any password

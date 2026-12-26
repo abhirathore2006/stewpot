@@ -1013,7 +1013,7 @@ fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> 
         println!("not usable: {}: {}", clean(name), clean(why));
     }
     if all.iter().any(|(_, h)| !approved.contains(&h.id)) && on.is_none() {
-        println!("\nHooks run outside the sandbox, as you. Read the files above, then `stewpot hooks approve <id>`.");
+        println!("\nHooks run in the sandbox, where they can read your files and change those of the project. Read the files above, then `stewpot hooks approve <id>`.");
     }
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -1050,7 +1050,7 @@ fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
                 }
             }
             if p.does.iter().any(|d| d.contains("runs ") || d.contains(": starts ")) {
-                println!("\nIts programs run outside the sandbox, as you. Only install what you trust.");
+                println!("\nIts programs run in the sandbox. Hooks can read your files and change those of the project; servers only have the plugin's own folders. Only install what you trust.");
             }
             if !yes {
                 if !std::io::stdin().is_terminal() {

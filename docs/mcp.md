@@ -15,6 +15,67 @@ url = "https://mcp.example.com/mcp"
 Their tools are called `mcp.<server>.<tool>`, and every call goes through the same rules and approvals as any other.
 Only `trust = "trusted"` makes Stewpot believe a server that says a tool changes nothing.
 
+## What a server on this computer may use
+
+A server you name with `command` is a program, and often `npx` or `uvx` downloads it at the start. On macOS and Linux it runs in
+a sandbox, so it gets only what it needs and what you give it:
+
+| | Without a setting | Setting |
+| --- | --- | --- |
+| Network | None | `network = ["api.github.com", "*.example.com"]`, or `["*"]` for everything |
+| Files to read | The system's, the folders in `PATH`, the folder the program is installed in, and its own folder | `read = ["~/notes"]` |
+| Files to change | Its own folder, `servers/<name>-…` in Stewpot's data folder, which is also its `HOME` and has its temporary files | `write = ["~/notes"]` |
+| Environment | `PATH`, the locale and the like | `env = { … }` |
+| Everything you can do | No | `off = true` |
+
+```toml
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@example/github-server"]
+env = { GITHUB_TOKEN = "…" }
+[mcp_servers.github.sandbox]
+network = ["registry.npmjs.org", "api.github.com"]     # the first one to download it
+```
+
+`stewpot mcp list` shows what each may use. When the sandbox refuses something, the error says what was refused, as far as that
+can be known, and which lines to write to allow it. They work from the next session on.
+
+- For a server in your own configuration, files and folders that exist and are among its `args` are readable too. For a script,
+  that includes the project it is part of.
+- `${workspace}` in `args`, `env`, `cwd`, `read` and `write` stands for the session's folder. Each session then has a server of its
+  own.
+- A server works in its own folder, one of a project in the project's, unless `cwd` says otherwise.
+- Folders with keys, such as `~/.ssh` and `~/.aws`, open only when you name them or something in them. What your own `deny` rules
+  close, and Stewpot's own folder, stay closed.
+- A server may use as much memory and as many processes as [one command](../README.md#what-one-command-may-use). It can run for days,
+  so its processor time is not limited, and each call has its own time limit. When it ends, for whatever reason, everything it
+  started is ended as well.
+
+**Servers from elsewhere.** A project or a plugin cannot give its server more: a project's setting is left out, and the session says
+so; a plugin with one is not loaded. (A plugin with a `stewpot-plugin.toml` gets the hosts it declares, which you approved when
+installing it.) Only you can, in your own `config.toml`, or an administrator in `/etc/stewpot/config.toml`:
+
+```toml
+[[sandbox.allow]]
+from = "plugin:acme.kit"       # or the folder of the project, or "client"
+server = "docs"
+network = ["docs.example.com"]
+```
+
+A client needs the `administer` scope to bring a server at all, and can then also say what it may use, in `sandbox`. An editor
+connected over ACP cannot.
+
+**What does not work, or not fully**
+
+- **Before this version, servers ran outside the sandbox.** One that needs the network, your files or a sign-in kept in your home
+  folder now needs a setting. A server that kept files in your home folder starts with an empty one.
+- Programs that ignore the proxy settings in their environment reach no host, even one you allowed. Node does so before
+  version 22.21 for its own `fetch`. They need `network = ["*"]`.
+- Servers that use Docker, open a browser, control other programs or read the macOS keychain need `off = true`.
+- With `network = ["*"]` a server also reaches services on this computer, and socket files such as Docker's.
+- On Windows, and on Linux without Bubblewrap, there is no sandbox: servers run as you, as before. On Windows nothing limits their
+  memory either.
+
 ## Signing in
 
 ```sh

@@ -198,7 +198,7 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
     let hosts_port = match &profile.network {
         NetworkAccess::Hosts(h) if !h.is_empty() => proxy_port,
         // The proxy lets through what a credential fits, also when no host is allowed.
-        NetworkAccess::Hosts(_) | NetworkAccess::None if profile.credentials.is_some() => proxy_port,
+        NetworkAccess::Hosts(_) | NetworkAccess::None if profile.credentials.is_some() || profile.refused.is_some() => proxy_port,
         _ => None,
     };
     match (&profile.network, hosts_port) {
@@ -211,6 +211,9 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
             p.push_str("(deny network*)\n");
             p.push_str(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n"));
             p.push_str(&mach_rule(TLS_MACH_SERVICES));
+            // Programs such as `uv` read the system's proxy settings from it, and crash without. It
+            // resolves no names and changes nothing for a program that is not root.
+            p.push_str(&mach_rule(&["com.apple.SystemConfiguration.configd"]));
         }
         _ => p.push_str("(deny network*)\n"),
     }
@@ -240,6 +243,25 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         if !ancestors.is_empty() {
             p.push_str(&format!("(deny file-write-unlink\n  {})\n", ancestors.join("\n  ")));
         }
+    }
+
+    // What is open inside a denied folder, then what is denied inside that. The last rule wins.
+    let mut nested: Vec<(PathBuf, Option<bool>)> = vec![];
+    for (e, write) in &profile.exceptions {
+        nested.extend(rule_forms(e)?.into_iter().map(|f| (f, Some(*write))));
+    }
+    for d in profile.deny_paths.iter().filter(|_| !profile.exceptions.is_empty()) {
+        nested.extend(rule_forms(d)?.into_iter().map(|f| (f, None)));
+    }
+    // A path before what is inside it; of one path, the exception last, as it was asked for by name.
+    nested.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    for (path, open) in nested {
+        let to = subpath(&path)?;
+        p.push_str(&match open {
+            None => format!("(deny file-read* file-write* process-exec {to})\n"),
+            Some(false) => format!("(allow file-read* process-exec {to})\n"),
+            Some(true) => format!("(allow file-read* file-write* process-exec {to})\n"),
+        });
     }
     Ok(p)
 }
@@ -300,8 +322,13 @@ impl Sandbox for SeatbeltSandbox {
         }
         let proxy = match (&profile.credentials, &profile.network) {
             (Some(c), network) => Some(HostFilterProxy::start_for(network, c, false)?),
-            (None, NetworkAccess::Hosts(h)) if !h.is_empty() => Some(self.proxies.get(h)?),
-            _ => None,
+            (None, NetworkAccess::Hosts(h)) => match &profile.refused {
+                Some(r) => Some(HostFilterProxy::start_noting(h, r, false)?),
+                None if h.is_empty() => None,
+                None => Some(self.proxies.get(h)?),
+            },
+            (None, NetworkAccess::None) => profile.refused.as_ref().map(|r| HostFilterProxy::start_noting(&[], r, false)).transpose()?,
+            (None, NetworkAccess::Any) => None,
         };
         let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
         let mut env = cmd.env;
@@ -336,6 +363,8 @@ mod tests {
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
             credentials: None,
+            exceptions: vec![],
+            refused: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

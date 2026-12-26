@@ -145,10 +145,13 @@ pub trait SkillSource: Send + Sync {
 /// Connects MCP servers for a session and lists them (MCP-21 to MCP-33).
 #[async_trait]
 pub trait McpConnector: Send + Sync {
-    /// Connect a server for a session and return its tools, already wrapped.
-    async fn connect(&self, spec: &McpServerSpec, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>>;
+    /// Connect a server for a session and return its tools, already wrapped. `run` says how one on
+    /// this computer is started.
+    async fn connect(&self, spec: &McpServerSpec, run: &crate::confine::ServerRun, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>>;
     /// Detach a session from all servers.
     async fn detach(&self, session: &SessionId);
+    /// End every server on this computer, with all it started. Stewpot is about to end.
+    async fn shutdown(&self) {}
     /// Servers visible to an owner.
     fn list(&self, owner: &str) -> Vec<McpServerInfo>;
 }

@@ -553,6 +553,63 @@ fn hooks_of_a_project_are_approved_by_hand() {
     assert!(!run().contains("blocked by the hook"));
 }
 
+/// Hooks run in the sandbox. The user can open it, a project cannot, and what was refused is told.
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let step = json!({"text": "", "tool_calls": [{"name": "core.read", "input": {"path": "README.md"}}]});
+    let f = Fixture::new(json!({"steps": [step, {"text": "ok"}]}));
+    let (ws, data) = (std::fs::canonicalize(f.ws()).unwrap(), f.dir.path().join("data"));
+    let outside = std::fs::canonicalize(f.dir.path()).unwrap().join("outside");
+    std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(data.join("auth")).unwrap();
+    std::fs::write(data.join("auth/key"), "STEWPOT-KEY").unwrap();
+    let hook = |name: &str, script: &str, more: &str| format!("[[hooks]]\nevent = \"PreToolUse\"\nname = {name:?}\ncommand = {script:?}\n{more}\n");
+    let out = |name: &str| outside.join(name).display().to_string();
+    let run = || {
+        let o = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+        let events: Vec<Value> = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let of = |name: &str| events.iter().find(|e| e["type"] == "hook.ran" && e["hook"] == name).cloned().unwrap_or_default();
+        (of("mine"), of("theirs"))
+    };
+    assert!(f.cmd().arg("trust").current_dir(&ws).status().unwrap().success());
+
+    // In the project it writes as before.
+    let mine = hook("mine", "echo x > made && echo y > $TMPDIR/t", "");
+    std::fs::write(data.join("config.toml"), &mine).unwrap();
+    assert_eq!(run().0["outcome"], "continue");
+    assert!(ws.join("made").exists());
+
+    // Elsewhere not, nor may it read Stewpot's keys. Neither the project's own word nor its rules help.
+    let theirs = format!("cat {} && exit 0; echo z > {} || exit 1", data.join("auth/key").display(), out("theirs"));
+    let project = format!(
+        "[sandbox]\nwrite = [{outside:?}]\n[[sandbox.allow]]\nfrom = {ws:?}\nhook = \"theirs\"\noff = true\n{}",
+        hook("theirs", &theirs, "sandbox = { off = true }")
+    );
+    std::fs::write(ws.join(".stewpot/config.toml"), project).unwrap();
+    std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();
+    let (a, b) = run();
+    let said = |e: &Value| e["message"].as_str().unwrap_or_default().to_string();
+    assert_eq!((&a["outcome"], &b["outcome"]), (&json!("failed"), &json!("failed")), "{a} {b}");
+    assert!(said(&a).contains("runs in Stewpot's sandbox") && said(&a).contains("sandbox = {"), "{a}");
+    assert!(said(&b).contains("[[sandbox.allow]]\nfrom = ") && said(&b).contains("hook = \"theirs\""), "{b}");
+    assert!(!b.to_string().contains("STEWPOT-KEY"), "{b}");
+    assert!(!outside.join("mine").exists() && !outside.join("theirs").exists());
+
+    // The user opens the folder for both.
+    let grant = format!("write = [{outside:?}]");
+    let config = format!("{}[[sandbox.allow]]\nfrom = {ws:?}\nhook = \"theirs\"\n{grant}\n", hook("mine", &format!("echo x > {}", out("mine")), &format!("sandbox = {{ {grant} }}")));
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    let (a, b) = run();
+    assert_eq!((&a["outcome"], &b["outcome"]), (&json!("continue"), &json!("continue")), "{a} {b}");
+    assert!(outside.join("mine").exists() && outside.join("theirs").exists());
+}
+
 /// An Agent Plugins folder: shown first, installed only when told to, then its skill is offered.
 #[test]
 fn plugin_install_shows_what_it_does_and_asks() {
@@ -570,7 +627,7 @@ fn plugin_install_shows_what_it_does_and_asks() {
     };
     let (ok, text) = run(&["plugin", "install"]);
     assert!(!ok && text.contains("add --yes"), "{text}");
-    for part in ["MCP server a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "outside the sandbox"] {
+    for part in ["MCP server a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "run in the sandbox"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let list = || String::from_utf8(f.cmd().args(["plugin", "list"]).output().unwrap().stdout).unwrap();

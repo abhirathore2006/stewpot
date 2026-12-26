@@ -415,7 +415,7 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
 }
 
 async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
-    // Such a server is a program that runs as the user, outside the sandbox and before anyone is
+    // Such a server is a program that runs on this computer, without a sandbox on Windows, before anyone is
     // asked, or an address inside the network. Who may only send messages cannot bring one, nor can
     // a signed-in browser. Servers from the user's own configuration need nothing.
     if !p.mcp_servers.is_empty() && !client.has(Scope::Administer) {

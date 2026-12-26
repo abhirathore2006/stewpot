@@ -299,7 +299,7 @@ pub struct SessionCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
-    /// one with a command is a program that runs as the user, outside the sandbox.
+    /// one with a command is a program on this computer, and its entry says what the sandbox lets it do.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
     /// Names of credentials the user stored that shell commands of this session may use without
@@ -328,7 +328,8 @@ pub struct McpServerSpec {
     /// Environment variables passed to a stdio server.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// Working folder of a stdio server; by default the one Stewpot runs in.
+    /// Working folder of a stdio server. By default a folder of its own, for a project's server the
+    /// project; without a sandbox the one Stewpot runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// URL for Streamable HTTP servers.
@@ -346,6 +347,28 @@ pub struct McpServerSpec {
     /// `shared` or `per_session` (MCP-22).
     #[serde(default = "shared")]
     pub instance: String,
+    /// What a stdio server may use besides its own folder (TOOL-6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxGrant>,
+}
+
+/// What a program that runs beside the agent, such as a local MCP server, may use besides what the
+/// sandbox gives it anyway.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxGrant {
+    /// Hosts it may reach, such as `api.example.com` or `*.example.com`; `*` means the whole network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    /// Files and folders it may read: absolute, or starting with `~/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// Files and folders it may read and change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<String>,
+    /// Run it outside the sandbox, with everything the user can do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 fn untrusted() -> String {

@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec,
+    Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
 };
 
+use crate::confine::{AllowToml, Loaded, Whose};
 use crate::limits::LimitsToml;
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
@@ -48,6 +49,9 @@ pub struct HookDef {
     /// Timeout in milliseconds (HOOK-4). Default 10 s, and what Claude Code has for shared events.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// What it may use besides what the agent's own commands may. In the user's config only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxGrant>,
     /// How it came to be loaded.
     #[serde(skip)]
     pub extra: crate::hooks::HookExtra,
@@ -63,6 +67,9 @@ pub struct SandboxConfig {
     /// Extra writable roots.
     #[serde(default)]
     pub write: Vec<String>,
+    /// What MCP servers and hooks of projects and plugins may use besides what they get anyway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<AllowToml>,
 }
 
 /// Where state is kept. Read from the user's and the system's config only. Folders may start
@@ -431,6 +438,9 @@ pub struct McpServerToml {
     /// `shared` or `per_session`.
     #[serde(default)]
     pub instance: Option<String>,
+    /// What a program may use besides its own folder. In the user's config only.
+    #[serde(default)]
+    pub sandbox: Option<SandboxGrant>,
 }
 
 /// A declarative subagent (SUB-3).
@@ -498,7 +508,9 @@ pub struct LoadedConfig {
     /// Hooks, in deterministic order: by layer, then declaration (HOOK-5).
     pub hooks: Vec<HookDef>,
     /// MCP servers.
-    pub mcp_servers: Vec<McpServerSpec>,
+    pub mcp_servers: Vec<Loaded>,
+    /// What the user and the administrator let servers and hooks from elsewhere use.
+    pub sandbox_allow: Vec<AllowToml>,
     /// Hosts the sandbox may reach.
     pub network: Vec<String>,
     /// Extra writable roots.
@@ -784,12 +796,27 @@ impl Loader<'_> {
             out.allow.push(rule_from_spec(r, layer, self.env));
             out.items.push(item("allow_rule", &r.id, origin, None));
         }
-        for h in cfg.hooks {
+        // `<folder>/.stewpot/config.toml`
+        let from = match weak {
+            true => Whose::Folder(path.parent().and_then(Path::parent).unwrap_or(path).to_path_buf()),
+            false => Whose::User,
+        };
+        let only_user = |out: &mut LoadedConfig, kind: &str, name: &str| {
+            out.skipped.push(item(kind, name, origin, Some("project config cannot say what the sandbox allows; the user can, with [[sandbox.allow]]".into())));
+        };
+        for mut h in cfg.hooks {
+            if weak && h.sandbox.take().is_some() {
+                only_user(out, "hook", &h.name);
+            }
+            h.extra.from = from.clone();
             out.add_hook(h, origin);
         }
-        for (name, s) in cfg.mcp_servers {
+        for (name, mut s) in cfg.mcp_servers {
+            if weak && s.sandbox.take().is_some() {
+                only_user(out, "mcp_server", &name);
+            }
             out.items.push(item("mcp_server", &name, origin, None));
-            out.mcp_servers.push(McpServerSpec {
+            let spec = McpServerSpec {
                 name,
                 command: s.command,
                 args: s.args,
@@ -800,13 +827,21 @@ impl Loader<'_> {
                 enabled_tools: s.enabled_tools,
                 trust: s.trust.unwrap_or_else(|| "untrusted".into()),
                 instance: s.instance.unwrap_or_else(|| "shared".into()),
-            });
+                sandbox: s.sandbox,
+            };
+            out.mcp_servers.push(Loaded { spec, from: from.clone(), own: vec![] });
         }
         if !weak {
             out.network.extend(cfg.sandbox.network);
             out.write_roots.extend(cfg.sandbox.write);
-        } else if !cfg.sandbox.network.is_empty() || !cfg.sandbox.write.is_empty() {
-            out.skipped.push(item("sandbox", "network/write", origin, Some("project config cannot widen the sandbox".into())));
+            for a in cfg.sandbox.allow {
+                match a.problem() {
+                    Some(why) => out.skipped.push(item("sandbox", "allow", origin, Some(why.into()))),
+                    None => out.sandbox_allow.push(a),
+                }
+            }
+        } else if cfg.sandbox != SandboxConfig::default() {
+            out.skipped.push(item("sandbox", "network/write/allow", origin, Some("project config cannot widen the sandbox".into())));
         }
         for (name, a) in cfg.agents {
             out.items.push(item("subagent", &name, origin, None));

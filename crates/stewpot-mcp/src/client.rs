@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use stewpot_core::confine::ServerRun;
 use stewpot_core::questions::AskUser;
 use stewpot_protocol::McpServerSpec;
 use tokio::sync::watch;
@@ -45,6 +46,8 @@ pub struct ClientOptions {
     pub env_allow: Vec<String>,
     /// Where the user's sign-ins to servers over HTTP are kept (MCP-8). Without it, none is used.
     pub sign_ins: Option<SignIns>,
+    /// How a server on this computer is started.
+    pub run: ServerRun,
     /// `clientInfo.name`.
     pub client_name: String,
     /// `clientInfo.version`.
@@ -59,6 +62,7 @@ impl Default for ClientOptions {
             try_stateless: true,
             env_allow: Vec::new(),
             sign_ins: None,
+            run: ServerRun::default(),
             client_name: "stewpot".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -116,7 +120,7 @@ impl McpClient {
                 if cmd.trim().is_empty() {
                     return Err(McpError::InvalidSpec("command is empty".into()));
                 }
-                Ok(Arc::new(StdioTransport::spawn(cmd, &spec.args, server_env(spec, &opts.env_allow), spec.cwd.as_deref())?))
+                Ok(Arc::new(StdioTransport::spawn(spec, cmd, server_env(spec, &opts.env_allow), &opts.run)?))
             }
             (None, Some(url)) => Ok(Arc::new(HttpTransport::new(&spec.name, url, &spec.headers, opts.sign_ins.clone())?)),
             (Some(_), Some(_)) => Err(McpError::InvalidSpec(format!("server {} sets both command and url", spec.name))),

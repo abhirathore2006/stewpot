@@ -1313,7 +1313,10 @@ export interface McpServerSpec {
   args?: string[];
   /** Command for stdio servers. */
   command?: string | null;
-  /** Working folder of a stdio server; by default the one Stewpot runs in. */
+  /**
+   * Working folder of a stdio server. By default a folder of its own, for a project's server the
+   * project; without a sandbox the one Stewpot runs in.
+   */
   cwd?: string | null;
   /** Tools to expose; empty means all. */
   enabled_tools?: string[];
@@ -1323,6 +1326,8 @@ export interface McpServerSpec {
   headers?: { [key: string]: string };
   /** `shared` or `per_session` (MCP-22). */
   instance?: string;
+  /** What a stdio server may use besides its own folder (TOOL-6). */
+  sandbox?: SandboxGrant | null;
   /** Trust level: `untrusted` (default) or `trusted`. */
   trust?: string;
   /** URL for Streamable HTTP servers. */
@@ -1686,6 +1691,21 @@ export type RuleSpec =
   | RuleSpecHost
   | RuleSpecMcp;
 
+/**
+ * What a program that runs beside the agent, such as a local MCP server, may use besides what the
+ * sandbox gives it anyway.
+ */
+export interface SandboxGrant {
+  /** Hosts it may reach, such as `api.example.com` or `*.example.com`; `*` means the whole network. */
+  network?: string[];
+  /** Run it outside the sandbox, with everything the user can do. */
+  off?: boolean;
+  /** Files and folders it may read: absolute, or starting with `~/`. */
+  read?: string[];
+  /** Files and folders it may read and change. */
+  write?: string[];
+}
+
 /** A schedule and its state (SCH-9). */
 export interface ScheduleInfo {
   /** Definition. */
@@ -1830,7 +1850,7 @@ export interface SessionCreateParams {
   idempotency_key?: string | null;
   /**
    * MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
-   * one with a command is a program that runs as the user, outside the sandbox.
+   * one with a command is a program on this computer, and its entry says what the sandbox lets it do.
    */
   mcp_servers?: McpServerSpec[];
   /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). */

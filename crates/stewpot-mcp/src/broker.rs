@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use stewpot_core::confine::ServerRun;
 use stewpot_core::interfaces::McpConnector;
 use stewpot_core::questions::{Answer, AskUser, Question};
 use stewpot_core::tool::Tool;
@@ -157,6 +158,8 @@ pub struct ConnectOptions {
     /// Scope the server was defined at, for listing. Defaults to `user` for shared
     /// instances and `session` for per-session ones.
     pub scope: Option<String>,
+    /// How a server on this computer is started.
+    pub run: ServerRun,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -386,6 +389,20 @@ impl Instance {
         }
     }
 
+    /// An error of a server in the sandbox, with what the user can do if that was the reason.
+    fn explained(&self, e: McpError) -> McpError {
+        let Some(sandbox) = &self.config.client.run.sandbox else { return e };
+        match e {
+            McpError::Spawn(_) | McpError::Closed(_) | McpError::Unavailable { .. } | McpError::Timeout | McpError::Rpc { .. }
+                if !matches!(e, McpError::Timeout | McpError::Rpc { .. }) || sandbox.looks_refused(&e.to_string()) =>
+            {
+                let why = e.to_string();
+                McpError::Confined { help: sandbox.help(&why), why }
+            }
+            e => e,
+        }
+    }
+
     fn info(&self) -> McpServerInfo {
         let st = lock(&self.st);
         McpServerInfo {
@@ -453,6 +470,19 @@ struct SessionHandle {
 #[async_trait]
 impl CallTarget for SessionHandle {
     async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
+        let mut result = self.call(tool, arguments, opts).await.map_err(|e| self.inst.explained(e))?;
+        if let (Some(sandbox), Some(true)) = (&self.inst.config.client.run.sandbox, result.get("isError").and_then(Value::as_bool)) {
+            let text = result["content"].to_string().replace("\\n", "\n");
+            if let Some(parts) = result["content"].as_array_mut().filter(|_| sandbox.looks_refused(&text)) {
+                parts.push(serde_json::json!({"type": "text", "text": format!("[Stewpot: {}]", sandbox.help(&text))}));
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl SessionHandle {
+    async fn call(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
         let inst = &self.inst;
         if !inst.has_session(&self.session) {
             return Err(McpError::Detached(inst.name.clone()));
@@ -618,13 +648,14 @@ impl McpBroker {
         let expanded = expand_spec(spec, &opts.vars);
         let key = InstanceKey {
             owner: owner.to_string(),
-            hash: spec_hash(&expanded),
+            hash: spec_hash(&expanded) + &hex::encode(Sha256::digest(opts.run.key())),
             session: per_session.then(|| session.clone()),
         };
         let mut config = self.inner.config.clone();
         if config.sign_ins_of.as_deref().is_some_and(|o| o != owner) {
             config.client.sign_ins = None;
         }
+        config.client.run = opts.run.clone();
         let inst = {
             let mut map = lock(&self.inner.instances);
             // A changed configuration leaves the old instance behind; once it is
@@ -663,7 +694,7 @@ impl McpBroker {
             if inst.release_one(session) {
                 self.on_unused(&key, &inst);
             }
-            return Err(e);
+            return Err(inst.explained(e));
         }
         let tools = lock(&inst.st).tools.clone();
         let target: Arc<dyn CallTarget> = Arc::new(SessionHandle { inst, session: session.clone() });
@@ -708,20 +739,22 @@ impl McpBroker {
     /// Stop every instance.
     pub async fn shutdown(&self) {
         let all: Vec<Arc<Instance>> = lock(&self.inner.instances).drain().map(|(_, i)| i).collect();
-        for inst in all {
-            inst.stop_now("shutdown").await;
-        }
+        futures::future::join_all(all.iter().map(|inst| inst.stop_now("shutdown"))).await;
     }
 }
 
 #[async_trait]
 impl McpConnector for McpBroker {
-    async fn connect(&self, spec: &McpServerSpec, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-        Ok(self.connect_with(spec, session, owner, &ConnectOptions::default()).await?)
+    async fn connect(&self, spec: &McpServerSpec, run: &ServerRun, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        Ok(self.connect_with(spec, session, owner, &ConnectOptions { run: run.clone(), ..Default::default() }).await?)
     }
 
     async fn detach(&self, session: &SessionId) {
         self.detach_session(session).await;
+    }
+
+    async fn shutdown(&self) {
+        McpBroker::shutdown(self).await;
     }
 
     fn list(&self, owner: &str) -> Vec<McpServerInfo> {
@@ -745,6 +778,7 @@ mod tests {
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "shared".into(),
+            sandbox: None,
         }
     }
 

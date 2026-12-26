@@ -14,6 +14,8 @@ use tokio_util::sync::CancellationToken;
 fn profile(write_roots: Vec<PathBuf>, network: NetworkAccess) -> SandboxProfile {
     SandboxProfile {
         credentials: None,
+        exceptions: vec![],
+        refused: None,
         read_roots: vec![],
         write_roots,
         deny_paths: vec![],
@@ -171,6 +173,37 @@ async fn read_roots_limit_reads() {
     let out = run(&sb, spec("cat", &[theirs.to_str().unwrap()], ws.path()), &p).await;
     assert_ne!(out.status, Some(0));
     assert!(!out.output.contains("THEIRS"));
+}
+
+/// Something open inside a denied folder, with something denied inside that.
+#[tokio::test]
+async fn exceptions_open_only_their_own_place() {
+    let ws = tempfile::tempdir().unwrap();
+    let sb = SeatbeltSandbox::new();
+    for d in ["closed/open/shut", "closed/read"] {
+        std::fs::create_dir_all(ws.path().join(d)).unwrap();
+    }
+    for f in ["closed/f", "closed/open/f", "closed/open/shut/f", "closed/read/f"] {
+        std::fs::write(ws.path().join(f), f).unwrap();
+    }
+    let at = |f: &str| ws.path().join(f);
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.deny_paths = vec![at("closed"), at("closed/open/shut")];
+    p.exceptions = vec![(at("closed/open"), true), (at("closed/read"), false)];
+    for (script, ok) in [
+        ("cat closed/f", false),
+        ("cat closed/open/shut/f", false),
+        ("cat closed/open/f && echo x > closed/open/new", true),
+        ("cat closed/read/f", true),
+        ("echo x > closed/read/f", false),
+        ("echo x > closed/new", false),
+        ("mv closed elsewhere", false),
+        ("mv closed/open/shut closed/open/other && cat closed/open/other/f", false),
+        ("mkdir closed/open2", false),
+    ] {
+        let out = run(&sb, spec("sh", &["-c", script], ws.path()), &p).await;
+        assert_eq!(out.status == Some(0), ok, "{script}: {}", out.output);
+    }
 }
 
 #[tokio::test]

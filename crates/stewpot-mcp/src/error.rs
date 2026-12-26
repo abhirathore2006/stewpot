@@ -59,6 +59,14 @@ pub enum McpError {
     /// The calling session is no longer attached to this server.
     #[error("session is not attached to MCP server {0}")]
     Detached(String),
+    /// A server that runs in the sandbox failed, perhaps because of it.
+    #[error("{why}.\n{help}")]
+    Confined {
+        /// What happened.
+        why: String,
+        /// What the user can do.
+        help: String,
+    },
     /// The server is down (crashed or failed to start) and not yet restarted.
     #[error("MCP server {server} is unavailable: {reason}")]
     Unavailable {

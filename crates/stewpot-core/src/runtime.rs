@@ -199,6 +199,7 @@ impl Runtime {
             for id in ids {
                 mcp.detach(&id).await;
             }
+            mcp.shutdown().await;
         }
         for t in &self.cfg.telemetry {
             t.flush().await;

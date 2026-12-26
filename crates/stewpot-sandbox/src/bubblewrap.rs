@@ -22,7 +22,7 @@
 //! Unless the network is `Any`, a seccomp filter also refuses Unix sockets, which no network
 //! namespace covers and which could reach the likes of Docker (see `seccomp`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -89,8 +89,8 @@ impl BubblewrapSandbox {
         let mut a: Vec<String> = ["--die-with-parent", "--new-session", "--unshare-all"].map(String::from).to_vec();
         let net = match &profile.network {
             NetworkAccess::Any => true,
-            NetworkAccess::Hosts(h) => !h.is_empty() || profile.credentials.is_some(),
-            NetworkAccess::None => profile.credentials.is_some(),
+            NetworkAccess::Hosts(h) => !h.is_empty() || profile.credentials.is_some() || profile.refused.is_some(),
+            NetworkAccess::None => profile.credentials.is_some() || profile.refused.is_some(),
         };
         if net {
             a.push("--share-net".into());
@@ -129,8 +129,22 @@ impl BubblewrapSandbox {
                 denies.insert(d);
             }
         }
+        let mut open = BTreeMap::new();
+        for (e, write) in &profile.exceptions {
+            let e = canonicalize_lossy(e)?;
+            // One that is not inside a denied path needs nothing here.
+            if e.exists() && e.ancestors().any(|p| denies.contains(p)) {
+                open.insert(e, *write);
+            }
+        }
+        // The exception was asked for by name.
+        denies.retain(|d| !open.contains_key(d));
         let all = denies.clone();
-        denies.retain(|d| !d.ancestors().skip(1).any(|p| all.contains(p)));
+        // Below a denied path everything is hidden already, unless an exception lies between.
+        denies.retain(|d| match d.ancestors().skip(1).find(|p| all.contains(*p) || open.contains_key(*p)) {
+            Some(p) => open.contains_key(p),
+            None => true,
+        });
 
         // A mount point cannot be renamed, but its parent directories can, which would leave
         // the denied path under a new name for the next command. Pin each writable parent by
@@ -149,13 +163,28 @@ impl BubblewrapSandbox {
             a.extend(["--bind".to_string(), s.clone(), s]);
         }
 
-        for d in &denies {
+        // A path before what is inside it. Folders that hold an exception become read-only at the
+        // end, as its mount point has to be made in them first.
+        let mut later = vec![];
+        let mut mounts: Vec<(&PathBuf, Option<bool>)> = denies.iter().map(|d| (d, None)).chain(open.iter().map(|(e, w)| (e, Some(*w)))).collect();
+        mounts.sort();
+        for (d, how) in mounts {
             let s = path_string(d)?;
-            if d.is_dir() {
-                a.extend(["--tmpfs".to_string(), s.clone(), "--remount-ro".to_string(), s]);
-            } else {
-                a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s]);
+            match how {
+                Some(write) => a.extend([if write { "--bind" } else { "--ro-bind" }.to_string(), s.clone(), s]),
+                None if !d.is_dir() => a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s]),
+                None => {
+                    a.extend(["--tmpfs".to_string(), s.clone()]);
+                    if open.keys().any(|e| e.starts_with(d)) {
+                        later.push(s);
+                    } else {
+                        a.extend(["--remount-ro".to_string(), s]);
+                    }
+                }
             }
+        }
+        for s in later {
+            a.extend(["--remount-ro".to_string(), s]);
         }
 
         a.extend(["--chdir".to_string(), path_string(&cmd.cwd)?, "--".to_string(), cmd.program.clone()]);
@@ -174,6 +203,13 @@ impl Sandbox for BubblewrapSandbox {
     }
 
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        let hosts = matches!(&profile.network, NetworkAccess::Hosts(h) if !h.is_empty());
+        let mut profile = profile.clone();
+        if !hosts && find_program("nsenter").is_none() {
+            // Without it there is only no network at all, and nobody to say what was refused.
+            profile.refused = None;
+        }
+        let profile = &profile;
         let mut args = self.build_args(&cmd, profile)?;
         let mut program = path_string(&self.bwrap)?;
         #[cfg(target_os = "linux")]
@@ -184,8 +220,13 @@ impl Sandbox for BubblewrapSandbox {
         let isolated = profile.network != NetworkAccess::Any;
         let proxy = match (&profile.credentials, &profile.network) {
             (Some(c), network) => Some(HostFilterProxy::start_for(network, c, isolated)?),
-            (None, NetworkAccess::Hosts(h)) if !h.is_empty() => Some(self.proxies.get_isolated(h)?),
-            _ => None,
+            (None, NetworkAccess::Hosts(h)) => match &profile.refused {
+                Some(r) => Some(HostFilterProxy::start_noting(h, r, true)?),
+                None if h.is_empty() => None,
+                None => Some(self.proxies.get_isolated(h)?),
+            },
+            (None, NetworkAccess::None) => profile.refused.as_ref().map(|r| HostFilterProxy::start_noting(&[], r, true)).transpose()?,
+            (None, NetworkAccess::Any) => None,
         };
         if let Some(proxy) = proxy {
             env.remove("NO_PROXY");
@@ -238,6 +279,8 @@ mod tests {
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
             credentials: None,
+            exceptions: vec![],
+            refused: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

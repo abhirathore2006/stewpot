@@ -27,7 +27,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use rand::Rng as _;
 use stewpot_core::credentials::CredentialAccess;
-use stewpot_core::sandbox::{NetworkAccess, SandboxError};
+use stewpot_core::sandbox::{NetworkAccess, Refused, SandboxError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -110,6 +110,8 @@ struct State {
     any: bool,
     /// Adds credentials, for the hosts they are for.
     credentials: Option<Arc<Interceptor>>,
+    /// Where refused hosts are written down.
+    refused: Option<Refused>,
     /// The expected `Proxy-Authorization` header value.
     expected_auth: String,
 }
@@ -258,6 +260,31 @@ impl HostFilterProxy {
         Ok(handle)
     }
 
+    /// A proxy for one program, which writes down the hosts it refuses. It ends with the program.
+    pub(crate) fn start_noting(hosts: &[String], refused: &Refused, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+        let make = |port| {
+            let (handle, mut state) = Self::prepare(hosts, port);
+            if let Some(s) = Arc::get_mut(&mut state) {
+                s.refused = Some(refused.clone());
+            }
+            (handle, state)
+        };
+        let start = || -> io::Result<ProxyHandle> {
+            #[cfg(target_os = "linux")]
+            if isolated {
+                let (ns, listener) = crate::netns::NetNs::create()?;
+                let (mut handle, _) = Self::serve_on_thread(listener, make)?;
+                handle.netns = Some(ns);
+                return Ok(handle);
+            }
+            let _ = isolated;
+            Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
+        };
+        let handle = Arc::new(start().map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?);
+        refused.keep(handle.clone());
+        Ok(handle)
+    }
+
     #[cfg(not(target_os = "linux"))]
     fn start_isolated<I, S>(_hosts: I) -> io::Result<(ProxyHandle, u16)>
     where
@@ -292,7 +319,7 @@ impl HostFilterProxy {
         let allow = HostAllowlist::new(hosts);
         let token: String =
             rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
-        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, expected_auth: basic_auth(&token) });
+        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, refused: None, expected_auth: basic_auth(&token) });
         let handle = ProxyHandle {
             port,
             token,
@@ -563,6 +590,9 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         return adds.clone().serve(stream, normalize_host(&host), port, open).await;
     }
     if !open {
+        if let Some(r) = &state.refused {
+            r.add(&normalize_host(&host));
+        }
         tracing::info!(host = %host, port, "egress proxy denied host");
         return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
     }

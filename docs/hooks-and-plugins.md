@@ -109,7 +109,32 @@ code 0 and the JSON both specifications describe: `continue`, `stopReason`, `sys
   counts as fitting.
 - `asyncRewake` runs in the background but wakes nobody.
 
-Hooks run outside the sandbox, as you. Approve only what you have read.
+### What a hook may do
+
+On macOS and Linux a hook runs in the sandbox and may do what the agent's own commands may: read your files, except those with
+keys and what a `deny` rule closes, change files in the project and the session's scratchpad, and reach the hosts of `[sandbox]
+network`. If it needs more, give it that in your own `config.toml`, or an administrator in `/etc/stewpot/config.toml`:
+
+```toml
+[[hooks]]
+event = "Stop"
+command = "my-log-program"
+sandbox = { write = ["~/logs"], network = ["log.example.com"] }    # or off = true
+
+[[sandbox.allow]]              # a hook you approved, by its ID in `stewpot hooks`
+hook = "651a4c54e7a8"
+write = ["~/logs"]
+
+[[sandbox.allow]]              # a hook of a project's .stewpot/config.toml, or of a plugin: "plugin:NAME"
+from = "/home/ann/project"
+hook = "format"
+network = ["*"]
+```
+
+A project or a plugin cannot do that for its own hooks. A hook that fails, and whose output looks as if something was refused,
+says what to write. One that hides its errors does not. Before this version hooks ran outside the sandbox, so one that writes
+elsewhere, uses the network or talks to other programs now needs a setting. On Windows, and on Linux without Bubblewrap, hooks
+still run as you, without a sandbox. Approve only what you have read.
 
 ### Stewpot's own events
 
@@ -135,8 +160,10 @@ A plugin is a local folder with one of two manifests. With both, Stewpot uses it
 
 For both, installing copies the folder and records a hash of it. If the copy changes, or no longer does what you approved,
 the plugin is not loaded. A plugin cannot add allow rules, change the mode or widen the sandbox. Its MCP servers are untrusted,
-so their calls go through the usual checks. **Its hooks and MCP servers run outside the sandbox, as you**, and a program it
-names, such as `npx`, can download others. Only install what you trust.
+so their calls go through the usual checks. Its [hooks](#what-a-hook-may-do) and
+[MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
+server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
+program the plugin names, such as `npx`, can download others. Only install what you trust.
 
 ### Agent Plugins
 

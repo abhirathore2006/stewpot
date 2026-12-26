@@ -53,9 +53,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
-use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, RuleSpec};
+use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
 
 use crate::agent_plugins;
+use crate::confine::{Loaded, Whose};
 use crate::config::{rule_from_spec, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
@@ -287,6 +288,9 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
     }
     for (i, h) in m.hooks.iter().enumerate() {
         let what = format!("hook {}", if h.name.is_empty() { i.to_string() } else { h.name.clone() });
+        if h.sandbox.is_some() {
+            return Err(ctx(&what, "only the user can say what the sandbox allows it".into()));
+        }
         let without_root = h.command.replace("${PLUGIN_ROOT}", "");
         if h.args.is_some() {
             // No shell takes part, so the command is the program.
@@ -305,6 +309,9 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
     }
     for (name, s) in &m.mcp_servers {
         let what = format!("MCP server {name}");
+        if s.sandbox.is_some() {
+            return Err(ctx(&what, "only the user can say what the sandbox allows it; list hosts in capabilities.network".into()));
+        }
         if let Some(c) = &s.command {
             if !exec_within(c, &caps.exec) {
                 return Err(ctx(&what, format!("program {c} is not declared in capabilities.exec")));
@@ -569,11 +576,12 @@ fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, 
         out.add_hook(h, origin);
     }
     for mut s in p.servers {
-        if out.mcp_servers.iter().any(|x| x.name == s.name) {
+        if out.mcp_servers.iter().any(|x| x.spec.name == s.name) {
             s.name = format!("{}-{}", p.name, s.name);
         }
         out.items.push(item("mcp_server", &s.name, origin, None));
-        out.mcp_servers.push(s);
+        let own = vec![(root.to_path_buf(), false), (data.to_path_buf(), true)];
+        out.mcp_servers.push(Loaded { spec: s, from: Whose::Plugin(p.name.clone()), own });
     }
     if p.skills {
         out.skill_dirs.push((origin.into(), root.join("skills")));
@@ -612,16 +620,18 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
         h.command = if h.args.is_some() { plain(&h.command) } else { h.command.replace("${PLUGIN_ROOT}", &shell_quote(&root_s)) };
         h.args = h.args.map(|a| a.iter().map(|v| plain(v)).collect());
         h.extra.origin = origin.clone();
+        h.extra.from = Whose::Plugin(rec.name.clone());
+        h.extra.own = vec![(root.clone(), false)];
         out.add_hook(h, &origin);
     }
     for (name, s) in m.mcp_servers {
-        if out.mcp_servers.iter().any(|x| x.name == name) {
+        if out.mcp_servers.iter().any(|x| x.spec.name == name) {
             out.skipped.push(item("mcp_server", &name, &origin, Some("a server with this name is already configured".into())));
             continue;
         }
         let sub = |v: String| v.replace("${PLUGIN_ROOT}", &root_s);
         out.items.push(item("mcp_server", &name, &origin, None));
-        out.mcp_servers.push(McpServerSpec {
+        let spec = McpServerSpec {
             name,
             command: s.command.map(sub),
             args: s.args.into_iter().map(sub).collect(),
@@ -632,7 +642,10 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             enabled_tools: s.enabled_tools,
             trust: s.trust.unwrap_or_else(|| "untrusted".into()),
             instance: s.instance.unwrap_or_else(|| "shared".into()),
-        });
+            // The user saw these hosts, and approved them, when installing it.
+            sandbox: Some(SandboxGrant { network: m.capabilities.network.clone(), ..Default::default() }),
+        };
+        out.mcp_servers.push(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own: vec![(root.clone(), false)] });
     }
     for r in &m.deny {
         out.deny.push(rule_from_spec(r, policy::Layer::User, env));
@@ -833,6 +846,11 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let wide = MANIFEST_OK.replace("[tools.find.capabilities]\nfs_read = [\"workspace\"]", "[tools.find.capabilities]\nfs_read = [\"/\"]");
         assert!(check_manifest(&parse_manifest(&wide).unwrap()).is_err());
         assert!(parse_manifest(&MANIFEST_OK.replace("version = \"0.1.0\"", "version = \"0.1.0\"\ncommands = []")).is_err());
+        // It cannot say itself what the sandbox allows its hooks and servers.
+        for more in ["sandbox = { off = true }", "[mcp_servers.x]\ncommand = \"rg\"\nsandbox = { read = [\"~/\"] }"] {
+            let e = check_manifest(&parse_manifest(&format!("{MANIFEST_OK}{more}\n")).unwrap()).unwrap_err().0;
+            assert!(e.contains("only the user can say"), "{e}");
+        }
     }
 
     #[test]

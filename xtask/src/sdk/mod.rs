@@ -453,8 +453,9 @@ fn parse_def(name: &str, v: &Value) -> Result<Def> {
                 .map(|x| x.as_str().map(|s| (s.to_owned(), None)).ok_or_else(|| anyhow!("{at}: non-string enum value {x}")))
                 .collect::<Result<_>>()?,
         )
-    } else if o.get("type").is_some_and(|t| t == "object") && !o.contains_key("additionalProperties") {
-        check_keys(o, &["type", "properties", "required"], &at)?;
+    } else if o.get("type").is_some_and(|t| t == "object") && o.get("additionalProperties").is_none_or(|a| a == false) {
+        // `false`: the server refuses fields it does not know. The types name the known ones anyway.
+        check_keys(o, &["type", "properties", "required", "additionalProperties"], &at)?;
         Shape::Object(parse_fields(o, &at)?)
     } else {
         Shape::Alias(parse_ty(v, &at)?)

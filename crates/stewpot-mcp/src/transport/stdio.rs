@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +15,13 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, watch};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
+
+use stewpot_core::confine::ServerRun;
+#[cfg(unix)]
+use stewpot_core::limits::{end_all, watch_server};
+use stewpot_core::limits::Over;
+use stewpot_core::sandbox::CommandSpec;
+use stewpot_protocol::McpServerSpec;
 
 use super::{CloseReason, Transport};
 use crate::error::McpError;
@@ -75,23 +82,70 @@ fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 fn kill_group(_pid: u32) {}
 
+/// Whether a child has ended, without collecting it: until that, nothing else can get its process or
+/// group ID.
+#[cfg(unix)]
+fn ended(pid: u32) -> bool {
+    // SAFETY: `info` is plain numbers, for which zero is valid, and outlives the call.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && info.si_pid() != 0
+    }
+}
+
+/// Run `f` on a thread that never ends. On Linux the sandbox goes away with the thread that started
+/// it, and the runtime ends threads that are idle.
+fn on_lasting_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, McpError> {
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for job in rx {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        });
+        Mutex::new(tx)
+    });
+    let runtime = tokio::runtime::Handle::current();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = Box::new(move || {
+        let _in = runtime.enter();
+        let _ = tx.send(f());
+    });
+    let lost = |_| McpError::Spawn("the thread that starts servers ended".into());
+    lock(jobs).send(job).map_err(|e| lost(e.to_string()))?;
+    rx.recv().map_err(|e| lost(e.to_string()))
+}
+
 impl StdioTransport {
-    /// Start `command` with exactly `env` as its environment, in the folder `cwd` if given.
-    pub(crate) fn spawn(command: &str, args: &[String], env: BTreeMap<String, String>, cwd: Option<&str>) -> Result<Self, McpError> {
-        let mut cmd = Command::new(command);
-        cmd.args(args)
+    /// Start `command`, the one of `spec`, with exactly `env` as its environment, as `run` says.
+    pub(crate) fn spawn(spec: &McpServerSpec, command: &str, env: BTreeMap<String, String>, run: &ServerRun) -> Result<Self, McpError> {
+        let mut start = CommandSpec {
+            program: command.into(),
+            args: spec.args.clone(),
+            cwd: spec.cwd.clone().unwrap_or_default().into(),
+            env,
+            stdin: None,
+        };
+        if let Some(sandbox) = run.sandbox.clone() {
+            let own = spec.env.clone();
+            start = on_lasting_thread(move || sandbox.wrap(start, &own))?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
+        }
+        let mut cmd = Command::new(&start.program);
+        cmd.args(&start.args)
             .env_clear()
-            .envs(env)
+            .envs(&start.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(d) = cwd {
-            cmd.current_dir(d);
+        if !start.cwd.as_os_str().is_empty() {
+            cmd.current_dir(&start.cwd);
         }
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
+        let mut child = on_lasting_thread(move || cmd.spawn())?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn("no stdin pipe".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("no stdout pipe".into()))?;
@@ -104,8 +158,30 @@ impl StdioTransport {
         let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        // Set before the server is ended, as its end may be noticed first.
+        let over: Arc<OnceLock<Over>> = Arc::default();
 
-        if let Some(stderr) = stderr {
+        // Its end is noticed also when something it started keeps the pipe open, and that something
+        // then ends too. So does a server that uses too much.
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            let (over, limits, mut done) = (over.clone(), run.limits.clone(), closed_tx.subscribe());
+            tokio::spawn(async move {
+                let gone = async {
+                    while !ended(pid) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = gone => kill_group(pid),
+                    _ = watch_server(pid, &limits, over) => {}
+                    _ = done.wait_for(Option::is_some) => {}
+                }
+            });
+        }
+
+        // Ends when all of its error output was read.
+        let said_all = stderr.map(|stderr| {
             let tail = tail.clone();
             let name = command.to_string();
             tokio::spawn(async move {
@@ -124,8 +200,8 @@ impl StdioTransport {
                         Err(_) => break,
                     }
                 }
-            });
-        }
+            })
+        });
 
         {
             let pending = pending.clone();
@@ -179,6 +255,16 @@ impl StdioTransport {
                     CloseReason { intentional: true, message: "shut down".into() }
                 } else {
                     let mut status = None;
+                    #[cfg(unix)]
+                    if let Some(pid) = pid {
+                        for _ in 0..25 {
+                            if ended(pid) {
+                                kill_group(pid);
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    }
                     if let Some(c) = child.lock().await.as_mut() {
                         status = tokio::time::timeout(Duration::from_millis(500), c.wait()).await.ok().and_then(Result::ok);
                     }
@@ -187,11 +273,23 @@ impl StdioTransport {
                         (None, Some(e)) => format!("reading from server failed: {e}"),
                         (None, None) => "server closed its output".into(),
                     };
+                    // Its last words may still be in the pipe. Something it left behind can hold that open.
+                    if let Some(said_all) = said_all {
+                        let _ = tokio::time::timeout(Duration::from_secs(1), said_all).await;
+                    }
                     let t = lock(&tail);
                     if !t.is_empty() {
-                        let last: Vec<&str> = t.iter().rev().take(3).rev().map(String::as_str).collect();
+                        // The last lines, and before them those that name an error: a stack may follow.
+                        let said: Vec<&str> = t.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect();
+                        let end = said.len().saturating_sub(3);
+                        let telling = said[..end].iter().filter(|l| l.to_ascii_lowercase().contains("error")).take(2);
+                        let last: Vec<&str> = telling.chain(&said[end..]).copied().collect();
                         message.push_str("; stderr: ");
                         message.push_str(&last.join(" | "));
+                    }
+                    drop(t);
+                    if let Some(over) = over.get() {
+                        message = over.to_string();
                     }
                     CloseReason { intentional: false, message }
                 };
@@ -245,10 +343,16 @@ impl Transport for StdioTransport {
         // Closing stdin asks the server to exit (the stdio shutdown sequence).
         self.stdin.lock().await.take();
         if let Some(mut c) = self.child.lock().await.take() {
-            if tokio::time::timeout(Duration::from_secs(2), c.wait()).await.is_err() {
-                if let Some(pid) = self.pid {
-                    kill_group(pid);
+            #[cfg(unix)]
+            if let Some(pid) = self.pid.filter(|_| c.id().is_some()) {
+                let polite = tokio::time::Instant::now() + Duration::from_secs(2);
+                while !ended(pid) && tokio::time::Instant::now() < polite {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
+                // Also what it started, which need not have noticed.
+                let _ = tokio::task::spawn_blocking(move || end_all(pid)).await;
+            }
+            if tokio::time::timeout(Duration::from_secs(2), c.wait()).await.is_err() {
                 let _ = c.kill().await;
             }
         }
