@@ -1,0 +1,61 @@
+/* The colours of the web app: pale enamel, a blue-black rim, one hot accent. */
+:root {
+  --round: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", system-ui, sans-serif;
+  --content-max-width: 78rem; /* the root size of mdbook is 10px */
+  --mono-font: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, monospace;
+}
+html { font-family: system-ui, sans-serif; }
+.light, html:not(.js) {
+  --bg: #f7f9fa; --fg: #17161a; --links: #ad3a07; --inline-code-color: #17161a;
+  --sidebar-bg: #1d3b4a; --sidebar-fg: #eef4f6; --sidebar-active: #ff9a6b; --sidebar-spacer: #35596a; --sidebar-non-existant: #9fb8c4;
+  --icons: #50606a; --icons-hover: #17161a; --scrollbar: #9fb8c4;
+  --theme-popup-bg: #f7f9fa; --theme-popup-border: #c6d0d5; --theme-hover: #dde5e9;
+  --quote-bg: #e8edef; --quote-border: #c6d0d5;
+  --table-border-color: #c6d0d5; --table-header-bg: #dde5e9; --table-alternate-bg: transparent;
+  --searchbar-bg: #ffffff; --searchbar-fg: #17161a; --searchbar-border-color: #9fb8c4; --searchbar-shadow-color: transparent;
+  --searchresults-li-bg: #dde5e9; --search-mark-bg: #ffd2bd;
+  --code-bg: #e4ebee; --quiet: #50606a;
+}
+.navy {
+  --bg: #1b2f39; --fg: #edf2f4; --links: #ff9a6b; --inline-code-color: #edf2f4;
+  --sidebar-bg: #10222b; --sidebar-fg: #e6eef1; --sidebar-active: #ff9a6b; --sidebar-spacer: #2b4350; --sidebar-non-existant: #8fabb8;
+  --icons: #a9bcc5; --icons-hover: #edf2f4; --scrollbar: #3c5562;
+  --theme-popup-bg: #233b47; --theme-popup-border: #3c5562; --theme-hover: #162831;
+  --quote-bg: #233b47; --quote-border: #3c5562;
+  --table-border-color: #3c5562; --table-header-bg: #233b47; --table-alternate-bg: transparent;
+  --searchbar-bg: #10222b; --searchbar-fg: #edf2f4; --searchbar-border-color: #8fabb8; --searchbar-shadow-color: transparent;
+  --searchresults-li-bg: #233b47; --search-mark-bg: #7a3514;
+  --code-bg: #10222b; --quiet: #a9bcc5;
+}
+/* Two themes, light and dark, are ours; the others would not fit. */
+#mdbook-theme-rust, #mdbook-theme-coal, #mdbook-theme-ayu, #rust, #coal, #ayu { display: none; }
+
+.content main { line-height: 1.6; }
+.content h1, .content h2, .content h3 { font-family: var(--round); line-height: 1.2; text-wrap: balance; }
+.menu-title { font-family: var(--round); font-weight: 700; font-size: 1.8rem; }
+.mobile-nav-chapters { color: var(--sidebar-fg); }
+.sidebar .chapter li.chapter-item .header-item, .sidebar .on-this-page { border-color: var(--sidebar-active); }
+.content h1 { font-size: 2.6rem; font-weight: 800; margin-top: 1.5rem; }
+.content h2 { font-size: 1.9rem; font-weight: 700; margin-top: 3rem; }
+.content h3 { font-size: 1.6rem; font-weight: 700; margin-top: 2.2rem; }
+.content a:link, .content a:visited { text-decoration: underline; text-underline-offset: .15em; text-decoration-thickness: 1px; }
+.content h1 a.header, .content h2 a.header, .content h3 a.header, .content h4 a.header { text-decoration: none; }
+.content pre > code, .content pre > code.hljs { background: var(--code-bg); border-radius: 8px; padding: 1rem 1.2rem; }
+.content :not(pre) > code, .content :not(pre) > code.hljs { background: var(--code-bg); border-radius: 4px; padding: .1em .3em; overflow-wrap: break-word; }
+.navy .hljs { color: #edf2f4; }
+.content table { width: 100%; margin: 1.2rem 0; }
+.content table td, .content table th { text-align: start; vertical-align: top; padding: .6rem .8rem; }
+.content .table-wrapper { overflow-x: auto; }
+.sidebar .part-title { font-family: var(--round); font-size: 1.4rem; color: var(--sidebar-non-existant); }
+:focus-visible { outline: 3px solid #ff6b2c; outline-offset: 2px; }
+
+.pot { display: flex; align-items: center; gap: 1.6rem; margin: 2rem 0 1rem; }
+.pot img { width: 88px; height: 88px; flex: none; }
+.content .pot h1 { margin: 0; font-size: clamp(2.6rem, 7vw, 4rem); }
+.lead { font-size: 1.25em; line-height: 1.5; max-width: 66rem; }
+.go { display: flex; flex-wrap: wrap; gap: .8rem; margin: 1.8rem 0 2.4rem; }
+.content .go a { font: 600 1.6rem/1.2 var(--round); padding: 1rem 1.6rem; border-radius: 8px; text-decoration: none; border: 1.5px solid var(--quiet); color: var(--fg); }
+.content .go a.main { background: #ff6b2c; border-color: #ff6b2c; color: #17161a; }
+.content dl.does { margin: 2rem 0; }
+.does dt { font: 700 1.7rem/1.3 var(--round); }
+.does dd { margin: .2rem 0 1.4rem; }

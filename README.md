@@ -10,6 +10,8 @@ in Rust, with SDKs for TypeScript, Python and Rust. Every tool call goes through
 pipeline, every command runs in an OS sandbox, and every session is an append-only,
 hash-chained log you can resume, fork, rewind and replay.
 
+**[Read the documentation](https://abhirathore2006.github.io/stewpot/)**
+
 > Pre-release. The protocol is `0.1` and will change.
 
 ## Quick start

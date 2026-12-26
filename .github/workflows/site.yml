@@ -1,0 +1,47 @@
+name: site
+
+# The documentation at https://abhirathore2006.github.io/stewpot/, built from README.md and docs/.
+on:
+  push:
+    branches: [main]
+    paths: [README.md, "docs/**", "site/**", "assets/**", .github/workflows/site.yml]
+  pull_request:
+    paths: [README.md, "docs/**", "site/**", "assets/**", .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mdbook
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/mdbook.tgz" https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+          echo "3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7  $RUNNER_TEMP/mdbook.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/mdbook.tgz" -C "$RUNNER_TEMP/bin" mdbook
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build, and check the links
+        run: python3 site/build.py
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: target/site/book
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

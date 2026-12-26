@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Build the documentation site from README.md and docs/, so that nothing is written twice.
+
+    site/build.py            build into target/site/book, and check every link inside the site
+    site/build.py --serve    then show it on http://127.0.0.1:3000
+
+Needs mdbook. A new file in docs/ appears by itself; give it a place in PAGES to choose where.
+"""
+import html.parser
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = ROOT / "target" / "site"
+REPO = "https://github.com/abhirathore2006/stewpot/blob/main/"
+
+# Page, title, and where it comes from: a section of the README ("# Title") or a file.
+PAGES = [
+    ("Start", [
+        ("quick-start.md", "Quick start", "# Quick start"),
+        ("terminal.md", "The terminal interface", "# The terminal interface"),
+        ("auto-mode.md", "Auto mode", "# Auto mode"),
+        ("safety.md", "Safety model", "# Safety model"),
+    ]),
+    ("Agents that keep working", [
+        ("agents.md", "Named agents and leaders", "# Named agents and leaders"),
+        ("notices.md", "Notices and schedules", "docs/notices.md"),
+        ("webhooks.md", "Incoming webhooks", "docs/webhooks.md"),
+        ("artifacts.md", "Artifacts", "# Artifacts"),
+        ("memory.md", "Memory", "# What it remembers"),
+    ]),
+    ("From anywhere", [
+        ("web-app.md", "The web app", "# The web app"),
+        ("remote.md", "From another computer", "# From another computer"),
+        ("deploy.md", "On a server", "docs/deploy.md"),
+    ]),
+    ("Connect", [
+        ("sdks.md", "SDKs", "# SDKs"),
+        ("mcp.md", "MCP servers", "docs/mcp.md"),
+        ("hooks-and-plugins.md", "Hooks and plugins", "docs/hooks-and-plugins.md"),
+        ("credentials.md", "Credentials", "docs/credentials.md"),
+        ("telemetry.md", "Telemetry", "docs/telemetry.md"),
+    ]),
+    ("Reference", [
+        ("storage.md", "Where things are kept", "# Where things are kept, and resuming"),
+        ("standards.md", "Standards", "docs/standards.md"),
+        ("threat-model.md", "Threat model", "docs/threat-model.md"),
+        ("status.md", "What is built", "# Status"),
+        ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
+        ("requirements.md", "Requirements", "docs/requirements.md"),
+        ("development.md", "Development", "# Development"),
+    ]),
+]
+
+
+def outside_code(text, change):
+    """Apply `change` to each line that is not in a fenced code block."""
+    out, fence = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        elif not fence:
+            line = change(line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def readme_sections():
+    sections, name, fence = {}, None, False
+    for line in (ROOT / "README.md").read_text().split("\n"):
+        if line.startswith("```"):
+            fence = not fence
+        if not fence and line.startswith("## "):
+            name = line[3:].strip()
+            sections[name] = []
+        elif name:
+            sections[name].append(line)
+    return {k: "\n".join(v).strip() + "\n" for k, v in sections.items()}
+
+
+def slug(heading):
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", heading.strip().lower()))
+
+
+def main():
+    pages = [(part, list(items)) for part, items in PAGES]
+    known = {src for _, items in pages for _, _, src in items}
+    for f in sorted((ROOT / "docs").glob("*.md")):
+        src = f"docs/{f.name}"
+        if src not in known:
+            title = re.search(r"^# (.+)$", f.read_text(), re.M)
+            pages[-1][1].insert(-1, (f.name, title.group(1) if title else f.stem, src))
+    sections = readme_sections()
+    every = [item for _, items in pages for item in items]
+    titles = {src: title for _, title, src in every}
+    place = {src: page for page, _, src in every}
+    # Where a "#heading" of the README went.
+    anchors = {}
+    for page, _, src in every:
+        if src.startswith("# "):
+            body = sections[src[2:]]
+            anchors[slug(src[2:])] = page
+            for h in re.findall(r"^###+ (.+)$", body, re.M):
+                anchors[slug(h)] = f"{page}#{slug(h)}"
+
+    def fix_links(text, base):
+        references = dict(re.findall(r"^\[([^\]]+)\]:\s*(\S+)$", (ROOT / "README.md").read_text(), re.M)) if base == "" else {}
+
+        def link(m):
+            label, target = m.group(1), m.group(2)
+            if re.match(r"[a-z]+:", target):
+                return m.group(0)
+            path, _, anchor = target.partition("#")
+            if not path:
+                return f"[{label}]({anchors.get(anchor, '#' + anchor)})" if base == "" else m.group(0)
+            full = str(pathlib.PurePosixPath(base, path)) if base else path
+            full = str((ROOT / full).resolve().relative_to(ROOT))
+            if full in place:
+                shown = titles[full] if label.strip("`") in (path, full) else label
+                return f"[{shown}]({place[full]}{'#' + anchor if anchor else ''})"
+            if not (ROOT / full).exists():
+                sys.exit(f"{base or 'README.md'}: {target} does not exist")
+            return f"[{label}]({REPO}{full}{'#' + anchor if anchor else ''})"
+
+        text = outside_code(text, lambda l: re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, l))
+        for name, url in references.items():
+            if f"[{name}]" in text and f"\n[{name}]:" not in text:
+                text += f"\n[{name}]: {url}\n"
+        return text
+
+    shutil.rmtree(OUT, ignore_errors=True)
+    src_dir = OUT / "src"
+    src_dir.mkdir(parents=True)
+    summary = ["# Summary", "", "[Stewpot](index.md)", ""]
+    for part, items in pages:
+        summary += [f"# {part}", ""]
+        for page, title, src in items:
+            if src.startswith("# "):
+                body = outside_code(sections[src[2:]], lambda l: l[1:] if l.startswith("###") else l)
+                text = f"# {title}\n\n" + fix_links(body, "")
+            else:
+                text = fix_links((ROOT / src).read_text(), "docs")
+            (src_dir / page).write_text(text)
+            summary.append(f"- [{title}]({page})")
+        summary.append("")
+    (src_dir / "SUMMARY.md").write_text("\n".join(summary))
+    shutil.copy(ROOT / "site" / "index.md", src_dir / "index.md")
+    shutil.copy(ROOT / "assets" / "stewpot-mark.svg", src_dir / "mark.svg")
+    (OUT / "theme").mkdir()
+    shutil.copy(ROOT / "assets" / "stewpot-mark.svg", OUT / "theme" / "favicon.svg")
+    for f in ("book.toml", "stewpot.css"):
+        shutil.copy(ROOT / "site" / f, OUT / f)
+    subprocess.run(["mdbook", "build", str(OUT)], check=True)
+    check_links(OUT / "book")
+    if "--serve" in sys.argv:
+        subprocess.run([sys.executable, "-m", "http.server", "3000", "--bind", "127.0.0.1", "-d", str(OUT / "book")])
+
+
+def check_links(book):
+    class Page(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.ids, self.links = set(), []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if a.get("id"):
+                self.ids.add(a["id"])
+            for k in ("href", "src"):
+                if a.get(k):
+                    self.links.append(a[k])
+
+    pages = {}
+    for f in book.glob("*.html"):
+        pages[f.name] = Page()
+        pages[f.name].feed(f.read_text())
+    bad = []
+    for name, p in pages.items():
+        if name in ("404.html", "toc.html"):
+            continue
+        for link in p.links:
+            if re.match(r"[a-z]+:|//", link):
+                continue
+            path, _, anchor = link.partition("#")
+            path = path or name
+            if not (book / path).exists() or (anchor and path in pages and anchor not in pages[path].ids):
+                bad.append(f"{name}: {link}")
+    if bad:
+        sys.exit("broken links:\n  " + "\n  ".join(sorted(set(bad))))
+    print(f"{len(pages)} pages, no broken links")
+
+
+if __name__ == "__main__":
+    main()

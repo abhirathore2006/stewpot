@@ -1,0 +1,20 @@
+[book]
+title = "Stewpot"
+description = "An agent harness and SDK. Every tool call goes through one policy, and every command runs in a sandbox."
+language = "en"
+src = "src"
+
+[output.html]
+site-url = "/stewpot/"
+git-repository-url = "https://github.com/abhirathore2006/stewpot"
+additional-css = ["stewpot.css"]
+default-theme = "light"
+preferred-dark-theme = "navy"
+smart-punctuation = false
+no-section-label = true
+
+[output.html.search]
+limit-results = 20
+
+[output.html.print]
+enable = false
