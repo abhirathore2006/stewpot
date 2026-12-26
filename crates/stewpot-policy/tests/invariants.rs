@@ -214,6 +214,14 @@ proptest! {
         }
     }
 
+    /// With every call reviewed, auto mode approves nothing by itself.
+    #[test]
+    fn review_all_leaves_nothing_to_rules(a in action(), allow_all in any::<bool>()) {
+        let mut p = policy(Mode::Auto, allow_all);
+        p.set_review_all(true);
+        prop_assert!(!matches!(decide(&p, &open_caps(), &a, &[]), Decision::Approved(_)));
+    }
+
     /// Unresolved paths never get approved in any mode.
     #[test]
     fn unresolved_paths_rejected(a in action(), m in mode(), allow_all in any::<bool>()) {

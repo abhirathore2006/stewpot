@@ -22,6 +22,7 @@ pub mod paths;
 pub mod plugins;
 pub mod provider;
 pub mod reviewer;
+pub mod reviewer_eval;
 pub mod sandbox;
 pub mod scratch;
 pub mod secrets;

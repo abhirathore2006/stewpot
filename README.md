@@ -61,12 +61,42 @@ async with await Stewpot.spawn() as client:
 The TypeScript and Python types are generated from [`schema/stewpot.schema.json`](schema/stewpot.schema.json)
 (`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the engine in-process.
 
+## Auto mode
+
+In auto mode a second model checks what the agent wants to do before it runs:
+
+```sh
+stewpot run --mode auto --reviewer-model anthropic/claude-haiku-5-5 "fix the failing test"
+```
+
+1. The deny list, then your hooks, can block the call.
+2. Calls that match one of your allow rules run, unless they are destructive.
+3. Fixed checks block known dangers: force pushes, piping a download into a shell, forced deletion
+   outside the workspace, changing shell startup files, turning off security tools.
+4. Read-only calls run. Everything else goes to the reviewer, which allows, rejects, or asks you and
+   says why. It sees your requests and the action, never tool output. An error or no answer means no.
+
+`--review-all` sends every call that is not already blocked to the reviewer. `--reviewer-guidance "never touch infra/"` adds your
+own instructions. All of this can go in `~/.stewpot/config.toml`:
+
+```toml
+mode = "auto"
+reviewer_model = "anthropic/claude-haiku-5-5"
+review_all = true
+reviewer_guidance = "never touch infra/"
+```
+
+A project's own config can turn `review_all` on, but cannot choose or instruct the reviewer.
+
+`stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
+running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
+
 ## Safety model
 
 - **Modes.** `plan` (read-only tools only), `manual` (ask), `auto` (a reviewer model decides,
   escalating to you), `dangerous` (no prompts). The **deny list applies in every mode**: SSH
-  keys, cloud credentials, `.env` files and Stewpot's own state cannot be read, even in
-  dangerous mode.
+  keys, cloud credentials and Stewpot's own state cannot be read, even in dangerous mode. Add
+  your own rules for anything else, such as `.env` files.
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the

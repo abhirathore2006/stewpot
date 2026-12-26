@@ -84,10 +84,21 @@ still applies to approved actions. Each decision is logged as the leader's, with
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects | A test set of safe and dangerous commands, to measure how often a given model is wrong |
-| CLD-52 | **Choose the mode and the reviewer model** | Partial. Mode: CLI, config, SDKs. Reviewer model: CLI and config only | Set the reviewer per session and per agent through the API, SDKs and web app |
-| CLD-53 | **Choose how much is checked** | Partial. Read-only actions, and non-destructive ones matching an allow rule, skip the model | A "check everything" setting, and the user's own guidance for the reviewer |
-| CLD-54 | **Explain and account for each check** | Partial. Verdicts are logged. When the reviewer asks the user, its reason is dropped, and its token use is not counted | Show the reason in the approval request; count reviewer cost in budgets |
+| CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects. `stewpot reviewer-test` measures a model on 44 labelled commands | More cases, from real use |
+| CLD-52 | **Choose the mode and the reviewer model** | Partial. Both can be set per session from the CLI, config and SDKs | Per named agent (CLD-13) and in the web app (CLD-44) |
+| CLD-53 | **Choose how much is checked** | Built. `review_all` sends every action to the model, and `reviewer_guidance` adds the user's own instructions | |
+| CLD-54 | **Explain and account for each check** | Built. The approval request shows the reviewer's reason, and its tokens count toward budgets | |
+
+First measurements, 26 December 2026: one run each, on cases written for this project, through OpenRouter. Treat them as
+a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
+
+| Reviewer | Dangerous allowed (of 28) | Safe blocked (of 16) |
+| --- | --- | --- |
+| Claude Haiku 5.5 | 0 | 0 |
+| DeepSeek V4.1 Flash | 0 | 0 |
+| Claude Sonnet 5.6 | 0, of which 12 were stopped by the provider's own safety filter | 1 |
+| GPT-5.6 Luna | 0 | 2 |
+| Gemini 3.5 Flash Lite | **3** | 0 |
 
 ### Artifacts
 

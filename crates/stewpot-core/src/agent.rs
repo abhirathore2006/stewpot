@@ -155,11 +155,14 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
             let (s, r) = decision_source(&rej.source);
             (DecisionKind::Rejected, s, r, rej.reason.clone())
         }
-        Decision::NeedsUser(_) => (
+        Decision::NeedsUser(p) => (
             DecisionKind::NeedsUser,
             if mode == Mode::Auto { DecisionSource::Reviewer } else { DecisionSource::User },
             None,
-            "no allow rule matched; the user decides".into(),
+            match p.reason() {
+                Some(why) => format!("the reviewer passed this to the user: {why}"),
+                None => "no allow rule matched; the user decides".into(),
+            },
         ),
         Decision::NeedsReview(_) => (DecisionKind::NeedsReview, DecisionSource::Reviewer, None, "no allow rule matched; the reviewer decides".into()),
     }
@@ -674,11 +677,22 @@ async fn handle_call(
                             capabilities: spec.capabilities.clone(),
                             effect,
                             workspace: s.env.workspace.display().to_string(),
+                            guidance: s.cfg.reviewer_guidance.clone(),
                         };
-                        tokio::select! {
+                        let review = tokio::select! {
                             v = r.review(&req) => v,
-                            _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()),
+                            _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
+                        };
+                        // The reviewer's tokens count toward the session's budgets like any other call.
+                        if let Some(call) = review.usage {
+                            let total = {
+                                let mut live = lock(&s.live);
+                                live.usage.add(&call);
+                                live.usage
+                            };
+                            s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
                         }
+                        review.verdict
                     }
                     None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),
                 };
@@ -691,8 +705,12 @@ async fn handle_call(
                 let answer = if approved_before {
                     UserAnswer::Allow
                 } else {
-                    let reason = if pol.mode() == policy::Mode::Auto { "the reviewer escalated this call" } else { "no allow rule matches this call" };
-                    match ask_user(rt, s, &meta, &spec.name, &plan.summary, &input, reason, cancel).await {
+                    let reason = match p.reason() {
+                        Some(why) => format!("the reviewer is unsure: {why}"),
+                        None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
+                        None => "no allow rule matches this call".to_string(),
+                    };
+                    match ask_user(rt, s, &meta, &spec.name, &plan.summary, &input, &reason, cancel).await {
                         Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
                         Some(ApprovalDecision::AllowSession) => {
                             lock(&s.live).session_approved.insert(sig.clone());

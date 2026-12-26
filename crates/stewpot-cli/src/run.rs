@@ -37,9 +37,9 @@ pub struct TurnOpts {
 pub struct RunArgs {
     /// The prompt. Without one, an interactive session starts.
     pub prompt: Vec<String>,
-    /// Permission mode.
-    #[arg(long, short, value_parser = parse_mode, default_value = "manual")]
-    pub mode: Mode,
+    /// Permission mode: plan, manual, auto or dangerous (default: from config, or manual).
+    #[arg(long, short, value_parser = parse_mode)]
+    pub mode: Option<Mode>,
     /// Model, as provider/model or a bare model name.
     #[arg(long)]
     pub model: Option<String>,
@@ -52,6 +52,12 @@ pub struct RunArgs {
     /// Model for the auto-mode reviewer (default: the session model).
     #[arg(long)]
     pub reviewer_model: Option<String>,
+    /// In auto mode, send every call to the reviewer, read-only and pre-allowed ones included.
+    #[arg(long)]
+    pub review_all: bool,
+    /// Your own guidance for the auto-mode reviewer, e.g. "never touch the infra folder".
+    #[arg(long, value_name = "TEXT")]
+    pub reviewer_guidance: Option<String>,
     /// Workspace folder (default: the current directory).
     #[arg(long, short = 'C')]
     pub workspace: Option<PathBuf>,
@@ -336,7 +342,7 @@ async fn drive(mut c: Client, prompt: Option<String>, opts: TurnOpts) -> Result<
 
 /// `stewpot run`.
 pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
-    let engine = setup::engine(common, a.reviewer_model.clone())?;
+    let engine = setup::engine(common)?;
     let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
     let workspace = match &a.workspace {
         Some(w) => std::path::absolute(w)?,
@@ -356,13 +362,18 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let mut p = json!({
         "flags": flags,
         "workspace": workspace.display().to_string(),
-        "mode": a.mode,
+        "review_all": a.review_all,
         "config_sources": sources,
         "acknowledge_no_sandbox": a.acknowledge_no_sandbox,
         "budgets": {"max_tokens": a.max_tokens, "max_cost_usd": a.max_cost},
     });
-    if let Some(m) = &a.model {
-        p["model"] = json!(m);
+    if let Some(m) = a.mode {
+        p["mode"] = json!(m);
+    }
+    for (key, value) in [("model", &a.model), ("reviewer_model", &a.reviewer_model), ("reviewer_guidance", &a.reviewer_guidance)] {
+        if let Some(v) = value {
+            p[key] = json!(v);
+        }
     }
     if let Some(n) = &a.name {
         p["name"] = json!(n);
@@ -408,7 +419,7 @@ async fn drain_startup(c: &mut Client) {
 
 /// `stewpot resume`.
 pub async fn resume(common: &Common, session: String, prompt: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
-    let engine = setup::engine(common, None)?;
+    let engine = setup::engine(common)?;
     let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
     let looks_like_id = stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-');
     let p = if looks_like_id { json!({"session_id": session}) } else { json!({"name": session}) };
@@ -422,7 +433,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, op
 
 /// `stewpot explain`.
 pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
-    let engine = setup::engine(common, None)?;
+    let engine = setup::engine(common)?;
     let (ctx, _rx) = setup::local_client(&engine, Scope::ALL.to_vec());
     let input: Value = serde_json::from_str(&input).context("input must be JSON")?;
     let workspace = match workspace {

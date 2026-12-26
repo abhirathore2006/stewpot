@@ -3341,6 +3341,25 @@
             "null"
           ]
         },
+        "review_all": {
+          "default": false,
+          "description": "In auto mode, send every call to the reviewer, including read-only calls and calls an\nallow rule matches. Configuration can also turn this on; a session cannot turn that off.",
+          "type": "boolean"
+        },
+        "reviewer_guidance": {
+          "description": "The user's own guidance for the reviewer, added to any from configuration.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reviewer_model": {
+          "description": "Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then\nto the session's model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "system_prompt": {
           "description": "Extra system prompt text appended to the built-in one.",
           "type": [

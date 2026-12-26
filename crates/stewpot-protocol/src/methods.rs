@@ -244,6 +244,17 @@ pub struct SessionCreateParams {
     /// Model, as `provider/model` or a bare model name for the default provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then
+    /// to the session's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
+    /// In auto mode, send every call to the reviewer, including read-only calls and calls an
+    /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
+    #[serde(default)]
+    pub review_all: bool,
+    /// The user's own guidance for the reviewer, added to any from configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_guidance: Option<String>,
     /// Extra system prompt text appended to the built-in one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,

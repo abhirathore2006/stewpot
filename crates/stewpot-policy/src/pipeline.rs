@@ -88,6 +88,7 @@ impl ApprovalToken {
 #[derive(Debug)]
 pub struct PendingUser {
     action: Action,
+    reason: Option<String>,
 }
 
 /// A call waiting for the reviewer model's verdict.
@@ -160,7 +161,7 @@ pub struct Policy {
     deny: DenyList,
     allow: AllowList,
     workspace: String,
-    review_read_only: bool,
+    review_all: bool,
 }
 
 impl Policy {
@@ -171,7 +172,7 @@ impl Policy {
             deny: DenyList::new(),
             allow: AllowList::new(),
             workspace: workspace.into(),
-            review_read_only: false,
+            review_all: false,
         }
     }
 
@@ -204,9 +205,10 @@ impl Policy {
         self.allow.add(rule)
     }
 
-    /// Whether read-only calls also go to the reviewer in auto mode. Off by default (POL-15).
-    pub fn set_review_read_only(&mut self, on: bool) {
-        self.review_read_only = on;
+    /// Whether auto mode sends every call to the reviewer, including read-only calls and calls an
+    /// allow rule matches. Off by default (POL-15).
+    pub fn set_review_all(&mut self, on: bool) {
+        self.review_all = on;
     }
 
     /// Policy for a child session. It keeps every deny rule, may add more, inherits the
@@ -275,11 +277,11 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
         }
         Mode::Manual => match allowed {
             Some(rule) => approve(policy, action, Source::AllowRule { rule }),
-            None => Decision::NeedsUser(PendingUser { action: action.clone() }),
+            None => Decision::NeedsUser(PendingUser { action: action.clone(), reason: None }),
         },
         Mode::Auto => {
             // Destructive calls are always reviewed, even when an allow rule matches (POL-15).
-            if action.effect != Effect::Destructive {
+            if action.effect != Effect::Destructive && !policy.review_all {
                 if let Some(rule) = allowed {
                     return approve(policy, action, Source::AllowRule { rule });
                 }
@@ -287,7 +289,7 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
             if let Some(why) = static_danger(action, &policy.workspace) {
                 return reject(Source::StaticCheck, why);
             }
-            if action.effect == Effect::ReadOnly && !policy.review_read_only {
+            if action.effect == Effect::ReadOnly && !policy.review_all {
                 return approve(policy, action, Source::ReadOnlyAuto);
             }
             Decision::NeedsReview(PendingReview { action: action.clone() })
@@ -300,6 +302,11 @@ impl PendingUser {
     /// The action awaiting an answer.
     pub fn action(&self) -> &Action {
         &self.action
+    }
+
+    /// Why the reviewer passed the call to the user, when it gave a reason.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
     }
 
     /// Apply the user's answer. The deny list is checked again in case it grew meanwhile.
@@ -329,7 +336,9 @@ impl PendingReview {
         match verdict {
             ReviewerVerdict::Allow => approve(policy, &self.action, Source::Reviewer),
             ReviewerVerdict::Reject(why) => reject(Source::Reviewer, why),
-            ReviewerVerdict::Escalate(_) => Decision::NeedsUser(PendingUser { action: self.action }),
+            ReviewerVerdict::Escalate(why) => {
+                Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()) })
+            }
             ReviewerVerdict::Failed(why) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
         }
     }

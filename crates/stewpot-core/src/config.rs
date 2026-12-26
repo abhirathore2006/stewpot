@@ -69,6 +69,12 @@ pub struct ConfigFile {
     /// Reviewer model for auto mode (MDL-2).
     #[serde(default)]
     pub reviewer_model: Option<String>,
+    /// Send every call in auto mode to the reviewer. Any layer may turn this on.
+    #[serde(default)]
+    pub review_all: bool,
+    /// Guidance for the reviewer. Ignored in project config.
+    #[serde(default)]
+    pub reviewer_guidance: Option<String>,
     /// Compaction model.
     #[serde(default)]
     pub compaction_model: Option<String>,
@@ -181,6 +187,10 @@ pub struct LoadedConfig {
     pub model: Option<String>,
     /// Reviewer model.
     pub reviewer_model: Option<String>,
+    /// Whether auto mode reviews every call.
+    pub review_all: bool,
+    /// Guidance for the reviewer, one entry per layer.
+    pub reviewer_guidance: Vec<String>,
     /// Compaction model.
     pub compaction_model: Option<String>,
     /// Fallbacks.
@@ -378,7 +388,12 @@ impl Loader<'_> {
                 out.skipped.push(item("model", &m, origin, Some("project config cannot choose the model".into())));
             }
         }
+        out.review_all |= cfg.review_all;
+        if weak && (cfg.reviewer_model.is_some() || cfg.reviewer_guidance.is_some()) {
+            out.skipped.push(item("reviewer", "reviewer_model/reviewer_guidance", origin, Some("project config cannot choose or instruct the reviewer".into())));
+        }
         if !weak {
+            out.reviewer_guidance.extend(cfg.reviewer_guidance);
             if cfg.reviewer_model.is_some() {
                 out.reviewer_model = cfg.reviewer_model;
             }
@@ -406,7 +421,15 @@ impl Loader<'_> {
             }
         }
         if let Some(b) = cfg.budgets {
-            out.budgets = Some(b);
+            // A stronger layer replaces the limits it names; project config can only lower them.
+            let mut merged = out.budgets.take().unwrap_or_default();
+            if weak {
+                merged.tighten(&b);
+            } else {
+                let below = std::mem::replace(&mut merged, b);
+                merged.fill_from(&below);
+            }
+            out.budgets = Some(merged);
         }
         for (name, enabled) in cfg.flags {
             out.flags.push(FlagSetting { name: name.clone(), enabled, source: fsrc });

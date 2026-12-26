@@ -1274,6 +1274,18 @@ export interface SessionCreateParams {
   model?: string | null;
   /** Human-readable name. */
   name?: string | null;
+  /**
+   * In auto mode, send every call to the reviewer, including read-only calls and calls an
+   * allow rule matches. Configuration can also turn this on; a session cannot turn that off.
+   */
+  review_all?: boolean;
+  /** The user's own guidance for the reviewer, added to any from configuration. */
+  reviewer_guidance?: string | null;
+  /**
+   * Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then
+   * to the session's model.
+   */
+  reviewer_model?: string | null;
   /** Extra system prompt text appended to the built-in one. */
   system_prompt?: string | null;
   /** Built-in tools to enable, by name. Defaults to all four roles. */

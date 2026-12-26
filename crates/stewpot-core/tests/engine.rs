@@ -602,6 +602,79 @@ async fn auto_mode_reviews_with_the_session_model() {
     assert!(model.seen.lock().unwrap().iter().all(|r| r.model == "m2"));
 }
 
+/// The reviewer chosen for the session is used, sees the user's guidance and even read-only calls
+/// when asked to review everything, and its tokens are counted.
+#[tokio::test]
+async fn review_all_with_a_chosen_reviewer() {
+    let model = Scripted::new(vec![
+        call("c1", "core__read", json!({"path": "README.md"})),
+        Message::assistant_text(r#"{"verdict":"reject","reason":"not needed"}"#),
+        Message::assistant_text("finished"),
+    ]);
+    let mut h = harness(model.clone());
+    let id = h
+        .create(json!({
+            "mode": "auto", "model": "fake/main", "reviewer_model": "fake/judge", "review_all": true,
+            "reviewer_guidance": "never read the readme",
+            "allow": [{"id": "all", "match": "tool", "tool": "*"}]
+        }))
+        .await;
+    let events = h.turn(&id, "look around", None).await;
+    assert!(finished_outputs(&events)[0].1.contains("not needed"));
+    {
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(), ["main", "judge", "main"]);
+        assert!(seen[1].messages[0].text().contains("never read the readme"));
+    }
+    let calls = events.iter().filter(|e| matches!(e.kind, EventKind::UsageUpdated { .. })).count();
+    assert_eq!(calls, 3, "two model calls and one review");
+
+}
+
+#[tokio::test]
+async fn an_unsure_reviewer_tells_the_user_why() {
+    let model = Scripted::new(vec![
+        call("c1", "core__edit", json!({"path": "new.txt", "new_string": "hi"})),
+        Message::assistant_text(r#"{"verdict":"escalate","reason":"the file was not mentioned"}"#),
+        Message::assistant_text("finished"),
+    ]);
+    let mut h = harness(model);
+    let id = h.create(json!({"mode": "auto"})).await;
+    let events = h.turn(&id, "go", Some("allow_once")).await;
+    let reason = events.iter().find_map(|e| match &e.kind {
+        EventKind::ApprovalRequested { reason, .. } => Some(reason.clone()),
+        _ => None,
+    });
+    assert!(reason.unwrap().contains("the file was not mentioned"));
+    assert!(h.ws.join("new.txt").exists());
+}
+
+/// Mode, model and budgets in the user's config apply when the client names none. A project's
+/// config can lower a budget, not raise it, and never chooses the reviewer.
+#[tokio::test]
+async fn config_sets_mode_model_and_budgets() {
+    let h = harness(Scripted::new(vec![]));
+    let data = h._dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("config.toml"), "mode = \"auto\"\nmodel = \"fake/cfg\"\n[budgets]\nmax_turns = 5\nmax_tokens = 100\n").unwrap();
+    std::fs::create_dir_all(h.ws.join(".stewpot")).unwrap();
+    std::fs::write(h.ws.join(".stewpot/config.toml"), "reviewer_model = \"fake/weak\"\n[budgets]\nmax_turns = 50\nmax_tokens = 10\n").unwrap();
+    stewpot_core::config::Trust::new(&data).trust(&h.ws).unwrap();
+    let sources = json!([{"kind": "user"}, {"kind": "project"}]);
+    let id = h.create(json!({"config_sources": sources, "mode": null})).await;
+    let info = h.call("session/get", json!({"session_id": id})).await.unwrap();
+    assert_eq!((info["mode"].as_str(), info["model"].as_str()), (Some("auto"), Some("fake/cfg")));
+    let log = h.call("events/read", json!({"session_id": id})).await.unwrap();
+    let budgets = &log["events"][0]["budgets"];
+    assert_eq!((budgets["max_turns"].as_u64(), budgets["max_tokens"].as_u64()), (Some(5), Some(10)));
+    assert!(log.to_string().contains("cannot choose or instruct the reviewer"));
+
+    // What the client names wins.
+    let id = h.create(json!({"config_sources": sources, "mode": "plan", "model": "fake/mine"})).await;
+    let info = h.call("session/get", json!({"session_id": id})).await.unwrap();
+    assert_eq!((info["mode"].as_str(), info["model"].as_str()), (Some("plan"), Some("fake/mine")));
+}
+
 #[tokio::test]
 async fn parallel_safe_calls_run_together() {
     for (tool, flag, want) in [("test__meet", true, "met"), ("test__meet", false, "alone"), ("test__meet_serial", true, "alone")] {

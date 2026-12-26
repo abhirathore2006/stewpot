@@ -58,24 +58,18 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
     Ok(reg)
 }
 
-/// A fully wired engine. `reviewer_model` overrides the reviewer for auto mode.
-pub fn engine(common: &Common, reviewer_model: Option<String>) -> Result<Engine> {
-    engine_ext(common, reviewer_model, false)
+/// A fully wired engine. Each session chooses its own reviewer model for auto mode.
+pub fn engine(common: &Common) -> Result<Engine> {
+    engine_ext(common, false)
 }
 
 /// [`engine`], optionally as the long-lived service that runs schedules and timers.
-pub fn engine_ext(common: &Common, reviewer_model: Option<String>, service: bool) -> Result<Engine> {
+pub fn engine_ext(common: &Common, service: bool) -> Result<Engine> {
     let mut cfg = engine_config(common)?;
     cfg.service = service;
     cfg.providers = providers(common)?;
     cfg.sandbox = stewpot_sandbox::detect();
-    cfg.reviewer = Some(Arc::new(match reviewer_model {
-        Some(model) => {
-            let (p, m) = cfg.providers.resolve(&model).with_context(|| format!("no provider for reviewer model {model}"))?;
-            ModelReviewer::new(p, m)
-        }
-        None => ModelReviewer::for_session(cfg.providers.clone()),
-    }));
+    cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
     Engine::new(cfg)
 }

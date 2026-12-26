@@ -284,13 +284,30 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     Ok(())
 }
 
-async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
+async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
     let ws = std::path::Path::new(&p.workspace);
     if !ws.is_absolute() {
         return Err(RpcError::invalid_params("workspace must be an absolute path"));
     }
     if !ws.is_dir() {
         return Err(RpcError::invalid_params("workspace does not exist or is not a directory"));
+    }
+    // What the client left out comes from the config files it asked to load.
+    if !p.config_sources.is_empty() {
+        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
+        let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
+        let cfg = loader.load(&p.config_sources);
+        // A client that may not loosen the mode does not get a looser one from config either.
+        p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
+        p.model = p.model.or(cfg.model);
+        if let Some(b) = cfg.budgets {
+            p.budgets.fill_from(&b);
+        }
+    }
+    if let Some(m) = &p.reviewer_model {
+        if rt.cfg.providers.resolve(m).is_none() {
+            return Err(RpcError::invalid_params(format!("no provider for reviewer model {m}")));
+        }
     }
     let mode = p.mode.unwrap_or(Mode::Manual);
     // Dangerous mode only by explicit client choice with the mode scope (POL-16, CSEC-9).
@@ -332,7 +349,6 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionCreateP
     };
     let _g = rt.open_lock.lock().await;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
-    // A config file may set the model or mode for a CLI session that named none.
     lock(&rt.sessions).insert(id, s.clone());
     Ok(s.info())
 }

@@ -457,6 +457,12 @@ pub async fn open_session(
         let _ = pol.add_allow(rule_from_spec(r, policy::Layer::Session, &env));
     }
 
+    pol.set_review_all(cfg.review_all || meta.params.review_all);
+    if meta.params.reviewer_model.is_some() {
+        cfg.reviewer_model = meta.params.reviewer_model.clone();
+    }
+    cfg.reviewer_guidance.extend(meta.params.reviewer_guidance.clone());
+
     // Mode. Dangerous is re-confirmed on resume (SID-11).
     let mut mode = meta.mode;
     if let OpenKind::Resume { confirm_dangerous } = kind {

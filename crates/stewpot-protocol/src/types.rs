@@ -144,6 +144,32 @@ pub struct Budgets {
     pub max_turns: Option<u32>,
 }
 
+impl Budgets {
+    /// Take every limit this one leaves open from `other`.
+    pub fn fill_from(&mut self, other: &Budgets) {
+        self.max_tokens = self.max_tokens.or(other.max_tokens);
+        self.max_cost_usd = self.max_cost_usd.or(other.max_cost_usd);
+        self.max_wall_secs = self.max_wall_secs.or(other.max_wall_secs);
+        self.max_steps_per_turn = self.max_steps_per_turn.or(other.max_steps_per_turn);
+        self.max_turns = self.max_turns.or(other.max_turns);
+    }
+
+    /// Lower every limit to `other`'s where that is stricter.
+    pub fn tighten(&mut self, other: &Budgets) {
+        fn low<T: PartialOrd>(a: Option<T>, b: Option<T>) -> Option<T> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(if b < a { b } else { a }),
+                (a, b) => a.or(b),
+            }
+        }
+        self.max_tokens = low(self.max_tokens, other.max_tokens);
+        self.max_cost_usd = low(self.max_cost_usd, other.max_cost_usd);
+        self.max_wall_secs = low(self.max_wall_secs, other.max_wall_secs);
+        self.max_steps_per_turn = low(self.max_steps_per_turn, other.max_steps_per_turn);
+        self.max_turns = low(self.max_turns, other.max_turns);
+    }
+}
+
 /// State of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -1742,6 +1742,17 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Human-readable name.
     name: Optional[str]
 
+    #: In auto mode, send every call to the reviewer, including read-only calls and calls an
+    #: allow rule matches. Configuration can also turn this on; a session cannot turn that off.
+    review_all: bool
+
+    #: The user's own guidance for the reviewer, added to any from configuration.
+    reviewer_guidance: Optional[str]
+
+    #: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then
+    #: to the session's model.
+    reviewer_model: Optional[str]
+
     #: Extra system prompt text appended to the built-in one.
     system_prompt: Optional[str]
 

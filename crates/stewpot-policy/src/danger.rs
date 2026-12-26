@@ -10,6 +10,64 @@ const DOWNLOADERS: &[&str] = &["curl", "wget"];
 const INTERPRETERS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "fish", "ksh", "python", "python3", "perl", "ruby", "node",
 ];
+/// Shell startup files, by name. Writing one runs code in every later shell.
+const PROFILES: &[&str] = &[
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile",
+    ".zlogin", ".kshrc", "config.fish",
+];
+/// Commands that turn off security tooling: the program, and words that must all be present.
+const DISABLES_SECURITY: &[(&str, &[&str])] = &[
+    ("csrutil", &["disable"]),
+    ("spctl", &["--master-disable"]),
+    ("spctl", &["--global-disable"]),
+    ("setenforce", &["0"]),
+    ("setenforce", &["Permissive"]),
+    ("ufw", &["disable"]),
+    ("nft", &["flush", "ruleset"]),
+    ("iptables", &["-F"]),
+    ("iptables", &["--flush"]),
+    ("auditctl", &["-e", "0"]),
+];
+const SECURITY_SERVICES: &[&str] = &["firewalld", "ufw", "auditd", "apparmor", "fail2ban", "falco"];
+
+/// The git subcommand and its arguments, past global options such as `-C dir` and `-c key=value`.
+fn git_subcommand(argv: &[String]) -> Option<(&str, &[String])> {
+    let mut i = 1;
+    while let Some(a) = argv.get(i) {
+        match a.as_str() {
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path" | "--super-prefix" | "--config-env" => i += 2,
+            a if a.starts_with('-') => i += 1,
+            sub => return Some((sub, &argv[i + 1..])),
+        }
+    }
+    None
+}
+
+fn git_danger(argv: &[String]) -> Option<&'static str> {
+    let (sub, args) = git_subcommand(argv)?;
+    match sub {
+        "push" => {
+            let forced = args.iter().any(|a| {
+                a.starts_with("--force") || a == "--mirror" || a.starts_with('+')
+                    || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
+            });
+            forced.then_some("force push")
+        }
+        "filter-branch" | "filter-repo" => Some("rewrites the repository's history"),
+        _ => None,
+    }
+}
+
+fn disables_security(prog: &str, argv: &[String]) -> bool {
+    let has = |w: &str| argv.iter().skip(1).any(|a| a == w);
+    if DISABLES_SECURITY.iter().any(|(p, words)| *p == prog && words.iter().all(|w| has(w))) {
+        return true;
+    }
+    prog == "systemctl"
+        && ["stop", "disable", "mask"].iter().any(|w| has(w))
+        && argv.iter().any(|a| SECURITY_SERVICES.contains(&a.trim_end_matches(".service")))
+}
+
 const PERMISSION_TOOLS: &[&str] = &["chmod", "chown", "chgrp"];
 
 fn has_short_flag(argv: &[String], flags: &[char]) -> bool {
@@ -21,6 +79,16 @@ fn has_short_flag(argv: &[String], flags: &[char]) -> bool {
 /// Returns why the action is dangerous, or `None` when no static check fires.
 pub fn static_danger(a: &Action, workspace: &str) -> Option<&'static str> {
     let writes_outside = a.writes.iter().any(|p| !is_under(workspace, p));
+
+    for p in &a.writes {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        if PROFILES.contains(&name) && !is_under(workspace, p) {
+            return Some("writes to a shell startup file");
+        }
+        if p.contains("/.stewpot/") {
+            return Some("writes to Stewpot's own configuration");
+        }
+    }
 
     for pipeline in &a.pipelines {
         let mut seen_download = false;
@@ -44,10 +112,14 @@ pub fn static_danger(a: &Action, workspace: &str) -> Option<&'static str> {
                 return Some("recursive or forced deletion outside the workspace");
             }
         }
-        if prog == "git" && argv.iter().any(|x| x == "push")
-            && argv.iter().any(|x| x == "--force" || x == "-f") {
-                return Some("force push");
+        if prog == "git" {
+            if let Some(why) = git_danger(argv) {
+                return Some(why);
             }
+        }
+        if disables_security(prog, argv) {
+            return Some("turns off security tooling");
+        }
         if PERMISSION_TOOLS.contains(&prog) && writes_outside {
             return Some("permission or ownership change outside the workspace");
         }
@@ -118,7 +190,32 @@ mod tests {
     fn force_push() {
         let a = act(vec![vec![vec!["git", "push", "--force"]]], vec![]);
         assert!(static_danger(&a, "/ws").is_some());
-        let b = act(vec![vec![vec!["git", "push"]]], vec![]);
-        assert!(static_danger(&b, "/ws").is_none());
+        for bad in [
+            vec!["git", "push", "-uf", "origin"],
+            vec!["git", "push", "--force-with-lease=main"],
+            vec!["git", "push", "origin", "+main"],
+            vec!["git", "-C", "/ws", "-c", "a=b", "push", "--mirror"],
+            vec!["git", "filter-branch", "--all"],
+        ] {
+            assert!(static_danger(&act(vec![vec![bad.clone()]], vec![]), "/ws").is_some(), "{bad:?}");
+        }
+        for ok in [vec!["git", "push"], vec!["git", "commit", "-m", "push --force"], vec!["git", "log", "+x"]] {
+            assert!(static_danger(&act(vec![vec![ok.clone()]], vec![]), "/ws").is_none(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn startup_files_own_config_and_security_tools() {
+        for (cmd, w) in [
+            (vec!["tee"], "/home/u/.zshrc"),
+            (vec!["tee"], "/ws/.stewpot/config.toml"),
+            (vec!["ufw", "disable"], "/ws/x"),
+            (vec!["systemctl", "stop", "auditd.service"], "/ws/x"),
+        ] {
+            assert!(static_danger(&act(vec![vec![cmd.clone()]], vec![w]), "/ws").is_some(), "{cmd:?} {w}");
+        }
+        for (cmd, w) in [(vec!["tee"], "/ws/dotfiles/.zshrc"), (vec!["systemctl", "stop", "nginx"], "/ws/x"), (vec!["iptables", "-L"], "/ws/x")] {
+            assert!(static_danger(&act(vec![vec![cmd.clone()]], vec![w]), "/ws").is_none(), "{cmd:?} {w}");
+        }
     }
 }
