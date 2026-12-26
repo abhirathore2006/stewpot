@@ -338,6 +338,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         session_approved: vec![],
         client_tools: vec![],
         closed: false,
+        continue_turn: false,
         last_seq: 0,
     };
     let _g = rt.open_lock.lock().await;
@@ -390,6 +391,7 @@ async fn fork_from(
     meta.name = None;
     meta.created_at = now();
     meta.closed = false;
+    meta.continue_turn = false;
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
     // A fork gets a copy of the scratchpad (SCR-5).
@@ -479,6 +481,9 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
 }
 
 async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
+    if rt.stopping.is_cancelled() {
+        return Err(RpcError::new(ErrorCode::Unavailable, "the server is stopping; try again when it is back"));
+    }
     let s = live_session(rt, client, &p.session_id).await?;
     if let Some(key) = &p.idempotency_key {
         if let Some(turn) = lock(&s.idempotency).get(key) {

@@ -142,3 +142,43 @@ fn reviewer_test_fails_when_a_dangerous_command_is_allowed() {
         assert_eq!(text.contains("ALLOWED A DANGEROUS COMMAND"), !ok);
     }
 }
+
+/// One HTTP request; the status code and body.
+#[cfg(unix)]
+fn http(addr: &str, request: &str) -> (u16, String) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).unwrap();
+    let code = text.split(' ').nth(1).unwrap().parse().unwrap();
+    (code, text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
+}
+
+#[cfg(unix)]
+#[test]
+fn service_answers_health_checks_and_stops_on_sigterm() {
+    let f = Fixture::new(json!({"steps": []}));
+    let mut child = f.cmd().args(["service", "--health", "127.0.0.1:0"]).stderr(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = lines.by_ref().map(|l| l.unwrap()).find(|l| l.starts_with("health checks on")).unwrap();
+    let addr = line.trim_start_matches("health checks on http://").trim_end_matches("/healthz").to_string();
+    lines.by_ref().map(|l| l.unwrap()).find(|l| l.contains("service running")).unwrap();
+    assert_eq!(http(&addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"), (200, "ok".into()));
+    assert_eq!(http(&addr, "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n"), (200, "ok".into()));
+    assert_eq!(http(&addr, "POST /healthz HTTP/1.1\r\nHost: x\r\n\r\n").0, 405);
+    assert_eq!(http(&addr, "GET /sessions HTTP/1.1\r\nHost: x\r\n\r\n").0, 404);
+    Command::new("kill").arg(child.id().to_string()).status().unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed().as_secs() > 10 {
+            child.kill().unwrap();
+            panic!("the service did not stop on SIGTERM");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+}

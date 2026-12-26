@@ -483,7 +483,8 @@ class EventTurnFinished(EventBase, _EventTurnFinishedOptional):
 
     type: Literal["turn.finished"]
 
-    #: Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`.
+    #: Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`, or
+    #: `shutdown` when the server stopped; a service continues such a turn when it restarts.
     reason: str
 
 

@@ -354,7 +354,10 @@ export interface EventInputAdded extends EventBase {
 /** A turn ended. */
 export interface EventTurnFinished extends EventBase {
   type: "turn.finished";
-  /** Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`. */
+  /**
+   * Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`, or
+   * `shutdown` when the server stopped; a service continues such a turn when it restarts.
+   */
   reason: string;
   /** Final answer text. */
   result?: string | null;

@@ -152,7 +152,7 @@ Not built yet:
 - **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
   MCP Apps, file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** named agents (`agent/*`), webhooks, health checks, named time zones in schedules.
+- **Always-on:** named agents (`agent/*`), webhooks, named time zones in schedules.
 - **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

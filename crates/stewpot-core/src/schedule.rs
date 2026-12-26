@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_protocol::{
-    ErrorCode, EventKind, Mode, RpcError, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId, SessionInfo,
+    ErrorCode, EventKind, Mode, ParentKind, RpcError, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId, SessionInfo,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -572,6 +572,28 @@ async fn tick(rt: &Arc<Runtime>) {
     }
 }
 
+/// Continue turns the last shutdown cut short. Subagents are left alone: their parent continues
+/// and starts new ones if it still needs them.
+async fn continue_turns(rt: &Arc<Runtime>) {
+    let cut_short = |m: &crate::session::SessionMeta| {
+        m.continue_turn && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
+    };
+    for m in rt.all_meta().into_iter().filter(cut_short) {
+        let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
+        match crate::dispatch::live_session(rt, &client, &m.session_id).await {
+            Ok(s) => crate::extras::wake(
+                rt,
+                &s,
+                "restart".into(),
+                "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
+                 whose outcome is unknown may have run: check before you repeat anything that has side effects.]"
+                    .into(),
+            ),
+            Err(e) => tracing::warn!(session = %m.session_id, "could not continue after the restart: {}", e.message),
+        }
+    }
+}
+
 /// Start the scheduler if this engine is the service and no other process runs one.
 /// Also resumes sessions with pending timers so they fire after a restart (TMR-6).
 pub(crate) fn start(rt: &Arc<Runtime>) {
@@ -603,8 +625,12 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
                 }
             }
         }
+        if let Some(rt) = weak.upgrade() {
+            continue_turns(&rt).await;
+        }
         loop {
             match weak.upgrade() {
+                Some(rt) if rt.stopping.is_cancelled() => return,
                 Some(rt) => tick(&rt).await,
                 None => return,
             }

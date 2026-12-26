@@ -67,6 +67,10 @@ pub fn engine(common: &Common) -> Result<Engine> {
 pub fn engine_ext(common: &Common, service: bool) -> Result<Engine> {
     let mut cfg = engine_config(common)?;
     cfg.service = service;
+    if service {
+        // Under the 30 s most process managers wait before killing a process.
+        cfg.shutdown_grace = std::time::Duration::from_secs(20);
+    }
     cfg.providers = providers(common)?;
     cfg.sandbox = stewpot_sandbox::detect();
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));

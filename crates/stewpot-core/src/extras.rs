@@ -116,7 +116,9 @@ pub(crate) fn call<'a>(
 /// If a turn is running, it takes the input at its next step boundary; should it end
 /// first, the session is woken again once it is idle.
 pub(crate) fn wake(rt: &Arc<Runtime>, s: &Arc<Session>, cause: String, why: String) {
-    if lock(&s.meta).closed {
+    // What a stopping server leaves in an inbox is not lost: it is in the log, and the turn that
+    // continues after the restart sees it.
+    if lock(&s.meta).closed || rt.stopping.is_cancelled() {
         return;
     }
     let turn_id = new_id("turn");

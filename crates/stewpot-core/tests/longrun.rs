@@ -798,3 +798,136 @@ async fn turns_no_client_sent_name_their_cause() {
     assert_eq!(started["provenance"], "other_session");
     assert_eq!((&log["events"][0]["owner"], &log["events"][0]["epoch"]), (&json!("tester"), &json!(1)));
 }
+
+// ------------------------------------------------------------------ stopping
+
+/// A store whose log stops accepting entries, as a full disk would.
+struct FullDisk {
+    inner: stewpot_core::store::MemStore,
+    room: u64,
+}
+struct FullLog(Box<dyn stewpot_core::store::LogWriter>, u64);
+
+impl stewpot_core::store::LogWriter for FullLog {
+    fn append(&mut self, seq: u64, line: &str) -> std::io::Result<()> {
+        if seq > self.1 { Err(std::io::Error::other("no space left")) } else { self.0.append(seq, line) }
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.0.sync()
+    }
+}
+
+impl stewpot_core::store::Store for FullDisk {
+    fn name(&self) -> &str {
+        "full"
+    }
+    fn open_log(&self, id: &SessionId) -> std::io::Result<Option<stewpot_core::store::OpenedLog>> {
+        Ok(self.inner.open_log(id)?.map(|(w, lines)| (Box::new(FullLog(w, self.room)) as Box<dyn stewpot_core::store::LogWriter>, lines)))
+    }
+    fn read_log(&self, id: &SessionId) -> std::io::Result<Vec<String>> {
+        self.inner.read_log(id)
+    }
+    fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> std::io::Result<bool> {
+        self.inner.delete(key)
+    }
+    fn list(&self, prefix: &str) -> std::io::Result<Vec<String>> {
+        self.inner.list(prefix)
+    }
+    fn try_lock(&self, name: &str) -> std::io::Result<Option<Box<dyn stewpot_core::store::StoreLock>>> {
+        self.inner.try_lock(name)
+    }
+}
+
+/// What cannot be recorded must not happen: wherever the log fills up, an edit that ran has at
+/// least its request and its approval in the log.
+#[tokio::test]
+async fn nothing_runs_once_the_log_cannot_be_written() {
+    let mut ran = 0;
+    for room in 1..=14 {
+        let dir = tempfile::tempdir().unwrap();
+        let model = Model::scripted(vec![call("c1", "core__edit", json!({"path": "new.txt", "new_string": "x"}))]);
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        let mut cfg = engine_cfg(dir.path(), model, false);
+        let store = stewpot_core::store::MemStore::new();
+        cfg.store = Some(Arc::new(FullDisk { inner: store.clone(), room }));
+        h.engine = Engine::new(cfg).unwrap();
+        let id = h.create(json!({})).await;
+        h.call("turn/send", json!({"session_id": id, "text": "write it"})).await.unwrap();
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if h.call("session/get", json!({"session_id": id})).await.unwrap()["state"] == "idle" {
+                break;
+            }
+        }
+        if h.ws.join("new.txt").exists() {
+            ran += 1;
+            let log = stewpot_core::store::Store::read_log(&store, &SessionId(id)).unwrap().join("\n");
+            assert!(log.contains("tool.requested") && log.contains("policy.decided"), "room {room}: {log}");
+        }
+    }
+    assert!((1..14).contains(&ran), "some runs had room and some did not: {ran}");
+}
+
+/// Stopping the service lets the step in progress finish, and starting it again continues the
+/// turn without repeating that step.
+#[tokio::test]
+async fn a_stopped_service_continues_its_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__shell", json!({"command": "sleep 1; echo ran >> steps.txt"})),
+        Message::assistant_text("finished after the restart"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let mut cfg = engine_cfg(dir.path(), model.clone(), true);
+    cfg.shutdown_grace = Duration::from_secs(15);
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "do it"})).await.unwrap();
+    let sid = id.clone();
+    h.until(10, move |e| e.session_id.0 == sid && matches!(e.kind, EventKind::ToolStarted { .. })).await;
+    let engine = h.engine.clone();
+    let stopping = tokio::spawn(async move { engine.shutdown().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(h.engine.is_stopping());
+    let refused = h.call("turn/send", json!({"session_id": id, "text": "more"})).await.unwrap_err();
+    assert_eq!(refused.data.code, ErrorCode::Unavailable);
+    stopping.await.unwrap();
+    assert_eq!(std::fs::read_to_string(h.ws.join("steps.txt")).unwrap(), "ran\n", "the step was allowed to finish");
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    let mut events = vec![];
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let log = h.call("events/read", json!({"session_id": id})).await.unwrap();
+        events = serde_json::from_value::<Vec<Event>>(log["events"].clone()).unwrap();
+        if turn_result(&events).as_deref() == Some("finished after the restart") {
+            break;
+        }
+    }
+    assert_eq!(turn_result(&events).as_deref(), Some("finished after the restart"));
+    let ends: Vec<_> = events.iter().filter_map(|e| match &e.kind {
+        EventKind::TurnFinished { reason, .. } => Some((reason.as_str(), e.cause.as_deref())),
+        _ => None,
+    }).collect();
+    assert_eq!(ends, [("shutdown", None), ("end_turn", Some("restart"))]);
+    assert_eq!(std::fs::read_to_string(h.ws.join("steps.txt")).unwrap(), "ran\n", "the step did not run again");
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    // Finished work is not continued a second time.
+    let mut h = harness_at(dir.path(), model, false);
+    h.engine = Engine::new(cfg).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let log = h.call("events/read", json!({"session_id": id})).await.unwrap();
+    assert_eq!(log["events"].as_array().unwrap().len(), events.len());
+}

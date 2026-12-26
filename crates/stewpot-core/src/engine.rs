@@ -57,6 +57,9 @@ pub struct EngineConfig {
     pub channel: String,
     /// Default timeout for approval requests.
     pub approval_timeout: std::time::Duration,
+    /// How long [`Engine::shutdown`] lets running turns finish their current step before it
+    /// cancels them.
+    pub shutdown_grace: std::time::Duration,
     /// True for the long-lived service process: it runs the scheduler and resumes
     /// sessions with pending timers at start (AON-1, SCH-8, TMR-6).
     pub service: bool,
@@ -83,6 +86,7 @@ impl EngineConfig {
             admin_deny: vec![],
             channel: "nightly".into(),
             approval_timeout: std::time::Duration::from_secs(300),
+            shutdown_grace: std::time::Duration::ZERO,
             service: false,
         }
     }
@@ -178,7 +182,19 @@ impl Engine {
         self.inner.drop_client(client_id);
     }
 
-    /// Stop every session cleanly.
+    /// True once [`Engine::shutdown`] has begun.
+    pub fn is_stopping(&self) -> bool {
+        self.inner.stopping.is_cancelled()
+    }
+
+    /// Whether the store answers.
+    pub async fn store_ok(&self) -> bool {
+        let store = self.inner.store.clone();
+        tokio::task::spawn_blocking(move || store.get("schedules.json").is_ok()).await.unwrap_or(false)
+    }
+
+    /// Stop every session cleanly: refuse new turns, let running ones finish their current step
+    /// for up to [`EngineConfig::shutdown_grace`], cancel the rest, and flush the logs.
     pub async fn shutdown(&self) {
         self.inner.shutdown().await;
     }

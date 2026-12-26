@@ -263,6 +263,10 @@ pub async fn run_turn(
     }
 
     s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
+    // Cleared before any work, so a turn that crashes the server is not continued again and again.
+    if std::mem::take(&mut lock(&s.meta).continue_turn) {
+        s.save_meta();
+    }
     {
         let mut live = lock(&s.live);
         live.state = SessionState::Running;
@@ -278,7 +282,7 @@ pub async fn run_turn(
     let mut recent: VecDeque<String> = VecDeque::new();
 
     let (reason, result, structured): (&str, Option<String>, Option<Value>) = 'turn: loop {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || rt.stopping.is_cancelled() {
             break 'turn ("interrupted", None, None);
         }
         // Budgets (CTX-5).
@@ -446,11 +450,14 @@ pub async fn run_turn(
         let run = run_hook(h, &serde_json::json!({"event": "stop", "session_id": s.id, "reason": reason}), &s.env.workspace).await;
         s.emit(run.event("stop"), tmeta.clone());
     }
+    // A turn cut short because the server is stopping is continued when it starts again.
+    let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
     finish(&s, &tmeta, reason, result, structured);
 }
 
 fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>) {
     s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone());
+    lock(&s.meta).continue_turn = reason == "shutdown";
     lock(&s.live).state = SessionState::Idle;
     *lock(&s.turn) = None;
     let _ = s.log.sync();

@@ -228,7 +228,8 @@ pub enum EventKind {
     /// A turn ended.
     #[serde(rename = "turn.finished")]
     TurnFinished {
-        /// Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`.
+        /// Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`, or
+        /// `shutdown` when the server stopped; a service continues such a turn when it restarts.
         reason: String,
         /// Final answer text.
         #[serde(default, skip_serializing_if = "Option::is_none")]

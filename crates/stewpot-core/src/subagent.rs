@@ -133,6 +133,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
         session_approved: vec![],
         client_tools: vec![],
         closed: false,
+        continue_turn: false,
         last_seq: 0,
     };
     let child = {

@@ -173,6 +173,9 @@ struct ServiceArgs {
     /// Also serve WebSocket clients on this address (token required).
     #[arg(long)]
     ws: Option<std::net::SocketAddr>,
+    /// Answer health checks on this address: GET /healthz and /readyz. No token needed.
+    #[arg(long)]
+    health: Option<std::net::SocketAddr>,
     /// Serve the A2A adapter (token required).
     #[arg(long)]
     a2a: bool,
@@ -397,14 +400,17 @@ async fn serve(common: &Common, a: ServeArgs) -> Result<()> {
         );
         server
             .run_until(async {
-                let _ = tokio::signal::ctrl_c().await;
+                stop_signal().await;
             })
             .await;
     } else {
         if !a.stdio {
             eprintln!("stewpot: serving on stdio (pass --ws for WebSocket)");
         }
-        stewpot_server::serve_stdio(engine.clone(), Scope::ALL.to_vec()).await;
+        tokio::select! {
+            _ = stewpot_server::serve_stdio(engine.clone(), Scope::ALL.to_vec()) => {}
+            _ = stop_signal() => {}
+        }
     }
     engine.shutdown().await;
     Ok(())
@@ -461,6 +467,19 @@ fn token(common: &Common, cmd: TokenCmd) -> Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// Wait for Ctrl-C or, on Unix, SIGTERM: what process managers and containers send.
+async fn stop_signal() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     let engine = setup::engine_ext(common, true)?;
     let cfg = setup::engine_config(common)?;
@@ -475,6 +494,11 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         let ws = stewpot_server::WsConfig { bind, tls: tls.clone(), ..Default::default() };
         let server = stewpot_server::WsServer::bind(engine.clone(), issuer.clone(), ws).await?;
         eprintln!("websocket on {}", server.local_addr());
+        tasks.spawn(server.run());
+    }
+    if let Some(addr) = a.health {
+        let server = stewpot_server::HealthServer::bind(engine.clone(), addr).await?;
+        eprintln!("health checks on http://{}/healthz", server.local_addr());
         tasks.spawn(server.run());
     }
     if a.a2a || a.ag_ui {
@@ -500,9 +524,14 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         tasks.spawn(server.serve());
     }
     eprintln!("stewpot service running (schedules and timers active); Ctrl-C to stop");
-    let _ = tokio::signal::ctrl_c().await;
+    stop_signal().await;
+    eprintln!("stopping: letting running turns finish their current step (press Ctrl-C again to stop now)");
+    // Connections stay open meanwhile, so clients see how their turns end.
+    tokio::select! {
+        _ = engine.shutdown() => {}
+        _ = stop_signal() => eprintln!("stopping now"),
+    }
     tasks.abort_all();
-    engine.shutdown().await;
     Ok(())
 }
 

@@ -4,15 +4,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use stewpot_protocol::{Event, Notification, SessionId};
+use stewpot_protocol::{Event, Notification, SessionId, SessionState};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::EngineConfig;
 use crate::eventlog::{read_events, LogError};
 use crate::provider::RetryingProvider;
 use crate::session::{lock, Session, SessionMeta};
 use crate::store::{FileStore, Store};
+
+/// How long a cancelled turn gets to record its end at shutdown.
+const CANCEL_WAIT: Duration = Duration::from_secs(5);
 
 /// A client's subscriptions: (subscription id, forwarding task).
 type ClientSubs = Vec<(String, JoinHandle<()>)>;
@@ -23,6 +28,9 @@ pub struct Runtime {
     pub cfg: EngineConfig,
     /// Session logs, records and locks.
     pub store: Arc<dyn Store>,
+    /// Cancelled when the engine starts to stop: no new turns, and running ones end at their
+    /// next step boundary.
+    pub stopping: CancellationToken,
     /// Live sessions.
     pub sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     /// Subscriptions per client: (subscription id, forwarding task).
@@ -52,6 +60,7 @@ impl Runtime {
         let rt = Arc::new(Runtime {
             cfg,
             store,
+            stopping: CancellationToken::new(),
             sessions: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             open_lock: tokio::sync::Mutex::new(()),
@@ -131,13 +140,27 @@ impl Runtime {
         }
     }
 
-    /// Interrupt running turns and flush logs.
+    /// Stop running turns, giving their current step time to finish, and flush logs.
     pub async fn shutdown(&self) {
+        self.stopping.cancel();
         let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
-        for s in sessions {
+        let deadline = Instant::now() + self.cfg.shutdown_grace;
+        // A turn waiting for a person will not finish by itself, so it is not waited for.
+        let working = |s: &Arc<Session>| lock(&s.turn).is_some() && lock(&s.live).state != SessionState::Waiting;
+        while Instant::now() < deadline && sessions.iter().any(working) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for s in &sessions {
             if let Some(t) = lock(&s.turn).as_ref() {
                 t.cancel.cancel();
             }
+        }
+        // Cancelled turns still have to record how they ended.
+        let deadline = Instant::now() + CANCEL_WAIT;
+        while Instant::now() < deadline && sessions.iter().any(|s| lock(&s.turn).is_some()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for s in &sessions {
             let _ = s.log.sync();
             s.save_meta();
         }

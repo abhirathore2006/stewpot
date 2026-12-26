@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 mod conn;
+mod health;
 mod stdio;
 mod tls;
 mod ws;
@@ -25,6 +26,7 @@ pub use conn::{
     new_client_id, run_connection, run_connection_with, run_lines, AuthMode, ConnConfig,
     FrameReader, FrameWriter, Identity, Inbound, LineReader, LineWriter,
 };
+pub use health::HealthServer;
 pub use stdio::{current_user, serve_stdio, serve_stdio_with};
 pub use tls::{load_tls_config, tls_config};
 pub use ws::{

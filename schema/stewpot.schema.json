@@ -857,7 +857,7 @@
           "description": "A turn ended.",
           "properties": {
             "reason": {
-              "description": "Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`.",
+              "description": "Why it ended: `end_turn`, `interrupted`, `budget`, `paused`, `stuck`, `error`, or\n`shutdown` when the server stopped; a service continues such a turn when it restarts.",
               "type": "string"
             },
             "result": {

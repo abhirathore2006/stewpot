@@ -58,6 +58,9 @@ pub struct SessionMeta {
     /// Closed.
     #[serde(default)]
     pub closed: bool,
+    /// The server stopped in the middle of a turn. A service continues it when it starts.
+    #[serde(default)]
+    pub continue_turn: bool,
     /// Last durable sequence number seen when the meta was written.
     #[serde(default)]
     pub last_seq: u64,
@@ -329,7 +332,13 @@ impl Session {
                 Some(e)
             }
             Err(err) => {
-                tracing::error!(session = %self.id, "event log append failed: {err}");
+                tracing::error!(session = %self.id, "event log append failed, stopping the turn: {err}");
+                // What cannot be recorded must not happen. The caller may hold the turn lock.
+                if let Ok(turn) = self.turn.try_lock() {
+                    if let Some(t) = turn.as_ref() {
+                        t.cancel.cancel();
+                    }
+                }
                 None
             }
         }
