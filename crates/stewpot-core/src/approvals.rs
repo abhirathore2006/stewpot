@@ -62,16 +62,26 @@ fn open_in(meta: &SessionMeta, events: Vec<Event>) -> Vec<ApprovalInfo> {
 
 /// Open requests of a session that the service runs in another process.
 fn elsewhere(rt: &Runtime, meta: &SessionMeta) -> Vec<ApprovalInfo> {
-    // Only the service marks its turns as unfinished.
-    if !meta.unfinished || meta.closed || rt.live(&meta.session_id).is_some() {
+    if !running(rt, meta) {
         return vec![];
     }
     let open = open_in(meta, rt.events(&meta.session_id).unwrap_or_default());
-    // Nobody has the log when the service was killed. Then nobody would take the answer.
-    if open.is_empty() || !matches!(rt.store.open_log(&meta.session_id), Ok(None)) {
+    if open.is_empty() || !held_elsewhere(rt, meta) {
         return vec![];
     }
     open
+}
+
+/// Whether a session that is not open here has a turn that did not end.
+fn running(rt: &Runtime, meta: &SessionMeta) -> bool {
+    // Only the service marks its turns as unfinished.
+    meta.unfinished && !meta.closed && rt.live(&meta.session_id).is_none()
+}
+
+/// Whether the service runs it. Nobody has the log when that was killed, and then nobody would take
+/// an answer.
+fn held_elsewhere(rt: &Runtime, meta: &SessionMeta) -> bool {
+    running(rt, meta) && matches!(rt.store.open_log(&meta.session_id), Ok(None))
 }
 
 /// Every open request the client may see, oldest first.
@@ -100,8 +110,12 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> Result<Vec<Approval
 pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRespondParams) -> Result<(), RpcError> {
     let gone = || RpcError::not_found("no open approval request with that ID");
     let meta = rt.meta(&r.session_id).filter(|m| client.may_see(&m.owner, &m.session_id));
-    if meta.is_some_and(|m| elsewhere(rt, &m).iter().any(|a| a.request_id == r.request_id)) {
+    if meta.as_ref().is_some_and(|m| elsewhere(rt, m).iter().any(|a| a.request_id == r.request_id)) {
         return leave(rt, r).await;
+    }
+    // Answered already, or too late. Going on would only say that the service has the session.
+    if meta.is_some_and(|m| held_elsewhere(rt, &m)) {
+        return Err(gone());
     }
     let s = crate::dispatch::live_session(rt, client, &r.session_id).await?;
     let open = lock(&s.approvals).remove(&r.request_id).ok_or_else(gone)?;

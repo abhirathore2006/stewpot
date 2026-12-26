@@ -2572,7 +2572,10 @@ async fn another_process_lists_and_answers_the_requests_of_the_service() {
     let dir = tempfile::tempdir().unwrap();
     let edit = |id: &str, f: &str| call(id, "core__edit", json!({"path": f, "new_string": "x\n"}));
     let model = Model::scripted(vec![edit("c1", "a.txt"), edit("c2", "b.txt"), edit("c3", "c.txt"), Message::assistant_text("done")]);
-    let mut svc = harness_at(dir.path(), model, true);
+    // Every look at the other's log takes half a second, so the usual five are too few on a slow computer.
+    let mut cfg = engine_cfg(dir.path(), model.clone(), true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    let mut svc = with_engine(dir.path(), model, cfg);
     let other = harness_at(dir.path(), Model::scripted(vec![]), false);
     let id = svc.create(json!({"name": "builder", "mode": "manual"})).await;
     svc.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
@@ -2592,7 +2595,8 @@ async fn another_process_lists_and_answers_the_requests_of_the_service() {
     assert!(!svc.ws.join("a.txt").exists());
 
     other.call("approval/respond", answer(&first[0], "allow_once")).await.unwrap();
-    assert!(other.call("approval/respond", answer(&first[0], "allow_once")).await.is_err(), "works once");
+    let again = other.call("approval/respond", answer(&first[0], "allow_once")).await.unwrap_err();
+    assert_eq!(again.kind(), ErrorCode::NotFound, "works once: {again:?}");
     let next = |old: Value| { let other = &other; async move { loop { let v = asked(other).await; if v[0]["request_id"] != old["request_id"] { return v[0].clone(); } } } };
     let second = next(first[0].clone()).await;
     assert!(svc.ws.join("a.txt").exists() && !svc.ws.join("b.txt").exists(), "one answer is for one call");
