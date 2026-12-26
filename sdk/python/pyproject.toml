@@ -17,7 +17,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-websockets = ["websockets>=13"]
+websockets = ["websockets>=13.1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["stewpot"]

@@ -152,7 +152,7 @@ class WebSocketTransport:
             from websockets.asyncio.client import connect  # type: ignore[import-not-found,unused-ignore]
         except ImportError as e:
             raise StewpotError(
-                "invalid_request", "WebSocket support needs `websockets` 13 or newer: pip install stewpot[websockets]"
+                "invalid_request", "WebSocket support needs `websockets` 13.1 or newer: pip install stewpot[websockets]"
             ) from e
 
         class Direct(connect):  # type: ignore[misc,unused-ignore]
