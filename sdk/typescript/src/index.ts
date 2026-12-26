@@ -18,12 +18,14 @@ export {
   cleanEnv,
   type ApprovalHandler,
   type ClientOptions,
+  type ConnectOptions,
   type ParamsArgs,
   type SpawnOptions,
 } from "./client.js";
 export { StewpotError, TransportError } from "./errors.js";
 export { MessageFolder, foldMessages, type FoldedMessage } from "./fold.js";
-export { RpcConnection } from "./rpc.js";
+export { LinkConnection, type LinkOptions } from "./link.js";
+export { RpcConnection, type Connection } from "./rpc.js";
 export {
   Session,
   type ClientToolDefinition,

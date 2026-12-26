@@ -21,7 +21,6 @@ from .client import (
     SDK_VERSION,
     ApprovalHandler,
     ClientTool,
-    EventRouter,
     EventStream,
     Session,
     Stewpot,
@@ -32,6 +31,8 @@ from .client import (
 )
 from .errors import StewpotError, TransportError
 from .fold import FoldedMessage, MessageFolder, fold_messages
+from .link import LinkConnection
+from .router import EventRouter
 from .rpc import RpcConnection
 from .transport import StdioTransport, Transport, WebSocketTransport
 
@@ -45,6 +46,7 @@ __all__ = [
     "EventRouter",
     "EventStream",
     "FoldedMessage",
+    "LinkConnection",
     "MessageFolder",
     "RpcConnection",
     "Session",

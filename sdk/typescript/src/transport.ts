@@ -1,6 +1,7 @@
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
+import { lookup } from "node:dns/promises";
 
-import { TransportError } from "./errors.js";
+import { StewpotError, TransportError } from "./errors.js";
 
 /**
  * A message pipe to the core. Each message is one JSON-RPC object as text; the
@@ -112,6 +113,30 @@ interface WebSocketLike {
   addEventListener(type: string, listener: (ev: any) => void): void;
 }
 
+/**
+ * Refuse to send a token where others can read it: without TLS only to this computer.
+ * @internal
+ */
+export async function checkAddress(url: string): Promise<void> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new StewpotError("invalid_params", `${url} is not an address like wss://pot.example.com:7341`);
+  }
+  if (u.protocol === "wss:") return;
+  if (u.protocol !== "ws:") throw new StewpotError("invalid_params", `${url} must start with wss:// or ws://`);
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  const loopback = (a: string) => a === "::1" || a.startsWith("127.") || a.startsWith("::ffff:127.");
+  if (host === "127.0.0.1" || host === "::1") return;
+  // `localhost` can be made to point elsewhere.
+  if (host === "localhost" && (await lookup(host, { all: true })).every((a) => loopback(a.address))) return;
+  throw new StewpotError(
+    "invalid_params",
+    `${url} is not encrypted, so others on the way could take the token. Use wss://, or forward the port with ssh and use 127.0.0.1`,
+  );
+}
+
 /** A WebSocket connection to a running core. */
 export class WebSocketTransport implements Transport {
   private handlers?: { message(text: string): void; close(error?: Error): void };
@@ -120,12 +145,15 @@ export class WebSocketTransport implements Transport {
 
   /**
    * Open a connection. Uses the global `WebSocket` when present, else the
-   * optional `ws` package, which also sends the token as a bearer header.
+   * optional `ws` package, which also sends the token as a bearer header. Without TLS it only
+   * connects to this computer. `ca` is a PEM certificate to trust instead of the public
+   * authorities; it needs the `ws` package.
    */
-  static async open(url: string, token?: string): Promise<WebSocketTransport> {
+  static async open(url: string, token?: string, opts: { ca?: string } = {}): Promise<WebSocketTransport> {
+    await checkAddress(url);
     const Global = (globalThis as any).WebSocket;
     let socket: WebSocketLike;
-    if (typeof Global === "function") {
+    if (typeof Global === "function" && !opts.ca) {
       socket = new Global(url);
     } else {
       const name = "ws";
@@ -133,16 +161,24 @@ export class WebSocketTransport implements Transport {
       try {
         mod = await import(name);
       } catch {
-        throw new TransportError("no WebSocket implementation: install the optional `ws` package");
+        throw new StewpotError("invalid_request", `${opts.ca ? "a certificate of your own needs" : "no WebSocket implementation: install"} the optional \`ws\` package`);
       }
       const WS = mod.WebSocket ?? mod.default;
-      socket = new WS(url, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+      socket = new WS(url, {
+        rejectUnauthorized: true,
+        handshakeTimeout: 20_000,
+        ...(opts.ca ? { ca: opts.ca } : {}),
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      });
     }
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener("open", () => resolve());
-      socket.addEventListener("error", (ev: any) =>
-        reject(new TransportError(`could not connect to ${url}: ${ev?.message ?? ev?.error?.message ?? "error"}`)),
-      );
+      socket.addEventListener("error", (ev: any) => {
+        const why = String(ev?.message || ev?.error?.message || "error");
+        // What `ws` says when the token in the header is refused.
+        if (/\b401\b/.test(why)) reject(new StewpotError("unauthenticated", "the token is not valid, or not any more"));
+        else reject(new TransportError(`could not connect to ${url}: ${why}`));
+      });
     });
     return new WebSocketTransport(socket);
   }
@@ -167,7 +203,12 @@ export class WebSocketTransport implements Transport {
   async close(): Promise<void> {
     if (this.socket.readyState === 0 || this.socket.readyState === 1) {
       await new Promise<void>((resolve) => {
-        this.socket.addEventListener("close", () => resolve());
+        // A dead link never confirms.
+        const late = setTimeout(resolve, 2000);
+        this.socket.addEventListener("close", () => {
+          clearTimeout(late);
+          resolve();
+        });
         this.socket.close(1000);
       });
     }

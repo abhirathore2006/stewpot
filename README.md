@@ -72,6 +72,23 @@ async with await Stewpot.spawn() as client:
     print(result.text)
 ```
 
+To use a Stewpot on another computer, connect with a token from `stewpot token issue` there:
+
+```ts
+const client = await Stewpot.connect("wss://pot.example.com:7341", token, { onLink: (state) => console.log(state) });
+```
+
+```python
+client = await Stewpot.connect("wss://pot.example.com:7341", token, on_link=print)
+```
+
+A lost connection is made again by itself, for up to ten minutes (`giveUpMs`, `give_up`), also
+when the service restarts. Events go on after the last one seen, `run` waits for the same turn,
+approvals stay answerable, and no message starts two turns. A call that is not safe to repeat,
+such as `session/fork`, fails with "may or may not have happened" when its answer was lost.
+`reconnect: false` turns this off. Without TLS the SDKs only connect to this computer. For a
+certificate of your own, give its authority as `ca` (in TypeScript this needs the `ws` package).
+
 The TypeScript and Python types are generated from [`schema/stewpot.schema.json`](schema/stewpot.schema.json)
 (`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the engine in-process.
 

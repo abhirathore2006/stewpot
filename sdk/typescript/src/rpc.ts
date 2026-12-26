@@ -3,11 +3,19 @@ import type { Transport } from "./transport.js";
 
 type Pending = { resolve(v: unknown): void; reject(e: Error): void };
 
+/** Something requests can be sent over. */
+export interface Connection {
+  readonly isClosed: boolean;
+  onClose(fn: (e?: Error) => void): void;
+  request(method: string, params: unknown): Promise<unknown>;
+  close(): Promise<void>;
+}
+
 /**
  * JSON-RPC 2.0 over a {@link Transport}: numbers requests, matches responses by
  * ID in any order, and hands notifications to `onNotification`.
  */
-export class RpcConnection {
+export class RpcConnection implements Connection {
   private nextId = 1;
   private readonly pending = new Map<number | string, Pending>();
   private closedWith: Error | undefined;

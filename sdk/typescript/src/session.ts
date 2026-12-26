@@ -38,7 +38,10 @@ export interface TurnResult {
   structured?: unknown;
   /** Assistant messages, folded from deltas. */
   messages: FoldedMessage[];
-  /** Every event of the turn, in order. */
+  /**
+   * Every event of the turn, in order. When the service restarted meanwhile, also those of the
+   * turn that went on with it, and `turnId` is that one's.
+   */
   events: Event[];
 }
 
@@ -65,6 +68,9 @@ export interface ClientToolDefinition<Input = any> {
   handler(input: Input, ctx: ToolCallContext): unknown | Promise<unknown>;
 }
 
+/** How long a restarted service has to go on with a turn. */
+const GOES_ON_MS = 30_000;
+
 /** A live session: send turns, stream events, answer approvals and tool calls. */
 export class Session {
   /** Universal session ID (SID-1). */
@@ -76,7 +82,9 @@ export class Session {
   private readonly listeners = new Set<AsyncQueue<Event>>();
   private readonly tools = new Map<string, ClientToolDefinition>();
   private approval?: ApprovalHandler;
-  private readonly answered = new Set<string>();
+  private subscription?: string;
+  /** Approvals and tool calls taken on, with the answer once there is one. */
+  private readonly answers = new Map<string, Promise<unknown>>();
   private ended = false;
 
   /** @internal Use `client.session.create()` or `client.adopt()`. */
@@ -111,7 +119,7 @@ export class Session {
     }
     let subscription: string | undefined;
     const q = new AsyncQueue<Event>(() => {
-      if (subscription) this.client.router.unregister(subscription);
+      if (subscription) this.client.unsubscribe(subscription);
     });
     this.client
       .request("events/subscribe", { session_id: this.id, from_seq: opts.fromSeq })
@@ -131,11 +139,31 @@ export class Session {
     await this.ensureLive();
     const q = this.attach();
     try {
-      const { turn_id } = await this.send(text, opts);
-      const folder = new MessageFolder();
+      let { turn_id } = await this.send(text, opts);
+      // How the turn ended, when a restart of the service cut it short.
+      let cut: Extract<Event, { type: "turn.finished" }> | undefined;
+      let folder = new MessageFolder();
       const events: Event[] = [];
       const messages: FoldedMessage[] = [];
-      for await (const e of q) {
+      const done = (e: Extract<Event, { type: "turn.finished" }>): TurnResult => ({
+        turnId: turn_id,
+        reason: e.reason,
+        text: e.result ?? messages.at(-1)?.text ?? "",
+        structured: e.structured ?? undefined,
+        messages,
+        events,
+      });
+      for (;;) {
+        const next = cut ? await this.goesOn(q) : await q.next();
+        // Nothing went on with it.
+        if (next === undefined) return done(cut!);
+        if (next.done) break;
+        const e = next.value;
+        if (cut && e.type === "turn.started" && e.cause?.startsWith("restart") && e.turn_id) {
+          [turn_id, cut, folder] = [e.turn_id, undefined, new MessageFolder()];
+        }
+        // The service gave the turn up.
+        if (cut && e.type === "error" && !e.turn_id) return done(cut);
         if (e.turn_id && e.turn_id !== turn_id) continue;
         if (e.type === "session.closed") throw new StewpotError("conflict", "the session closed during the turn");
         events.push(e);
@@ -143,14 +171,9 @@ export class Session {
         const m = folder.push(e);
         if (m) messages.push(m);
         if (e.type === "turn.finished") {
-          return {
-            turnId: turn_id,
-            reason: e.reason,
-            text: e.result ?? messages.at(-1)?.text ?? "",
-            structured: e.structured ?? undefined,
-            messages,
-            events,
-          };
+          const restart = e.reason === "shutdown" || (e.reason === "error" && e.result === "The turn was interrupted by a restart.");
+          if (!this.client.link || !restart) return done(e);
+          cut = e;
         }
       }
       throw new TransportError("the event stream ended before the turn finished");
@@ -159,12 +182,32 @@ export class Session {
     }
   }
 
+  /** The next event, or undefined when a service that is back does not go on with the turn. */
+  private async goesOn(q: AsyncQueue<Event>): Promise<IteratorResult<Event> | undefined> {
+    const start = Date.now();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setInterval(() => {
+        const since = this.client.link?.since;
+        if (since !== undefined && Date.now() - Math.max(start, since) > GOES_ON_MS) resolve(undefined);
+      }, 500);
+    });
+    try {
+      return await Promise.race([q.next(), late]);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
   /** Stop the running turn (PROTO-6). */
   async interrupt(): Promise<void> {
     await this.client.request("turn/interrupt", { session_id: this.id });
   }
 
-  /** Queue a message for the next step boundary of the running turn (PROTO-6). */
+  /**
+   * Queue a message for the next step boundary of the running turn (PROTO-6). If the turn ends
+   * before it is read, it starts the next turn.
+   */
   async steer(text: string): Promise<void> {
     await this.client.request("turn/steer", { session_id: this.id, text });
   }
@@ -228,8 +271,16 @@ export class Session {
   private ensureLive(): Promise<void> {
     this.live ??= this.client
       .request("events/subscribe", { session_id: this.id, from_seq: this.info.last_seq + 1 })
-      .then(({ subscription }) => this.client.router.register(subscription, (e) => this.deliver(e)));
+      .then(({ subscription }) => {
+        this.subscription = subscription;
+        this.client.router.register(subscription, (e) => this.deliver(e));
+      });
     return this.live;
+  }
+
+  /** @internal The server is back but does not have the session any more. */
+  subscriptionFailed(key: string): void {
+    if (key === this.subscription) this.finish(new StewpotError("not_found", "the server cannot go on with this session"));
   }
 
   private deliver(e: Event): void {
@@ -239,31 +290,53 @@ export class Session {
     if (e.type === "session.closed") this.finish();
   }
 
+  /** Whether something was settled while this client was not connected. */
+  private async settled(e: Event, by: (later: Event) => boolean): Promise<boolean> {
+    if (!this.client.link?.reopening) return false;
+    const r = await this.client.request("events/read", { session_id: this.id, from_seq: e.seq + 1 }).catch(() => undefined);
+    return r?.events.some(by) ?? false;
+  }
+
   private async answerApproval(e: EventApprovalRequested): Promise<void> {
     const handler = this.approval ?? this.client.defaultApproval;
-    if (!handler || this.answered.has(`approval:${e.request_id}`)) return;
-    this.answered.add(`approval:${e.request_id}`);
-    let decision: ApprovalDecision = "reject";
-    try {
-      const d = await handler(e, this);
-      if (d === "allow_once" || d === "allow_session" || d === "reject") decision = d;
-      else console.error(`stewpot: the approval handler returned ${String(d)}; rejecting ${e.tool}`);
-    } catch (err) {
-      console.error(`stewpot: the approval handler failed; rejecting ${e.tool}:`, err);
+    if (!handler) return;
+    const key = `approval:${e.request_id}`;
+    // A restarted service asks again under the same ID, and gets the same answer.
+    let answer = this.answers.get(key) as Promise<ApprovalDecision | undefined> | undefined;
+    if (answer && !this.client.link) return;
+    if (!answer) {
+      answer = this.decide(handler, e);
+      this.answers.set(key, answer);
     }
+    const decision = await answer;
+    if (!decision) return;
     await this.client
       .request("approval/respond", { session_id: this.id, request_id: e.request_id, decision })
       .catch(() => undefined);
   }
 
+  private async decide(handler: ApprovalHandler, e: EventApprovalRequested): Promise<ApprovalDecision | undefined> {
+    try {
+      if (await this.settled(e, (l) => l.type === "approval.resolved" && l.request_id === e.request_id)) return undefined;
+      const d = await handler(e, this);
+      if (d === "allow_once" || d === "allow_session" || d === "reject") return d;
+      console.error(`stewpot: the approval handler returned ${String(d)}; rejecting ${e.tool}`);
+    } catch (err) {
+      console.error(`stewpot: the approval handler failed; rejecting ${e.tool}:`, err);
+    }
+    return "reject";
+  }
+
   private async answerTool(e: EventToolRequested): Promise<void> {
     const tool = this.tools.get(e.tool);
     const callId = e.call_id;
-    if (!tool || !callId || this.answered.has(`tool:${callId}`)) return;
-    this.answered.add(`tool:${callId}`);
+    if (!tool || !callId || this.answers.has(`tool:${callId}`)) return;
+    this.answers.set(`tool:${callId}`, Promise.resolve());
     let output: string;
     let isError = false;
     try {
+      // Not for a call the core has given up on.
+      if (await this.settled(e, (l) => l.type === "tool.finished" && l.call_id === callId)) return;
       const r = await tool.handler(e.input, { session: this, callId, event: e });
       output = typeof r === "string" ? r : JSON.stringify(r ?? null);
     } catch (err) {

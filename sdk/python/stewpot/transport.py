@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import ipaddress
+import ssl
 from typing import Any, Dict, List, Optional, Protocol, Sequence
+from urllib.parse import urlsplit
 
-from .errors import TransportError
+from .errors import StewpotError, TransportError
 
 
 #: Longest line accepted from the core's stdout.
@@ -104,6 +108,31 @@ class StdioTransport:
                 continue
 
 
+async def _check_address(url: str) -> bool:
+    """Whether ``url`` uses TLS. Refuses to send a token where others can read it:
+    without TLS only to this computer."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        parts, host = urlsplit(""), ""
+    if parts.scheme not in ("ws", "wss") or not host:
+        raise StewpotError("invalid_params", f"{url} is not an address like wss://pot.example.com:7341")
+    if parts.scheme == "wss":
+        return True
+    if host in ("127.0.0.1", "::1"):
+        return False
+    if host == "localhost":  # It can be made to point elsewhere.
+        found = await asyncio.get_running_loop().getaddrinfo(host, None)
+        if found and all(ipaddress.ip_address(f[4][0]).is_loopback for f in found):
+            return False
+    raise StewpotError(
+        "invalid_params",
+        f"{url} is not encrypted, so others on the way could take the token. "
+        "Use wss://, or forward the port with ssh and use 127.0.0.1",
+    )
+
+
 class WebSocketTransport:
     """A WebSocket connection to a running core (needs the ``websockets`` extra)."""
 
@@ -112,21 +141,37 @@ class WebSocketTransport:
         self._pending: List[str] = []
 
     @classmethod
-    async def open(cls, url: str, token: Optional[str] = None) -> "WebSocketTransport":
-        """Connect, sending ``token`` as a bearer header."""
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async def open(cls, url: str, token: Optional[str] = None, *, ca: Optional[str] = None) -> "WebSocketTransport":
+        """Connect, sending ``token`` as a bearer header.
+
+        Without TLS it only connects to this computer. ``ca`` is a file with a PEM certificate
+        to trust instead of the public authorities.
+        """
+        secure = await _check_address(url)
         try:
-            try:
-                from websockets.asyncio.client import connect  # type: ignore[import-not-found,unused-ignore]
-
-                socket = await connect(url, additional_headers=headers, max_size=MAX_LINE)
-            except ImportError:
-                import websockets  # type: ignore[import-not-found,unused-ignore]  # older releases
-
-                socket = await websockets.connect(url, extra_headers=headers, max_size=MAX_LINE)
+            from websockets.asyncio.client import connect  # type: ignore[import-not-found,unused-ignore]
         except ImportError as e:
-            raise TransportError("WebSocket support needs the `websockets` package: pip install stewpot[websockets]") from e
-        except OSError as e:
+            raise StewpotError(
+                "invalid_request", "WebSocket support needs `websockets` 13 or newer: pip install stewpot[websockets]"
+            ) from e
+
+        class Direct(connect):  # type: ignore[misc,unused-ignore]
+            def process_redirect(self, exc: Exception) -> Any:
+                return exc  # The token is for this address only.
+
+        options: Dict[str, Any] = {"max_size": MAX_LINE, "ping_interval": 10, "ping_timeout": 20}
+        if secure:
+            options["ssl"] = ssl.create_default_context(cafile=ca)
+        elif "proxy" in inspect.signature(connect.__init__).parameters:
+            options["proxy"] = None
+        try:
+            socket = await Direct(
+                url, additional_headers={"Authorization": f"Bearer {token}"} if token else {}, **options
+            )
+        except Exception as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status == 401:
+                raise StewpotError("unauthenticated", "the token is not valid, or not any more") from None
             raise TransportError(f"could not connect to {url}: {e}") from e
         return cls(socket)
 

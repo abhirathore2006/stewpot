@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -23,7 +24,6 @@ from typing import (
 )
 
 from ._generated import (
-    EVENT_TYPES,
     PROTOCOL_VERSION,
     ApprovalDecision,
     CapabilityDecl,
@@ -39,6 +39,8 @@ from ._generated import (
 )
 from .errors import StewpotError, TransportError
 from .fold import FoldedMessage, MessageFolder
+from .link import LinkConnection, LinkHandler
+from .router import EventRouter
 from .rpc import RpcConnection
 from .transport import StdioTransport, Transport, WebSocketTransport
 
@@ -53,7 +55,8 @@ ApprovalHandler = Union[
     Callable[[EventApprovalRequested, "Session"], Union[ApprovalDecision, Awaitable[ApprovalDecision]]],
 ]
 
-_KNOWN_EVENTS = frozenset(EVENT_TYPES)
+#: How long a restarted service has to go on with a turn, in seconds.
+_GOES_ON = 30.0
 _DECISIONS = ("allow_once", "allow_session", "reject")
 
 
@@ -62,47 +65,6 @@ def clean_env(extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
     env.update(extra or {})
     return env
-
-
-class EventRouter:
-    """Routes ``event`` notifications to subscriptions.
-
-    Events for a subscription that is not registered yet are held until it is:
-    the core may send events before the client has read the subscribe response.
-    """
-
-    MAX_EARLY = 10_000
-
-    def __init__(self) -> None:
-        self._sinks: Dict[str, Callable[[Event], None]] = {}
-        self._early: Dict[str, List[Event]] = {}
-        self._dropped: Set[str] = set()
-
-    def register(self, subscription: str, sink: Callable[[Event], None]) -> None:
-        self._sinks[subscription] = sink
-        for e in self._early.pop(subscription, []):
-            sink(e)
-
-    def unregister(self, subscription: str) -> None:
-        """Stop delivering; later events for the subscription are discarded."""
-        self._sinks.pop(subscription, None)
-        self._early.pop(subscription, None)
-        self._dropped.add(subscription)
-
-    def dispatch(self, params: Any) -> None:
-        """Deliver one notification's params. Unknown event types are skipped (PROTO-4)."""
-        if not isinstance(params, dict):
-            return
-        sub, event = params.get("subscription"), params.get("event")
-        if not isinstance(sub, str) or not isinstance(event, dict) or event.get("type") not in _KNOWN_EVENTS:
-            return
-        sink = self._sinks.get(sub)
-        if sink is not None:
-            sink(cast(Event, event))
-        elif sub not in self._dropped:
-            held = self._early.setdefault(sub, [])
-            if len(held) < self.MAX_EARLY:
-                held.append(cast(Event, event))
 
 
 _END = object()
@@ -175,7 +137,8 @@ class TurnResult:
     structured: Any = None
     #: Assistant messages, folded from deltas.
     messages: List[FoldedMessage] = field(default_factory=list)
-    #: Every event of the turn, in order.
+    #: Every event of the turn, in order. When the service restarted meanwhile, also those of
+    #: the turn that went on with it, and ``turn_id`` is that one's.
     events: List[Event] = field(default_factory=list)
 
 
@@ -265,6 +228,9 @@ class Session:
         self._listeners: Set[EventStream] = set()
         self._tools: Dict[str, ClientTool] = {}
         self._approval: Optional[ApprovalHandler] = None
+        self._subscription: Optional[str] = None
+        # Approvals and tool calls taken on, with the answer once there is one.
+        self._answers: Dict[str, "asyncio.Future[Optional[ApprovalDecision]]"] = {}
         self._answered: Set[str] = set()
         self._tasks: Set["asyncio.Task[Any]"] = set()
         self._ended = False
@@ -291,7 +257,7 @@ class Session:
             self._spawn(self._live_or_end(stream))
             return stream
         holder: Dict[str, str] = {}
-        stream = EventStream(lambda: self._client._router.unregister(holder["sub"]) if "sub" in holder else None)
+        stream = EventStream(lambda: self._client._unsubscribe(holder["sub"]) if "sub" in holder else None)
 
         async def subscribe() -> None:
             try:
@@ -321,7 +287,33 @@ class Session:
             folder = MessageFolder()
             events: List[Event] = []
             messages: List[FoldedMessage] = []
-            async for e in stream:
+            # How the turn ended, when a restart of the service cut it short.
+            cut: Optional[Dict[str, Any]] = None
+
+            def done(fin: Dict[str, Any]) -> TurnResult:
+                result = fin.get("result")
+                return TurnResult(
+                    turn_id=turn_id,
+                    reason=fin["reason"],
+                    text=result if result is not None else (messages[-1].text if messages else ""),
+                    structured=fin.get("structured"),
+                    messages=messages,
+                    events=events,
+                )
+
+            while True:
+                try:
+                    nxt = await stream.__anext__() if cut is None else await self._goes_on(stream)
+                except StopAsyncIteration:
+                    break
+                if nxt is None:  # Nothing went on with it.
+                    return done(cast(Dict[str, Any], cut))
+                e = nxt
+                if cut is not None:
+                    if e["type"] == "turn.started" and (e.get("cause") or "").startswith("restart") and e.get("turn_id"):
+                        turn_id, cut, folder = cast(str, e.get("turn_id")), None, MessageFolder()
+                    elif e["type"] == "error" and not e.get("turn_id"):  # The service gave the turn up.
+                        return done(cut)
                 if e.get("turn_id") and e.get("turn_id") != turn_id:
                     continue
                 if e["type"] == "session.closed":
@@ -334,25 +326,40 @@ class Session:
                     messages.append(m)
                 if e["type"] == "turn.finished":
                     fin = cast(Dict[str, Any], e)
-                    result = fin.get("result")
-                    return TurnResult(
-                        turn_id=turn_id,
-                        reason=fin["reason"],
-                        text=result if result is not None else (messages[-1].text if messages else ""),
-                        structured=fin.get("structured"),
-                        messages=messages,
-                        events=events,
+                    restart = fin["reason"] == "shutdown" or (
+                        fin["reason"] == "error" and fin.get("result") == "The turn was interrupted by a restart."
                     )
+                    if self._client._link is None or not restart:
+                        return done(fin)
+                    cut = fin
             raise TransportError("the event stream ended before the turn finished")
         finally:
             await stream.aclose()
+
+    async def _goes_on(self, stream: EventStream) -> Optional[Event]:
+        """The next event, or ``None`` when a service that is back does not go on with the turn."""
+        start = time.monotonic()
+        task = asyncio.ensure_future(stream.__anext__())
+        try:
+            while True:
+                await asyncio.wait([task], timeout=0.5)
+                if task.done():
+                    return task.result()
+                since = self._client._link.since if self._client._link is not None else start
+                if since is not None and time.monotonic() - max(start, since) > _GOES_ON:
+                    return None
+        finally:
+            task.cancel()
 
     async def interrupt(self) -> None:
         """Stop the running turn (PROTO-6)."""
         await self._client.request("turn/interrupt", {"session_id": self.id})
 
     async def steer(self, text: str) -> None:
-        """Queue a message for the next step boundary of the running turn (PROTO-6)."""
+        """Queue a message for the next step boundary of the running turn (PROTO-6).
+
+        If the turn ends before it is read, it starts the next turn.
+        """
         await self._client.request("turn/steer", {"session_id": self.id, "text": text})
 
     async def set_mode(self, mode: Mode) -> SessionInfo:
@@ -423,7 +430,24 @@ class Session:
         res = await self._client.request(
             "events/subscribe", {"session_id": self.id, "from_seq": self.info["last_seq"] + 1}
         )
+        self._subscription = res["subscription"]
         self._client._router.register(res["subscription"], self._deliver)
+
+    def _subscription_failed(self, key: str) -> None:
+        """The server is back but does not have the session any more."""
+        if key == self._subscription:
+            self._finish(StewpotError("not_found", "the server cannot go on with this session"))
+
+    async def _settled(self, e: Mapping[str, Any], kind: str, key: str) -> bool:
+        """Whether something was settled while this client was not connected."""
+        link = self._client._link
+        if link is None or not link.reopening:
+            return False
+        try:
+            r = await self._client.request("events/read", {"session_id": self.id, "from_seq": e["seq"] + 1})
+        except StewpotError:
+            return False
+        return any(cast(Any, x)["type"] == kind and cast(Any, x).get(key) == e.get(key) for x in r["events"])
 
     def _deliver(self, e: Event) -> None:
         if e["type"] == "approval.requested":
@@ -438,18 +462,14 @@ class Session:
     async def _answer_approval(self, e: EventApprovalRequested) -> None:
         handler = self._approval or self._client._default_approval
         key = "approval:" + e["request_id"]
-        if handler is None or key in self._answered:
+        if handler is None or (key in self._answers and self._client._link is None):
             return
-        self._answered.add(key)
-        decision: ApprovalDecision = "reject"
-        try:
-            d = await _maybe_await(_call_approval(handler, e, self))
-            if d in _DECISIONS:
-                decision = d
-            else:
-                _log.error("approval handler returned %r, not one of %s; rejecting", d, ", ".join(sorted(_DECISIONS)))
-        except Exception:
-            _log.exception("approval handler failed; rejecting %s", e.get("tool"))
+        # A restarted service asks again under the same ID, and gets the same answer.
+        if key not in self._answers:
+            self._answers[key] = asyncio.ensure_future(self._decide(handler, e))
+        decision = await self._answers[key]
+        if decision is None:
+            return
         try:
             await self._client.request(
                 "approval/respond", {"session_id": self.id, "request_id": e["request_id"], "decision": decision}
@@ -457,12 +477,27 @@ class Session:
         except StewpotError:
             pass
 
+    async def _decide(self, handler: ApprovalHandler, e: EventApprovalRequested) -> Optional[ApprovalDecision]:
+        try:
+            if await self._settled(cast(Any, e), "approval.resolved", "request_id"):
+                return None
+            d = await _maybe_await(_call_approval(handler, e, self))
+            if d in _DECISIONS:
+                return cast(ApprovalDecision, d)
+            _log.error("approval handler returned %r, not one of %s; rejecting", d, ", ".join(sorted(_DECISIONS)))
+        except Exception:
+            _log.exception("approval handler failed; rejecting %s", e.get("tool"))
+        return "reject"
+
     async def _answer_tool(self, e: EventToolRequested) -> None:
         t = self._tools.get(e["tool"])
         call_id = e.get("call_id")
         if t is None or not call_id or ("tool:" + call_id) in self._answered:
             return
         self._answered.add("tool:" + call_id)
+        # Not for a call the core has given up on.
+        if await self._settled(cast(Any, e), "tool.finished", "call_id"):
+            return
         is_error = False
         try:
             r = await _maybe_await(t.handler(e.get("input"), ToolCall(self, call_id, e)))
@@ -485,6 +520,24 @@ class Session:
             s.end(error)
         self._listeners.clear()
         self._client._forget(self)
+
+
+async def _hello(
+    rpc: Union[RpcConnection, LinkConnection], client_name: Optional[str], token: Optional[str]
+) -> InitializeResult:
+    params: Dict[str, Any] = {
+        "protocol_version": PROTOCOL_VERSION,
+        "client": {"name": client_name or "stewpot-python", "version": SDK_VERSION},
+        "capabilities": {"approvals": True, "client_tools": True, "ui_formats": []},
+    }
+    if token:
+        params["token"] = token
+    result = cast(InitializeResult, await rpc.request("initialize", params))
+    if result["protocol_version"].split(".")[0] != PROTOCOL_VERSION.split(".")[0]:
+        raise StewpotError(
+            "version_mismatch", f"core speaks {result['protocol_version']}, SDK speaks {PROTOCOL_VERSION}"
+        )
+    return result
 
 
 class _Sessions:
@@ -525,13 +578,18 @@ class Stewpot(TypedRequests):
     #: Protocol version this SDK speaks (SDK-10).
     protocol_version = PROTOCOL_VERSION
 
-    def __init__(self, transport: Transport, *, on_approval: Optional[ApprovalHandler] = None) -> None:
+    def __init__(
+        self, transport: Union[Transport, LinkConnection], *, on_approval: Optional[ApprovalHandler] = None
+    ) -> None:
         """Wrap a transport. Most callers want :meth:`spawn` or :meth:`connect`."""
         self._router = EventRouter()
         self._sessions: Set[Session] = set()
         self._default_approval = on_approval
         self._info: Optional[InitializeResult] = None
-        self._rpc = RpcConnection(transport, self._notification)
+        self._link = transport if isinstance(transport, LinkConnection) else None
+        self._rpc: Union[RpcConnection, LinkConnection] = (
+            transport if isinstance(transport, LinkConnection) else RpcConnection(transport, self._notification)
+        )
         self._rpc.on_close(self._on_close)
         #: Session lifecycle methods.
         self.session = _Sessions(self)
@@ -566,11 +624,43 @@ class Stewpot(TypedRequests):
 
     @classmethod
     async def connect(
-        cls, url: str, token: str, *, client_name: Optional[str] = None, on_approval: Optional[ApprovalHandler] = None
+        cls,
+        url: str,
+        token: str,
+        *,
+        client_name: Optional[str] = None,
+        on_approval: Optional[ApprovalHandler] = None,
+        reconnect: bool = True,
+        give_up: float = 600.0,
+        on_link: Optional[LinkHandler] = None,
+        ca: Optional[str] = None,
     ) -> "Stewpot":
-        """Connect to a running server over WebSocket; the token authenticates (PROTO-12)."""
-        transport = await WebSocketTransport.open(url, token)
-        return await cls.open(transport, client_name=client_name, on_approval=on_approval, token=token)
+        """Connect to a running server over WebSocket.
+
+        The token authenticates (PROTO-12), so without TLS this only connects to this computer.
+        ``ca`` is a file with a PEM certificate to trust instead of the public authorities.
+
+        A lost connection is made again by itself, for up to ``give_up`` seconds: events go on
+        after the last one seen, approvals stay answerable, and no turn is started twice. A call
+        that is not safe to repeat fails with "may or may not have happened" when its answer was
+        lost. ``on_link`` is told ``"lost"`` and ``"back"``. ``reconnect=False`` turns this off.
+        """
+
+        async def dial() -> Transport:
+            return await WebSocketTransport.open(url, token, ca=ca)
+
+        if not reconnect:
+            return await cls.open(await dial(), client_name=client_name, on_approval=on_approval, token=token)
+        client: Optional["Stewpot"] = None
+
+        def notified(method: str, params: Any) -> None:
+            if client is not None:
+                client._notification(method, params)
+
+        link = LinkConnection(dial, lambda rpc: _hello(rpc, client_name, token), notified, give_up=give_up, on_link=on_link)
+        await link.open()
+        client = cls(link, on_approval=on_approval)
+        return client
 
     @classmethod
     async def open(
@@ -593,24 +683,18 @@ class Stewpot(TypedRequests):
     @property
     def info(self) -> InitializeResult:
         """The ``initialize`` result: negotiated version, scopes, flags and methods."""
-        if self._info is None:
+        info = self._link.info if self._link is not None else self._info
+        if info is None:
             raise StewpotError("invalid_request", "not initialised")
-        return self._info
+        return info
+
+    @property
+    def connected(self) -> bool:
+        """False while a lost connection is being made again, and after the connection has closed."""
+        return self._link.connected if self._link is not None else not self._rpc.is_closed
 
     async def _initialize(self, client_name: Optional[str], token: Optional[str]) -> None:
-        params: Dict[str, Any] = {
-            "protocol_version": PROTOCOL_VERSION,
-            "client": {"name": client_name or "stewpot-python", "version": SDK_VERSION},
-            "capabilities": {"approvals": True, "client_tools": True, "ui_formats": []},
-        }
-        if token:
-            params["token"] = token
-        result: InitializeResult = await self.request("initialize", params)
-        if result["protocol_version"].split(".")[0] != PROTOCOL_VERSION.split(".")[0]:
-            raise StewpotError(
-                "version_mismatch", f"core speaks {result['protocol_version']}, SDK speaks {PROTOCOL_VERSION}"
-            )
-        self._info = result
+        self._info = await _hello(self._rpc, client_name, token)
 
     async def _request(self, method: str, params: Any) -> Any:
         return await self._rpc.request(method, params)
@@ -635,6 +719,14 @@ class Stewpot(TypedRequests):
     def _notification(self, method: str, params: Any) -> None:
         if method == "event":
             self._router.dispatch(params)
+        elif method == "subscription.failed":
+            for s in list(self._sessions):
+                s._subscription_failed(params["subscription"])
+
+    def _unsubscribe(self, subscription: str) -> None:
+        self._router.unregister(subscription)
+        if self._link is not None:
+            self._link.drop(subscription)
 
     def _on_close(self, error: Optional[BaseException]) -> None:
         for s in list(self._sessions):

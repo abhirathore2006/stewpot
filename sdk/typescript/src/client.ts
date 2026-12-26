@@ -15,7 +15,8 @@ import {
   type SessionListResult,
   type SessionResumeParams,
 } from "./generated.js";
-import { RpcConnection } from "./rpc.js";
+import { LinkConnection, type LinkOptions } from "./link.js";
+import { RpcConnection, type Connection } from "./rpc.js";
 import { Session } from "./session.js";
 import { StdioTransport, WebSocketTransport, type Transport } from "./transport.js";
 
@@ -39,6 +40,14 @@ export interface ClientOptions {
   clientName?: string;
   /** Default approval handler for every session of this client. */
   onApproval?: ApprovalHandler;
+}
+
+/** Options for {@link Stewpot.connect}. */
+export interface ConnectOptions extends ClientOptions, LinkOptions {
+  /** Whether to connect again by itself when the connection is lost. Default: true. */
+  reconnect?: boolean;
+  /** A PEM certificate to trust instead of the public authorities. Needs the `ws` package. */
+  ca?: string;
 }
 
 /** Options for {@link Stewpot.spawn}. */
@@ -106,7 +115,9 @@ export class EventRouter {
 
 /** A connection to the Stewpot core. */
 export class Stewpot {
-  private readonly rpc: RpcConnection;
+  private readonly rpc: Connection;
+  /** @internal */
+  readonly link?: LinkConnection;
   /** @internal */
   readonly router = new EventRouter();
   private initResult?: InitializeResult;
@@ -131,11 +142,13 @@ export class Stewpot {
   };
 
   /** Build a client on any transport. Most callers want {@link spawn} or {@link connect}. */
-  constructor(transport: Transport, opts: ClientOptions = {}) {
+  constructor(transport: Transport | LinkConnection, opts: ClientOptions = {}) {
     this.defaultApproval = opts.onApproval;
-    this.rpc = new RpcConnection(transport, (method, params) => {
-      if (method === "event") this.router.dispatch(params);
-    });
+    if (transport instanceof LinkConnection) {
+      this.rpc = this.link = transport;
+    } else {
+      this.rpc = new RpcConnection(transport, (method, params) => this.notified(method, params));
+    }
     this.rpc.onClose((err) => {
       for (const s of this.sessions) s.connectionClosed(err);
     });
@@ -157,9 +170,21 @@ export class Stewpot {
     return Stewpot.open(transport, opts);
   }
 
-  /** Connect to a running server over WebSocket. The token authenticates (PROTO-12). */
-  static async connect(url: string, token: string, opts: ClientOptions = {}): Promise<Stewpot> {
-    return Stewpot.open(await WebSocketTransport.open(url, token), opts, token);
+  /**
+   * Connect to a running server over WebSocket. The token authenticates (PROTO-12), so without
+   * TLS this only connects to this computer.
+   *
+   * A lost connection is made again by itself: events go on after the last one seen, approvals
+   * stay answerable, and no turn is started twice. A call that is not safe to repeat fails with
+   * "may or may not have happened" when its answer was lost.
+   */
+  static async connect(url: string, token: string, opts: ConnectOptions = {}): Promise<Stewpot> {
+    const dial = () => WebSocketTransport.open(url, token, { ca: opts.ca });
+    if (opts.reconnect === false) return Stewpot.open(await dial(), opts, token);
+    let client: Stewpot | undefined;
+    const link = await LinkConnection.open(dial, (rpc) => hello(rpc, opts.clientName, token), opts, (m, p) => client?.notified(m, p));
+    client = new Stewpot(link, opts);
+    return client;
   }
 
   /** Connect over an existing transport and run `initialize`. */
@@ -176,25 +201,36 @@ export class Stewpot {
 
   /** The `initialize` result: negotiated version, scopes, flags and methods. */
   get info(): InitializeResult {
-    if (!this.initResult) throw new StewpotError("invalid_request", "not initialised");
-    return this.initResult;
+    const info = this.link?.info ?? this.initResult;
+    if (!info) throw new StewpotError("invalid_request", "not initialised");
+    return info;
+  }
+
+  /** False while a lost connection is being made again, and after the connection has closed. */
+  get connected(): boolean {
+    return this.link ? this.link.connected : !this.rpc.isClosed;
+  }
+
+  private notified(method: string, params: unknown): void {
+    if (method === "event") this.router.dispatch(params);
+    if (method === "subscription.failed") {
+      const key = (params as { subscription: string }).subscription;
+      for (const s of this.sessions) s.subscriptionFailed(key);
+    }
+  }
+
+  /** @internal */
+  unsubscribe(subscription: string): void {
+    this.router.unregister(subscription);
+    this.link?.drop(subscription);
   }
 
   /** Protocol version this SDK speaks (SDK-10). */
   static readonly protocolVersion = PROTOCOL_VERSION;
 
   private async initialize(clientName?: string, token?: string): Promise<InitializeResult> {
-    const result = await this.request("initialize", {
-      protocol_version: PROTOCOL_VERSION,
-      client: { name: clientName ?? "@stewpot/sdk", version: SDK_VERSION },
-      capabilities: { approvals: true, client_tools: true, ui_formats: [] },
-      ...(token ? { token } : {}),
-    });
-    if (result.protocol_version.split(".")[0] !== PROTOCOL_VERSION.split(".")[0]) {
-      throw new StewpotError("version_mismatch", `core speaks ${result.protocol_version}, SDK speaks ${PROTOCOL_VERSION}`);
-    }
-    this.initResult = result;
-    return result;
+    this.initResult = await hello(this.rpc, clientName, token);
+    return this.initResult;
   }
 
   /** Call a protocol method with typed parameters and result. */
@@ -225,6 +261,19 @@ export class Stewpot {
   async close(): Promise<void> {
     if (!this.rpc.isClosed) await this.rpc.close();
   }
+}
+
+async function hello(rpc: Pick<Connection, "request">, clientName?: string, token?: string): Promise<InitializeResult> {
+  const result = (await rpc.request("initialize", {
+    protocol_version: PROTOCOL_VERSION,
+    client: { name: clientName ?? "@stewpot/sdk", version: SDK_VERSION },
+    capabilities: { approvals: true, client_tools: true, ui_formats: [] },
+    ...(token ? { token } : {}),
+  })) as InitializeResult;
+  if (result.protocol_version.split(".")[0] !== PROTOCOL_VERSION.split(".")[0]) {
+    throw new StewpotError("version_mismatch", `core speaks ${result.protocol_version}, SDK speaks ${PROTOCOL_VERSION}`);
+  }
+  return result;
 }
 
 /** PATH, HOME and the caller's variables, nothing else (CSEC-15). */
