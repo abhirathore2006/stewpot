@@ -253,6 +253,10 @@ async fn the_first_use_asks_and_each_use_is_recorded_without_the_value() {
         assert_eq!(u.join().unwrap().unwrap(), format!("Bearer {VALUE}"));
     }
     events.extend(h.finish(&id, &[]).await);
+    // On a busy machine a use can come after the command it began in has ended.
+    while count(&events, "credential.used") < 3 {
+        events.push(h.next(&id).await);
+    }
     assert_eq!((count(&events, "approval.requested"), count(&events, "credential.used")), (1, 3));
     let all = serde_json::to_string(&events).unwrap();
     assert!(all.contains("\"forge\"") && !all.contains(VALUE), "{all}");

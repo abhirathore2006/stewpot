@@ -1,7 +1,7 @@
 //! The default store: plain files under the data directory.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -68,7 +68,21 @@ fn complete_lines(path: &Path) -> io::Result<(Vec<String>, u64)> {
 struct FileLog {
     file: File,
     next: u64,
+    /// Bytes of the entries written whole.
+    len: u64,
+    /// A write failed, so half a line may follow them.
+    torn: bool,
     _lock: File,
+}
+
+impl FileLog {
+    /// Cut off what a failed write left, or the next entry would be joined to it.
+    fn mend(&mut self) -> io::Result<()> {
+        self.file.set_len(self.len)?;
+        self.file.seek(SeekFrom::Start(self.len))?;
+        self.torn = false;
+        Ok(())
+    }
 }
 
 impl LogWriter for FileLog {
@@ -76,7 +90,17 @@ impl LogWriter for FileLog {
         if seq != self.next {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("expected entry {}, got {seq}", self.next)));
         }
-        self.file.write_all(format!("{line}\n").as_bytes())?;
+        if self.torn {
+            self.mend()?;
+        }
+        let line = format!("{line}\n");
+        if let Err(e) = self.file.write_all(line.as_bytes()) {
+            // Such as on a full disk. If this fails too, it is tried again before the next entry.
+            self.torn = true;
+            let _ = self.mend();
+            return Err(e);
+        }
+        self.len += line.len() as u64;
         self.next += 1;
         Ok(())
     }
@@ -104,12 +128,11 @@ impl Store for FileStore {
         let Some(lock) = lock_file(&dir.join("writer.lock"), LOCK_RETRIES)? else { return Ok(None) };
         let path = dir.join("events.jsonl");
         let (lines, len) = complete_lines(&path)?;
-        // Truncate through a write handle: Windows refuses set_len on an append-only handle.
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() != len) {
-            OpenOptions::new().write(true).open(&path)?.set_len(len)?;
-        }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Some((Box::new(FileLog { file, next: lines.len() as u64 + 1, _lock: lock }), lines)))
+        // Not opened for appending: Windows refuses set_len on such a handle.
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+        let mut log = FileLog { file, next: lines.len() as u64 + 1, len, torn: true, _lock: lock };
+        log.mend()?;
+        Ok(Some((Box::new(log), lines)))
     }
 
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>> {
@@ -210,6 +233,24 @@ mod tests {
     fn conforms() {
         let dir = tempfile::tempdir().unwrap();
         super::super::conformance::check(&|| std::sync::Arc::new(FileStore::new(dir.path())));
+    }
+
+    /// As on a disk that fills up in the middle of an entry, and has room again later.
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        std::fs::write(&path, "one\n").unwrap();
+        let open = |write: bool| OpenOptions::new().read(true).write(write).open(&path).unwrap();
+        // A handle that cannot write makes both the entry and the repair fail.
+        let mut log = FileLog { file: open(false), next: 2, len: 4, torn: false, _lock: open(false) };
+        assert!(log.append(2, "two").is_err() && log.torn);
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"tw").unwrap();
+        assert!(log.append(2, "two").is_err(), "nothing is written before the repair works");
+        log.file = open(true);
+        log.append(2, "two").unwrap();
+        log.append(3, "three").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\nthree\n");
     }
 
     #[test]
