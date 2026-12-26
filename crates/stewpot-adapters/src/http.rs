@@ -121,7 +121,33 @@ pub(crate) struct HttpState {
     pub ag_ui: ag_ui::AgUiState,
 }
 
+/// The token of a caller who goes on receiving after the request was checked.
+#[derive(Clone)]
+pub(crate) struct Access {
+    issuer: Arc<TokenIssuer>,
+    token: TokenInfo,
+}
+
+impl Access {
+    /// Neither revoked nor expired.
+    pub fn live(&self) -> bool {
+        self.issuer.check_live(&self.token).is_ok()
+    }
+
+    /// Returns soon after the token is revoked or expires.
+    pub async fn ended(&self) {
+        while self.live() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
 impl HttpState {
+    /// For what is sent to this caller later.
+    pub fn access(&self, token: &TokenInfo) -> Access {
+        Access { issuer: self.issuer.clone(), token: token.clone() }
+    }
+
     /// A client context acting with the token's identity.
     pub fn ctx(&self, token: &TokenInfo) -> (ClientCtx, mpsc::UnboundedReceiver<Notification>) {
         new_ctx(token.owner.clone(), token.scopes.clone(), token.sessions.clone())
@@ -266,9 +292,14 @@ pub(crate) fn error_response(status: u16, message: &str) -> Resp {
 }
 
 /// A server-sent events response fed by `rx`. Each item is one complete frame.
-pub(crate) fn sse_response(rx: mpsc::Receiver<Bytes>) -> Resp {
-    let stream = futures::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|b| (Ok::<_, Infallible>(Frame::data(b)), rx))
+pub(crate) fn sse_response(rx: mpsc::Receiver<Bytes>, access: Access) -> Resp {
+    let stream = futures::stream::unfold((rx, access), |(mut rx, access)| async move {
+        let next = tokio::select! {
+            biased;
+            _ = access.ended() => None,
+            b = rx.recv() => b.filter(|_| access.live()),
+        };
+        next.map(|b| (Ok::<_, Infallible>(Frame::data(b)), (rx, access)))
     });
     let mut r = Response::new(StreamBody::new(stream).boxed_unsync());
     let h = r.headers_mut();

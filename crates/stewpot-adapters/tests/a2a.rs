@@ -464,3 +464,28 @@ async fn push_addresses_inside_the_network_are_refused_and_redirects_not_followe
     next(&mut from_rx).await;
     assert!(inside_rx.try_recv().is_err(), "the redirect was not followed");
 }
+
+#[tokio::test]
+async fn revoking_a_token_ends_its_push_updates_and_its_stream() {
+    let (url, mut rx) = receiver(vec![]).await;
+    let s = pushing(Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("hello")]), true).await;
+    let owner = s.issuer.verify(&s.token).unwrap().owner;
+    let (lost, info) = s.issuer.issue(&owner, &presets::automation(), None, None, None).unwrap();
+    let send = json!({"message": v1_message("read it", json!({})), "configuration": {"taskPushNotificationConfig": {"url": url}}});
+    let (_, r) = s.rpc_with(Some(&lost), "SendMessage", send).await;
+    let task = r["result"]["task"]["id"].clone();
+    while next(&mut rx).await.body.pointer("/statusUpdate/status/state") != Some(&json!("TASK_STATE_INPUT_REQUIRED")) {}
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "SubscribeToTask", "params": {"id": task}});
+    let mut stream = s.client.post(format!("{}/a2a", s.url)).bearer_auth(&lost).json(&body).send().await.unwrap();
+    assert!(stream.chunk().await.unwrap().is_some(), "the task as it is");
+
+    s.issuer.revoke(&info.id).unwrap();
+    // The task goes on for its owner, but nothing more leaves for the revoked token.
+    let r = s.rpc("SendMessage", json!({"message": v1_message("allow_once", json!({"taskId": task}))})).await;
+    assert_eq!(r["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED", "{r}");
+    let rest = tokio::time::timeout(std::time::Duration::from_secs(10), stream.chunk()).await.expect("the stream ends").unwrap();
+    assert!(rest.is_none(), "{rest:?}");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(rx.try_recv().is_err(), "no update after the token was revoked");
+    assert_eq!(s.rpc("ListTaskPushNotificationConfigs", json!({"taskId": task})).await["result"]["configs"], json!([]));
+}

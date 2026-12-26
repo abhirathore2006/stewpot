@@ -488,7 +488,7 @@ pub(crate) async fn handle_run(st: &Arc<HttpState>, token: &TokenInfo, body: &[u
             }
         }
     });
-    sse_response(body_rx)
+    sse_response(body_rx, st.access(token))
 }
 
 /// `POST <path>/approval`: answer a pending approval.

@@ -7,7 +7,8 @@
 //!
 //! The address comes from a remote caller, so it is untrusted (ADP-9). The operator has to turn this
 //! on; the transport refuses internal addresses and does not follow redirects; and the caller only
-//! learns that an address is not accepted, not why, so that it cannot map the network. Credentials
+//! learns that an address is not accepted, not why, so that it cannot map the network. Updates end when the
+//! token that asked for them is revoked or expires. Credentials
 //! stay in memory, are left out of answers and logs, and go with the task.
 //!
 //! Updates of one configuration arrive in order. Pieces of an answer that come up while another
@@ -23,6 +24,7 @@ use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSend
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use crate::http::Access;
 use crate::a2a::{error_code, is_terminal_update, lock, v1, A2aError, A2aState, Task};
 
 /// Configurations one task can have.
@@ -118,7 +120,7 @@ pub(crate) async fn check(push: Option<&PushOptions>, v: &Value, is_v1: bool) ->
 }
 
 /// Send the updates of a task from now on. A configuration with the same ID is replaced.
-pub(crate) fn add(state: &A2aState, push: Option<&PushOptions>, task: &Arc<Task>, config: Config) -> Result<Value, A2aError> {
+pub(crate) fn add(state: &A2aState, push: Option<&PushOptions>, task: &Arc<Task>, config: Config, access: &Access) -> Result<Value, A2aError> {
     let push = supported(push)?.clone();
     let rx = task.updates.subscribe();
     let mut all = lock(&task.push.0);
@@ -136,11 +138,13 @@ pub(crate) fn add(state: &A2aState, push: Option<&PushOptions>, task: &Arc<Task>
     drop(all);
     let counted = Counted::new(&state.pushing);
     let task = task.clone();
+    let access = access.clone();
     tokio::spawn(async move {
         let _counted = counted;
         tokio::select! {
             _ = stop.cancelled() => return,
-            _ = deliver(&push, &task, &config, rx) => {}
+            _ = access.ended() => tracing::info!(task = %task.id(), "no more A2A task updates: the caller's token has ended"),
+            _ = deliver(&push, &task, &config, rx, &access) => {}
         }
         // Unless it was replaced in this moment.
         let mut all = lock(&task.push.0);
@@ -184,16 +188,16 @@ impl Config {
 }
 
 /// The four operations. `task` is the one the caller named, or `None` if it has no such task.
-pub(crate) async fn handle(state: &A2aState, push: Option<&PushOptions>, task: Option<Arc<Task>>, op: &str, params: &Value) -> Result<Value, A2aError> {
+pub(crate) async fn handle(state: &A2aState, push: Option<&PushOptions>, task: Option<Arc<Task>>, op: &str, params: &Value, access: &Access) -> Result<Value, A2aError> {
     supported(push)?;
     let task = task.ok_or_else(A2aError::task_not_found)?;
     let is_v1 = v1::is_method(op);
     let id = params.get(if is_v1 { "id" } else { "pushNotificationConfigId" }).and_then(Value::as_str).filter(|i| !i.is_empty());
     match op {
-        "CreateTaskPushNotificationConfig" => add(state, push, &task, check(push, params, true).await?),
+        "CreateTaskPushNotificationConfig" => add(state, push, &task, check(push, params, true).await?, access),
         "tasks/pushNotificationConfig/set" => {
             let v = params.get("pushNotificationConfig").ok_or_else(|| A2aError::invalid_params("pushNotificationConfig is required"))?;
-            add(state, push, &task, check(push, v, false).await?)
+            add(state, push, &task, check(push, v, false).await?, access)
         }
         "GetTaskPushNotificationConfig" | "tasks/pushNotificationConfig/get" => {
             let all = lock(&task.push.0);
@@ -240,7 +244,7 @@ fn queue(waiting: &mut VecDeque<Value>, v: Value) {
 }
 
 /// Send updates until the task ends or the receiver cannot be reached.
-async fn deliver(push: &PushOptions, task: &Task, to: &Config, mut rx: broadcast::Receiver<Value>) {
+async fn deliver(push: &PushOptions, task: &Task, to: &Config, mut rx: broadcast::Receiver<Value>, access: &Access) {
     let mut waiting: VecDeque<Value> = VecDeque::new();
     loop {
         // Take what is there; wait if there is nothing, or a little if there are only pieces.
@@ -276,14 +280,14 @@ async fn deliver(push: &PushOptions, task: &Task, to: &Config, mut rx: broadcast
         }
         let Some(v) = waiting.pop_front() else { continue };
         let last = is_terminal_update(&v);
-        if !send(push, task, to, v).await || last {
+        if !send(push, task, to, v, access).await || last {
             return;
         }
     }
 }
 
 /// Send one update, trying again a few times. False if the receiver is given up.
-async fn send(push: &PushOptions, task: &Task, to: &Config, update: Value) -> bool {
+async fn send(push: &PushOptions, task: &Task, to: &Config, update: Value, access: &Access) -> bool {
     let body = if to.is_v1 { v1::wrapped(update) } else { task.snapshot(None) };
     let mut headers = vec![];
     if let (Some(s), Some(c)) = (&to.scheme, &to.credentials) {
@@ -300,6 +304,9 @@ async fn send(push: &PushOptions, task: &Task, to: &Config, update: Value) -> bo
         format: WebhookFormat::Plain { content_type: if to.is_v1 { "application/a2a+json" } else { "application/json" }, headers },
     };
     for tries in 0..TRIES {
+        if !access.live() {
+            return false;
+        }
         let e = match push.sender.send(&hook).await {
             Ok(()) => return true,
             Err(e) => e,

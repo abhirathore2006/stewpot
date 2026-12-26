@@ -38,7 +38,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::common::{
     self, create_session, decision_str, fork_ctx, parse_decision, resume_session, OpenSpec, SessionDefaults, FLAG_A2A,
 };
-use crate::http::{json_response, sse_frame, sse_response, HttpState, Resp};
+use crate::http::{json_response, Access, sse_frame, sse_response, HttpState, Resp};
 
 /// A2A protocol version implemented (ADP-10). The method and field names below
 /// are those of the A2A 0.3 JSON-RPC binding. The 1.0 binding is served on the same
@@ -705,9 +705,10 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
         }
     }
     let (ctx, _rx) = st.ctx(token);
+    let access = st.access(token);
     let opts = st.cfg.a2a.clone().unwrap_or_default();
     let r: Result<Value, A2aError> = match m {
-        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &params, is_v1).await {
+        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &access, &params, is_v1).await {
             Ok((task, _)) => {
                 let option = |k: &str| params.pointer(&format!("/configuration/{k}")).and_then(|b| b.as_bool());
                 let wait = if is_v1 { !option("returnImmediately").unwrap_or(false) } else { option("blocking").unwrap_or(true) };
@@ -720,8 +721,8 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
             Err(e) => Err(e),
         },
         method::MESSAGE_STREAM | method::V1_STREAM => {
-            return match start(st, &opts, &ctx, &params, is_v1).await {
-                Ok((task, rx)) => stream_task(id, task, rx, is_v1),
+            return match start(st, &opts, &ctx, &access, &params, is_v1).await {
+                Ok((task, rx)) => stream_task(id, task, rx, is_v1, access),
                 Err(e) => fail(e),
             };
         }
@@ -733,7 +734,7 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
                 }
                 Some(task) => {
                     let rx = task.updates.subscribe();
-                    stream_task(id, task, rx, is_v1)
+                    stream_task(id, task, rx, is_v1, access)
                 }
                 None => fail(A2aError::task_not_found()),
             };
@@ -747,7 +748,7 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
         method::V1_EXTENDED_CARD => Err(A2aError::new(error_code::UNSUPPORTED_OPERATION, "there is no extended agent card")),
         m if m.starts_with(method::PUSH_PREFIX) || is_v1 && m.contains("TaskPushNotificationConfig") => {
             let tid = params.get("taskId").or_else(|| params.get("id")).and_then(Value::as_str).unwrap_or("");
-            let r = crate::a2a_push::handle(&st.a2a, opts.push.as_ref(), st.a2a.get(&ctx, tid), m, &params).await;
+            let r = crate::a2a_push::handle(&st.a2a, opts.push.as_ref(), st.a2a.get(&ctx, tid), m, &params, &access).await;
             // These answers have the shape of their version already.
             return r.map_or_else(fail, |v| json_response(200, &rpc_ok(&id, v)));
         }
@@ -764,7 +765,7 @@ fn history_length(params: &Value) -> Option<usize> {
 }
 
 /// Answer a streaming request: the task first, then its updates until one is final.
-fn stream_task(id: Value, task: Arc<Task>, mut rx: broadcast::Receiver<Value>, is_v1: bool) -> Resp {
+fn stream_task(id: Value, task: Arc<Task>, mut rx: broadcast::Receiver<Value>, is_v1: bool, access: Access) -> Resp {
     let shape = move |v: Value| if is_v1 { v1::wrapped(v) } else { v };
     let (tx, body_rx) = mpsc::channel(64);
     tokio::spawn(async move {
@@ -785,7 +786,7 @@ fn stream_task(id: Value, task: Arc<Task>, mut rx: broadcast::Receiver<Value>, i
             }
         }
     });
-    sse_response(body_rx)
+    sse_response(body_rx, access)
 }
 
 struct Incoming {
@@ -831,6 +832,7 @@ async fn start(
     st: &Arc<HttpState>,
     opts: &A2aOptions,
     ctx: &ClientCtx,
+    access: &Access,
     params: &Value,
     is_v1: bool,
 ) -> Result<(Arc<Task>, broadcast::Receiver<Value>), A2aError> {
@@ -844,7 +846,7 @@ async fn start(
         let task = st.a2a.get(ctx, tid).ok_or_else(A2aError::task_not_found)?;
         let rx = task.updates.subscribe();
         if let Some(c) = push {
-            crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c)?;
+            crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c, access)?;
         }
         answer(st, ctx, &task, &msg).await?;
         return Ok((task, rx));
@@ -909,7 +911,7 @@ async fn start(
     st.a2a.insert(task.clone(), opts.max_tasks);
     if let Some(c) = push {
         // The turn runs by now, so a full list must not fail the message.
-        if let Err(e) = crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c) {
+        if let Err(e) = crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c, access) {
             tracing::warn!(task = %task.id, "no push updates for this task: {}", e.message);
         }
     }
