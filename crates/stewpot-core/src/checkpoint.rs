@@ -1,36 +1,110 @@
-//! File checkpoints before edits, and rewind (STB-3).
+//! Checkpoints around calls that change files, and rewind (STB-3), and noticing when two sessions
+//! change the same file (STB-7).
+//!
+//! A checkpoint holds the files one call changed: their content from before, and what they looked
+//! like after. A tool that names its files is recorded before it writes. A command, a hook or a
+//! server's tool names nothing, so the project folder is looked at before and after
+//! ([`shared`](crate::shared)).
+//!
+//! A rewind undoes a checkpoint and every later one. It only touches a file that is still as the
+//! agent left it; anything else is a conflict, which it reports and leaves alone.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use stewpot_protocol::SessionId;
+use stewpot_protocol::{Effect, EventKind, LeftOut, ParentKind, Provenance, RewindAction, RewindChange, SessionId, ToolKind, ToolSpec};
 
-use crate::session::record_key;
+use crate::eventlog::EventMeta;
+use crate::runtime::Runtime;
+use crate::session::{lock, record_key, Session};
+use crate::shared::{self, look, relative, shown, Held, Mark, Note, Picture, Running, Shared, State, MAX_NAMED};
 use crate::store::Store;
+use crate::tool::CallPlan;
+use crate::tree::Root;
 
-#[derive(Serialize, Deserialize)]
+/// Most files one event names.
+const MAX_LISTED: usize = 200;
+/// Size of one record with file contents.
+const PART: usize = 16 << 20;
+/// Content one session keeps for rewinding. Beyond it the oldest goes.
+const MAX_KEPT: u64 = 512 << 20;
+/// How long to wait for another session that writes the same file.
+const PATIENCE: Duration = Duration::from_secs(10);
+const SUMMARY: &str = "summary.json";
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     path: String,
     existed: bool,
+    /// Record with the content, and where in it. A checkpoint of an older version has the whole record.
     blob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<(u64, u64)>,
+    /// What was there before the call, and after it. Older checkpoints have neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<State>,
+    /// Why the change may not be this session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsure: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Manifest {
     checkpoint_id: String,
+    /// Last event before the call.
     seq: u64,
     entries: Vec<Entry>,
+    /// Last event when it was over, and the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<u64>,
+    #[serde(default)]
+    time: i64,
+    /// Changes that were seen but not kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    not_kept: Vec<LeftOut>,
+    /// What nobody looked into.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<LeftOut>,
+    /// The contents went, to make room for later ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
+}
+
+impl Manifest {
+    fn order(&self) -> (u64, i64) {
+        (self.end.unwrap_or(self.seq), self.time)
+    }
+}
+
+/// Which checkpoints there are, oldest first, with their size.
+#[derive(Default, Serialize, Deserialize)]
+struct Summary {
+    kept: Vec<(String, u64)>,
+}
+
+/// A path that changed: what was there, and what is there now.
+struct Change {
+    path: String,
+    before: State,
+    after: Option<State>,
+    content: Option<Vec<u8>>,
+    unsure: Option<String>,
 }
 
 /// Checkpoints for one session, stored under `sessions/<id>/checkpoints/`.
-pub struct Checkpoints<'a> {
+struct Checkpoints<'a> {
     store: &'a dyn Store,
     prefix: String,
 }
 
 impl<'a> Checkpoints<'a> {
-    /// A session's checkpoints.
-    pub fn new(store: &'a dyn Store, id: &SessionId) -> Self {
+    fn new(store: &'a dyn Store, id: &SessionId) -> Self {
         Checkpoints { store, prefix: record_key(id, "checkpoints") }
     }
 
@@ -38,64 +112,81 @@ impl<'a> Checkpoints<'a> {
         crate::store::get_json(self.store, &format!("{}/{}/manifest.json", self.prefix, safe(id)?))
     }
 
-    /// Snapshot `files` before an edit. `seq` is the last event before the edit.
-    pub fn create(&self, files: &[PathBuf], seq: u64) -> std::io::Result<String> {
-        let id = crate::ids::new_id("cp");
-        let dir = format!("{}/{id}", self.prefix);
-        let mut entries = vec![];
-        for (i, f) in files.iter().enumerate() {
-            match std::fs::read(f) {
-                Ok(bytes) => {
-                    let blob = format!("{i}.bin");
-                    self.store.put(&format!("{dir}/{blob}"), &bytes)?;
-                    entries.push(Entry { path: f.to_string_lossy().into_owned(), existed: true, blob: Some(blob) });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    entries.push(Entry { path: f.to_string_lossy().into_owned(), existed: false, blob: None });
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        let m = Manifest { checkpoint_id: id.clone(), seq, entries };
-        crate::store::put_json(self.store, &format!("{dir}/manifest.json"), &m)?;
-        Ok(id)
+    fn save(&self, m: &Manifest) -> io::Result<()> {
+        crate::store::put_json(self.store, &format!("{}/{}/manifest.json", self.prefix, m.checkpoint_id), m)
     }
 
-    /// Sequence number recorded with a checkpoint.
-    pub fn seq_of(&self, id: &str) -> Option<u64> {
-        Some(self.manifest(id)?.seq)
+    /// Record changes. The contents come first: a checkpoint that can be found is whole.
+    fn create(&self, root: &Path, changes: &[Change], mut m: Manifest) -> io::Result<Manifest> {
+        let dir = format!("{}/{}", self.prefix, m.checkpoint_id);
+        let (mut part, mut n, mut size) = (vec![], 0, 0);
+        for c in changes {
+            let mut e = Entry {
+                path: shown(root, &c.path),
+                existed: c.before != State::Absent,
+                blob: None,
+                at: None,
+                before: Some(c.before.clone()),
+                after: c.after.clone(),
+                unsure: c.unsure.clone(),
+            };
+            if let Some(b) = &c.content {
+                if !part.is_empty() && part.len() + b.len() > PART {
+                    self.store.put(&format!("{dir}/{n}.bin"), &std::mem::take(&mut part))?;
+                    n += 1;
+                }
+                (e.blob, e.at) = (Some(format!("{n}.bin")), Some((part.len() as u64, b.len() as u64)));
+                part.extend_from_slice(b);
+                size += b.len() as u64;
+            }
+            m.entries.push(e);
+        }
+        if !part.is_empty() {
+            self.store.put(&format!("{dir}/{n}.bin"), &part)?;
+        }
+        self.save(&m)?;
+        self.make_room(&m.checkpoint_id, size)?;
+        Ok(m)
     }
 
-    /// Restore every file in a checkpoint. Files that did not exist are removed.
-    pub fn restore(&self, id: &str) -> std::io::Result<Vec<String>> {
-        let missing = |what: &str| std::io::Error::new(std::io::ErrorKind::NotFound, format!("checkpoint {id}: no {what}"));
-        let m = self.manifest(id).ok_or_else(|| missing("manifest"))?;
-        // Fetch everything first, so a missing blob does not leave the files half restored.
-        let mut contents = vec![];
-        for e in &m.entries {
-            contents.push(match (e.existed, &e.blob) {
-                (true, Some(blob)) => {
-                    let key = format!("{}/{id}/{blob}", self.prefix);
-                    Some(self.store.get(&key)?.ok_or_else(|| missing(blob))?)
-                }
-                _ => None,
-            });
-        }
-        for (e, bytes) in m.entries.iter().zip(contents) {
-            let p = PathBuf::from(&e.path);
-            match bytes {
-                Some(b) => {
-                    if let Some(parent) = p.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    std::fs::write(&p, b)?;
-                }
-                None => {
-                    let _ = std::fs::remove_file(&p);
+    fn make_room(&self, id: &str, size: u64) -> io::Result<()> {
+        let key = format!("{}/{SUMMARY}", self.prefix);
+        let mut s: Summary = crate::store::get_json(self.store, &key).unwrap_or_default();
+        s.kept.push((id.into(), size));
+        let mut sum: u64 = s.kept.iter().map(|k| k.1).sum();
+        while sum > MAX_KEPT && s.kept.len() > 1 {
+            let (old, size) = s.kept.remove(0);
+            if let Some(mut m) = self.manifest(&old) {
+                m.dropped = true;
+                self.save(&m)?;
+                let blobs: std::collections::BTreeSet<_> = m.entries.iter().filter_map(|e| e.blob.clone()).collect();
+                for b in blobs {
+                    self.store.delete(&format!("{}/{old}/{b}", self.prefix))?;
                 }
             }
+            sum -= size;
         }
-        Ok(m.entries.into_iter().map(|e| e.path).collect())
+        crate::store::put_json(self.store, &key, &s)
+    }
+
+    fn all(&self) -> io::Result<Vec<Manifest>> {
+        let ids = self.store.list(&self.prefix)?;
+        Ok(ids.iter().filter(|i| *i != SUMMARY).filter_map(|i| self.manifest(i)).collect())
+    }
+
+    /// The content an entry had before.
+    fn content(&self, id: &str, e: &Entry) -> io::Result<Option<Vec<u8>>> {
+        let Some(blob) = e.blob.as_deref().filter(|b| safe(b.trim_end_matches(".bin")).is_some()) else { return Ok(None) };
+        let Some(all) = self.store.get(&format!("{}/{id}/{blob}", self.prefix))? else { return Ok(None) };
+        let bytes = match e.at {
+            Some((at, len)) => all.get(at as usize..(at.saturating_add(len)) as usize).map(<[u8]>::to_vec),
+            None => Some(all),
+        };
+        let whole = |b: &Vec<u8>| match &e.before {
+            Some(State::File { hash, .. }) => crate::ids::sha256_hex(b) == *hash,
+            _ => true,
+        };
+        Ok(bytes.filter(whole))
     }
 }
 
@@ -103,25 +194,712 @@ fn safe(id: &str) -> Option<&str> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(id)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn listed(root: &Path, paths: &[&str]) -> (Vec<String>, u64) {
+    (paths.iter().take(MAX_LISTED).map(|p| shown(root, p)).collect(), paths.len().saturating_sub(MAX_LISTED) as u64)
+}
 
-    #[test]
-    fn snapshot_and_restore() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.txt");
-        let b = dir.path().join("b.txt");
-        std::fs::write(&a, "old").unwrap();
-        let store = crate::store::MemStore::new();
-        let cps = Checkpoints::new(&store, &crate::ids::new_session_id());
-        let id = cps.create(&[a.clone(), b.clone()], 7).unwrap();
-        std::fs::write(&a, "new").unwrap();
-        std::fs::write(&b, "created").unwrap();
-        assert_eq!(cps.seq_of(&id), Some(7));
-        cps.restore(&id).unwrap();
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
-        assert!(!b.exists());
-        assert!(cps.restore("../../etc").is_err());
+/// Whether a deny rule closes a path to every tool.
+fn closed(s: &Session) -> impl Fn(&str) -> bool {
+    use stewpot_policy::Matcher;
+    let rules: Vec<_> = lock(&s.live)
+        .deny_rules
+        .iter()
+        .filter_map(|r| match &r.matcher {
+            Matcher::Path(p) | Matcher::Read(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    let root = s.env.workspace.clone();
+    move |rel| {
+        let p = shown(&root, rel);
+        rules.iter().any(|r| r.matches(&p))
     }
+}
+
+/// The sessions above a subagent's, the nearest first.
+fn family(rt: &Runtime, s: &Session) -> Vec<SessionId> {
+    let mut out = vec![];
+    let mut parent = lock(&s.meta).parent.clone();
+    while let Some(p) = parent.take().filter(|p| p.kind == ParentKind::Subagent && out.len() <= crate::subagent::MAX_DEPTH) {
+        parent = rt.meta(&p.session_id).and_then(|m| m.parent);
+        out.push(p.session_id);
+    }
+    out
+}
+
+fn on(s: &Session) -> bool {
+    stewpot_protocol::flags::is_on(&s.flags, "checkpoints")
+}
+
+/// Run something that waits for the disk where waiting is allowed.
+async fn aside<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| tracing::error!("a checkpoint failed: {e}")).ok()
+}
+
+/// A command, hook or server's tool that runs, seen from before it started.
+pub(crate) struct Around {
+    running: Running,
+    before: Arc<Picture>,
+    overlaps: Option<SessionId>,
+    meta: EventMeta,
+}
+
+/// A call that runs, and what has to happen after it.
+#[derive(Default)]
+pub(crate) struct Guard {
+    held: Option<Held>,
+    named: Option<Manifest>,
+    around: Option<Around>,
+    /// The file `core.read` reads, as it was before.
+    read: Option<(String, State)>,
+    writes: Vec<String>,
+}
+
+fn failed(s: &Session, meta: &EventMeta, why: &io::Error) {
+    // Never silently: the user may count on being able to go back.
+    let everything = LeftOut { path: shown(&s.env.workspace, ""), why: format!("no checkpoint could be made: {why}") };
+    tracing::warn!(session = %s.id, "no checkpoint: {why}");
+    s.emit(EventKind::CheckpointCreated { checkpoint_id: String::new(), files: vec![], more: 0, not_kept: vec![everything] }, meta.clone());
+}
+
+/// Look at the project before something runs that does not say what it changes.
+fn look_before(rt: &Runtime, s: &Session, meta: &EventMeta, what: &str, waits: bool) -> io::Result<Around> {
+    let shared = rt.shared(&s.env.workspace)?;
+    let family = family(rt, s);
+    let root = Root::open(&s.env.workspace)?;
+    let mark = Mark { session: s.id.clone(), family: family.clone(), waits, seq: s.log.last_seq(), started: shared::now_ns(), what: what.into(), picture: None };
+    let mut running = shared.start(mark)?;
+    let (before, name) = match shared.picture(&root, &closed(s)) {
+        Ok(p) => p,
+        Err(e) => {
+            running.done();
+            return Err(e);
+        }
+    };
+    shared.from(&mut running, &name)?;
+    Ok(Around { running, before, overlaps: shared.other_at_work(&s.id, &family), meta: meta.clone() })
+}
+
+/// As [`look_before`], for something that is not a tool call.
+pub(crate) async fn around(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, what: String) -> Option<Around> {
+    if !on(s) {
+        return None;
+    }
+    let (rt, s, meta) = (rt.clone(), s.clone(), meta.clone());
+    aside(move || look_before(&rt, &s, &meta, &what, false).map_err(|e| failed(&s, &meta, &e)).ok()).await?
+}
+
+/// Record what changed since [`around`].
+pub(crate) async fn over(rt: &Arc<Runtime>, s: &Arc<Session>, a: Option<Around>) {
+    let Some(a) = a else { return };
+    let (rt, s) = (rt.clone(), s.clone());
+    aside(move || {
+        let meta = a.meta.clone();
+        if let Err(e) = look_after(&rt, &s, a) {
+            failed(&s, &meta, &e);
+        }
+    })
+    .await;
+}
+
+fn look_after(rt: &Runtime, s: &Session, a: Around) -> io::Result<()> {
+    let shared = rt.shared(&s.env.workspace)?;
+    let _one_at_a_time = shared.turn_to_record();
+    let (now, _) = shared.picture(&Root::open(&s.env.workspace)?, &closed(s))?;
+    let overlaps = a.overlaps.clone().or_else(|| shared.other_at_work(&s.id, &a.running.mark.family));
+    let unsure = overlaps.map(|o| format!("session {} ran a command at the same time, so this may be its change", name(rt, &o)));
+    record(rt, s, &shared, &a.running.mark, &a.before, &now, unsure, &a.meta)?;
+    a.running.done();
+    Ok(())
+}
+
+fn name(rt: &Runtime, id: &SessionId) -> String {
+    match rt.meta(id).and_then(|m| m.name) {
+        Some(n) => format!("{n} ({})", id.0),
+        None => id.0.clone(),
+    }
+}
+
+/// Make a checkpoint of what changed between two looks, without what others are known to have done.
+#[allow(clippy::too_many_arguments)]
+fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Picture, now: &Picture, unsure: Option<String>, meta: &EventMeta) -> io::Result<()> {
+    let root = &s.env.workspace;
+    let found = before.changes(now);
+    if found.is_empty() {
+        return Ok(());
+    }
+    let notes = shared.notes(mark.started.min(s.opened));
+    let mut last: BTreeMap<&str, &Note> = BTreeMap::new();
+    for n in notes.iter().filter(|n| !n.family.contains(&s.id)) {
+        last.insert(&n.path, n);
+    }
+    let seen = lock(&s.seen).clone();
+    let (mut changes, mut not_kept, mut lost) = (vec![], vec![], vec![]);
+    for (path, mut was, is) in found {
+        let mut unsure = unsure.clone();
+        // Someone wrote it down during the call: that part is theirs, or recorded already.
+        if let Some(n) = last.get(path.as_str()).filter(|n| n.at_least(mark.started)) {
+            if !n.unsure || n.session == s.id {
+                if n.state == is {
+                    continue;
+                }
+                was = n.state.clone();
+            } else {
+                unsure.get_or_insert_with(|| format!("session {} ran a command at the same time, so this may be its change", name(rt, &n.session)));
+            }
+        }
+        if unsure.is_none() && matches!(was, State::File { .. } | State::Link { .. }) {
+            let theirs = last.get(path.as_str()).filter(|n| n.session != s.id && n.state == was).map(|n| n.session.clone());
+            let changed_since = seen.get(&path).is_some_and(|k| *k != was);
+            if theirs.is_some() || changed_since {
+                lost.push((path.clone(), theirs));
+            }
+        }
+        let gone = |why: &str| LeftOut { path: shown(root, &path), why: why.into() };
+        match (&was, &is) {
+            (State::Uncovered { why, .. }, _) | (_, State::Uncovered { why, .. }) => not_kept.push(gone(why)),
+            (State::File { hash, .. }, _) => match shared.content(hash) {
+                Some(c) => changes.push(Change { path, before: was, after: Some(is), content: Some(c), unsure }),
+                None => not_kept.push(gone("its earlier content was not kept")),
+            },
+            _ => changes.push(Change { path, before: was, after: Some(is), content: None, unsure }),
+        }
+    }
+    if changes.is_empty() && not_kept.is_empty() {
+        return Ok(());
+    }
+    let id = crate::ids::new_id("cp");
+    let manifest = Manifest {
+        checkpoint_id: id.clone(),
+        seq: mark.seq,
+        entries: vec![],
+        end: Some(s.log.last_seq()),
+        time: shared::now_ns(),
+        not_kept: not_kept.clone(),
+        skipped: before.left_out(root),
+        dropped: false,
+    };
+    {
+        let _one_at_a_time = lock(&s.recording);
+        Checkpoints::new(&*s.store, &s.id).create(root, &changes, manifest)?;
+    }
+    let after = |c: &Change| (c.path.clone(), c.after.clone().unwrap_or(State::Absent), c.unsure.is_some());
+    shared.note(&s.id, &mark.family, changes.iter().map(after))?;
+    {
+        let mut seen = lock(&s.seen);
+        for (p, state, _) in changes.iter().filter(|c| c.unsure.is_none()).map(after) {
+            seen.insert(p, state);
+        }
+    }
+    let (files, more) = listed(root, &changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>());
+    not_kept.truncate(MAX_LISTED);
+    s.emit(EventKind::CheckpointCreated { checkpoint_id: id.clone(), files, more, not_kept }, meta.clone());
+    let mut said = vec![];
+    for (path, other) in lost.into_iter().take(20) {
+        let (path, who) = (shown(root, &path), who(rt, other.as_ref()));
+        let detail = format!("{path} had been changed by {who}, and {} changed it again without knowing. The version before that is in checkpoint {id}.", mark.what);
+        s.emit(EventKind::WorkspaceConflict { path, other, prevented: false, detail: detail.clone() }, meta.clone());
+        said.push(detail);
+    }
+    if !said.is_empty() {
+        s.queue(format!("[Stewpot: someone else works in this folder too. {} Look at these files before you go on.]", said.join(" ")), Provenance::System, None);
+    }
+    Ok(())
+}
+
+fn who(rt: &Runtime, other: Option<&SessionId>) -> String {
+    match other {
+        Some(o) => format!("session {}", name(rt, o)),
+        None => "someone outside this session".into(),
+    }
+}
+
+/// Get ready for an approved call: hold the files it names, stop it when someone else changed them
+/// since this session saw them, and keep what it is about to change. An error is for the model.
+pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, effect: Effect) -> Result<Guard, String> {
+    let builtin = spec.kind == ToolKind::Builtin;
+    let waits = builtin && matches!(spec.name.as_str(), "core.agent" | "core.team");
+    // Servers and clients say themselves whether a tool only reads.
+    let open = waits || matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || effect != Effect::ReadOnly && (spec.capabilities.exec.allowed || !builtin);
+    let reads = builtin && spec.name == "core.read";
+    if plan.writes.is_empty() && !open && !reads {
+        return Ok(Guard::default());
+    }
+    let (rt, s, meta, spec, plan) = (rt.clone(), s.clone(), meta.clone(), spec.clone(), plan.clone());
+    let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, open, waits, reads)).await;
+    done.unwrap_or_else(|| Ok(Guard::default()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, open: bool, waits: bool, reads: bool) -> Result<Guard, String> {
+    let ws = &s.env.workspace;
+    let mut g = Guard::default();
+    let opened = Root::open(ws).and_then(|r| Ok((r, rt.shared(ws)?)));
+    let (root, shared) = match opened {
+        Ok(o) => o,
+        Err(e) => {
+            if on(s) && !reads {
+                failed(s, meta, &e);
+            }
+            return Ok(g);
+        }
+    };
+    if reads {
+        g.read = plan.reads.first().and_then(|p| relative(ws, p)).map(|p| {
+            let state = look(&root, &p, MAX_NAMED).0;
+            (p, state)
+        });
+        return Ok(g);
+    }
+    // Scratch files are the agent's own and in no checkpoint (SCR-6).
+    let scratch = crate::paths::normalize(&s.env.scratch);
+    let writes: Vec<&PathBuf> = plan.writes.iter().filter(|p| !p.starts_with(&scratch)).collect();
+    g.writes = writes.iter().filter_map(|p| relative(ws, p)).collect();
+    let mut not_kept: Vec<LeftOut> = writes
+        .iter()
+        .filter(|p| relative(ws, p).is_none() && !p.starts_with("/dev"))
+        .map(|p| LeftOut { path: crate::paths::to_policy_path(p), why: "outside the project folder".into() })
+        .collect();
+    if !g.writes.is_empty() {
+        if !open {
+            match shared.hold(&g.writes, PATIENCE) {
+                Ok(Some(h)) => g.held = Some(h),
+                Ok(None) => return Err(conflict(s, meta, &shown(ws, &g.writes[0]), None, "another session is writing it. Try again.")),
+                Err(e) => tracing::warn!("could not hold files for writing: {e}"),
+            }
+        }
+        let notes = shared.notes(s.opened);
+        for p in &g.writes {
+            let now = look(&root, p, MAX_NAMED).0;
+            let known = lock(&s.seen).get(p).cloned();
+            let other = notes.iter().rev().find(|n| n.path == *p).filter(|n| n.session != s.id && n.state == now).map(|n| n.session.clone());
+            let changed = match &known {
+                Some(k) => *k != now,
+                // An edit quotes what it replaces, so it knows the file. Anything else is told.
+                None => other.is_some() && spec.name != "core.edit" && now != State::Absent,
+            };
+            if changed {
+                // Told once; whoever then goes on does so knowingly.
+                lock(&s.seen).insert(p.clone(), now);
+                let why = format!("{} changed it since you last looked. Nothing was written. Read it again with core.read, then decide.", who(rt, other.as_ref()));
+                return Err(conflict(s, meta, &shown(ws, p), other, &why));
+            }
+        }
+    }
+    if !on(s) {
+        return Ok(g);
+    }
+    if open {
+        match look_before(rt, s, meta, &format!("{} ({})", spec.name, plan.summary.chars().take(80).collect::<String>()), waits) {
+            Ok(a) => g.around = Some(a),
+            Err(e) => failed(s, meta, &e),
+        }
+        if !not_kept.is_empty() {
+            s.emit(EventKind::CheckpointCreated { checkpoint_id: String::new(), files: vec![], more: 0, not_kept }, meta.clone());
+        }
+        return Ok(g);
+    }
+    let mut changes = vec![];
+    let shut = closed(s);
+    for p in g.writes.iter().filter(|p| !shut(p)) {
+        // Folders the tool makes on the way.
+        let mut up = p.as_str();
+        let mut made = vec![];
+        while let Some((dir, _)) = up.rsplit_once('/') {
+            if !matches!(root.meta(dir), Ok(None)) {
+                break;
+            }
+            made.push(Change { path: dir.into(), before: State::Absent, after: None, content: None, unsure: None });
+            up = dir;
+        }
+        changes.extend(made.into_iter().rev());
+        let (before, content) = look(&root, p, MAX_NAMED);
+        match before {
+            State::Uncovered { why, .. } => not_kept.push(LeftOut { path: shown(ws, p), why }),
+            before => changes.push(Change { path: p.clone(), before, after: None, content, unsure: None }),
+        }
+    }
+    if changes.is_empty() && not_kept.is_empty() {
+        return Ok(g);
+    }
+    let m = Manifest {
+        checkpoint_id: crate::ids::new_id("cp"),
+        seq: s.log.last_seq(),
+        entries: vec![],
+        end: None,
+        time: shared::now_ns(),
+        not_kept: not_kept.clone(),
+        skipped: vec![],
+        dropped: false,
+    };
+    let made = {
+        let _one_at_a_time = lock(&s.recording);
+        Checkpoints::new(&*s.store, &s.id).create(ws, &changes, m)
+    };
+    match made {
+        Ok(m) => {
+            let (files, more) = listed(ws, &g.writes.iter().map(String::as_str).collect::<Vec<_>>());
+            s.emit(EventKind::CheckpointCreated { checkpoint_id: m.checkpoint_id.clone(), files, more, not_kept }, meta.clone());
+            g.named = Some(m);
+        }
+        Err(e) => failed(s, meta, &e),
+    }
+    Ok(g)
+}
+
+fn conflict(s: &Session, meta: &EventMeta, path: &str, other: Option<SessionId>, why: &str) -> String {
+    let detail = format!("{path}: {why}");
+    s.emit(EventKind::WorkspaceConflict { path: path.into(), other, prevented: true, detail: detail.clone() }, meta.clone());
+    detail
+}
+
+/// The call is over: record how it left the files. A background task is only over when it ends.
+pub(crate) async fn after(rt: &Arc<Runtime>, s: &Arc<Session>, g: Guard, ok: bool, task: Option<String>) {
+    let Guard { held, named, around, read, writes } = g;
+    if let (Some((p, state)), true) = (read, ok) {
+        lock(&s.seen).insert(p, state);
+    }
+    if !writes.is_empty() && around.is_none() {
+        let (rt, s) = (rt.clone(), s.clone());
+        aside(move || {
+            if let Err(e) = finish_named(&rt, &s, named, &writes) {
+                tracing::warn!(session = %s.id, "could not finish a checkpoint: {e}");
+            }
+            drop(held);
+        })
+        .await;
+    }
+    match (task, around) {
+        (Some(id), Some(a)) => {
+            lock(&s.around_tasks).insert(id.clone(), a);
+            // It may have ended before this.
+            if !lock(&s.tasks).get(&id).is_some_and(|t| t.state == stewpot_protocol::TaskState::Working) {
+                task_over(rt, s, &id).await;
+            }
+        }
+        (_, a) => over(rt, s, a).await,
+    }
+}
+
+/// A background task ended.
+pub(crate) async fn task_over(rt: &Arc<Runtime>, s: &Arc<Session>, task: &str) {
+    let a = lock(&s.around_tasks).remove(task);
+    over(rt, s, a).await;
+}
+
+fn finish_named(rt: &Runtime, s: &Session, named: Option<Manifest>, writes: &[String]) -> io::Result<()> {
+    let (root, shared) = (Root::open(&s.env.workspace)?, rt.shared(&s.env.workspace)?);
+    let state = |p: &str| look(&root, p, MAX_NAMED).0;
+    let Some(mut m) = named else {
+        let states: Vec<_> = writes.iter().map(|p| (p.clone(), state(p), false)).collect();
+        lock(&s.seen).extend(states.iter().map(|c| (c.0.clone(), c.1.clone())));
+        return shared.note(&s.id, &family(rt, s), states);
+    };
+    let mut notes = vec![];
+    for e in &mut m.entries {
+        let Some(rel) = relative(&s.env.workspace, Path::new(&e.path)) else { continue };
+        let now = state(&rel);
+        if e.before.as_ref() != Some(&now) {
+            notes.push((rel.clone(), now.clone(), false));
+        }
+        lock(&s.seen).insert(rel, now.clone());
+        e.after = Some(now);
+    }
+    (m.end, m.time) = (Some(s.log.last_seq()), shared::now_ns());
+    Checkpoints::new(&*s.store, &s.id).save(&m)?;
+    shared.note(&s.id, &family(rt, s), notes)
+}
+
+/// Hooks may have changed a file the call wrote. Without checkpoints nobody else notes that.
+pub(crate) async fn after_hooks(s: &Arc<Session>, writes: Vec<String>) {
+    if on(s) || writes.is_empty() || s.cfg.hooks.is_empty() {
+        return;
+    }
+    let s = s.clone();
+    aside(move || {
+        let Ok(root) = Root::open(&s.env.workspace) else { return };
+        for p in writes {
+            let now = look(&root, &p, MAX_NAMED).0;
+            lock(&s.seen).insert(p, now);
+        }
+    })
+    .await;
+}
+
+impl Guard {
+    /// The files in the project the call names.
+    pub fn writes(&self) -> Vec<String> {
+        self.writes.clone()
+    }
+}
+
+/// Commands that ran when the process died: record what changed since, which may be someone else's.
+pub(crate) async fn recover(rt: &Arc<Runtime>, s: &Arc<Session>) {
+    if !on(s) {
+        return;
+    }
+    let (rt, s) = (rt.clone(), s.clone());
+    aside(move || {
+        let Ok(shared) = rt.shared(&s.env.workspace) else { return };
+        for (mark, picture) in shared.dead(&s.id) {
+            let Some(before) = picture else { continue };
+            let why = Some("Stewpot stopped while a command ran, so nobody saw who changed this".to_string());
+            let now = Root::open(&s.env.workspace).and_then(|r| shared.picture(&r, &closed(&s)));
+            let done = now.and_then(|(now, _)| record(&rt, &s, &shared, &mark, &before, &now, why, &EventMeta::default()));
+            if let Err(e) = done {
+                failed(&s, &EventMeta::default(), &e);
+            }
+        }
+    })
+    .await;
+}
+
+/// What a rewind does, or would do.
+pub(crate) struct Rewound {
+    /// The session the checkpoint belongs to, and its last event before the call.
+    pub owner: SessionId,
+    pub seq: u64,
+    pub files: Vec<String>,
+    pub changes: Vec<RewindChange>,
+    pub left_out: Vec<LeftOut>,
+    pub undo: Option<String>,
+}
+
+struct Step {
+    path: String,
+    target: State,
+    /// Checkpoint and entry with the content.
+    from: (SessionId, String, Entry),
+    now: State,
+    conflict: Option<String>,
+}
+
+pub(crate) enum RewindError {
+    Unknown,
+    Failed(String),
+}
+
+impl From<io::Error> for RewindError {
+    fn from(e: io::Error) -> Self {
+        RewindError::Failed(e.to_string())
+    }
+}
+
+/// Bring the project's files back to how they were before the call of a checkpoint.
+pub(crate) async fn rewind(rt: &Arc<Runtime>, s: &Arc<Session>, id: String, overwrite: Vec<String>, preview: bool) -> Result<Rewound, RewindError> {
+    let (rt, s) = (rt.clone(), s.clone());
+    aside(move || rewind_now(&rt, &s, &id, &overwrite, preview)).await.unwrap_or_else(|| Err(RewindError::Failed("the rewind failed".into())))
+}
+
+/// The checkpoint, and every later one that belongs to this line of the conversation.
+fn chain(rt: &Runtime, s: &Session, id: &str) -> Result<(SessionId, Manifest, Vec<(SessionId, Manifest)>), RewindError> {
+    let mut out = vec![];
+    let (mut session, mut upto) = (s.id.clone(), u64::MAX);
+    let mut parent = lock(&s.meta).parent.clone();
+    // Parents come first in time, so their records go before those of their forks.
+    for _ in 0..64 {
+        let cps = Checkpoints::new(&*s.store, &session);
+        let mut own: Vec<Manifest> = cps.all()?.into_iter().filter(|m| m.checkpoint_id == id || m.order().0 <= upto).collect();
+        own.sort_by_key(Manifest::order);
+        if let Some(m) = cps.manifest(id) {
+            let later = own.into_iter().filter(|o| o.checkpoint_id == id || o.order().0 > m.seq);
+            out.splice(0..0, later.map(|o| (session.clone(), o)));
+            return Ok((session, m, out));
+        }
+        out.splice(0..0, own.into_iter().map(|o| (session.clone(), o)));
+        let Some(p) = parent.take().filter(|p| p.kind == ParentKind::Fork) else { break };
+        let Some(meta) = rt.meta(&p.session_id).filter(|m| m.owner == lock(&s.meta).owner) else { break };
+        (session, upto, parent) = (p.session_id, p.seq.unwrap_or(u64::MAX), meta.parent);
+    }
+    Err(RewindError::Unknown)
+}
+
+fn rewind_now(rt: &Runtime, s: &Session, id: &str, overwrite: &[String], preview: bool) -> Result<Rewound, RewindError> {
+    let ws = &s.env.workspace;
+    let (owner, target, records) = chain(rt, s, id)?;
+    let (root, shared) = (Root::open(ws)?, rt.shared(ws)?);
+    let _one_at_a_time = shared.turn_to_record();
+    let (steps, mut left_out) = plan(s, &root, &records);
+    let wanted = |p: &str| overwrite.iter().any(|o| o == p || shown(ws, o.trim_start_matches("./")) == p);
+    let mut changes = vec![];
+    let mut todo = vec![];
+    for mut step in steps {
+        let path = shown(ws, &step.path);
+        if step.conflict.is_some() && wanted(&path) {
+            step.conflict = None;
+        }
+        let action = match (&step.now, &step.target) {
+            (State::Absent, _) => RewindAction::Create,
+            (_, State::Absent) => RewindAction::Remove,
+            _ => RewindAction::Replace,
+        };
+        changes.push(RewindChange { path, action, conflict: step.conflict.clone() });
+        if step.conflict.is_none() {
+            todo.push((changes.len() - 1, step));
+        }
+    }
+    let mut done = Rewound { owner, seq: target.seq, files: vec![], changes, left_out: vec![], undo: None };
+    if !preview && !todo.is_empty() {
+        // First what is needed: the old contents, and a way back.
+        let mut contents = BTreeMap::new();
+        let mut undo = vec![];
+        todo.retain(|(i, step)| {
+            let (session, cp, e) = &step.from;
+            if matches!(step.target, State::File { .. }) {
+                match Checkpoints::new(&*s.store, session).content(cp, e) {
+                    Ok(Some(c)) => contents.insert(step.path.clone(), c),
+                    _ => {
+                        done.changes[*i].conflict = Some("its earlier content is gone".into());
+                        return false;
+                    }
+                };
+            }
+            let (now, content) = look(&root, &step.path, MAX_NAMED);
+            if now != step.now {
+                done.changes[*i].conflict = Some("it changed during the rewind".into());
+                return false;
+            }
+            undo.push(Change { path: step.path.clone(), before: now, after: Some(step.target.clone()), content, unsure: None });
+            true
+        });
+        let undo_id = crate::ids::new_id("cp");
+        let at = s.log.last_seq();
+        let m = Manifest { checkpoint_id: undo_id.clone(), seq: at, entries: vec![], end: Some(at), time: shared::now_ns(), not_kept: vec![], skipped: vec![], dropped: false };
+        {
+            let _one_at_a_time = lock(&s.recording);
+            Checkpoints::new(&*s.store, &s.id).create(ws, &undo, m)?;
+        }
+        done.undo = Some(undo_id);
+        // Files go before the folders they are in, and folders come before their files.
+        let rank = |s: &Step| match (&s.now, &s.target) {
+            (State::Dir, _) => 1,
+            (_, State::Absent) => 0,
+            (_, State::Dir) => 2,
+            _ => 3,
+        };
+        todo.sort_by(|(_, a), (_, b)| {
+            let (ra, rb) = (rank(a), rank(b));
+            ra.cmp(&rb).then_with(|| if ra < 2 { b.path.cmp(&a.path) } else { a.path.cmp(&b.path) })
+        });
+        let mut notes = vec![];
+        for (i, step) in &todo {
+            match put_back(&root, step, contents.get(&step.path)) {
+                Ok(()) => {
+                    done.files.push(done.changes[*i].path.clone());
+                    notes.push((step.path.clone(), step.target.clone(), false));
+                }
+                Err(e) => done.changes[*i].conflict = Some(e),
+            }
+        }
+        done.files.sort();
+        lock(&s.seen).extend(notes.iter().map(|n| (n.0.clone(), n.1.clone())));
+        shared.note(&s.id, &family(rt, s), notes)?;
+    }
+    left_out.sort_by(|a, b| a.path.cmp(&b.path));
+    left_out.dedup_by(|a, b| a.path == b.path);
+    left_out.truncate(MAX_LISTED);
+    done.left_out = left_out;
+    Ok(done)
+}
+
+/// What each file has to become, and what stands against it.
+fn plan(s: &Session, root: &Root, records: &[(SessionId, Manifest)]) -> (Vec<Step>, Vec<LeftOut>) {
+    let ws = root.path();
+    let shut = closed(s);
+    let mut left_out: Vec<LeftOut> = vec![];
+    let mut files: BTreeMap<String, Vec<(&SessionId, &Manifest, &Entry)>> = BTreeMap::new();
+    for (session, m) in records {
+        left_out.extend(m.not_kept.iter().chain(&m.skipped).cloned());
+        for e in &m.entries {
+            let rel = relative(ws, Path::new(&e.path)).filter(|r| !shut(r));
+            match rel {
+                Some(rel) => files.entry(rel).or_default().push((session, m, e)),
+                None => left_out.push(LeftOut { path: e.path.clone(), why: "outside the project folder, or closed by a rule".into() }),
+            }
+        }
+    }
+    let mut steps = vec![];
+    for (path, list) in files {
+        let (session, m, first) = list[0];
+        let (_, _, last) = list[list.len() - 1];
+        let now = look(root, &path, MAX_NAMED).0;
+        let target = match (&first.before, first.existed) {
+            (Some(b), _) => b.clone(),
+            (None, false) => State::Absent,
+            // An older checkpoint says nothing about the permissions: the present ones stay.
+            (None, true) => {
+                let mode = if let State::File { mode, .. } = now { mode } else { 0o644 };
+                let content = Checkpoints::new(&*s.store, session).content(&m.checkpoint_id, first).ok().flatten().unwrap_or_default();
+                State::File { hash: crate::ids::sha256_hex(&content), mode, size: content.len() as u64 }
+            }
+        };
+        if now == target {
+            continue;
+        }
+        let out = |why: &str| LeftOut { path: shown(ws, &path), why: why.into() };
+        if m.dropped && matches!(target, State::File { .. }) {
+            left_out.push(out("its earlier content went, to make room for later ones"));
+            continue;
+        }
+        if let State::Uncovered { why, .. } = &now {
+            // It could not be brought back.
+            left_out.push(out(why));
+            continue;
+        }
+        let broken = list.windows(2).any(|w| matches!((&w[0].2.after, &w[1].2.before), (Some(a), Some(b)) if a != b));
+        let conflict = if let Some(why) = list.iter().find_map(|(_, _, e)| e.unsure.clone()) {
+            Some(why)
+        } else if last.after.is_none() {
+            Some("it is not known how the agent left it".to_string())
+        } else if last.after.as_ref() != Some(&now) {
+            Some("someone else changed it after the agent did".to_string())
+        } else if broken {
+            Some("someone else changed it between two changes of the agent".to_string())
+        } else {
+            None
+        };
+        steps.push(Step { path, target, from: (session.clone(), m.checkpoint_id.clone(), first.clone()), now, conflict });
+    }
+    // A new folder that holds something else stays, which is no conflict by itself.
+    let removed: std::collections::HashSet<String> = steps.iter().filter(|s| s.target == State::Absent && s.conflict.is_none()).map(|s| s.path.clone()).collect();
+    for step in steps.iter_mut().filter(|s| s.now == State::Dir && s.target != State::Dir && s.conflict.is_none()) {
+        let inside = root.list(&step.path).unwrap_or_default();
+        let stays = |n: &Option<String>| n.as_ref().is_none_or(|n| !removed.contains(&format!("{}/{n}", step.path)));
+        if inside.iter().any(|(n, _)| stays(n)) {
+            step.conflict = Some("it holds files that are not the agent's, or that stay".into());
+        }
+    }
+    (steps, left_out)
+}
+
+fn put_back(root: &Root, step: &Step, content: Option<&Vec<u8>>) -> Result<(), String> {
+    // Once more, right before: the look above may be a while ago.
+    if look(root, &step.path, MAX_NAMED).0 != step.now {
+        return Err("it changed during the rewind".into());
+    }
+    let p = step.path.as_str();
+    let done = (|| {
+        match (&step.now, &step.target) {
+            (State::Dir, _) => root.remove_dir(p)?,
+            (State::File { .. } | State::Link { .. }, State::Absent | State::Dir) => root.remove(p)?,
+            _ => {}
+        }
+        if !matches!(step.target, State::Absent) {
+            let mut at = 0;
+            while let Some(i) = p[at..].find('/') {
+                if root.meta(&p[..at + i])?.is_none() {
+                    root.make_dir(&p[..at + i])?;
+                }
+                at += i + 1;
+            }
+        }
+        match &step.target {
+            State::File { mode, .. } => root.write(p, content.map_or(&[][..], |c| c), *mode),
+            State::Link { to } => root.put_link(p, to),
+            State::Dir => root.make_dir(p),
+            State::Absent => Ok(()),
+            State::Uncovered { why, .. } => Err(io::Error::other(why.clone())),
+        }
+    })();
+    done.map_err(|e: io::Error| format!("it could not be restored: {e}"))
 }

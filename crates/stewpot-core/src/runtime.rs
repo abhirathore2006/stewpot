@@ -39,6 +39,10 @@ pub struct Runtime {
     pub open_lock: tokio::sync::Mutex<()>,
     /// Background tasks, timers, message budgets and the scheduler.
     pub longrun: crate::extras::LongRun,
+    /// What is known about each project folder.
+    shared: Mutex<HashMap<PathBuf, Arc<crate::shared::Shared>>>,
+    /// Where that is kept.
+    snapshots: PathBuf,
     /// Calls with an idempotency key.
     pub(crate) calls: crate::repeat::Calls,
 }
@@ -78,7 +82,15 @@ impl Runtime {
                 anyhow::bail!("the scratch folder {} and the state folder {} must not be inside one another", cfg.scratch_dir.display(), d.display());
             }
         }
+        let mut snapshots = cfg.data_dir.join("snapshots");
+        let all = snapshots.clone();
+        if store.name() == "memory" {
+            // Nothing is to stay behind.
+            snapshots.push(format!("temporary-{}", uuid::Uuid::now_v7().simple()));
+        }
         let rt = Arc::new(Runtime {
+            shared: Default::default(),
+            snapshots,
             cfg,
             store,
             stopping: CancellationToken::new(),
@@ -89,9 +101,21 @@ impl Runtime {
             calls: Default::default(),
         });
         rt.cleanup_scratch();
+        std::thread::spawn(move || crate::shared::clean(&all));
         crate::repeat::clean(&rt);
         crate::schedule::start(&rt);
         Ok(rt)
+    }
+
+    /// What is known about a project folder.
+    pub(crate) fn shared(&self, workspace: &std::path::Path) -> std::io::Result<Arc<crate::shared::Shared>> {
+        let mut all = lock(&self.shared);
+        if let Some(s) = all.get(workspace) {
+            return Ok(s.clone());
+        }
+        let s = Arc::new(crate::shared::Shared::open(&self.snapshots, workspace)?);
+        all.insert(workspace.into(), s.clone());
+        Ok(s)
     }
 
     /// Every durable event of a session, open here or not.
@@ -203,6 +227,9 @@ impl Runtime {
         }
         for t in &self.cfg.telemetry {
             t.flush().await;
+        }
+        if self.store.name() == "memory" {
+            let _ = std::fs::remove_dir_all(&self.snapshots);
         }
     }
 

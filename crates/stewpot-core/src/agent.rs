@@ -1289,16 +1289,18 @@ async fn handle_call(
         return CallDone::unrun(sig, output);
     }
 
-    // Checkpoint before edits (STB-3).
-    if !plan.writes.is_empty() && stewpot_protocol::flags::is_on(&s.flags, "checkpoints") {
-        let cps = crate::checkpoint::Checkpoints::new(&*s.store, &s.id);
-        if let Ok(id) = cps.create(&plan.writes, s.log.last_seq()) {
-            s.emit(
-                EventKind::CheckpointCreated { checkpoint_id: id, files: plan.writes.iter().map(|p| crate::paths::to_policy_path(p)).collect() },
-                meta.clone(),
-            );
+    // Checkpoints and other sessions in the same folder (STB-3, STB-7).
+    let guard = match crate::checkpoint::before(rt, s, &meta, &spec, &plan, effect).await {
+        Ok(g) => g,
+        Err(why) => {
+            if client_side {
+                s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+            }
+            let output = finished(s, &meta, &spec.name, ToolOutcome::Error, why, started);
+            return CallDone::unrun(sig, output);
         }
-    }
+    };
+    let writes = guard.writes();
 
     let running = Instant::now();
     let (result, outcome) = if client_side {
@@ -1309,6 +1311,7 @@ async fn handle_call(
     let ran = running.elapsed();
     let secrets = rt.cfg.secrets.known_values();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
+    crate::checkpoint::after(rt, s, guard, ok, result.as_ref().ok().and_then(|r| r.task_id.clone())).await;
     let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
     let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
     let output = deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
@@ -1336,6 +1339,7 @@ async fn handle_call(
         }
         stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
     }
+    crate::checkpoint::after_hooks(s, writes).await;
     if let Some(why) = stop {
         lock(&s.live).hook_stop.get_or_insert(why);
     }

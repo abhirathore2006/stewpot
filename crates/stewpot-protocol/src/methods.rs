@@ -12,7 +12,7 @@ use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskI
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
 use crate::tools::ToolSpec;
-use crate::types::{Budgets, Effect, Mode, SessionId, SessionInfo};
+use crate::types::{Budgets, Effect, LeftOut, Mode, SessionId, SessionInfo};
 
 /// A protocol method.
 pub trait Method {
@@ -451,18 +451,59 @@ pub struct SessionSetModelParams {
 pub struct SessionRewindParams {
     /// Session.
     pub session_id: SessionId,
-    /// Checkpoint to restore.
+    /// Checkpoint to restore: one of this session, or of a session it was forked from.
     pub checkpoint_id: String,
+    /// Only say what would happen. Changes no file and starts no session.
+    #[serde(default)]
+    pub preview: bool,
+    /// Files to restore although someone else changed them after the agent did. Each has to be
+    /// named; their present content is kept in the `undo` checkpoint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwrite: Vec<String>,
 }
 
 /// `session/rewind` result: files are restored in place and the conversation
 /// continues in a fork taken just before the checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRewindResult {
-    /// Files restored.
+    /// Files restored. Empty for a preview.
     pub files: Vec<String>,
-    /// The fork holding the rewound conversation.
+    /// The fork holding the rewound conversation; for a preview, the session itself.
     pub session: SessionInfo,
+    /// What was done with each file, or would be.
+    #[serde(default)]
+    pub changes: Vec<RewindChange>,
+    /// What a rewind does not cover: changes that were not kept, and parts of the folder nobody
+    /// looks into. When this is not empty, the folder may differ from how it was.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// Checkpoint that undoes this rewind, when it changed a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+}
+
+/// One file in a rewind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindChange {
+    /// The file or folder.
+    pub path: String,
+    /// What brings it back to the checkpoint.
+    pub action: RewindAction,
+    /// Why it is left as it is, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
+}
+
+/// What a rewind does with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindAction {
+    /// Was deleted, and comes back.
+    Create,
+    /// Gets its earlier content, link target or permissions back.
+    Replace,
+    /// Was not there, and goes away.
+    Remove,
 }
 
 // ------------------------------------------------------------------ turns

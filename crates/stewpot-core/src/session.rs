@@ -254,6 +254,14 @@ pub struct Session {
     pub idempotency: Mutex<HashMap<String, String>>,
     /// Message IDs already delivered (MSG-3).
     pub seen_messages: Mutex<HashSet<String>>,
+    /// When it was opened here, in nanoseconds.
+    pub(crate) opened: i64,
+    /// Files of the project as this session last read or left them (STB-7).
+    pub(crate) seen: Mutex<HashMap<String, crate::shared::State>>,
+    /// Background tasks that may change files, by task.
+    pub(crate) around_tasks: Mutex<HashMap<String, crate::checkpoint::Around>>,
+    /// Held while a checkpoint is written.
+    pub(crate) recording: Mutex<()>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -813,6 +821,10 @@ pub async fn open_session(
         tasks: Mutex::new(BTreeMap::new()),
         idempotency: Mutex::new(HashMap::new()),
         seen_messages: Mutex::new(HashSet::new()),
+        opened: crate::shared::now_ns(),
+        seen: Default::default(),
+        around_tasks: Default::default(),
+        recording: Default::default(),
         meta: Mutex::new(meta.clone()),
         log,
     });
@@ -821,6 +833,7 @@ pub async fn open_session(
     // Restore totals and recover calls interrupted by a crash (STB-2).
     if resumed {
         crate::agent::recover(&session);
+        crate::checkpoint::recover(rt, &session).await;
     }
 
     let tool_specs: Vec<ToolSpec> = lock(&session.live).tools.values().map(|t| t.spec()).collect();

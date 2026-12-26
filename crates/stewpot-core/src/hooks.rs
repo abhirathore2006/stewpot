@@ -685,15 +685,20 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
         };
         if h.extra.background {
             let (h, s, meta, how) = (h.clone(), s.clone(), meta.clone(), how(rt, s, h));
+            let rt = rt.clone();
             tokio::spawn(async move {
+                let around = crate::checkpoint::around(&rt, &s, &meta, format!("hook {}", h.name)).await;
                 let run = run(&h, event, &payload, &s.env.workspace, &how, &CancellationToken::new()).await;
+                crate::checkpoint::over(&rt, &s, around).await;
                 // It came too late to decide anything.
                 let only_said = HookRun { verdict: if run.verdict == HookOutcome::Failed { HookOutcome::Failed } else { HookOutcome::Continue }, add_context: None, stop: None, updated_input: None, ..run };
                 s.emit(only_said.event(event), meta);
             });
             continue;
         }
+        let around = crate::checkpoint::around(rt, s, meta, format!("hook {}", h.name)).await;
         let run = run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await;
+        crate::checkpoint::over(rt, s, around).await;
         s.emit(run.event(event), meta.clone());
         runs.push(run);
     }

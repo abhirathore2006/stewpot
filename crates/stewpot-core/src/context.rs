@@ -125,15 +125,17 @@ pub fn assemble(events: &[Event]) -> Assembled {
                     "Summary of the conversation so far (earlier turns were compacted):\n\n{summary}"
                 )));
             }
-            EventKind::CheckpointRestored { checkpoint_id, files } => {
+            EventKind::CheckpointRestored { checkpoint_id, files, conflicts, .. } => {
                 close_open(&mut msgs, &mut open_calls);
-                push_user(
-                    &mut msgs,
-                    ContentBlock::text(format!(
-                        "[Files were rewound to checkpoint {checkpoint_id}: {}]",
-                        files.join(", ")
-                    )),
-                );
+                let names = |l: &[String]| {
+                    let more = if l.len() > 50 { format!(" and {} more", l.len() - 50) } else { String::new() };
+                    l.iter().take(50).cloned().collect::<Vec<_>>().join(", ") + &more
+                };
+                let mut text = format!("Files were rewound to checkpoint {checkpoint_id}: {}", names(files));
+                if !conflicts.is_empty() {
+                    text.push_str(&format!(". Left as they are, because someone else changed them: {}", names(conflicts)));
+                }
+                push_user(&mut msgs, ContentBlock::text(format!("[{text}]")));
             }
             _ => {}
         }

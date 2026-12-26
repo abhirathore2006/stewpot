@@ -7,7 +7,7 @@ use crate::content::{Message, StopReason, Usage};
 use crate::error::ErrorCode;
 use crate::flags::FlagState;
 use crate::tools::{FileChange, ToolOutcome, ToolSpec};
-use crate::types::{Budgets, Effect, Mode, Origin, ParentRef, Provenance, SessionId};
+use crate::types::{Budgets, Effect, LeftOut, Mode, Origin, ParentRef, Provenance, SessionId};
 
 /// The envelope every event carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -511,13 +511,21 @@ pub enum EventKind {
         /// Last event the summary covers.
         through_seq: u64,
     },
-    /// Files were snapshotted before an edit (STB-3).
+    /// The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
+    /// that names its files this comes before the change; for a command, a hook or a server's tool
+    /// it comes after, with what turned out to have changed.
     #[serde(rename = "checkpoint.created")]
     CheckpointCreated {
         /// Checkpoint ID.
         checkpoint_id: String,
         /// Files captured.
         files: Vec<String>,
+        /// How many more files were captured than `files` names.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u64,
+        /// What the call changed too, but a rewind cannot bring back.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        not_kept: Vec<LeftOut>,
     },
     /// Files and conversation were rewound to a checkpoint.
     #[serde(rename = "checkpoint.restored")]
@@ -526,6 +534,26 @@ pub enum EventKind {
         checkpoint_id: String,
         /// Files restored.
         files: Vec<String>,
+        /// Files left as they are, because someone else changed them after the agent did.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<String>,
+        /// Checkpoint that undoes this rewind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<String>,
+    },
+    /// Two sessions, or a session and something outside Stewpot, changed the same file (STB-7).
+    #[serde(rename = "workspace.conflict")]
+    WorkspaceConflict {
+        /// The file.
+        path: String,
+        /// The other session, when it is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<SessionId>,
+        /// The call was stopped before it could overwrite the other change. When false, the file
+        /// was already replaced.
+        prevented: bool,
+        /// What happened, for people.
+        detail: String,
     },
     /// A budget was reached (CTX-5).
     #[serde(rename = "budget.exceeded")]
@@ -641,6 +669,7 @@ impl EventKind {
             EventKind::ContextCompacted { .. } => "context.compacted",
             EventKind::CheckpointCreated { .. } => "checkpoint.created",
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
+            EventKind::WorkspaceConflict { .. } => "workspace.conflict",
             EventKind::BudgetExceeded { .. } => "budget.exceeded",
             EventKind::TaskUpdated { .. } => "task.updated",
             EventKind::MessageReceived { .. } => "message.received",
@@ -707,6 +736,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "context.compacted",
     "checkpoint.created",
     "checkpoint.restored",
+    "workspace.conflict",
     "budget.exceeded",
     "task.updated",
     "message.received",
