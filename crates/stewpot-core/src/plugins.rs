@@ -559,8 +559,11 @@ pub async fn session_ecosystem(
     }
 
     if on("memory") {
+        // A subagent is not a named agent, though it can have the same name as one.
+        let subagent = meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent);
+        let agent = meta.agent.as_deref().filter(|_| !subagent);
         let store: Arc<dyn MemoryStore> =
-            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &env.workspace, Some(&meta.session_id)).with_agent(meta.agent.as_deref())));
+            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &env.workspace, Some(&meta.session_id)).with_agent(agent)));
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));

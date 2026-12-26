@@ -22,6 +22,7 @@ pub mod import;
 pub mod interfaces;
 pub mod memory;
 pub mod paths;
+pub mod patterns;
 pub mod plugins;
 pub mod provider;
 pub mod reviewer;

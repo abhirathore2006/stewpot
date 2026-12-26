@@ -197,6 +197,22 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     (ok, summary)
 }
 
+/// Start a subagent as `core.agent` would, wait for it, and return whether it finished and its answer.
+pub(crate) async fn run_to_end(h: &crate::extras::Harness, input: &Value, cancel: CancellationToken) -> (bool, String) {
+    let child = match start_child(&h.rt, &h.session, input).await {
+        Ok(c) => c,
+        Err(e) => return (false, e),
+    };
+    let task = input.get("task").and_then(Value::as_str).unwrap_or_default().to_string();
+    h.session.emit(EventKind::SubagentStarted { child: child.session.id.clone(), name: child.name.clone(), task: task.clone() }, h.meta.clone());
+    // Run in its own task so an interrupt of the parent still lets the child stop cleanly, report
+    // and close, even though this call returns at once.
+    let (rt, parent, meta) = (h.rt.clone(), h.session.clone(), h.meta.clone());
+    tokio::spawn(async move { run_child(&rt, &parent, &child, task, meta, cancel).await })
+        .await
+        .unwrap_or_else(|e| (false, format!("The subagent failed: {e}")))
+}
+
 #[async_trait]
 impl Tool for AgentTool {
     fn spec(&self) -> ToolSpec {

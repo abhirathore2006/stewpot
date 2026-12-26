@@ -74,6 +74,7 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
     let mut tools: Vec<Arc<dyn Tool>> = vec![];
     if on("subagents") {
         tools.push(Arc::new(crate::subagent::AgentTool));
+        tools.push(Arc::new(crate::patterns::TeamTool));
     }
     if on("messaging") {
         tools.push(Arc::new(crate::messaging::MessageTool));

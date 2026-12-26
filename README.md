@@ -143,6 +143,10 @@ Daily limits count in UTC and include the agent's subagents. A limit is checked 
 go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `limits` replaces all of an
 agent's limits, so repeat the ones you want to keep.
 
+For work inside one session, the `core.team` tool runs subagents in three ready-made ways: `fan_out` (at the same time, with
+an optional merge), `pipeline` (each gets the result before it) and `review` (a second subagent that cannot change anything
+checks the work and sends it back). A session can start up to 16 subagents in total.
+
 ## What it remembers
 
 | Layer | Lasts | Seen by |

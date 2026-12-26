@@ -1633,3 +1633,74 @@ async fn earlier_sessions_can_be_searched() {
     assert!(!found.contains("secret project"), "{found}");
     assert!(h.order(&new, "core__history", json!({"query": "kubernetes"})).await.contains("Nothing found"));
 }
+
+/// Make one call, then report its output as the answer.
+async fn call_once(h: &mut H, id: &str, input: Value) -> (ToolOutcome, String) {
+    let events = h.turn(id, &format!("do core__team {input}")).await;
+    finished_outputs(&events).pop().unwrap()
+}
+
+/// Subagents answer with `reply`; the parent follows `do` orders.
+fn workers(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> Arc<Model> {
+    Model::routed(move |req| {
+        let first = req.messages[0].content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.clone()) } else { None }).collect::<String>();
+        match first.strip_prefix("do core__team ") {
+            Some(input) if !answering_tool(req) => call("o1", "core__team", serde_json::from_str(input).unwrap()),
+            Some(_) => Message::assistant_text("done"),
+            None => Message::assistant_text(reply(&first)),
+        }
+    })
+}
+
+#[tokio::test]
+async fn team_patterns_split_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = workers(|t| {
+        if t.starts_with("Check whether") {
+            if t.contains("second try") { "APPROVED".into() } else { "Add a title.".into() }
+        } else if t.contains("Add a title.") {
+            "second try".into()
+        } else if t.starts_with("merge") {
+            format!("merged {}", t.matches("(done)").count())
+        } else {
+            format!("[{}]", t.replace('\n', " "))
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    let (_, out) = call_once(&mut h, &id, json!({"pattern": "fan_out", "tasks": ["a", "b", "c"]})).await;
+    assert!(out.contains("## Task 1 (done)\n[a]") && out.contains("## Task 3 (done)\n[c]"), "{out}");
+    let id = h.create(json!({})).await;
+    let (_, out) = call_once(&mut h, &id, json!({"pattern": "fan_out", "tasks": ["a", "b"], "combine": "merge"})).await;
+    assert_eq!(out, "merged 2");
+    let id = h.create(json!({})).await;
+    let (_, out) = call_once(&mut h, &id, json!({"pattern": "pipeline", "tasks": ["one", "two"]})).await;
+    assert!(out.starts_with("[two") && out.contains("[one]"), "{out}");
+    let id = h.create(json!({})).await;
+    let (o, out) = call_once(&mut h, &id, json!({"pattern": "review", "tasks": ["write"], "criteria": "has a title"})).await;
+    assert_eq!((o, out.as_str()), (ToolOutcome::Ok, "Approved in round 2.\n\nsecond try"));
+    let id = h.create(json!({})).await;
+    let (o, out) = call_once(&mut h, &id, json!({"pattern": "review", "tasks": ["write"], "criteria": "has a title", "rounds": 1})).await;
+    assert!(o == ToolOutcome::Error && out.contains("Not approved after 1 rounds"), "{out}");
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, &format!("do core__team {}", json!({"pattern": "review", "tasks": ["write"], "criteria": "x", "reviewer": "default"}))).await;
+    assert!(finished_outputs(&events)[0].1.contains("Nothing was started"));
+    assert!(!events.iter().any(|e| matches!(e.kind, EventKind::SubagentStarted { .. })));
+}
+
+#[tokio::test]
+async fn subagents_have_no_agent_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let first = format!("{:?}", req.messages[0].content);
+        match (answering_tool(req), first.contains("save it")) {
+            (true, _) => Message::assistant_text(format!("result: {}", last_text(req))),
+            (false, true) => call("m1", "core__memory_write", json!({"op": "add", "scope": "agent", "text": "x"})),
+            (false, false) => call("a1", "core__agent", json!({"task": "save it"})),
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let events = h.turn(&a, "go").await;
+    assert!(finished_outputs(&events).last().unwrap().1.contains("only a named agent"), "{events:?}");
+}
