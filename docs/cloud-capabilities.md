@@ -1,7 +1,7 @@
 # Cloud and always-on capabilities
 
-Status: **proposal, 26 December 2026. The direction is the owner's; the staging and details are proposed. Nothing here
-is built unless "Today" says so.**
+Status: **a plan of 26 December 2026 that is mostly built. The direction is the owner's; the staging and details were
+proposed.** "Today" says what exists. [What is built, one by one](capabilities.md) names the test for each.
 
 "Today" was checked against the code. Statements about other systems come from their documentation, or for OpenWorker
 from reading its source; none of them was run.
@@ -70,7 +70,6 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or worker and reviewer; a lead with workers uses named agents and the task list | Starting a pattern from the SDKs without a model |
 | CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team`. The web app shows it live | |
 | CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
-
 | CLD-50 | **A leader that takes decisions** | Built. `agent/set_leader`: a leader answers its workers' approval requests, within the limits below | Answer workers' questions; work across processes; assign work through the shared task list (CLD-37) |
 
 **What a leader may do.** Plan, assign and reorder work, start and stop workers, answer their questions, accept or
@@ -117,7 +116,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
 | CLD-8, 19 | **Leave and come back** | Built. The CLI, the web app and the TypeScript and Python SDKs reconnect and go on after the last event, with the same calls as locally. A message or a new session sent again with its key is not run twice, also after a restart. What arrives in the last instant of a turn starts the next one | Automatic reconnect in the Rust SDK |
 | CLD-20 | **Sign-in to remote MCP servers** | Built, not yet tried with a real service. `stewpot mcp login`, on the computer that runs Stewpot, following the 2026-07-28 revision ([docs/mcp.md](mcp.md)) | Starting it from the web app; a client metadata document at a public address |
-| CLD-7 | **Secrets stay out of the sandbox** | Built, tried on macOS only. `stewpot credentials`, then `--credential NAME`: the proxy of each command adds the value for exact hosts, over verified TLS, after asking you ([docs/credentials.md](credentials.md)) | A run on Linux; request signing as for AWS; Go and Java programs; setting it up from the web app |
+| CLD-7 | **Secrets stay out of the sandbox** | Built. The proxy is tested on macOS and Linux; a command that uses it was tried on macOS only. `stewpot credentials`, then `--credential NAME`: the proxy of each command adds the value for exact hosts, over verified TLS, after asking you ([docs/credentials.md](credentials.md)) | A command that uses one on Linux; request signing as for AWS; Go and Java programs; setting it up from the web app |
 
 ## Stage 2: more reach
 
@@ -131,7 +130,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked. Missing: logs |
 | CLD-24 | **Agent versions and rollback** | Missing |
 | CLD-25 | **Sessions that last for weeks** | Partial |
-| CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged, memory behind the store |
+| CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged |
 | CLD-49 | **Agents on different Stewpots working together**, over A2A | Partial. Others can call Stewpot, and get push updates if the operator allows it; it cannot call them |
 
 ## Stage 3: only if it is needed

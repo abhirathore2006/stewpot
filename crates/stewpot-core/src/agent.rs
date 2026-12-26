@@ -1109,7 +1109,6 @@ async fn handle_call(
     let pol = lock(&s.live).policy.clone();
     let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
     emit_decision(s, &meta, &spec.name, &decision, effect);
-    // Extra PermissionPolicy implementations can only tighten.
     loop {
         decision = match decision {
             Decision::NeedsReview(p) => {

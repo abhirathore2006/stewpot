@@ -224,6 +224,15 @@ fn whole(cut: &mut Vec<u8>, bytes: &[u8]) -> String {
     String::from_utf8_lossy(&std::mem::replace(cut, rest)).into_owned()
 }
 
+/// Kills a process and all it started when dropped.
+struct Group(u32);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        kill_tree(self.0);
+    }
+}
+
 /// Like [`run_command`], giving each piece of output to `sink` with whether it came from stderr.
 /// With `linger`, a process left in the background that keeps the output open is waited for only
 /// that long after the command itself ended, and then the call counts as timed out.
@@ -271,6 +280,9 @@ pub(crate) async fn run_streams(
     }
     let mut child = c.spawn()?;
     let pid = child.id().unwrap_or(0);
+    // What the command started goes with it, however this ends (STB-11). An interrupted call is
+    // dropped in the middle, and then only the command itself would be killed.
+    let _group = Group(pid);
 
     if let (Some(input), Some(mut stdin)) = (cmd.stdin.clone(), child.stdin.take()) {
         tokio::spawn(async move {
@@ -356,8 +368,6 @@ pub(crate) async fn run_streams(
             }
         }
     };
-    // Reap anything still in the group (STB-11).
-    kill_tree(pid);
     out.status = status;
     out.output = String::from_utf8_lossy(&kept).into_owned();
     Ok(out)

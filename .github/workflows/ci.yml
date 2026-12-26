@@ -192,6 +192,8 @@ jobs:
       # The protocol schema and generated SDK types must match the Rust source.
       - run: cargo xtask schema --check
       - run: cargo xtask sdk --check
+      # Every requirement is in docs/capabilities.md, and the tests it names exist.
+      - run: python3 site/build.py --check
 
   secrets:
     runs-on: ubuntu-latest

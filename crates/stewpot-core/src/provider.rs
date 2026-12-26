@@ -276,6 +276,47 @@ impl RetryingProvider {
 mod tests {
     use super::*;
 
+    /// Always fails in the same way, and counts how often it is asked.
+    struct Broken(ProviderErrorKind, std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl ModelProvider for Broken {
+        fn id(&self) -> &str {
+            "broken"
+        }
+        async fn complete(&self, _: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProviderError::new(self.0, "no"))
+        }
+    }
+
+    /// Answers with the model it was asked for.
+    struct Works;
+
+    #[async_trait]
+    impl ModelProvider for Works {
+        fn id(&self) -> &str {
+            "works"
+        }
+        async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+            Ok(ModelResponse { message: Message::assistant_text("hi"), stop_reason: stewpot_protocol::StopReason::EndTurn, usage: Default::default(), model: req.model.clone() })
+        }
+    }
+
+    #[tokio::test]
+    async fn what_may_pass_is_tried_again_and_then_the_next_one_answers() {
+        let req = ModelRequest { model: String::new(), system: String::new(), messages: vec![], tools: vec![], max_tokens: 1, temperature: None, thinking_budget: None };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (kind, asked) in [(ProviderErrorKind::RateLimited, 3), (ProviderErrorKind::Transient, 3), (ProviderErrorKind::Auth, 1)] {
+            let broken = Arc::new(Broken(kind, Default::default()));
+            let chain = RetryingProvider::new(vec![(broken.clone(), "a".into()), (Arc::new(Works), "b".into())]).with_retries(2, Duration::from_millis(1));
+            let r = chain.complete(&req, &tx, &Default::default()).await.unwrap();
+            assert_eq!((broken.1.load(std::sync::atomic::Ordering::SeqCst), r.model.as_str(), chain.asked()), (asked, "b", ("works", "b")));
+            let alone = RetryingProvider::new(vec![(broken, "a".into())]).with_retries(0, Duration::ZERO);
+            assert_eq!(alone.complete(&req, &tx, &Default::default()).await.err().unwrap().kind, kind);
+        }
+    }
+
     #[test]
     fn wire_names() {
         assert_eq!(wire_name("core.read"), "core__read");

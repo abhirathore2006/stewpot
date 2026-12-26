@@ -98,4 +98,5 @@ They fail; they do not send the request without protection.
 - **The value is in a file** (`auth/credentials.json`, owner-only). Agents are denied it, but programs that run
   as you without the sandbox are not: hooks, MCP servers, anything you start. Backups leave it out unless you
   use `--with-secrets`.
-- **It needs a sandbox**, so it does not work on Windows. On Linux the code is there and has never been run.
+- **It needs a sandbox**, so it does not work on Windows. On Linux only the proxy is tested, in CI; a command in the
+  sandbox that uses it has never been run there.

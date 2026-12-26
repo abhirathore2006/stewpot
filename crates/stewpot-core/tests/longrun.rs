@@ -2656,6 +2656,74 @@ async fn schedules_need_what_starting_a_session_needs() {
     }
 }
 
+/// PROTO-9, POL-9: a request nobody answers is a no, once its time is up.
+#[tokio::test]
+async fn an_unanswered_request_ends_as_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", json!({"path": "new.txt", "new_string": "x"})), Message::assistant_text("fine")]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let mut cfg = engine_cfg(dir.path(), model, false);
+    cfg.approval_timeout = Duration::from_millis(200);
+    h.engine = Engine::new(cfg).unwrap();
+    let id = h.create(json!({"mode": "manual"})).await;
+    let events = h.turn(&id, "write it").await;
+    assert!(events.iter().any(|e| matches!(e.kind, EventKind::ApprovalResolved { timed_out: true, decision: ApprovalDecision::Reject, .. })), "{events:?}");
+    assert_eq!(finished_outputs(&events)[0].0, ToolOutcome::Rejected);
+    assert!(!h.ws.join("new.txt").exists());
+}
+
+/// SCR-9 and STB-11: at the start, scratchpads of sessions closed long enough ago go. Others stay.
+#[tokio::test]
+async fn old_scratchpads_go_when_stewpot_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let (closed, open) = (h.create(json!({})).await, h.create(json!({})).await);
+    h.call("session/close", json!({"session_id": closed})).await.unwrap();
+    h.engine.shutdown().await;
+    drop(h);
+    let pad = |id: &str| dir.path().join("scratch").join(id).exists();
+    for (keep, stays) in [(Duration::from_secs(3600), true), (Duration::ZERO, false)] {
+        let mut cfg = engine_cfg(dir.path(), Model::scripted(vec![]), false);
+        cfg.scratch_retention = keep;
+        Engine::new(cfg).unwrap().shutdown().await;
+        assert_eq!((pad(&closed), pad(&open)), (stays, true), "{keep:?}");
+    }
+}
+
+/// TASK-3: a background task that a crash cut off is reported as lost.
+#[tokio::test]
+async fn a_task_cut_off_by_a_crash_is_reported_as_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__shell", json!({"command": "sleep 20", "background": true})), Message::assistant_text("started")]);
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let after = tempfile::tempdir().unwrap();
+    copy_without_locks(&dir.path().join("data"), &after.path().join("data"));
+    let there = harness_at(after.path(), Model::scripted(vec![]), false);
+    there.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let tasks = there.call("task/list", json!({"session_id": id})).await.unwrap();
+    assert_eq!((tasks["tasks"].as_array().unwrap().len(), &tasks["tasks"][0]["state"]), (1, &json!("lost")), "{tasks}");
+    assert!(there.events(&id).await.iter().any(|e| matches!(&e.kind, EventKind::TaskUpdated { task } if task.state == TaskState::Lost)));
+}
+
+/// SUB-3: a subagent described in the configuration gets its own prompt, model, mode and tools.
+#[tokio::test]
+async fn a_subagent_can_be_described_in_the_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let toml = "[agents.reader]\ndescription = \"Reads\"\nprompt = \"You only read.\"\ntools = [\"core.read\"]\nmodel = \"fake/small\"\nmode = \"plan\"\n";
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), toml).unwrap();
+    let model = Model::scripted(vec![call("c1", "core__agent", json!({"task": "read it", "agent": "reader"})), Message::assistant_text("read"), Message::assistant_text("ok")]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "go").await;
+    let seen = model.seen.lock().unwrap();
+    assert!(seen[1].model.ends_with("small") && seen[1].system.contains("You only read."), "{}", seen[1].model);
+    assert_eq!(seen[1].tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["core__read"]);
+    assert!(!seen[0].system.contains("You only read."));
+}
+
 /// Copy a data folder that is in use. Windows lets nobody else read a locked file.
 fn copy_without_locks(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();

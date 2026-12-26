@@ -617,13 +617,18 @@ impl Loader<'_> {
             let user = self.data_dir.join("config.toml");
             self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
         }
-        if !wants_user && sources.contains(&ConfigSource::UserLimits) {
+        if !wants_user {
+            // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.
             // Nothing that loosens comes along.
             let mut rest = LoadedConfig::default();
             if let Some(sys) = &self.system_path {
                 self.load_file(&mut rest, sys, policy::Layer::System, FlagSource::System, "system");
             }
-            self.load_file(&mut rest, &self.data_dir.join("config.toml"), policy::Layer::User, FlagSource::User, "user");
+            out.flags = rest.flags.iter().filter(|f| rest.locked_flags.contains(&f.name)).cloned().collect();
+            if sources.contains(&ConfigSource::UserLimits) {
+                self.load_file(&mut rest, &self.data_dir.join("config.toml"), policy::Layer::User, FlagSource::User, "user");
+            }
+            out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;
             out.review_all = rest.review_all;
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
@@ -917,6 +922,38 @@ mod tests {
         let e = env(dir.path());
         let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[]);
         assert!(out.model.is_none() && out.items.is_empty());
+    }
+
+    #[test]
+    fn the_administrators_limits_hold_for_every_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("system.toml");
+        let toml = "mode = \"auto\"\nmodel = \"x/y\"\nreview_all = true\nlocked_flags = [\"tools.code_mode\"]\n[flags]\n\"tools.code_mode\" = false\n\"tools.search\" = true\n\
+                    [[deny]]\nid=\"admin\"\nmatch=\"tool\"\ntool=\"core.shell\"\n[[allow]]\nid=\"a\"\nmatch=\"tool\"\ntool=\"*\"\n[mcp_servers.x]\ncommand=\"true\"\n";
+        std::fs::write(&system, toml).unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.edit\"\n").unwrap();
+        let e = env(dir.path());
+        let l = Loader { data_dir: dir.path(), system_path: Some(system), env: &e };
+        for (sources, deny) in [(vec![], vec!["admin"]), (vec![ConfigSource::Project], vec!["admin"]), (vec![ConfigSource::UserLimits], vec!["admin", "mine"])] {
+            let out = l.load(&sources);
+            assert_eq!(out.deny.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), deny);
+            assert!(out.review_all && out.allow.is_empty() && out.mcp_servers.is_empty() && out.mode.is_none() && out.model.is_none());
+            // A session cannot turn a locked flag on, and gets no other choice of the administrator.
+            assert_eq!(out.flags.iter().map(|f| (f.name.as_str(), f.enabled)).collect::<Vec<_>>(), [("tools.code_mode", false)]);
+            assert_eq!(out.locked_flags, ["tools.code_mode"]);
+        }
+        assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
+    }
+
+    #[test]
+    fn long_instructions_are_cut_and_keep_their_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("AGENTS.md");
+        std::fs::write(&path, format!("x{}", "é".repeat(MAX_INSTRUCTIONS))).unwrap();
+        let mut out = LoadedConfig::default();
+        load_instructions(&mut out, &path, "project:AGENTS.md");
+        assert_eq!((out.instructions[0].0.as_str(), out.instructions[0].1.len()), ("project:AGENTS.md", MAX_INSTRUCTIONS - 1));
+        assert!(out.items[0].note.as_ref().unwrap().contains("truncated"));
     }
 
     #[test]

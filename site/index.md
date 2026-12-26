@@ -1,6 +1,6 @@
 <div class="pot"><img src="mark.svg" alt="" width="88" height="88"><h1>One pot for every agent</h1></div>
 
-<p class="lead">Stewpot runs AI agents on your own computer or server. Every tool call goes through one policy, every command runs in a sandbox, and every session is a log you can resume, rewind and check.</p>
+<p class="lead">Stewpot runs AI agents on your own computer or server. Every tool call goes through one policy, every command an agent runs is in a sandbox, and every session is a log you can resume, rewind and check.</p>
 
 <div class="go"><a class="main" href="quick-start.html">Quick start</a><a href="https://github.com/abhirathore2006/stewpot">Source on GitHub</a></div>
 

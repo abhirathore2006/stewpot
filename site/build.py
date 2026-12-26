@@ -3,9 +3,11 @@
 
     site/build.py            build into target/site/book, and check every link inside the site
     site/build.py --serve    then show it on http://127.0.0.1:3000
+    site/build.py --check    only check docs/capabilities.md, without mdbook
 
 Needs mdbook. A new file in docs/ appears by itself; give it a place in PAGES to choose where.
 """
+import collections
 import html.parser
 import pathlib
 import re
@@ -51,6 +53,7 @@ PAGES = [
         ("standards.md", "Standards", "docs/standards.md"),
         ("threat-model.md", "Threat model", "docs/threat-model.md"),
         ("status.md", "What is built", "# Status"),
+        ("capabilities.md", "What is built, one by one", "docs/capabilities.md"),
         ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
         ("requirements.md", "Requirements", "docs/requirements.md"),
         ("development.md", "Development", "# Development"),
@@ -87,7 +90,62 @@ def slug(heading):
     return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", heading.strip().lower()))
 
 
+def check_capabilities():
+    """docs/capabilities.md has every requirement once, right counts, and names only tests that exist."""
+    docs, bad = ROOT / "docs", []
+    wanted = re.findall(r"^\|\s*([A-Z]+-\d+)\s*\|", (docs / "requirements.md").read_text(), re.M)
+    for prefix, numbers in re.findall(r"^\|\s*([A-Z]+)-(\d+(?:, \d+)*)\s*\|", (docs / "cloud-capabilities.md").read_text(), re.M):
+        wanted += [f"{prefix}-{n}" for n in numbers.split(", ")]
+    text = (docs / "capabilities.md").read_text()
+    rows = re.findall(r"^\| ([A-Z]+-\d+) \| ([^|]+) \| (.*) \|$", text, re.M)
+    have = [r[0] for r in rows]
+    bad += [f"{i} is missing" for i in wanted if i not in have]
+    bad += [f"{i} is not a requirement" for i in have if i not in wanted]
+    bad += [f"{i} is listed {n} times" for i, n in collections.Counter(have).items() if n > 1]
+
+    files = dict(re.findall(r"^\| ([a-z0-9-]+) \| \[[^\]]+\]\(\.\./([^)]+)\) \|$", text, re.M))
+    found = {name: (ROOT / f).read_text() if (ROOT / f).is_file() else None for name, f in files.items()}
+    bad += [f"{files[name]} does not exist" for name, source in found.items() if source is None]
+    shapes = {
+        ".rs": r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:(?:#\[(?!ignore)[^\]]*\]|//[^\n]*)\s*)*(?:async )?fn %s\(",
+        ".py": r"(?:def %s\(|say\(\"%s\"\))",
+        ".mjs": r"^test\(\"%s\"",
+        ".sh": r"^say \"%s\"$",
+    }
+
+    def exists(name, test):
+        shape = shapes[pathlib.Path(files[name]).suffix]
+        return re.search(shape.replace("%s", re.escape(test)), found[name], re.M)
+
+    for name, test in sorted(set(re.findall(r"`([a-z0-9-]+)::([^`]+)`", text))):
+        if name not in files:
+            bad.append(f"{name} is not in the list of test files")
+        elif found[name] is not None and not exists(name, test):
+            bad.append(f"there is no test {test} in {files[name]}")
+
+    states = ["Built", "Built, not tested", "Partial", "Missing"]
+    bad += [f"{i}: unknown state {s}" for i, s, _ in rows if s not in states]
+    bad += [f"{i} is built, but no test is named" for i, s, why in rows if s == "Built" and "::" not in why]
+    parts = re.split(r"^## (.+)$", text, flags=re.M)
+    counts = {}
+    for title, part in zip(parts[1::2], parts[2::2]):
+        got = collections.Counter(re.findall(r"^\| [A-Z]+-\d+ \| ([^|]+) \|", part, re.M))
+        if got:
+            counts[f"[{title}](#{slug(title)})"] = [str(got[s]) for s in states]
+    every = collections.Counter(s for _, s, _ in rows)
+    counts[f"**All {len(rows)}**"] = [f"**{every[s]}**" for s in states]
+    for area, numbers in counts.items():
+        if f"| {area} | {' | '.join(numbers)} |" not in text:
+            bad.append(f"the summary should say: {area}: {', '.join(numbers)}")
+    if bad:
+        sys.exit("docs/capabilities.md:\n  " + "\n  ".join(bad))
+    print(f"{len(rows)} requirements, each listed once")
+
+
 def main():
+    check_capabilities()
+    if "--check" in sys.argv:
+        return
     pages = [(part, list(items)) for part, items in PAGES]
     known = {src for _, items in pages for _, _, src in items}
     for f in sorted((ROOT / "docs").glob("*.md")):

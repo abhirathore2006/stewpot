@@ -7,8 +7,8 @@ safe, steady work comes out.
 
 Stewpot is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written
 in Rust, with SDKs for TypeScript, Python and Rust. Every tool call goes through one policy
-pipeline, every command runs in an OS sandbox, and every session is an append-only,
-hash-chained log you can resume, fork, rewind and replay.
+pipeline, every command an agent runs is in an OS sandbox on macOS and Linux, and every session
+is an append-only, hash-chained log you can resume, fork and rewind.
 
 **[Read the documentation](https://abhirathore2006.github.io/stewpot/)**
 
@@ -259,7 +259,7 @@ stewpot notices test
 
 Store a key for exact hosts and name it when you start a session. The command sends its request without the key, and
 Stewpot's proxy adds it on the way, after asking you the first time. It works with `curl`, `git` over HTTPS and many
-languages, on macOS; the Linux code has not been run.
+languages, on macOS. On Linux only the proxy itself is tested, not a command in the sandbox that uses it.
 
 ```sh
 stewpot credentials add github-git --host github.com --path /me/project --basic x-access-token
@@ -301,7 +301,7 @@ stewpot --remote resume last
 stewpot disconnect pot                       # signs this laptop out
 ```
 
-`run`, `resume`, `sessions`, `events`, `explain`, `agents`, `artifacts` and `memory` work with `--remote`. With several
+`run`, `resume`, `sessions`, `events`, `explain`, `agents`, `schedules`, `approvals`, `artifacts` and `memory` work with `--remote`. With several
 servers, name one: `--remote=pot`. `STEWPOT_REMOTE=pot` makes it the default. Commands and files stay on the server.
 
 When the link drops, the command line connects again and goes on after the last event it saw. A message is never run twice,
@@ -413,8 +413,9 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed.
-- **Untrusted content is labelled.** Tool, MCP, web and other-session content reaches the
+  session scratchpad, network off unless a host is allowed. Time and output are limited, memory
+  and CPU are not. Hooks and local MCP servers run outside it.
+- **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
   model as data, never as instructions. Project config loads only in folders you trust.
 - **Clients are authenticated and scoped.** Seven scopes; automation tokens cannot loosen
   modes; approvals are single-use.
@@ -442,6 +443,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `desktop` | The desktop app, built apart from the rest |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
+| `docs/capabilities.md` | Each requirement with its state and the test that shows it |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
@@ -454,7 +456,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | --- | --- |
 | M0 foundations: schema, policy, auth, flags, threat model, CI | Done |
 | M1 core loop: sessions, tools, sandbox, providers, resume, replay | Done |
-| M2 SDKs: TypeScript, Python, Rust, codegen | Done |
+| M2 SDKs: TypeScript, Python, Rust, codegen | Mostly done |
 | M3 safe autonomy: auto-mode reviewer, hooks, budgets, checkpoints | Done |
 | M4 ecosystem: MCP client, skills, memory, declarative tools, plugins | Partly done |
 | M5 long-running agents: subagents, tasks, timers, schedules, messaging | Partly done |
@@ -467,13 +469,16 @@ its tools, and each call passes the same policy checks as a direct one.
 Tool search (TOOL-12) is experimental too: with `--enable tools.search` and more than 20 outside
 tools, the model sees a search tool instead of the whole catalogue.
 
-Not built yet:
+**[What is built, one by one](docs/capabilities.md)** has every requirement with its state, the test that shows it, and the
+largest gaps in order. In short, not built yet:
 
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
-- **Other:** OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
+- **SDKs:** hooks from your program, one test suite for all three, and published packages.
+- **Other:** limits on memory and CPU, releases, separate copies of a workspace for agents that work side by side,
+  OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

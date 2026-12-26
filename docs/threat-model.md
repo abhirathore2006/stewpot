@@ -54,7 +54,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 1. **Transport → engine.** Every request is size- and depth-limited before parsing (CSEC-10), authenticated (CSEC-2), and checked against the method's scope (CSEC-6).
 2. **Engine → session.** A client sees only sessions of its owner, and only those its token names (CSEC-12). Unknown and invisible sessions return the same `not_found`.
 3. **Model → tools.** Every tool call goes through `stewpot_policy::decide`. Only that crate can mint an `ApprovalToken`, and tools run only with the action the token approved.
-4. **Tools → OS.** Shell commands run in the sandbox with the approved read and write roots, network off by default, a clean allowlisted environment, rlimits and a wall-clock timeout that kills the process group.
+4. **Tools → OS.** Shell commands run in the sandbox with the approved read and write roots, network off by default, a clean allowlisted environment, a limit on output and a wall-clock timeout. A timeout or an interrupt kills the process group. The administrator's deny rules, `review_all` and locked flags (`/etc/stewpot/config.toml`) hold for every session, also for one that names no configuration.
 
 ## Threats and mitigations
 
@@ -161,6 +161,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 
 These are accepted for now and listed so nobody relies on protection that does not exist.
 
+- **Commands have no limit on memory or CPU.** One can slow down or exhaust the computer until its time runs out. In a container, set limits there.
 - **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
 - **Unrestricted network includes local Unix sockets.** A session allowed any host can also connect to socket files such as Docker's, on macOS and Linux. With no network or a host allowlist, they are blocked.
 - **The environment of your other programs, on macOS.** The system shows it to any process of the same user. The sandbox now denies that, with a pair of rules that Apple does not document and that were checked on macOS 26.2 only; a test tries the theft, so run it after a system update. Versions up to `a98f6df` did not deny it. A command run *without* the sandbox can still read it, so a model key is better stored with `stewpot login` than kept in the environment of the Stewpot service.

@@ -17,11 +17,13 @@ use tokio::sync::mpsc;
 struct Scripted {
     steps: Mutex<VecDeque<Message>>,
     seen: Mutex<Vec<ModelRequest>>,
+    /// Whether each answer costs a cent.
+    cost: std::sync::atomic::AtomicBool,
 }
 
 impl Scripted {
     fn new(steps: Vec<Message>) -> Arc<Self> {
-        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]) })
+        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]), cost: Default::default() })
     }
 }
 
@@ -38,7 +40,7 @@ impl ModelProvider for Scripted {
             let _ = deltas.send(StreamDelta::Text(text));
         }
         let stop = if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
-        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, ..Default::default() }, model: req.model.clone() })
+        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, cost_usd: self.cost.load(SeqCst).then_some(0.01), ..Default::default() }, model: req.model.clone() })
     }
 }
 
@@ -905,4 +907,198 @@ async fn large_catalogues_are_found_by_search() {
         }
         assert_eq!(finished_outputs(&events)[1], (ToolOutcome::Ok, "ran mcp.crm.create_ticket".into()));
     }
+}
+
+/// Claims the read role, and answers with more text than fits.
+struct LongReader;
+
+#[async_trait]
+impl Tool for LongReader {
+    fn spec(&self) -> ToolSpec {
+        let base = Meet { kind: ToolKind::Builtin, name: "test.read", parallel: false, running: Arc::default() }.spec();
+        ToolSpec { role: Some(ToolRole::Read), capabilities: CapabilityDecl { max_output: Some(1000), ..CapabilityDecl::read_only() }, ..base }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan::default())
+    }
+    async fn run(&self, _: Value, _: ToolContext) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::ok(format!("{}the end", "é".repeat(5000))))
+    }
+}
+
+/// TOOL-3 and TOOL-14: one tool per role, and `config/explain` says which one won.
+/// TOOL-11 and CTX-4: what is over the limit is kept in the scratchpad, where the agent can read it.
+#[tokio::test]
+async fn a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside() {
+    let model = Scripted::new(vec![call("c1", "test__read", json!({}))]);
+    let mut h = harness_tools(tempfile::tempdir().unwrap(), model.clone(), Scope::ALL.to_vec(), vec![Arc::new(LongReader)]);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go", Some("allow_once")).await;
+    let names: Vec<_> = model.seen.lock().unwrap()[0].tools.iter().map(|t| t.name.clone()).collect();
+    assert!(names.contains(&"test__read".into()) && !names.contains(&"core__read".into()), "{names:?}");
+    let explained = h.call("config/explain", json!({"session_id": id})).await.unwrap().to_string();
+    assert!(explained.contains("replaced by test.read for role Read"), "{explained}");
+
+    let (outcome, out) = finished_outputs(&events).remove(0);
+    assert!(outcome == ToolOutcome::Ok && out.len() < 1200 && !out.contains("the end"), "{out}");
+    let kept = "scratch:.outputs/c1.txt";
+    assert!(out.contains(kept) && events.iter().any(|e| matches!(&e.kind, EventKind::ToolFinished { output_ref: Some(r), .. } if r == kept)));
+    let whole = std::fs::read_to_string(h._dir.path().join("scratch").join(&id).join(".outputs/c1.txt")).unwrap();
+    assert!(whole.len() > 10_000 && whole.ends_with("the end"));
+}
+
+/// CTX-2, CTX-3 and SCR-4: the summary replaces what was said, except what the user said, the
+/// files changed and the notes. The log keeps everything.
+#[tokio::test]
+async fn compaction_keeps_what_the_user_said_the_changed_files_and_the_notes() {
+    let model = Scripted::new(vec![
+        call("c1", "core.edit", json!({"path": "README.md", "old_string": "hello", "new_string": "goodbye"})),
+        Message::assistant_text(format!("chatter {}", "x".repeat(700_000))),
+        Message::assistant_text("THE SUMMARY"),
+        Message::assistant_text("going on"),
+    ]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"allow": [{"id": "e", "match": "tool", "tool": "core.edit"}]})).await;
+    let first = h.turn(&id, "never touch the lemons", None).await;
+    assert!(!kinds(&first).contains(&"context.compacted"));
+    std::fs::write(h._dir.path().join("scratch").join(&id).join("notes.md"), "remember the plums").unwrap();
+    let events = h.turn(&id, "go on", None).await;
+    assert!(kinds(&events).contains(&"context.compacted"), "{:?}", kinds(&events));
+    assert_eq!(turn_result(&events).1.as_deref(), Some("going on"));
+
+    let after = serde_json::to_string(&model.seen.lock().unwrap().last().unwrap().messages).unwrap();
+    for kept in ["THE SUMMARY", "never touch the lemons", "go on", "README.md", "remember the plums"] {
+        assert!(after.contains(kept), "{kept} in {after}");
+    }
+    assert!(!after.contains("chatter"));
+    let log = h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap().to_string();
+    assert!(log.contains("chatter") && log.contains("THE SUMMARY"));
+}
+
+/// CTX-5: each of the other limits ends the turn, and the event says which one it was.
+#[tokio::test]
+async fn every_kind_of_budget_ends_the_turn() {
+    for (budget, name) in [(json!({"max_tokens": 20}), "tokens"), (json!({"max_wall_secs": 0}), "wall time"), (json!({"max_turns": 0}), "turns"), (json!({"max_cost_usd": 0.01}), "cost")] {
+        let model = Scripted::new((0..9).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": format!("x{i}")}))).collect());
+        model.cost.store(true, SeqCst);
+        let mut h = harness(model);
+        let id = h.create(json!({"budgets": budget, "allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
+        let events = h.turn(&id, "loop", None).await;
+        assert_eq!(turn_result(&events).0, "budget", "{name}");
+        assert!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, .. } if budget == name)), "{name}: {events:?}");
+    }
+}
+
+/// PROTO-5 and SID-6: a fork starts from an earlier event, under an ID of its own.
+#[tokio::test]
+async fn a_fork_starts_from_an_earlier_event() {
+    let model = Scripted::new(vec![Message::assistant_text("apples"), Message::assistant_text("pears"), Message::assistant_text("both")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    let at = h.turn(&id, "first", None).await.last().unwrap().seq;
+    h.turn(&id, "second", None).await;
+    let before = h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    let pads = h._dir.path().join("scratch");
+    std::fs::write(pads.join(&id).join("draft.txt"), "a draft").unwrap();
+    let fork = h.call("session/fork", json!({"session_id": id, "from_seq": at})).await.unwrap();
+    let new = fork["session_id"].as_str().unwrap().to_string();
+    assert_ne!(new, id);
+    assert_eq!(std::fs::read_to_string(pads.join(&new).join("draft.txt")).unwrap(), "a draft", "with a copy of the scratchpad (SCR-5)");
+    assert_eq!(fork["parent"], json!({"session_id": id, "seq": at, "kind": "fork"}));
+    let end = fork["last_seq"].as_u64().unwrap();
+    h.call("events/subscribe", json!({"session_id": new, "from_seq": end + 1})).await.unwrap();
+    h.turn(&new, "third", None).await;
+    let last = serde_json::to_string(&model.seen.lock().unwrap().last().unwrap().messages).unwrap();
+    assert!(last.contains("apples") && last.contains("third") && !last.contains("pears"), "{last}");
+    assert_eq!(h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap(), before, "the first one is as it was");
+    assert!(h.call("session/fork", json!({"session_id": id, "from_seq": 100_000})).await.is_err());
+}
+
+/// PROTO-7, PROTO-8 and SID-4: a second client joins the live session, and both see the same events
+/// in the same order, from wherever they ask.
+#[tokio::test]
+async fn several_clients_see_the_same_events() {
+    let model = Scripted::new(vec![Message::assistant_text("one"), Message::assistant_text("two")]);
+    let mut h = harness(model);
+    let id = h.create(json!({})).await;
+    let mut mine: Vec<_> = h.turn(&id, "first", None).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let other = ClientCtx { client_id: "c_other".into(), outbound: tx, ..h.client.clone() };
+    let joined = h.engine.handle(&other, "session/resume", json!({"session_id": id})).await.unwrap();
+    assert_eq!(joined["session_id"], id.as_str());
+    h.engine.handle(&other, "events/subscribe", json!({"session_id": id, "from_seq": 3})).await.unwrap();
+    h.engine.handle(&other, "turn/send", json!({"session_id": id, "text": "second"})).await.unwrap();
+    mine.extend(h.collect(&id, None).await);
+    let mut theirs = vec![];
+    while theirs.iter().filter(|e: &&Event| matches!(e.kind, EventKind::TurnFinished { .. })).count() < 2 {
+        let n = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+        theirs.push(serde_json::from_value::<EventNotification>(n.params).unwrap().event);
+    }
+    // Each turn carries the client that sent it (CSEC-14).
+    let by: Vec<_> = theirs.iter().filter(|e| matches!(e.kind, EventKind::TurnStarted { .. })).map(|e| e.client_id.clone().unwrap()).collect();
+    assert_eq!(by.last().unwrap(), "c_other");
+    let kept = |all: Vec<Event>| all.into_iter().filter(|e| !e.ephemeral && e.seq >= 3).map(|e| e.hash).collect::<Vec<_>>();
+    let (mine, theirs) = (kept(mine), kept(theirs));
+    assert!(mine.len() > 4);
+    assert_eq!(mine, theirs);
+}
+
+/// SID-11: dangerous mode ends with the process, unless a client that may set it says so again.
+#[tokio::test]
+async fn dangerous_mode_is_confirmed_again_on_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let h = harness_with(dir, Scripted::new(vec![]), Scope::ALL.to_vec());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let mode = |v: Value| v["mode"].as_str().unwrap().to_string();
+    for (confirm, want) in [(true, "dangerous"), (false, "manual")] {
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+        let weak = ClientCtx { scopes: vec![Scope::SendTurns, Scope::ReadEvents], ..h.client.clone() };
+        assert!(h.engine.handle(&weak, "session/resume", json!({"session_id": id, "confirm_dangerous": true})).await.is_err());
+        assert_eq!(mode(h.call("session/resume", json!({"session_id": id, "confirm_dangerous": confirm})).await.unwrap()), want);
+    }
+    assert!(root.exists());
+}
+
+/// SID-12: sessions are found by folder, agent and time.
+#[tokio::test]
+async fn sessions_are_listed_by_folder_agent_and_time() {
+    let h = harness(Scripted::new(vec![]));
+    let id = h.create(json!({"agent": "ann"})).await;
+    let elsewhere = h._dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let other = h.create(json!({"workspace": elsewhere})).await;
+    let made = h.call("session/get", json!({"session_id": other})).await.unwrap()["created_at"].clone();
+    for (filter, want) in [
+        (json!({}), vec![&id, &other]),
+        (json!({"workspace": h.ws}), vec![&id]),
+        (json!({"agent": "ann"}), vec![&id]),
+        (json!({"agent": "ben"}), vec![]),
+        (json!({"since": made}), vec![&other]),
+        (json!({"until": made}), vec![&id]),
+    ] {
+        let r = h.call("session/list", filter.clone()).await.unwrap();
+        let mut got: Vec<_> = r["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect();
+        got.sort();
+        assert_eq!(got.iter().collect::<Vec<_>>(), want, "{filter}");
+    }
+}
+
+/// STB-6: an interrupt ends a running command, and what it started, soon.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_interrupt_ends_a_running_command() {
+    let model = Scripted::new(vec![call("c1", "core.shell", json!({"command": "(sleep 3; echo late > late.txt) & sleep 60"}))]);
+    let mut h = harness(model);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let at = std::time::Instant::now();
+    h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
+    let events = h.collect(&id, None).await;
+    assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
+    assert_eq!(turn_result(&events).0, "interrupted");
+    assert!(kinds(&events).contains(&"tool.started"));
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert!(!h.ws.join("late.txt").exists(), "the child is gone too");
 }
