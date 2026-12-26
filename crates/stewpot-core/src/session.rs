@@ -17,8 +17,14 @@ use crate::config::{rule_from_spec, LoadedConfig, Loader};
 use crate::eventlog::{EventLog, EventMeta, LogError};
 use crate::paths::normalize;
 use crate::runtime::Runtime;
+use crate::store::{self, Store};
 use crate::sandbox::{NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::tool::{expand_path_scope, PlanEnv, Tool};
+
+/// Store key of one of a session's records.
+pub(crate) fn record_key(id: &SessionId, name: &str) -> String {
+    format!("sessions/{}/{name}", id.0)
+}
 
 /// What is persisted next to the log, so a session can be resumed anywhere (SID-5, SID-10).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,16 +64,14 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
-    /// Load from a session directory.
-    pub fn load(dir: &Path) -> Option<SessionMeta> {
-        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()
+    /// Load a session's meta.
+    pub fn load(store: &dyn Store, id: &SessionId) -> Option<SessionMeta> {
+        store::get_json(store, &record_key(id, "meta.json"))
     }
 
     /// Write atomically.
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let tmp = dir.join("meta.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, dir.join("meta.json"))
+    pub fn save(&self, store: &dyn Store) -> std::io::Result<()> {
+        store::put_json(store, &record_key(&self.session_id, "meta.json"), self)
     }
 
     /// As a protocol description.
@@ -121,8 +125,8 @@ pub struct TurnHandle {
 pub struct Session {
     /// ID.
     pub id: SessionId,
-    /// Directory holding the log and meta.
-    pub dir: PathBuf,
+    /// Where the session's records are kept.
+    pub store: Arc<dyn Store>,
     /// Event log.
     pub log: EventLog,
     /// Planning environment.
@@ -337,7 +341,7 @@ impl Session {
         m.mode = lock(&self.live).policy.mode().into_protocol();
         m.session_approved = lock(&self.live).session_approved.iter().cloned().collect();
         m.last_seq = self.log.last_seq();
-        if let Err(e) = m.save(&self.dir) {
+        if let Err(e) = m.save(&*self.store) {
             tracing::error!(session = %self.id, "could not save session meta: {e}");
         }
     }
@@ -421,9 +425,7 @@ pub async fn open_session(
     kind: OpenKind,
     client_id: Option<String>,
 ) -> Result<Arc<Session>, RpcError> {
-    let dir = rt.session_dir(&meta.session_id);
-    std::fs::create_dir_all(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
-    let log = EventLog::open(&dir, meta.session_id.clone()).map_err(|e| match e {
+    let log = EventLog::open(rt.store.clone(), meta.session_id.clone()).map_err(|e| match e {
         LogError::Locked => RpcError::conflict("the session is open in another process"),
         other => RpcError::internal(other.to_string()),
     })?;
@@ -525,7 +527,7 @@ pub async fn open_session(
     let resumed = matches!(kind, OpenKind::Resume { .. });
     let session = Arc::new(Session {
         id: meta.session_id.clone(),
-        dir: dir.clone(),
+        store: rt.store.clone(),
         env,
         live: Mutex::new(Live {
             policy: pol,
@@ -562,6 +564,8 @@ pub async fn open_session(
     let tool_specs: Vec<ToolSpec> = lock(&session.live).tools.values().map(|t| t.spec()).collect();
     session.emit(
         EventKind::SessionStarted {
+            owner: meta.owner.clone(),
+            agent: meta.agent.clone(),
             workspace: meta.workspace.clone(),
             mode,
             model: meta.model.clone(),

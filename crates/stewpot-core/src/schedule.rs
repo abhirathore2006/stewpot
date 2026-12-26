@@ -1,10 +1,10 @@
 //! Schedules (SCH-1 to SCH-9) and the service-side scheduler.
 //!
-//! Schedules are stored per owner in `<data_dir>/schedules.json`, so they survive
+//! Schedules are kept per owner in the store as `schedules.json`, so they survive
 //! restarts (SCH-2). One process at a time runs the scheduler: the engine started
-//! with [`EngineConfig::service`](crate::EngineConfig::service) takes the lock file
-//! `<data_dir>/scheduler.lock`. Other processes may still create schedules while
-//! a service holds that lock; the service re-reads the file on every tick.
+//! with [`EngineConfig::service`](crate::EngineConfig::service) takes the store's
+//! `scheduler` lock. Other processes may still create schedules while a service
+//! holds that lock; the service re-reads them on every tick.
 //! Creating a schedule with no service anywhere fails (SCH-8).
 //!
 //! `when` takes `once:<RFC 3339>`, `every:<duration>` (`90`, `90s`, `15m`, `2h`,
@@ -12,7 +12,6 @@
 //! as `+05:30`; IANA names other than UTC are refused rather than guessed.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +26,7 @@ use crate::engine::ClientCtx;
 use crate::ids::{now, parse_time};
 use crate::runtime::Runtime;
 use crate::session::lock;
+use crate::store;
 use crate::timers::fmt_time;
 
 /// How often the scheduler checks for due schedules.
@@ -279,50 +279,25 @@ pub struct SchedulerState {
     /// Serialises read-modify-write of the schedules file.
     io: Mutex<()>,
     /// The scheduler lock, held while this process runs the scheduler.
-    lock: Mutex<Option<std::fs::File>>,
+    lock: Mutex<Option<Box<dyn store::StoreLock>>>,
     /// Session of each schedule's latest run, for the overlap policy.
     running: Mutex<HashMap<(String, String), SessionId>>,
 }
 
-fn path(rt: &Runtime) -> PathBuf {
-    rt.cfg.data_dir.join("schedules.json")
-}
+const KEY: &str = "schedules.json";
+const LOCK: &str = "scheduler";
 
 fn load(rt: &Runtime) -> StoreFile {
-    std::fs::read(path(rt)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    store::get_json(&*rt.store, KEY).unwrap_or_default()
 }
 
 fn save(rt: &Runtime, f: &StoreFile) -> Result<(), RpcError> {
-    let p = path(rt);
-    let tmp = p.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(f).map_err(|e| RpcError::internal(e.to_string()))?;
-    std::fs::write(&tmp, bytes).map_err(|e| RpcError::internal(format!("could not save schedules: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &p).map_err(|e| RpcError::internal(format!("could not save schedules: {e}")))
+    store::put_json(&*rt.store, KEY, f).map_err(|e| RpcError::internal(format!("could not save schedules: {e}")))
 }
 
-fn lock_path(rt: &Runtime) -> PathBuf {
-    rt.cfg.data_dir.join("scheduler.lock")
-}
-
-/// True when some process runs the scheduler for this data directory (SCH-8).
+/// True when some process runs the scheduler for this store (SCH-8).
 fn service_running(rt: &Runtime) -> bool {
-    if lock(&rt.longrun.scheduler.lock).is_some() {
-        return true;
-    }
-    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(rt)) else { return false };
-    match f.try_lock() {
-        Ok(()) => {
-            let _ = f.unlock();
-            false
-        }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(_) => false,
-    }
+    lock(&rt.longrun.scheduler.lock).is_some() || matches!(rt.store.try_lock(LOCK), Ok(None))
 }
 
 fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
@@ -607,12 +582,17 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
         tracing::warn!("the scheduler needs a tokio runtime; schedules will not fire");
         return;
     };
-    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(rt)) else { return };
-    if f.try_lock().is_err() {
-        tracing::warn!("another process runs the scheduler for this data directory");
-        return;
+    match rt.store.try_lock(LOCK) {
+        Ok(Some(held)) => *lock(&rt.longrun.scheduler.lock) = Some(held),
+        Ok(None) => {
+            tracing::warn!("another process runs the scheduler for this store");
+            return;
+        }
+        Err(e) => {
+            tracing::error!("could not take the scheduler lock; schedules will not fire: {e}");
+            return;
+        }
     }
-    *lock(&rt.longrun.scheduler.lock) = Some(f);
     let weak = Arc::downgrade(rt);
     handle.spawn(async move {
         if let Some(rt) = weak.upgrade() {

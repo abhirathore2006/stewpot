@@ -357,11 +357,19 @@ class _EventBaseOptional(TypedDict, total=False):
     #: Tool call it belongs to.
     call_id: Optional[str]
 
+    #: What made it happen when no client did, such as `timer:<id>`, `message:<id>`,
+    #: `task:<id>` or `session:<parent>`. Set on the events of the turn it started.
+    cause: Optional[str]
+
     #: Client whose call caused it (CSEC-14).
     client_id: Optional[str]
 
     #: True for events that are streamed but not stored (model deltas).
     ephemeral: bool
+
+    #: Which writer added it: 1 for the process that created the session, one more each time
+    #: the session is opened again. 0 in logs from before this field existed.
+    epoch: int
 
     #: SHA-256 chaining this event to the previous one (SEC-9). Durable events only.
     hash: Optional[str]
@@ -394,6 +402,12 @@ class EventBase(_EventBaseOptional):
 
 
 class _EventSessionStartedOptional(TypedDict, total=False):
+    #: Agent it belongs to.
+    agent: Optional[str]
+
+    #: Who owns the session.
+    owner: str
+
     #: Parent link for forks and subagents.
     parent: Optional[ParentRef]
 

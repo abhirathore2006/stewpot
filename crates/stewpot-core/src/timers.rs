@@ -1,9 +1,8 @@
 //! Agent timers (TMR-4 to TMR-8). A timer is one-shot and belongs to a session.
-//! Pending timers are kept in `timers.json` in the session directory, so a resumed
+//! Pending timers are kept in the store with the session, so a resumed
 //! session re-arms them and one that expired meanwhile fires once (TMR-6).
 //! Waiting uses tokio's monotonic clock (TMR-7).
 
-use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -15,7 +14,8 @@ use time::OffsetDateTime;
 use crate::eventlog::EventMeta;
 use crate::ids::{new_id, parse_time};
 use crate::runtime::Runtime;
-use crate::session::{lock, Session};
+use crate::session::{lock, record_key, Session};
+use crate::store;
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 /// Pending timers a session may hold (TMR-8).
@@ -30,31 +30,22 @@ pub struct Armed {
     handle: tokio::task::AbortHandle,
 }
 
-fn file(rt: &Runtime, id: &SessionId) -> PathBuf {
-    rt.session_dir(id).join("timers.json")
-}
-
 fn load(rt: &Runtime, id: &SessionId) -> Vec<TimerInfo> {
-    std::fs::read(file(rt, id)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    store::get_json(&*rt.store, &record_key(id, "timers.json")).unwrap_or_default()
 }
 
-fn store(rt: &Runtime, id: &SessionId, timers: &[TimerInfo]) {
-    let path = file(rt, id);
-    if timers.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        return;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let ok = serde_json::to_vec_pretty(timers).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok());
-    if !ok || std::fs::rename(&tmp, &path).is_err() {
-        tracing::error!(session = %id, "could not save timers");
+fn save(rt: &Runtime, id: &SessionId, timers: &[TimerInfo]) {
+    let key = record_key(id, "timers.json");
+    let done = if timers.is_empty() { rt.store.delete(&key).map(|_| ()) } else { store::put_json(&*rt.store, &key, timers) };
+    if let Err(e) = done {
+        tracing::error!(session = %id, "could not save timers: {e}");
     }
 }
 
 /// Persist the armed timers of a session.
 fn persist(rt: &Runtime, id: &SessionId) {
     let timers: Vec<TimerInfo> = lock(&rt.longrun.timers).get(id).map(|m| m.values().map(|a| a.info.clone()).collect()).unwrap_or_default();
-    store(rt, id, &timers);
+    save(rt, id, &timers);
 }
 
 pub(crate) fn fmt_time(t: OffsetDateTime) -> String {
@@ -86,7 +77,7 @@ fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, timer_id: &str) {
     s.emit(EventKind::TimerFired { timer_id: timer_id.into(), note: note.clone() }, EventMeta::default().with_provenance(Provenance::Trigger));
     let _ = s.log.sync();
     lock(&s.inbox).push_back((format!("Timer {timer_id} fired. Its note: {note}"), Provenance::Trigger));
-    crate::extras::wake(rt, s, format!("[Stewpot: timer {timer_id} that you set has fired. Its note is shown below.]"));
+    crate::extras::wake(rt, s, format!("timer:{timer_id}"), format!("[Stewpot: timer {timer_id} that you set has fired. Its note is shown below.]"));
 }
 
 /// Set a timer on a session.
@@ -147,13 +138,13 @@ pub(crate) fn cancel(rt: &Runtime, id: &SessionId, timer_id: &str) -> Result<(),
     if saved.len() == before {
         return Err(RpcError::not_found("no such timer"));
     }
-    store(rt, id, &saved);
+    save(rt, id, &saved);
     Ok(())
 }
 
 /// Sessions with saved timers that are not closed, for the service to resume at start.
 pub(crate) fn sessions_with_timers(rt: &Runtime) -> Vec<crate::session::SessionMeta> {
-    rt.all_meta().into_iter().filter(|m| !m.closed && file(rt, &m.session_id).exists()).collect()
+    rt.all_meta().into_iter().filter(|m| !m.closed && !load(rt, &m.session_id).is_empty()).collect()
 }
 
 /// `core.timer`: ask to be woken later (TMR-4).

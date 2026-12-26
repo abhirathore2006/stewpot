@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use stewpot_protocol::*;
 
-use crate::agent::{describe, run_turn, ClientTool};
+use crate::agent::{describe, run_turn, TurnOrigin, ClientTool};
 use crate::engine::ClientCtx;
 use crate::eventlog::EventMeta;
 use crate::ids::{new_id, new_session_id, now};
@@ -62,16 +62,9 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "events/read" => {
             let r: EventsReadParams = params(p)?;
             check_visible(rt, client, &r.session_id)?;
-            let events = match rt.live(&r.session_id) {
-                Some(s) => s.log.read_from(r.from_seq).map_err(|e| RpcError::internal(e.to_string()))?,
-                None => crate::eventlog::read_events(&rt.session_dir(&r.session_id).join("events.jsonl"))
-                    .map_err(|e| RpcError::internal(e.to_string()))?
-                    .into_iter()
-                    .filter(|e| e.seq >= r.from_seq)
-                    .collect(),
-            };
+            let events = rt.events(&r.session_id).map_err(|e| RpcError::internal(e.to_string()))?.into_iter().filter(|e| e.seq >= r.from_seq);
             let limit = r.limit.unwrap_or(u64::MAX) as usize;
-            ok(EventsReadResult { events: events.into_iter().take(limit).collect() })
+            ok(EventsReadResult { events: events.take(limit).collect() })
         }
         "approval/respond" => {
             let r: ApprovalRespondParams = params(p)?;
@@ -376,11 +369,7 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
 
 async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionForkParams) -> Result<SessionInfo, RpcError> {
     let parent = check_visible(rt, client, &p.session_id)?;
-    let events = match rt.live(&p.session_id) {
-        Some(s) => s.log.read_from(1),
-        None => crate::eventlog::read_events(&rt.session_dir(&p.session_id).join("events.jsonl")),
-    }
-    .map_err(|e| RpcError::internal(e.to_string()))?;
+    let events = rt.events(&p.session_id).map_err(|e| RpcError::internal(e.to_string()))?;
     let upto = p.from_seq.unwrap_or_else(|| events.last().map(|e| e.seq).unwrap_or(0));
     if upto > events.last().map(|e| e.seq).unwrap_or(0) {
         return Err(RpcError::invalid_params("from_seq is past the end of the log"));
@@ -413,7 +402,7 @@ async fn fork_from(
         }
         s.emit(
             e.kind.clone(),
-            EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone() },
+            EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() },
         );
     }
     crate::agent::recover(&s);
@@ -427,7 +416,7 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     if lock(&s.turn).is_some() {
         return Err(RpcError::conflict("a turn is running"));
     }
-    let cps = crate::checkpoint::Checkpoints::new(&s.dir);
+    let cps = crate::checkpoint::Checkpoints::new(&*s.store, &s.id);
     let seq = cps.seq_of(&p.checkpoint_id).ok_or_else(|| RpcError::not_found("no such checkpoint"))?;
     let files = cps.restore(&p.checkpoint_id).map_err(|e| RpcError::internal(e.to_string()))?;
     s.emit(EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id.clone(), files: files.clone() }, EventMeta::default());
@@ -465,7 +454,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     let Some(s) = rt.live(id) else {
         if let Some(mut m) = rt.meta(id) {
             m.closed = true;
-            let _ = m.save(&rt.session_dir(id));
+            let _ = m.save(&*rt.store);
         }
         return Ok(());
     };
@@ -508,7 +497,7 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
     if let Some(key) = p.idempotency_key {
         lock(&s.idempotency).insert(key, turn_id.clone());
     }
-    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, Some(client.client_id.clone()), Provenance::User, cancel));
+    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client), cancel));
     Ok(TurnSendResult { turn_id })
 }
 
@@ -521,9 +510,9 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
     let history = s.log.read_from(p.from_seq).map_err(|e| RpcError::internal(e.to_string()))?;
     let tx = client.outbound.clone();
     let sub2 = sub.clone();
-    // Hold only the receiver and the log path, never the session: a subscription must not keep a
+    // Hold only the receiver and the store, never the session: a subscription must not keep a
     // closed session (and its writer lock) alive. The receiver ends when the session drops.
-    let log_path = s.log.path().to_path_buf();
+    let (store, id) = (rt.store.clone(), s.id.clone());
     drop(s);
     let task = tokio::spawn(async move {
         let mut last = p.from_seq.saturating_sub(1);
@@ -548,7 +537,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     // Fell behind: replay durable events from the log to stay ordered and complete.
-                    if let Ok(missed) = crate::eventlog::read_events(&log_path) {
+                    if let Ok(missed) = crate::eventlog::read_events(&*store, &id) {
                         let from = last;
                         for e in missed.into_iter().filter(|e| e.seq > from) {
                             last = e.seq;

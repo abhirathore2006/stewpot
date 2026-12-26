@@ -44,6 +44,9 @@ pub struct EngineConfig {
     pub mcp: Option<Arc<dyn McpConnector>>,
     /// Memory store.
     pub memory: Option<Arc<dyn MemoryStore>>,
+    /// Where session logs, schedules, timers and checkpoints are kept. `None` keeps them as
+    /// files in `data_dir`.
+    pub store: Option<Arc<dyn crate::store::Store>>,
     /// Telemetry sinks.
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
     /// Extra tools every session may enable by name.
@@ -74,6 +77,7 @@ impl EngineConfig {
             reviewer: None,
             mcp: None,
             memory: None,
+            store: None,
             telemetry: vec![],
             extra_tools: vec![],
             admin_deny: vec![],

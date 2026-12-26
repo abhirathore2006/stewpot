@@ -732,3 +732,69 @@ async fn missed_runs_fire_once_after_a_restart() {
     let next = time::OffsetDateTime::parse(s.next_fire.as_deref().unwrap(), &time::format_description::well_known::Rfc3339).unwrap();
     assert!(next > time::OffsetDateTime::now_utc());
 }
+
+// ------------------------------------------------------------------ storage
+
+/// Every backend must be enough on its own: with another store, sessions, timers, schedules and
+/// checkpoints survive a restart and nothing about them reaches the data directory.
+#[tokio::test]
+async fn state_lives_in_the_configured_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = stewpot_core::store::MemStore::new();
+    let model = Model::scripted(vec![
+        call("c1", "core__edit", json!({"path": "README.md", "old_string": "hello", "new_string": "bye"})),
+        call("c2", "core__timer", json!({"delay_seconds": 3600, "note": "look again"})),
+        Message::assistant_text("edited"),
+    ]);
+    let start = |service| {
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        let mut cfg = engine_cfg(dir.path(), model.clone(), service);
+        cfg.store = Some(Arc::new(store.clone()));
+        h.engine = Engine::new(cfg).unwrap();
+        h
+    };
+    let mut h = start(true);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "edit it").await;
+    let checkpoint = events.iter().find_map(|e| match &e.kind {
+        EventKind::CheckpointCreated { checkpoint_id, .. } => Some(checkpoint_id.clone()),
+        _ => None,
+    });
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
+    h.engine.shutdown().await;
+    drop(h);
+    // The old engine lets go of its locks once its tasks have ended.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let h = start(true);
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let timers = h.call("timer/list", json!({"session_id": id})).await.unwrap();
+    assert_eq!(timers["timers"][0]["note"], "look again", "{timers}");
+    let schedules = h.call("schedule/list", json!({})).await.unwrap();
+    assert_eq!(schedules["schedules"].as_array().unwrap().len(), 1, "{schedules}");
+    h.call("session/rewind", json!({"session_id": id, "checkpoint_id": checkpoint.unwrap()})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(h.ws.join("README.md")).unwrap(), "hello stewpot\n");
+    for name in ["sessions", "schedules.json", "scheduler.lock"] {
+        assert!(!dir.path().join("data").join(name).exists(), "{name} was written to the data directory");
+    }
+}
+
+/// The event that starts a turn says what caused it, and so do the events that follow.
+#[tokio::test]
+async fn turns_no_client_sent_name_their_cause() {
+    let model = Model::scripted(vec![call("c1", "core__agent", json!({"task": "look around"}))]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go").await;
+    assert!(events.iter().all(|e| e.cause.is_none()));
+    let child = events.iter().find_map(|e| match &e.kind {
+        EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+        _ => None,
+    });
+    let log = h.call("events/read", json!({"session_id": child.unwrap()})).await.unwrap();
+    let started = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "turn.started").unwrap();
+    assert_eq!(started["cause"], format!("session:{id}"));
+    assert_eq!(started["provenance"], "other_session");
+    assert_eq!((&log["events"][0]["owner"], &log["events"][0]["epoch"]), (&json!("tester"), &json!(1)));
+}

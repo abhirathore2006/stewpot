@@ -1,0 +1,97 @@
+//! What every [`Store`] must do. A backend's own tests call [`check`].
+
+use std::sync::Arc;
+
+use super::Store;
+
+/// Run every check, panicking on the first that fails. Each call of `open` must return a new
+/// handle on the same storage, as a second process would have.
+pub fn check(open: &dyn Fn() -> Arc<dyn Store>) {
+    records(open);
+    bad_keys(open);
+    logs(open);
+    one_writer(open);
+    locks(open);
+    concurrent_puts(open);
+}
+
+fn records(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    assert_eq!(a.get("conf/x.json").unwrap(), None);
+    assert_eq!(a.list("conf").unwrap(), Vec::<String>::new());
+    a.put("conf/x.json", b"one").unwrap();
+    a.put("conf/x.json", b"two\0\xff").unwrap();
+    a.put("conf/deep/y.bin", b"").unwrap();
+    assert_eq!(b.get("conf/x.json").unwrap().as_deref(), Some(&b"two\0\xff"[..]), "bytes come back unchanged");
+    assert_eq!(b.get("conf/deep/y.bin").unwrap().as_deref(), Some(&b""[..]), "an empty record exists");
+    assert_eq!(b.list("conf").unwrap(), ["deep", "x.json"]);
+    assert!(b.delete("conf/x.json").unwrap());
+    assert!(!a.delete("conf/x.json").unwrap());
+    assert_eq!(a.get("conf/x.json").unwrap(), None);
+}
+
+fn bad_keys(open: &dyn Fn() -> Arc<dyn Store>) {
+    let s = open();
+    for key in ["", "/etc/passwd", "a//b", "../x", "a/../b", "a/.hidden", "a\\b", "a b", "a/"] {
+        assert!(s.get(key).is_err() && s.put(key, b"x").is_err() && s.delete(key).is_err() && s.list(key).is_err(), "{key:?}");
+        assert!(s.try_lock(key).is_err(), "{key:?}");
+        assert!(s.read_log(&stewpot_protocol::SessionId(key.into())).is_err(), "{key:?}");
+    }
+}
+
+fn logs(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    let id = crate::ids::new_session_id();
+    assert!(a.read_log(&id).unwrap().is_empty());
+    let (mut w, lines) = a.open_log(&id).unwrap().expect("a new log opens");
+    assert!(lines.is_empty());
+    w.append(1, r#"{"text":"héllo"}"#).unwrap();
+    assert!(w.append(1, "again").is_err(), "an entry cannot be replaced");
+    assert!(w.append(3, "gap").is_err(), "entries have no gaps");
+    w.append(2, "two").unwrap();
+    w.sync().unwrap();
+    assert_eq!(b.read_log(&id).unwrap(), [r#"{"text":"héllo"}"#, "two"], "readers see the log while it is open");
+    assert!(b.list("sessions").unwrap().contains(&id.0));
+    drop(w);
+    let (mut w, lines) = b.open_log(&id).unwrap().expect("the log opens again");
+    assert_eq!(lines.len(), 2);
+    w.append(3, "three").unwrap();
+    assert_eq!(a.read_log(&id).unwrap().len(), 3);
+}
+
+fn one_writer(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    let id = crate::ids::new_session_id();
+    let first = a.open_log(&id).unwrap();
+    assert!(first.is_some());
+    assert!(b.open_log(&id).unwrap().is_none(), "a second writer is refused");
+    assert!(b.open_log(&crate::ids::new_session_id()).unwrap().is_some(), "other logs are free");
+    drop(first);
+    assert!(b.open_log(&id).unwrap().is_some());
+}
+
+fn locks(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    let held = a.try_lock("conf-lock").unwrap();
+    assert!(held.is_some());
+    assert!(b.try_lock("conf-lock").unwrap().is_none());
+    assert!(b.try_lock("conf-other").unwrap().is_some());
+    drop(held);
+    assert!(b.try_lock("conf-lock").unwrap().is_some());
+}
+
+/// Writers of one record at once: the result is always one of the values, whole.
+fn concurrent_puts(open: &dyn Fn() -> Arc<dyn Store>) {
+    let reader = open();
+    reader.put("conf/race", &[0; 4096]).unwrap();
+    std::thread::scope(|scope| {
+        for n in 1..=4u8 {
+            let s = open();
+            scope.spawn(move || (0..50).for_each(|_| s.put("conf/race", &[n; 4096]).unwrap()));
+        }
+        for _ in 0..200 {
+            let got = reader.get("conf/race").unwrap().expect("the record never disappears");
+            assert!(got.len() == 4096 && got.iter().all(|b| *b == got[0]), "a reader saw a mix of two writes");
+        }
+    });
+}

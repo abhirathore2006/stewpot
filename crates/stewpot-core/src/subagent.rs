@@ -15,6 +15,7 @@ use stewpot_protocol::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::TurnOrigin;
 use crate::eventlog::EventMeta;
 use crate::ids::{new_id, new_session_id, now};
 use crate::runtime::Runtime;
@@ -161,7 +162,7 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     let c = &child.session;
     let turn_id = new_id("turn");
     *lock(&c.turn) = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
-    crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, None, Provenance::OtherSession, cancel).await;
+    crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, TurnOrigin::caused(Provenance::OtherSession, format!("session:{}", parent.id)), cancel).await;
     let (reason, result) = c
         .log
         .read_from(1)

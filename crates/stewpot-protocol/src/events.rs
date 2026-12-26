@@ -17,6 +17,10 @@ pub struct Event {
     /// Per-session sequence number, starting at 1. Ephemeral events repeat the
     /// sequence number of the last durable event.
     pub seq: u64,
+    /// Which writer added it: 1 for the process that created the session, one more each time
+    /// the session is opened again. 0 in logs from before this field existed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch: u64,
     /// Time, RFC 3339 with milliseconds.
     pub ts: String,
     /// Turn it belongs to.
@@ -30,6 +34,10 @@ pub struct Event {
     /// Client whose call caused it (CSEC-14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// What made it happen when no client did, such as `timer:<id>`, `message:<id>`,
+    /// `task:<id>` or `session:<parent>`. Set on the events of the turn it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// OpenTelemetry trace ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
@@ -45,6 +53,10 @@ pub struct Event {
     /// The event itself.
     #[serde(flatten)]
     pub kind: EventKind,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// How a policy decision came out.
@@ -168,6 +180,12 @@ pub enum EventKind {
     /// The session was created or resumed.
     #[serde(rename = "session.started")]
     SessionStarted {
+        /// Who owns the session.
+        #[serde(default)]
+        owner: String,
+        /// Agent it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// Workspace root.
         workspace: String,
         /// Mode.
@@ -665,6 +683,8 @@ mod tests {
     #[test]
     fn round_trip_and_unknown_fields() {
         let e = Event {
+            epoch: 1,
+            cause: None,
             session_id: SessionId("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()),
             seq: 3,
             ts: "2026-12-24T10:00:00.000Z".into(),

@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use stewpot_protocol::{Notification, SessionId};
+use stewpot_protocol::{Event, Notification, SessionId};
 use tokio::task::JoinHandle;
 
 use crate::engine::EngineConfig;
+use crate::eventlog::{read_events, LogError};
 use crate::provider::RetryingProvider;
 use crate::session::{lock, Session, SessionMeta};
+use crate::store::{FileStore, Store};
 
 /// A client's subscriptions: (subscription id, forwarding task).
 type ClientSubs = Vec<(String, JoinHandle<()>)>;
@@ -19,6 +21,8 @@ type ClientSubs = Vec<(String, JoinHandle<()>)>;
 pub struct Runtime {
     /// Configuration.
     pub cfg: EngineConfig,
+    /// Session logs, records and locks.
+    pub store: Arc<dyn Store>,
     /// Live sessions.
     pub sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     /// Subscriptions per client: (subscription id, forwarding task).
@@ -34,7 +38,7 @@ impl Runtime {
     pub fn start(mut cfg: EngineConfig) -> anyhow::Result<Arc<Self>> {
         // Canonical forms, so deny rules match normalised tool paths (e.g. /var vs /private/var on macOS).
         cfg.home = crate::paths::normalize(&cfg.home);
-        for d in [&cfg.data_dir, &cfg.scratch_dir, &cfg.data_dir.join("sessions")] {
+        for d in [&cfg.data_dir, &cfg.scratch_dir] {
             std::fs::create_dir_all(d)?;
             #[cfg(unix)]
             {
@@ -44,8 +48,10 @@ impl Runtime {
         }
         cfg.data_dir = crate::paths::normalize(&cfg.data_dir);
         cfg.scratch_dir = crate::paths::normalize(&cfg.scratch_dir);
+        let store = cfg.store.clone().unwrap_or_else(|| Arc::new(FileStore::new(&cfg.data_dir)));
         let rt = Arc::new(Runtime {
             cfg,
+            store,
             sessions: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             open_lock: tokio::sync::Mutex::new(()),
@@ -56,9 +62,12 @@ impl Runtime {
         Ok(rt)
     }
 
-    /// Directory of a session.
-    pub fn session_dir(&self, id: &SessionId) -> PathBuf {
-        self.cfg.data_dir.join("sessions").join(&id.0)
+    /// Every durable event of a session, open here or not.
+    pub fn events(&self, id: &SessionId) -> Result<Vec<Event>, LogError> {
+        match self.live(id) {
+            Some(s) => s.log.read_from(1),
+            None => read_events(&*self.store, id),
+        }
     }
 
     /// The system config file, if any.
@@ -75,7 +84,7 @@ impl Runtime {
         lock(&self.sessions).get(id).cloned()
     }
 
-    /// Meta of any session on disk.
+    /// Meta of any session.
     pub fn meta(&self, id: &SessionId) -> Option<SessionMeta> {
         if !id.is_well_formed() {
             return None;
@@ -83,19 +92,16 @@ impl Runtime {
         if let Some(s) = self.live(id) {
             return Some(lock(&s.meta).clone());
         }
-        SessionMeta::load(&self.session_dir(id))
+        SessionMeta::load(&*self.store, id)
     }
 
-    /// Every session's meta on disk.
+    /// Every session's meta, newest first.
     pub fn all_meta(&self) -> Vec<SessionMeta> {
-        let Ok(rd) = std::fs::read_dir(self.cfg.data_dir.join("sessions")) else { return vec![] };
-        let mut v: Vec<SessionMeta> = rd
-            .flatten()
-            .filter_map(|e| {
-                let id = SessionId(e.file_name().to_string_lossy().into_owned());
-                self.meta(&id)
-            })
-            .collect();
+        let ids = self.store.list("sessions").unwrap_or_else(|e| {
+            tracing::error!("could not list sessions: {e}");
+            vec![]
+        });
+        let mut v: Vec<SessionMeta> = ids.into_iter().filter_map(|id| self.meta(&SessionId(id))).collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         v
     }
@@ -152,7 +158,7 @@ impl Runtime {
             if !id.is_well_formed() {
                 continue;
             }
-            let closed = SessionMeta::load(&self.session_dir(&id)).map(|m| m.closed).unwrap_or(false);
+            let closed = SessionMeta::load(&*self.store, &id).map(|m| m.closed).unwrap_or(false);
             let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > retention);
             if closed && old {
                 let _ = std::fs::remove_dir_all(e.path());

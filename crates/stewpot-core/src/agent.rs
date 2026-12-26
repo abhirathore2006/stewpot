@@ -185,11 +185,7 @@ fn requests_for_review(rt: &Runtime, s: &Session) -> Vec<String> {
     let mut depth = 0;
     while let Some(p) = parent.take().filter(|p| p.kind == ParentKind::Subagent && depth <= crate::subagent::MAX_DEPTH) {
         depth += 1;
-        let events = match rt.live(&p.session_id) {
-            Some(live) => live.log.read_from(1).unwrap_or_default(),
-            None => crate::eventlog::read_events(&rt.session_dir(&p.session_id).join("events.jsonl")).unwrap_or_default(),
-        };
-        out.splice(0..0, by_user(&events));
+        out.splice(0..0, by_user(&rt.events(&p.session_id).unwrap_or_default()));
         parent = rt.meta(&p.session_id).and_then(|m| m.parent);
     }
     out
@@ -220,32 +216,53 @@ pub(crate) struct CallDone {
     pub(crate) kind: Option<ToolKind>,
 }
 
+/// Who or what started a turn.
+#[derive(Clone, Debug)]
+pub struct TurnOrigin {
+    /// Whose words the turn's text is.
+    pub provenance: Provenance,
+    /// The client that sent it.
+    pub client: Option<String>,
+    /// What caused it, when no client did ([`stewpot_protocol::Event::cause`]).
+    pub cause: Option<String>,
+}
+
+impl TurnOrigin {
+    /// A turn the user sent through a client.
+    pub fn client(c: &crate::engine::ClientCtx) -> Self {
+        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None }
+    }
+
+    /// A turn no client sent.
+    pub fn caused(provenance: Provenance, cause: String) -> Self {
+        TurnOrigin { provenance, client: None, cause: Some(cause) }
+    }
+}
+
 /// Run one turn to completion.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_turn(
     rt: Arc<Runtime>,
     s: Arc<Session>,
     turn_id: String,
     text: String,
     output_schema: Option<Value>,
-    client: Option<String>,
-    from: Provenance,
+    from: TurnOrigin,
     cancel: CancellationToken,
 ) {
-    let tmeta = EventMeta::turn(&turn_id).with_client(client.clone());
+    let tmeta = EventMeta::turn(&turn_id).with_client(from.client.clone()).with_cause(from.cause);
 
     // user_prompt hooks may reject the turn.
     for h in matching(&s.cfg.hooks, "user_prompt", None) {
         let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
         s.emit(run.event("user_prompt"), tmeta.clone());
         if let policy::HookOutcome::Reject(why) = &run.verdict {
-            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from));
+            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
             finish(&s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None);
             return;
         }
     }
 
-    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from));
+    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
     {
         let mut live = lock(&s.live);
         live.state = SessionState::Running;
@@ -400,7 +417,7 @@ pub async fn run_turn(
             let batch = &uses[i..i + batch_len(&s, &uses[i..])];
             i += batch.len();
             let calls = batch.iter().map(|(id, name, input)| async {
-                let done = handle_call(&rt, &s, &turn_id, id, name, input.clone(), &cancel, client.clone()).await;
+                let done = handle_call(&rt, &s, &tmeta, id, name, input.clone(), &cancel).await;
                 // Checked at once: a later approval in the same batch resets the count.
                 // Scripts reject on behalf of their own calls, so the outer call may be fine.
                 let pause = lock(&s.live).rejections_paused();
@@ -598,25 +615,21 @@ pub(crate) fn inner_call(
     input: Value,
     cancel: CancellationToken,
 ) -> futures::future::BoxFuture<'static, CallDone> {
-    Box::pin(async move {
-        let turn = outer.turn_id.unwrap_or_default();
-        handle_call(&rt, &s, &turn, &call_id, &name, input, &cancel, outer.client_id).await
-    })
+    Box::pin(async move { handle_call(&rt, &s, &outer, &call_id, &name, input, &cancel).await })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Run one call of the turn `turn` describes.
 async fn handle_call(
     rt: &Arc<Runtime>,
     s: &Arc<Session>,
-    turn_id: &str,
+    turn: &EventMeta,
     call_id: &str,
     name: &str,
     input: Value,
     cancel: &CancellationToken,
-    client: Option<String>,
 ) -> CallDone {
     let started = Instant::now();
-    let meta = EventMeta::call(turn_id, call_id).with_client(client);
+    let meta = EventMeta { call_id: Some(call_id.into()), provenance: None, ..turn.clone() };
     let Some(tool) = resolve_tool(s, name) else {
         s.emit(EventKind::ToolRequested { tool: name.into(), input: input.clone(), client_side: false }, meta.clone());
         let output = finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
@@ -764,7 +777,7 @@ async fn handle_call(
 
     // Checkpoint before edits (STB-3).
     if !plan.writes.is_empty() && stewpot_protocol::flags::is_on(&s.flags, "checkpoints") {
-        let cps = crate::checkpoint::Checkpoints::new(&s.dir);
+        let cps = crate::checkpoint::Checkpoints::new(&*s.store, &s.id);
         if let Ok(id) = cps.create(&plan.writes, s.log.last_seq()) {
             s.emit(
                 EventKind::CheckpointCreated { checkpoint_id: id, files: plan.writes.iter().map(|p| crate::paths::to_policy_path(p)).collect() },

@@ -527,6 +527,8 @@ mod tests {
 
     fn ev(kind: EventKind) -> Event {
         Event {
+            epoch: 1,
+            cause: None,
             session_id: SessionId("s".into()),
             seq: 1,
             ts: "t".into(),

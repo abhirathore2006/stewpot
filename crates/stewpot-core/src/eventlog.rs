@@ -1,18 +1,16 @@
 //! The append-only, per-session event log (P-4, PROTO-7, STB-1, STB-7, SEC-9).
 //!
-//! One JSON line per durable event in `events.jsonl`. Each event's `hash` chains it
-//! to the previous one, so tampering is detectable. The log holds an exclusive lock
-//! on `writer.lock` for as long as it is open: a second writer cannot open it (SID-4).
+//! One JSON line per durable event, kept by a [`Store`]. Each event's `hash` chains it to
+//! the previous one, so tampering is detectable. A log is held for as long as it is open:
+//! a second writer cannot open it (SID-4).
 
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use stewpot_protocol::{Event, EventKind, Provenance, SessionId};
 use tokio::sync::broadcast;
 
 use crate::ids::{now, sha256_hex};
+use crate::store::{LogWriter, Store};
 
 /// Context attached to an event when it is appended.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +23,8 @@ pub struct EventMeta {
     pub provenance: Option<Provenance>,
     /// Client that caused it.
     pub client_id: Option<String>,
+    /// What made it happen, when that was not a client.
+    pub cause: Option<String>,
 }
 
 impl EventMeta {
@@ -49,10 +49,16 @@ impl EventMeta {
         self.client_id = c;
         self
     }
+
+    /// Set the cause.
+    pub fn with_cause(mut self, c: Option<String>) -> Self {
+        self.cause = c;
+        self
+    }
 }
 
 struct Inner {
-    file: File,
+    writer: Box<dyn LogWriter>,
     next_seq: u64,
     last_hash: String,
 }
@@ -60,9 +66,9 @@ struct Inner {
 /// An open event log. Only one may exist per session at a time.
 pub struct EventLog {
     session_id: SessionId,
-    path: PathBuf,
+    store: Arc<dyn Store>,
+    epoch: u64,
     inner: Mutex<Inner>,
-    _lock: File,
     tx: broadcast::Sender<Event>,
 }
 
@@ -72,7 +78,7 @@ pub enum LogError {
     /// Another process or task holds the writer lock.
     #[error("session log is already open by another writer")]
     Locked,
-    /// I/O failure.
+    /// The store failed.
     #[error("event log I/O: {0}")]
     Io(#[from] std::io::Error),
     /// A line could not be decoded or its hash does not match.
@@ -85,100 +91,55 @@ pub enum LogError {
     },
 }
 
-fn hash_event(prev: &str, e: &Event) -> String {
-    let mut copy = e.clone();
-    copy.hash = None;
-    let body = serde_json::to_string(&copy).unwrap_or_default();
+/// Hash of an event given its JSON without the `hash` field.
+fn chain(prev: &str, body: &str) -> String {
     sha256_hex(format!("{prev}\n{body}").as_bytes())
 }
 
-/// Read every durable event in a log file, verifying the hash chain.
-pub fn read_events(path: &Path) -> Result<Vec<Event>, LogError> {
-    scan(path).map(|(events, _)| events)
+/// The text a stored line was hashed as: the line without its `hash` field.
+///
+/// Works on the text itself. Decoding and encoding the event again would add any field the
+/// protocol has gained since, and an untouched old log would look tampered with. A quote
+/// inside a JSON string is escaped, so the first match is the field and not content.
+fn hashed_text(line: &str, hash: &str) -> Option<String> {
+    let field = format!("\"hash\":\"{hash}\",");
+    let at = line.find(&field)?;
+    Some(format!("{}{}", &line[..at], &line[at + field.len()..]))
 }
 
-/// Read events and the byte length of the verified prefix.
-fn scan(path: &Path) -> Result<(Vec<Event>, u64), LogError> {
-    let f = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], 0)),
-        Err(e) => return Err(e.into()),
-    };
-    let mut out = vec![];
+/// Read every durable event of a session, verifying the hash chain.
+pub fn read_events(store: &dyn Store, id: &SessionId) -> Result<Vec<Event>, LogError> {
+    verify(&store.read_log(id)?)
+}
+
+/// Decode lines and check that each event's hash follows from the one before.
+fn verify(lines: &[String]) -> Result<Vec<Event>, LogError> {
+    let mut out = Vec::with_capacity(lines.len());
     let mut prev = String::new();
-    let mut len = 0u64;
-    let mut reader = BufReader::new(f);
-    let mut i = 0usize;
-    loop {
-        let mut raw = String::new();
-        let n = reader.read_line(&mut raw)?;
-        if n == 0 {
-            break;
+    for (i, line) in lines.iter().enumerate() {
+        let corrupt = |why: String| LogError::Corrupt { line: i + 1, why };
+        let ev: Event = serde_json::from_str(line).map_err(|e| corrupt(e.to_string()))?;
+        let hash = ev.hash.clone().ok_or_else(|| corrupt("no hash".into()))?;
+        if hashed_text(line, &hash).is_none_or(|body| chain(&prev, &body) != hash) {
+            return Err(corrupt("hash chain broken".into()));
         }
-        i += 1;
-        if !raw.ends_with('\n') {
-            // A torn final line after a crash.
-            break;
-        }
-        let line = raw.trim_end_matches('\n');
-        if line.trim().is_empty() {
-            len += n as u64;
-            continue;
-        }
-        let ev: Event = match serde_json::from_str(line) {
-            Ok(e) => e,
-            Err(err) => {
-                // A torn final line after a crash is dropped; anything else is corruption.
-                return Err(LogError::Corrupt { line: i, why: err.to_string() });
-            }
-        };
-        let expect = hash_event(&prev, &ev);
-        if ev.hash.as_deref() != Some(expect.as_str()) {
-            return Err(LogError::Corrupt { line: i, why: "hash chain broken".into() });
-        }
-        prev = expect;
-        len += n as u64;
+        prev = hash;
         out.push(ev);
     }
-    Ok((out, len))
+    Ok(out)
 }
 
-/// Lock attempts (25 ms apart) before a log counts as open elsewhere.
-const LOCK_RETRIES: u32 = 20;
-
 impl EventLog {
-    /// Open (creating if needed) the log in `dir`, taking the writer lock.
-    pub fn open(dir: &Path, session_id: SessionId) -> Result<Self, LogError> {
-        std::fs::create_dir_all(dir)?;
-        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("writer.lock"))?;
-        // A child process between fork and exec briefly holds a copy of this descriptor, and
-        // with it the lock. Retry for a short, bounded time before calling the log taken.
-        let mut attempts = 0;
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if attempts < LOCK_RETRIES => {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(std::fs::TryLockError::WouldBlock) => return Err(LogError::Locked),
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-            }
-        }
-        let path = dir.join("events.jsonl");
-        let (existing, verified_len) = scan(&path)?;
-        // Cut a torn tail away by truncating to the verified events.
-        // Truncate through a write handle: Windows refuses set_len on an append-only handle.
-        if std::fs::metadata(&path).map(|m| m.len() != verified_len).unwrap_or(false) {
-            OpenOptions::new().write(true).open(&path)?.set_len(verified_len)?;
-        }
-        let file = OpenOptions::new().create(true).append(true).read(true).open(&path)?;
-        let (next_seq, last_hash) = existing
+    /// Open (creating if needed) a session's log as its only writer.
+    pub fn open(store: Arc<dyn Store>, session_id: SessionId) -> Result<Self, LogError> {
+        let (writer, lines) = store.open_log(&session_id)?.ok_or(LogError::Locked)?;
+        let existing = verify(&lines)?;
+        let (next_seq, last_hash, epoch) = existing
             .last()
-            .map(|e| (e.seq + 1, e.hash.clone().unwrap_or_default()))
-            .unwrap_or((1, String::new()));
+            .map(|e| (e.seq + 1, e.hash.clone().unwrap_or_default(), e.epoch + 1))
+            .unwrap_or((1, String::new(), 1));
         let (tx, _) = broadcast::channel(4096);
-        Ok(EventLog { session_id, path, inner: Mutex::new(Inner { file, next_seq, last_hash }), _lock: lock, tx })
+        Ok(EventLog { session_id, store, epoch, inner: Mutex::new(Inner { writer, next_seq, last_hash }), tx })
     }
 
     /// The session this log belongs to.
@@ -186,20 +147,17 @@ impl EventLog {
         &self.session_id
     }
 
-    /// Path of the JSONL file.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn envelope(&self, seq: u64, kind: EventKind, meta: EventMeta) -> Event {
         Event {
             session_id: self.session_id.clone(),
             seq,
+            epoch: self.epoch,
             ts: now(),
             turn_id: meta.turn_id,
             call_id: meta.call_id,
             provenance: meta.provenance.unwrap_or(Provenance::System),
             client_id: meta.client_id,
+            cause: meta.cause,
             trace_id: None,
             span_id: None,
             ephemeral: false,
@@ -218,11 +176,10 @@ impl EventLog {
             return Ok(e);
         }
         let mut e = self.envelope(inner.next_seq, kind, meta);
-        let h = hash_event(&inner.last_hash, &e);
+        let h = chain(&inner.last_hash, &serde_json::to_string(&e).map_err(std::io::Error::from)?);
         e.hash = Some(h.clone());
-        let mut line = serde_json::to_string(&e).map_err(|err| LogError::Io(std::io::Error::other(err)))?;
-        line.push('\n');
-        inner.file.write_all(line.as_bytes())?;
+        let line = serde_json::to_string(&e).map_err(std::io::Error::from)?;
+        inner.writer.append(e.seq, &line)?;
         inner.next_seq += 1;
         inner.last_hash = h;
         drop(inner);
@@ -232,9 +189,8 @@ impl EventLog {
 
     /// Flush to disk. Called at every step boundary (STB-1).
     pub fn sync(&self) -> Result<(), LogError> {
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        inner.file.sync_data()?;
-        Ok(())
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(inner.writer.sync()?)
     }
 
     /// Sequence number of the latest durable event, or 0.
@@ -245,7 +201,7 @@ impl EventLog {
     /// Every durable event from `from_seq` on.
     pub fn read_from(&self, from_seq: u64) -> Result<Vec<Event>, LogError> {
         let _guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(read_events(&self.path)?.into_iter().filter(|e| e.seq >= from_seq).collect())
+        Ok(read_events(&*self.store, &self.session_id)?.into_iter().filter(|e| e.seq >= from_seq).collect())
     }
 
     /// Subscribe to new events, durable and ephemeral.
@@ -257,6 +213,7 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{FileStore, MemStore};
 
     fn sid() -> SessionId {
         crate::ids::new_session_id()
@@ -264,60 +221,77 @@ mod tests {
 
     #[test]
     fn append_read_and_chain() {
-        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn Store> = Arc::new(MemStore::new());
         let id = sid();
         {
-            let log = EventLog::open(dir.path(), id.clone()).unwrap();
+            let log = EventLog::open(store.clone(), id.clone()).unwrap();
             log.append(EventKind::TurnStarted { text: "a".into(), output_schema: None }, EventMeta::turn("t")).unwrap();
             log.append(EventKind::ModelDelta { text: "x".into(), thinking: false }, EventMeta::default()).unwrap();
             log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
             assert_eq!(log.last_seq(), 2);
+            assert!(matches!(EventLog::open(store.clone(), id.clone()), Err(LogError::Locked)));
         }
-        let events = read_events(&dir.path().join("events.jsonl")).unwrap();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[1].seq, 2);
-        let log = EventLog::open(dir.path(), id).unwrap();
-        assert_eq!(log.last_seq(), 2);
-        let e = log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
-        assert_eq!(e.seq, 3);
-    }
-
-    #[test]
-    fn single_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = sid();
-        let _a = EventLog::open(dir.path(), id.clone()).unwrap();
-        assert!(matches!(EventLog::open(dir.path(), id), Err(LogError::Locked)));
+        let events = read_events(&*store, &id).unwrap();
+        assert_eq!(events.iter().map(|e| (e.seq, e.epoch)).collect::<Vec<_>>(), [(1, 1), (2, 1)]);
+        // Each writer that takes the log over is told apart.
+        let e = EventLog::open(store, id).unwrap().append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
+        assert_eq!((e.seq, e.epoch), (3, 2));
     }
 
     #[test]
     fn tampering_is_detected() {
         let dir = tempfile::tempdir().unwrap();
-        {
-            let log = EventLog::open(dir.path(), sid()).unwrap();
-            log.append(EventKind::TurnStarted { text: "pay $5".into(), output_schema: None }, EventMeta::default()).unwrap();
-        }
-        let p = dir.path().join("events.jsonl");
+        let store: Arc<dyn Store> = Arc::new(FileStore::new(dir.path()));
+        let id = sid();
+        let paid = EventKind::TurnStarted { text: "pay $5".into(), output_schema: None };
+        EventLog::open(store.clone(), id.clone()).unwrap().append(paid, EventMeta::default()).unwrap();
+        let p = dir.path().join("sessions").join(&id.0).join("events.jsonl");
         let text = std::fs::read_to_string(&p).unwrap().replace("pay $5", "pay $500");
         std::fs::write(&p, text).unwrap();
-        assert!(matches!(read_events(&p), Err(LogError::Corrupt { .. })));
+        assert!(matches!(read_events(&*store, &id), Err(LogError::Corrupt { line: 1, .. })));
+        assert!(matches!(EventLog::open(store, id), Err(LogError::Corrupt { .. })));
     }
 
+    /// A log keeps verifying after the protocol gains fields. This one was written before events
+    /// had an epoch and `session.started` had an owner.
     #[test]
-    fn torn_tail_is_dropped() {
-        let dir = tempfile::tempdir().unwrap();
+    fn logs_from_older_builds_still_open() {
+        let store = MemStore::new();
         let id = sid();
-        {
-            let log = EventLog::open(dir.path(), id.clone()).unwrap();
-            log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
+        let body = |rest: &str| format!(r#"{{"session_id":"{id}","seq":1,"ts":"2026-12-01T00:00:00Z","provenance":"system",{rest}}}"#);
+        let kind = r#""type":"session.started","workspace":"/w \"hash\":\"x\",","mode":"manual","model":"m","system_prompt":"","tools":[],"flags":[],"budgets":{},"resumed":false,"sandbox":"none""#;
+        let hash = chain("", &body(kind));
+        let line = body(&format!(r#""hash":"{hash}",{kind}"#));
+        store.open_log(&id).unwrap().unwrap().0.append(1, &line).unwrap();
+        let log = EventLog::open(Arc::new(store), id).unwrap();
+        let e = log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
+        assert_eq!((e.seq, e.epoch), (2, 1));
+        assert_eq!(log.read_from(1).unwrap().len(), 2);
+    }
+
+    /// Moving the field, dropping it or editing anything else breaks the chain.
+    #[test]
+    fn every_edit_breaks_the_chain() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::new());
+        let id = sid();
+        let log = EventLog::open(store.clone(), id.clone()).unwrap();
+        for text in ["one", "two"] {
+            log.append(EventKind::InputAdded { text: text.into() }, EventMeta::default()).unwrap();
         }
-        let p = dir.path().join("events.jsonl");
-        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
-        f.write_all(b"{\"session_id\":\"x\",\"seq\":2,\"ts").unwrap();
-        drop(f);
-        let log = EventLog::open(dir.path(), id).unwrap();
-        assert_eq!(log.last_seq(), 1);
-        log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
-        assert_eq!(read_events(&p).unwrap().len(), 2);
+        let lines = store.read_log(&id).unwrap();
+        assert!(verify(&lines).is_ok());
+        let hash = verify(&lines).unwrap()[1].hash.clone().unwrap();
+        let edits = [
+            lines[1].replace("two", "2"),
+            lines[1].replace("\"seq\":2", "\"seq\":3"),
+            lines[1].replace(&format!("\"hash\":\"{hash}\","), ""),
+            lines[1].replace(&hash, &hash.replace(&hash[..1], "z")),
+            lines[1].replacen('{', "{\"extra\":1,", 1),
+        ];
+        for edited in edits {
+            assert!(verify(&[lines[0].clone(), edited.clone()]).is_err(), "{edited}");
+        }
+        assert!(verify(&lines[1..]).is_err(), "a missing first event");
+        assert!(verify(&[lines[1].clone(), lines[0].clone()]).is_err(), "swapped events");
     }
 }

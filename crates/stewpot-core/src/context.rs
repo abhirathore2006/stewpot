@@ -167,6 +167,8 @@ mod tests {
 
     fn ev(seq: u64, call: Option<&str>, kind: EventKind) -> Event {
         Event {
+            epoch: 1,
+            cause: None,
             session_id: SessionId("s".into()),
             seq,
             ts: String::new(),

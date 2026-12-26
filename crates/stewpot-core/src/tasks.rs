@@ -46,7 +46,7 @@ pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice
     let id = info.task_id.clone();
     update(s, info);
     lock(&s.inbox).push_back((notice, Provenance::Tool));
-    crate::extras::wake(rt, s, format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
+    crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
 }
 
 fn tail(text: &str, max: usize) -> &str {

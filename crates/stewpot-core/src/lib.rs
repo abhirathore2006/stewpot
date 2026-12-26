@@ -27,6 +27,7 @@ pub mod sandbox;
 pub mod scratch;
 pub mod secrets;
 pub mod session;
+pub mod store;
 pub mod shellparse;
 pub mod skills;
 pub mod tool;

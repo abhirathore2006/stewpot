@@ -730,6 +730,13 @@
         {
           "description": "The session was created or resumed.",
           "properties": {
+            "agent": {
+              "description": "Agent it belongs to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "budgets": {
               "$ref": "#/$defs/Budgets",
               "description": "Budgets."
@@ -747,6 +754,11 @@
             },
             "model": {
               "description": "Main model.",
+              "type": "string"
+            },
+            "owner": {
+              "default": "",
+              "description": "Who owns the session.",
               "type": "string"
             },
             "parent": {
@@ -1767,6 +1779,13 @@
             "null"
           ]
         },
+        "cause": {
+          "description": "What made it happen when no client did, such as `timer:<id>`, `message:<id>`,\n`task:<id>` or `session:<parent>`. Set on the events of the turn it started.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "client_id": {
           "description": "Client whose call caused it (CSEC-14).",
           "type": [
@@ -1777,6 +1796,12 @@
         "ephemeral": {
           "description": "True for events that are streamed but not stored (model deltas).",
           "type": "boolean"
+        },
+        "epoch": {
+          "description": "Which writer added it: 1 for the process that created the session, one more each time\nthe session is opened again. 0 in logs from before this field existed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "hash": {
           "description": "SHA-256 chaining this event to the previous one (SEC-9). Durable events only.",

@@ -279,10 +279,20 @@ export interface EventBase {
   provenance: Provenance;
   /** Tool call it belongs to. */
   call_id?: string | null;
+  /**
+   * What made it happen when no client did, such as `timer:<id>`, `message:<id>`,
+   * `task:<id>` or `session:<parent>`. Set on the events of the turn it started.
+   */
+  cause?: string | null;
   /** Client whose call caused it (CSEC-14). */
   client_id?: string | null;
   /** True for events that are streamed but not stored (model deltas). */
   ephemeral?: boolean;
+  /**
+   * Which writer added it: 1 for the process that created the session, one more each time
+   * the session is opened again. 0 in logs from before this field existed.
+   */
+  epoch?: number;
   /** SHA-256 chaining this event to the previous one (SEC-9). Durable events only. */
   hash?: string | null;
   /** OpenTelemetry span ID. */
@@ -312,6 +322,10 @@ export interface EventSessionStarted extends EventBase {
   budgets: Budgets;
   /** Name of the active sandbox backend, or `none` (SBX-7). */
   sandbox: string;
+  /** Agent it belongs to. */
+  agent?: string | null;
+  /** Who owns the session. */
+  owner?: string;
   /** Parent link for forks and subagents. */
   parent?: ParentRef | null;
   /** True when this event records a resume rather than a creation. */

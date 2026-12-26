@@ -960,6 +960,8 @@ mod tests {
 
     fn ev(kind: EventKind, call: Option<&str>) -> Event {
         Event {
+            epoch: 1,
+            cause: None,
             session_id: SessionId("s".into()),
             seq: 7,
             ts: "t".into(),
