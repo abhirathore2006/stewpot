@@ -19,13 +19,17 @@ struct Srv {
 }
 
 async fn start(model: Arc<Scripted>, operator_enabled: bool) -> Srv {
+    serve(model, A2aOptions { operator_enabled, ..Default::default() }).await
+}
+
+async fn serve(model: Arc<Scripted>, a2a: A2aOptions) -> Srv {
     let env = env(model);
     let issuer = Arc::new(TokenIssuer::open(&env.data).unwrap());
     let (token, _) = issuer.issue("tester", &presets::automation(), None, None, None).unwrap();
     let cfg = HttpAdapterConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         session: SessionDefaults { workspace: Some(env.ws.clone()), ..Default::default() },
-        a2a: Some(A2aOptions { operator_enabled, ..Default::default() }),
+        a2a: Some(a2a),
         ..Default::default()
     };
     let server = AdapterHttpServer::bind(env.engine.clone(), issuer.clone(), cfg).await.unwrap();
@@ -232,6 +236,8 @@ async fn version_1_uses_its_own_message_format() {
         ("CancelTask", json!({"id": id}), -32002, "TASK_NOT_CANCELABLE"),
         ("CreateTaskPushNotificationConfig", json!({}), -32003, "PUSH_NOTIFICATION_NOT_SUPPORTED"),
         ("SendMessage", json!({"message": msg(json!([{"url": "https://x.test/f"}]))}), -32005, "CONTENT_TYPE_NOT_SUPPORTED"),
+        ("GetExtendedAgentCard", json!({}), -32004, "UNSUPPORTED_OPERATION"),
+        ("SendMessage", json!({"message": msg(json!([{"text": "x"}])), "configuration": {"taskPushNotificationConfig": {"url": "https://x.test/"}}}), -32003, "PUSH_NOTIFICATION_NOT_SUPPORTED"),
     ] {
         let r = s.rpc(method, params).await;
         assert_eq!(r["error"]["code"], code, "{method}: {r}");
@@ -268,4 +274,193 @@ async fn tokens_without_approval_scope_cannot_approve() {
     // Cancelling the waiting task ends it.
     let r = s.rpc("tasks/cancel", json!({"id": task_id})).await;
     assert_eq!(r["result"]["status"]["state"], "canceled", "{r}");
+}
+
+/// One request a receiver got.
+struct Got {
+    head: String,
+    body: Value,
+}
+
+/// A receiver on loopback. It answers with the given statuses, then with 200.
+async fn receiver(statuses: Vec<&'static str>) -> (String, tokio::sync::mpsc::UnboundedReceiver<Got>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook?key=hush", l.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut statuses = statuses.into_iter();
+        loop {
+            let (mut c, _) = l.accept().await.unwrap();
+            let mut raw = vec![];
+            let (head, body) = loop {
+                let mut buf = [0; 4096];
+                let n = c.read(&mut buf).await.unwrap();
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                if body.len() >= len {
+                    break (head.to_string(), serde_json::from_str(body).unwrap());
+                }
+            };
+            let status = statuses.next().unwrap_or("200 OK");
+            c.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            if tx.send(Got { head, body }).is_err() {
+                return;
+            }
+        }
+    });
+    (url, rx)
+}
+
+async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Got>) -> Got {
+    tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await.expect("no push came").unwrap()
+}
+
+async fn pushing(model: Arc<Scripted>, allow_internal: bool) -> Srv {
+    let push = stewpot_adapters::PushOptions { sender: Arc::new(stewpot_server::HttpWebhooks::default()), allow_internal };
+    serve(model, A2aOptions { operator_enabled: true, push: Some(push), ..Default::default() }).await
+}
+
+fn v1_message(text: &str, more: Value) -> Value {
+    let mut m = json!({"messageId": uuid(), "role": "ROLE_USER", "parts": [{"text": text}]});
+    m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    m
+}
+
+#[tokio::test]
+async fn updates_are_pushed_in_order_and_until_the_task_ends() {
+    // The first try fails, so the first update comes twice.
+    let (url, mut rx) = receiver(vec!["503 Busy"]).await;
+    let s = pushing(Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("It says hello.")]), true).await;
+    let card: Value = s.client.get(format!("{}/.well-known/agent-card.json", s.url)).bearer_auth(&s.token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(card["capabilities"]["pushNotifications"], true);
+
+    let config = json!({"id": "mine", "url": url, "token": "tok-1", "authentication": {"scheme": "Bearer", "credentials": "cred-1"}});
+    let r = s.rpc("SendMessage", json!({"message": v1_message("read it", json!({})), "configuration": {"taskPushNotificationConfig": config}})).await;
+    let task = r["result"]["task"]["id"].clone();
+    assert_eq!(r["result"]["task"]["status"]["state"], "TASK_STATE_INPUT_REQUIRED", "{r}");
+
+    // Read back without what is secret, and only by who may see the task.
+    let shown = json!({"id": "mine", "url": url, "taskId": task, "authentication": {"scheme": "Bearer"}});
+    let r = s.rpc("GetTaskPushNotificationConfig", json!({"taskId": task, "id": "mine"})).await;
+    assert_eq!(r["result"], shown);
+    let r = s.rpc("ListTaskPushNotificationConfigs", json!({"taskId": task})).await;
+    assert_eq!(r["result"], json!({"configs": [shown], "nextPageToken": ""}));
+    let (other, _) = s.issuer.issue("someone-else", &presets::automation(), None, None, None).unwrap();
+    for (method, params) in [
+        ("ListTaskPushNotificationConfigs", json!({"taskId": task})),
+        ("DeleteTaskPushNotificationConfig", json!({"taskId": task, "id": "mine"})),
+        ("CreateTaskPushNotificationConfig", json!({"taskId": task, "url": url})),
+    ] {
+        let (_, r) = s.rpc_with(Some(&other), method, params).await;
+        assert_eq!(r["error"]["code"], -32001, "{method}: {r}");
+    }
+
+    // The approval, by the caller itself.
+    let first = next(&mut rx).await;
+    assert_eq!(first.body["statusUpdate"]["status"]["state"], "TASK_STATE_WORKING", "{}", first.body);
+    for want in ["POST /hook?key=hush ", "content-type: application/a2a+json", "authorization: Bearer cred-1", "x-a2a-notification-token: tok-1"] {
+        assert!(first.head.contains(want), "{want}: {}", first.head);
+    }
+    let again = next(&mut rx).await;
+    assert_eq!(again.body, first.body, "tried again");
+    let mut states = vec![];
+    let mut text = String::new();
+    let answer = json!({"message": v1_message("allow_once", json!({"taskId": task}))});
+    let mut answered = false;
+    while states.last().is_none_or(|s| s != "TASK_STATE_COMPLETED") {
+        let got = next(&mut rx).await.body;
+        assert_eq!(got.as_object().unwrap().len(), 1, "exactly one kind: {got}");
+        if let Some(t) = got.pointer("/artifactUpdate/artifact/parts/0/text") {
+            text.push_str(t.as_str().unwrap());
+            continue;
+        }
+        let state = got["statusUpdate"]["status"]["state"].as_str().unwrap().to_string();
+        assert_eq!(got["statusUpdate"]["taskId"], task);
+        states.push(state.clone());
+        if state == "TASK_STATE_INPUT_REQUIRED" && !std::mem::replace(&mut answered, true) {
+            let r = s.rpc("SendMessage", answer.clone()).await;
+            assert_eq!(r["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED", "{r}");
+        }
+    }
+    assert!(answered && text == "It says hello.", "{states:?} {text}");
+
+    // Over: nothing is kept, and nothing can be added.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let r = s.rpc("ListTaskPushNotificationConfigs", json!({"taskId": task})).await;
+    assert_eq!(r["result"]["configs"], json!([]));
+    let r = s.rpc("CreateTaskPushNotificationConfig", json!({"taskId": task, "url": url})).await;
+    assert_eq!(r["error"]["code"], -32004, "{r}");
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_deleted_push_config_gets_nothing_more_and_version_0_3_gets_the_task() {
+    let (gone, mut gone_rx) = receiver(vec![]).await;
+    let (old, mut old_rx) = receiver(vec![]).await;
+    let s = pushing(Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("hello")]), true).await;
+    let r = s.rpc("message/send", json!({"message": user("read it")})).await;
+    let task = r["result"]["id"].clone();
+    let r = s.rpc("CreateTaskPushNotificationConfig", json!({"taskId": task, "url": gone})).await;
+    let id = r["result"]["id"].as_str().expect("an ID is given").to_string();
+    for _ in 0..2 {
+        let r = s.rpc("DeleteTaskPushNotificationConfig", json!({"taskId": task, "id": id})).await;
+        assert_eq!(r["result"], json!({}), "deleting twice is fine");
+    }
+    assert_eq!(s.rpc("GetTaskPushNotificationConfig", json!({"taskId": task, "id": id})).await["error"]["code"], -32001);
+
+    let config = json!({"id": "a", "url": old, "token": "t", "authentication": {"schemes": ["Bearer"], "credentials": "c"}});
+    let r = s.rpc("tasks/pushNotificationConfig/set", json!({"taskId": task, "pushNotificationConfig": config})).await;
+    let shown = json!({"taskId": task, "pushNotificationConfig": {"id": "a", "url": old, "authentication": {"schemes": ["Bearer"]}}});
+    assert_eq!(r["result"], shown, "{r}");
+    assert_eq!(s.rpc("tasks/pushNotificationConfig/get", json!({"id": task})).await["result"], shown);
+    assert_eq!(s.rpc("tasks/pushNotificationConfig/list", json!({"id": task})).await["result"], json!([shown]));
+    let mut answer = user("allow_once");
+    answer["taskId"] = task.clone();
+    s.rpc("message/send", json!({"message": answer})).await;
+    loop {
+        let got = next(&mut old_rx).await;
+        assert!(got.head.contains("content-type: application/json") && got.head.contains("authorization: Bearer c"), "{}", got.head);
+        assert_eq!((&got.body["kind"], &got.body["id"]), (&json!("task"), &task));
+        if got.body["status"]["state"] == "completed" {
+            break;
+        }
+    }
+    assert!(gone_rx.try_recv().is_err(), "nothing went to the deleted one");
+}
+
+#[tokio::test]
+async fn push_addresses_inside_the_network_are_refused_and_redirects_not_followed() {
+    let (inside, mut inside_rx) = receiver(vec![]).await;
+    let s = pushing(Scripted::new(vec![]), false).await;
+    let send = |config: Value| json!({"message": v1_message("hi", json!({})), "configuration": {"taskPushNotificationConfig": config}});
+    let mut messages = std::collections::BTreeSet::new();
+    for url in [inside.as_str(), "https://127.0.0.1/", "https://localhost/", "https://10.0.0.1/", "https://169.254.169.254/latest", "https://[::1]/", "http://1.1.1.1/", "ftp://1.1.1.1/", "nonsense", "https://no-such-host.invalid/"] {
+        let r = s.rpc("SendMessage", send(json!({"url": url}))).await;
+        assert_eq!(r["error"]["code"], -32602, "{url}: {r}");
+        messages.insert(r["error"]["message"].as_str().unwrap().to_string());
+    }
+    assert_eq!(messages.len(), 1, "the answer does not say what is behind an address: {messages:?}");
+    assert_eq!(s.rpc("ListTasks", json!({})).await["result"]["totalSize"], 0, "no task was started");
+    assert!(inside_rx.try_recv().is_err());
+
+    let s = pushing(Scripted::new(vec![]), true).await;
+    for bad in [
+        json!({}),
+        json!({"url": inside, "authentication": {"scheme": "Bearer"}}),
+        json!({"url": inside, "authentication": {"scheme": "Digest", "credentials": "x"}}),
+        json!({"url": inside, "authentication": {"scheme": "Bearer x\r\nhost: y", "credentials": "x"}}),
+        json!({"url": inside, "authentication": {"scheme": "Bearer", "credentials": "x\r\nhost: y"}}),
+        json!({"url": inside, "token": "x\ny"}),
+    ] {
+        assert_eq!(s.rpc("SendMessage", send(bad.clone())).await["error"]["code"], -32602, "{bad}");
+    }
+    let moved: &'static str = Box::leak(format!("302 Found\r\nlocation: {inside}").into_boxed_str());
+    let (from, mut from_rx) = receiver(vec![moved]).await;
+    s.rpc("SendMessage", send(json!({"url": from}))).await;
+    next(&mut from_rx).await;
+    next(&mut from_rx).await;
+    assert!(inside_rx.try_recv().is_err(), "the redirect was not followed");
 }

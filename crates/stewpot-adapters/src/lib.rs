@@ -34,12 +34,14 @@
 #![forbid(unsafe_code)]
 
 pub mod a2a;
+mod a2a_push;
 pub mod acp;
 pub mod ag_ui;
 mod common;
 mod http;
 
 pub use a2a::A2aOptions;
+pub use a2a_push::PushOptions;
 pub use acp::{serve_acp, serve_acp_stdio, AcpConfig, AcpMapper};
 pub use ag_ui::{AgUiMapper, AgUiOptions};
 pub use common::{adapter_allowed, SessionDefaults, FLAG_A2A, FLAG_ACP, FLAG_AG_UI};

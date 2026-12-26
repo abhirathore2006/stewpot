@@ -106,19 +106,36 @@ pub trait PermissionPolicy: Send + Sync {
     fn check(&self, action: &stewpot_policy::Action) -> Option<String>;
 }
 
-/// A webhook to send, as described by Standard Webhooks.
-#[derive(Clone, Debug)]
+/// A webhook to send.
+#[derive(Clone)]
 pub struct Webhook {
     /// Where to.
     pub url: String,
-    /// `whsec_` and the signing key in base64.
-    pub secret: String,
     /// The user allowed an address inside the network.
     pub allow_internal: bool,
-    /// `webhook-id`: the same on every try.
-    pub id: String,
-    /// The JSON body, signed as it is.
+    /// The JSON body, sent as it is.
     pub body: String,
+    /// How it is authenticated.
+    pub format: WebhookFormat,
+}
+
+/// The headers of a webhook. They hold secrets, so there is no `Debug`.
+#[derive(Clone)]
+pub enum WebhookFormat {
+    /// Signed as described by Standard Webhooks.
+    Standard {
+        /// `webhook-id`: the same on every try.
+        id: String,
+        /// `whsec_` and the signing key in base64.
+        secret: String,
+    },
+    /// With headers of the protocol that uses it.
+    Plain {
+        /// `content-type`.
+        content_type: &'static str,
+        /// Other headers, by lower-case name.
+        headers: Vec<(&'static str, String)>,
+    },
 }
 
 /// Why a webhook did not arrive.

@@ -28,7 +28,7 @@ use time::OffsetDateTime;
 
 use crate::eventlog::EventMeta;
 use crate::ids::{new_id, now, parse_time};
-use crate::interfaces::{Webhook, WebhookError};
+use crate::interfaces::{Webhook, WebhookError, WebhookFormat};
 use crate::runtime::Runtime;
 use crate::session::{lock, Session, SessionMeta};
 use crate::store::{self, FileStore, Store};
@@ -279,12 +279,18 @@ fn webhook(to: &Endpoint, n: &Notice, url: Option<&str>) -> Webhook {
         data["url"] = json!(u);
     }
     let body = json!({"type": n.notification_type.webhook_type(), "timestamp": n.created_at, "data": data});
-    Webhook { url: to.url.clone(), secret: to.secret.clone(), allow_internal: to.allow_internal, id: n.id.clone(), body: body.to_string() }
+    let format = WebhookFormat::Standard { id: n.id.clone(), secret: to.secret.clone() };
+    Webhook { url: to.url.clone(), allow_internal: to.allow_internal, body: body.to_string(), format }
 }
 
 /// Up to a fifth more or less, so that many notices do not come back at the same moment.
 fn jitter(d: Duration) -> Duration {
     d.mul_f64(rand::Rng::gen_range(&mut rand::thread_rng(), 0.8..1.2))
+}
+
+/// How long to wait after a number of failed tries. `None`: give up.
+pub fn retry_wait(tries: u32, retry_after: Option<Duration>) -> Option<Duration> {
+    RETRIES.get(tries as usize).map(|d| jitter(*d).max(retry_after.unwrap_or_default().min(MAX_RETRY_AFTER)))
 }
 
 /// Send what is due, one after the other.
@@ -323,9 +329,7 @@ async fn send_due(weak: &Weak<Runtime>) {
         };
         let Some(rt) = weak.upgrade() else { return };
         let wait = match &sent {
-            Err(WebhookError::Failed { retry_after, .. }) => {
-                RETRIES.get(tries as usize).map(|d| jitter(*d).max(retry_after.unwrap_or_default().min(MAX_RETRY_AFTER)))
-            }
+            Err(WebhookError::Failed { retry_after, .. }) => retry_wait(tries, *retry_after),
             _ => None,
         };
         if matches!(sent, Err(WebhookError::Gone)) {

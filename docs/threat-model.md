@@ -126,6 +126,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A schedule runs with more power than its creator | Auto and dangerous schedules need `change_mode` and an enforcing sandbox. The creator's scopes are stored with the schedule. |
 | A client deletes the history of a session it should not touch | `session/delete` needs `manage_config` and hides sessions of other owners or outside the token's sessions. It refuses while the session or a subagent of it works, while another process has it open, and for the session an agent lives in. Editors get it only with `stewpot acp --allow-delete`; without that it is neither advertised nor accepted. The audit record of a deleted session goes with it. |
 | An editor picks a mode or model the operator did not mean to offer | The ACP mode option has no dangerous mode, and the model option holds only the session's own model and those given with `--offer-model`. |
+| A remote A2A caller names an address for task updates, to reach inside the network or to learn what is there | Off unless the operator starts the service with `--a2a-push`. Only https addresses on the internet are used, judged by the address the connection really goes to; redirects are not followed; internal ones need `--a2a-push-internal`. A refusal does not say why. Credentials must be printable text, stay in memory, and are never shown again or logged. Tries, configurations per task and in all are limited. The caller learns nothing it could not read with its token. |
 | Adapter HTTP endpoints (A2A, AG-UI) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
 
 ## Known holes and limits
@@ -157,7 +158,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met).
 - **Without a sandbox, an agent can change where notices go.** Its commands then run as you, and can run `stewpot notices` as you do. The receiver also learns the names of your agents and when they need you.
-- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A push notifications, file parts, gRPC and REST are not supported.
+- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported.
 - **Release signing and pinned SBOMs (CSEC-16)** are not in place yet.
 - **Fuzzing (CSEC-17) is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.
 

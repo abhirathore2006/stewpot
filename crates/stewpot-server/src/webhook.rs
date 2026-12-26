@@ -16,7 +16,7 @@ use base64::Engine as _;
 use hmac::Mac;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Url;
-use stewpot_core::interfaces::{Webhook, WebhookError, WebhookSender};
+use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSender};
 use time::OffsetDateTime;
 
 /// How long a receiver has to answer.
@@ -183,13 +183,25 @@ impl WebhookSender for HttpWebhooks {
             .build()
             .map_err(|e| failed(cause(&e)))?;
         let at = OffsetDateTime::now_utc();
-        let signature = sign(&hook.secret, &hook.id, at.unix_timestamp(), &hook.body).ok_or_else(|| failed("the signing secret is damaged; set the address again".into()))?;
-        let answer = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("webhook-id", &hook.id)
-            .header("webhook-timestamp", at.unix_timestamp().to_string())
-            .header("webhook-signature", signature)
+        let mut post = client.post(url);
+        match &hook.format {
+            WebhookFormat::Standard { id, secret } => {
+                let signature =
+                    sign(secret, id, at.unix_timestamp(), &hook.body).ok_or_else(|| failed("the signing secret is damaged; set the address again".into()))?;
+                post = post
+                    .header("content-type", "application/json")
+                    .header("webhook-id", id)
+                    .header("webhook-timestamp", at.unix_timestamp().to_string())
+                    .header("webhook-signature", signature);
+            }
+            WebhookFormat::Plain { content_type, headers } => {
+                post = post.header("content-type", *content_type);
+                for (name, value) in headers {
+                    post = post.header(*name, value);
+                }
+            }
+        }
+        let answer = post
             .body(hook.body.clone())
             .send()
             .await
@@ -251,7 +263,7 @@ mod tests {
         assert!(s.check("https://localhost/x", false).await.unwrap_err().contains("--allow-internal"));
         s.check("http://localhost/x", true).await.unwrap();
         // The connection uses the same rule, whatever an earlier check said.
-        let hook = Webhook { url: "https://localhost:9/x?key=hush".into(), secret: "whsec_AAAA".into(), allow_internal: false, id: "msg_1".into(), body: "{}".into() };
+        let hook = Webhook { url: "https://localhost:9/x?key=hush".into(), allow_internal: false, body: "{}".into(), format: WebhookFormat::Standard { id: "msg_1".into(), secret: "whsec_AAAA".into() } };
         let e = s.send(&hook).await.unwrap_err().to_string();
         assert!(e.contains("inside your network") && !e.contains("hush"), "{e}");
         // `http` is for the network inside, so a public address is left out.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use stewpot_core::interfaces::{Webhook, WebhookError, WebhookSender};
+use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSender};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
@@ -2058,6 +2058,14 @@ struct Receiver {
     answers: Mutex<VecDeque<WebhookError>>,
 }
 
+/// The ID and the signing key.
+fn signed(w: &Webhook) -> (&String, &String) {
+    match &w.format {
+        WebhookFormat::Standard { id, secret } => (id, secret),
+        WebhookFormat::Plain { .. } => panic!("notices are signed"),
+    }
+}
+
 #[async_trait]
 impl WebhookSender for Receiver {
     async fn check(&self, url: &str, _allow_internal: bool) -> Result<(), String> {
@@ -2161,7 +2169,7 @@ async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
     assert_eq!(body, json!({"type": "notification.permission_prompt", "timestamp": at, "data": {
         "notification_type": "permission_prompt", "message": "builder needs your permission", "agent": "builder",
         "url": format!("http://127.0.0.1:1/#/session/{w}")}}));
-    assert_eq!((first.url.as_str(), &first.secret), ("https://hooks.example/T0/hush", &secret));
+    assert_eq!((first.url.as_str(), signed(&first).1), ("https://hooks.example/T0/hush", &secret));
     tokio::time::sleep(Duration::from_millis(200)).await;
     let l = notices_of(&h).await;
     let d = l.notices[0].delivery.clone().unwrap();
@@ -2174,7 +2182,7 @@ async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let h = with_engine(dir.path(), model, cfg);
     let both = to.wait_for(2).await;
-    assert_eq!((&both[1].id, &both[1].body), (&first.id, &first.body), "the same ID and body on every try");
+    assert_eq!((signed(&both[1]), &both[1].body), (signed(&first), &first.body), "the same ID and body on every try");
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let l = notices_of(&h).await;
     assert_eq!((l.notices.len(), l.notices[0].delivery.as_ref().unwrap().state), (1, DeliveryState::Delivered));

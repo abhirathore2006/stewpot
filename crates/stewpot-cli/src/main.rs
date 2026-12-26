@@ -345,6 +345,12 @@ struct ServiceArgs {
     /// Serve the A2A adapter (token required).
     #[arg(long)]
     a2a: bool,
+    /// Send A2A task updates to addresses that callers name (push notifications).
+    #[arg(long, requires = "a2a")]
+    a2a_push: bool,
+    /// Allow such addresses on this computer and the private network too.
+    #[arg(long, requires = "a2a_push")]
+    a2a_push_internal: bool,
     /// Serve the AG-UI adapter (token required).
     #[arg(long)]
     ag_ui: bool,
@@ -838,7 +844,14 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
                 acknowledge_no_sandbox: a.acknowledge_no_sandbox,
                 ..Default::default()
             },
-            a2a: a.a2a.then(|| stewpot_adapters::A2aOptions { operator_enabled: true, ..Default::default() }),
+            a2a: a.a2a.then(|| stewpot_adapters::A2aOptions {
+                operator_enabled: true,
+                push: a.a2a_push.then(|| stewpot_adapters::PushOptions {
+                    sender: std::sync::Arc::new(stewpot_server::HttpWebhooks::default()),
+                    allow_internal: a.a2a_push_internal,
+                }),
+                ..Default::default()
+            }),
             ag_ui: a.ag_ui.then(|| stewpot_adapters::AgUiOptions { operator_enabled: true, ..Default::default() }),
             ..Default::default()
         };

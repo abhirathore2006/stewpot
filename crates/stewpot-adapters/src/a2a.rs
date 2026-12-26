@@ -11,6 +11,7 @@
 //! | `tasks/get`             | the adapter's task record                          |
 //! | `tasks/cancel`          | `turn/interrupt`                                   |
 //! | `tasks/resubscribe`     | SSE from the task's current state                  |
+//! | `tasks/pushNotificationConfig/*` | updates sent to the caller's address, if the operator turned that on |
 //! | `ListTasks` (1.0 only)  | the caller's task records                          |
 //! | `input-required` state  | `approval.requested` / `question.requested`; the remote answers with a message on the same task, mapped to `approval/respond` / `question/respond` |
 //!
@@ -62,7 +63,7 @@ pub mod method {
     pub const TASKS_CANCEL: &str = "tasks/cancel";
     /// Stream a task's events again.
     pub const TASKS_RESUBSCRIBE: &str = "tasks/resubscribe";
-    /// Prefix of the push-notification methods, which are not supported.
+    /// Prefix of the push-notification methods.
     pub const PUSH_PREFIX: &str = "tasks/pushNotificationConfig/";
     /// A2A 1.0 name of `message/send`. The 1.0 methods also use the 1.0 message format.
     pub const V1_SEND: &str = "SendMessage";
@@ -110,8 +111,6 @@ pub mod error_code {
     pub const UNSUPPORTED_OPERATION: i64 = -32004;
     /// A message part has a type we do not accept.
     pub const CONTENT_TYPE_NOT_SUPPORTED: i64 = -32005;
-    /// There is no extended agent card.
-    pub const NO_EXTENDED_CARD: i64 = -32007;
     /// The `A2A-Version` header names a version we do not speak.
     pub const VERSION_NOT_SUPPORTED: i64 = -32009;
 }
@@ -140,6 +139,8 @@ pub struct A2aOptions {
     pub blocking_timeout: Duration,
     /// Task records kept in memory; the oldest finished ones are dropped first.
     pub max_tasks: usize,
+    /// Send task updates to addresses callers name. Off by default.
+    pub push: Option<crate::a2a_push::PushOptions>,
 }
 
 impl Default for A2aOptions {
@@ -152,6 +153,7 @@ impl Default for A2aOptions {
             description: "Stewpot coding agent".into(),
             blocking_timeout: Duration::from_secs(600),
             max_tasks: 1000,
+            push: None,
         }
     }
 }
@@ -173,7 +175,7 @@ pub(crate) fn agent_card(st: &HttpState) -> Value {
         ],
         "version": env!("CARGO_PKG_VERSION"),
         "provider": {"organization": "stewpot", "url": st.base_url},
-        "capabilities": {"streaming": true, "pushNotifications": false, "stateTransitionHistory": false},
+        "capabilities": {"streaming": true, "pushNotifications": o.push.is_some(), "stateTransitionHistory": false},
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["text/plain"],
         "skills": [{
@@ -192,9 +194,11 @@ pub(crate) fn agent_card(st: &HttpState) -> Value {
 pub(crate) struct A2aState {
     tasks: Mutex<HashMap<String, Arc<Task>>>,
     order: Mutex<VecDeque<String>>,
+    /// Push configurations being served.
+    pub(crate) pushing: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -226,6 +230,11 @@ fn is_terminal(s: &str) -> bool {
     matches!(s, state::COMPLETED | state::CANCELED | state::FAILED | state::REJECTED)
 }
 
+/// Whether an update says that the task has ended.
+pub(crate) fn is_terminal_update(v: &Value) -> bool {
+    v.pointer("/status/state").and_then(Value::as_str).is_some_and(is_terminal)
+}
+
 fn is_settled(s: &str) -> bool {
     is_terminal(s) || s == state::INPUT_REQUIRED
 }
@@ -250,8 +259,9 @@ pub(crate) struct Task {
     context_id: SessionId,
     owner: String,
     data: Mutex<TaskData>,
-    updates: broadcast::Sender<Value>,
+    pub(crate) updates: broadcast::Sender<Value>,
     changed: watch::Sender<u64>,
+    pub(crate) push: crate::a2a_push::Configs,
 }
 
 const RESPONSE_ARTIFACT: &str = "response";
@@ -275,6 +285,7 @@ impl Task {
             }),
             updates,
             changed,
+            push: Default::default(),
         })
     }
 
@@ -286,7 +297,15 @@ impl Task {
         s
     }
 
-    fn snapshot(&self, history_length: Option<usize>) -> Value {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        is_terminal(self.state())
+    }
+
+    pub(crate) fn snapshot(&self, history_length: Option<usize>) -> Value {
         let d = lock(&self.data);
         let mut t = json!({
             "kind": "task",
@@ -472,20 +491,20 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
 }
 
 /// A JSON-RPC error.
-struct A2aError {
+pub(crate) struct A2aError {
     code: i64,
     message: String,
     data: Option<Value>,
 }
 
 impl A2aError {
-    fn new(code: i64, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: i64, message: impl Into<String>) -> Self {
         A2aError { code, message: message.into(), data: None }
     }
-    fn invalid_params(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid_params(message: impl Into<String>) -> Self {
         Self::new(-32602, message)
     }
-    fn task_not_found() -> Self {
+    pub(crate) fn task_not_found() -> Self {
         Self::new(error_code::TASK_NOT_FOUND, "task not found")
     }
 }
@@ -521,7 +540,7 @@ fn rpc_err(id: &Value, e: A2aError) -> Value {
 ///
 /// 1.0 drops the `kind` tags (the field that is present says what a value is), and
 /// spells enums as `ROLE_USER` and `TASK_STATE_WORKING`.
-mod v1 {
+pub(crate) mod v1 {
     use super::*;
 
     pub fn is_method(m: &str) -> bool {
@@ -598,7 +617,6 @@ mod v1 {
             error_code::PUSH_NOT_SUPPORTED => "PUSH_NOTIFICATION_NOT_SUPPORTED",
             error_code::UNSUPPORTED_OPERATION => "UNSUPPORTED_OPERATION",
             error_code::CONTENT_TYPE_NOT_SUPPORTED => "CONTENT_TYPE_NOT_SUPPORTED",
-            error_code::NO_EXTENDED_CARD => "EXTENDED_AGENT_CARD_NOT_CONFIGURED",
             error_code::VERSION_NOT_SUPPORTED => "VERSION_NOT_SUPPORTED",
             _ => {
                 e.data = None;
@@ -689,7 +707,7 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
     let (ctx, _rx) = st.ctx(token);
     let opts = st.cfg.a2a.clone().unwrap_or_default();
     let r: Result<Value, A2aError> = match m {
-        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &params).await {
+        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &params, is_v1).await {
             Ok((task, _)) => {
                 let option = |k: &str| params.pointer(&format!("/configuration/{k}")).and_then(|b| b.as_bool());
                 let wait = if is_v1 { !option("returnImmediately").unwrap_or(false) } else { option("blocking").unwrap_or(true) };
@@ -702,7 +720,7 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
             Err(e) => Err(e),
         },
         method::MESSAGE_STREAM | method::V1_STREAM => {
-            return match start(st, &opts, &ctx, &params).await {
+            return match start(st, &opts, &ctx, &params, is_v1).await {
                 Ok((task, rx)) => stream_task(id, task, rx, is_v1),
                 Err(e) => fail(e),
             };
@@ -726,9 +744,12 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
         }
         method::TASKS_CANCEL | method::V1_CANCEL => cancel(st, &ctx, &params).await,
         method::V1_LIST => return v1::list(st, &ctx, &params).map_or_else(fail, |v| json_response(200, &rpc_ok(&id, v))),
-        method::V1_EXTENDED_CARD => Err(A2aError::new(error_code::NO_EXTENDED_CARD, "there is no extended agent card")),
+        method::V1_EXTENDED_CARD => Err(A2aError::new(error_code::UNSUPPORTED_OPERATION, "there is no extended agent card")),
         m if m.starts_with(method::PUSH_PREFIX) || is_v1 && m.contains("TaskPushNotificationConfig") => {
-            Err(A2aError::new(error_code::PUSH_NOT_SUPPORTED, "push notifications are not supported"))
+            let tid = params.get("taskId").or_else(|| params.get("id")).and_then(Value::as_str).unwrap_or("");
+            let r = crate::a2a_push::handle(&st.a2a, opts.push.as_ref(), st.a2a.get(&ctx, tid), m, &params).await;
+            // These answers have the shape of their version already.
+            return r.map_or_else(fail, |v| json_response(200, &rpc_ok(&id, v)));
         }
         _ => Err(A2aError::new(-32601, format!("method not found: {m}"))),
     };
@@ -811,11 +832,20 @@ async fn start(
     opts: &A2aOptions,
     ctx: &ClientCtx,
     params: &Value,
+    is_v1: bool,
 ) -> Result<(Arc<Task>, broadcast::Receiver<Value>), A2aError> {
     let msg = parse_message(params)?;
+    // Checked before anything starts.
+    let push = match crate::a2a_push::inline(params, is_v1) {
+        Some(c) => Some(crate::a2a_push::check(opts.push.as_ref(), c, is_v1).await?),
+        None => None,
+    };
     if let Some(tid) = &msg.task_id {
         let task = st.a2a.get(ctx, tid).ok_or_else(A2aError::task_not_found)?;
         let rx = task.updates.subscribe();
+        if let Some(c) = push {
+            crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c)?;
+        }
         answer(st, ctx, &task, &msg).await?;
         return Ok((task, rx));
     }
@@ -877,6 +907,12 @@ async fn start(
     let task = Task::new(turn.turn_id, info.session_id, ctx.owner.clone(), user);
     let rx = task.updates.subscribe();
     st.a2a.insert(task.clone(), opts.max_tasks);
+    if let Some(c) = push {
+        // The turn runs by now, so a full list must not fail the message.
+        if let Err(e) = crate::a2a_push::add(&st.a2a, opts.push.as_ref(), &task, c) {
+            tracing::warn!(task = %task.id, "no push updates for this task: {}", e.message);
+        }
+    }
     tokio::spawn(watch_turn(engine.clone(), wctx, wrx, task.clone()));
     Ok((task, rx))
 }
