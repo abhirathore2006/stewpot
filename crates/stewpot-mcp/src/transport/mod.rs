@@ -37,6 +37,16 @@ pub(crate) trait Transport: Send + Sync {
     /// `MCP-Protocol-Version` header by HTTP. Ignored by stdio.
     fn set_protocol_version(&self, _version: Option<&str>) {}
 
+    /// Whether abandoning a request has to be told with `notifications/cancelled`.
+    fn tells_cancelled(&self) -> bool {
+        true
+    }
+
+    /// Learn which parameters of a tool go into headers. False if the tool may not be used.
+    fn learn_tool(&self, _name: &str, _input_schema: &Value) -> bool {
+        true
+    }
+
     /// Close the connection on purpose.
     async fn shutdown(&self);
 

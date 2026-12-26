@@ -332,9 +332,56 @@ pub fn to_action(call_id: &str, tool: &str, plan: &CallPlan, decl: &CapabilityDe
     }
 }
 
+/// Compile a tool's JSON Schema. Without `$schema` it is 2020-12, as MCP and the model APIs have it.
+/// References to other addresses are never fetched; a schema with one is an error.
+pub fn compile_schema(schema: &Value) -> Result<jsonschema::JSONSchema, String> {
+    if let Some(r) = remote_ref(schema, 0)? {
+        return Err(format!("it refers to {r}, which is not fetched"));
+    }
+    let mut options = jsonschema::JSONSchema::options();
+    match schema.get("$schema") {
+        None => drop(options.with_draft(jsonschema::Draft::Draft202012)),
+        Some(Value::String(s)) if DIALECTS.contains(&s.trim_end_matches('#')) => {}
+        Some(other) => return Err(format!("the dialect {other} is not supported")),
+    }
+    options.compile(schema).map_err(|e| e.to_string())
+}
+
+/// JSON Schema dialects tools can use.
+const DIALECTS: [&str; 5] = [
+    "http://json-schema.org/draft-04/schema",
+    "http://json-schema.org/draft-06/schema",
+    "http://json-schema.org/draft-07/schema",
+    "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema",
+];
+
+/// The first reference that leads out of the schema. Also limits how deep it may be nested.
+fn remote_ref(v: &Value, depth: usize) -> Result<Option<String>, String> {
+    if depth > 100 {
+        return Err("it is nested too deeply".into());
+    }
+    let children: Vec<&Value> = match v {
+        Value::Object(o) => {
+            if let Some(r) = o.get("$ref").and_then(Value::as_str).filter(|r| !r.starts_with('#')) {
+                return Ok(Some(r.chars().take(200).collect()));
+            }
+            o.values().collect()
+        }
+        Value::Array(a) => a.iter().collect(),
+        _ => vec![],
+    };
+    for c in children {
+        if let Some(r) = remote_ref(c, depth + 1)? {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
 /// Validate input against a tool's JSON Schema.
 pub fn validate_input(schema: &Value, input: &Value) -> Result<(), ToolError> {
-    let compiled = jsonschema::JSONSchema::compile(schema)
+    let compiled = compile_schema(schema)
         .map_err(|e| ToolError::InvalidInput(format!("tool schema is invalid: {e}")))?;
     let result = compiled.validate(input);
     if let Err(errors) = result {
@@ -347,6 +394,21 @@ pub fn validate_input(schema: &Value, input: &Value) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schemas_are_2020_12_unless_they_say_otherwise() {
+        let pair = |more: serde_json::Value| {
+            let mut s = serde_json::json!({"type": "object", "unevaluatedProperties": false});
+            s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            validate_input(&s, &serde_json::json!({"a": 1}))
+        };
+        assert!(pair(serde_json::json!({})).is_err(), "draft-07 does not have this word");
+        assert!(pair(serde_json::json!({"$schema": "http://json-schema.org/draft-07/schema#"})).is_ok());
+        let not = |s: serde_json::Value| compile_schema(&s).err().unwrap();
+        assert!(not(serde_json::json!({"$schema": "https://example.com/mine"})).contains("dialect"));
+        assert!(not(serde_json::json!({"properties": {"a": {"$ref": "https://example.com/a.json"}}})).contains("not fetched"));
+        assert!(compile_schema(&serde_json::json!({"$defs": {"a": {"type": "string"}}, "$ref": "#/$defs/a"})).is_ok());
+    }
 
     fn env(dir: &std::path::Path) -> PlanEnv {
         PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf() }

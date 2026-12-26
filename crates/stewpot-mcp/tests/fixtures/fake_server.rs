@@ -74,7 +74,8 @@ fn call(name: &str, args: &Value, state: &Arc<Mutex<State>>) -> Value {
                 std::thread::sleep(Duration::from_millis(ms));
             }
             if args.get("input_required").and_then(Value::as_bool) == Some(true) {
-                return json!({"resultType": "input_required", "content": [text("which branch?")]});
+                let ask = json!({"method": "elicitation/create", "params": {"message": "which branch?", "requestedSchema": {"type": "object", "properties": {}}}});
+                return json!({"resultType": "input_required", "inputRequests": {"branch": ask}});
             }
             let mut content = vec![text(args.get("text").and_then(Value::as_str).unwrap_or(""))];
             if args.get("image").and_then(Value::as_bool) == Some(true) {
@@ -144,10 +145,15 @@ fn main() {
                 }
                 if stateless {
                     send(&out, &reply(json!({
+                        "resultType": "complete",
                         "supportedVersions": ["2026-07-28"],
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "fake", "version": "0"}
+                        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fake", "version": "0"}}
                     })));
+                } else if let Some(v) = opt("--only") {
+                    // A server of this era with another version.
+                    let data = json!({"supported": [v], "requested": "2026-07-28"});
+                    send(&out, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32022, "message": "Unsupported protocol version", "data": data}}));
                 } else {
                     send(&out, &error(-32601, "Method not found"));
                 }
@@ -180,8 +186,9 @@ fn main() {
             continue;
         }
         if stateless {
-            if params.pointer("/_meta/protocolVersion").and_then(Value::as_str) != Some("2026-07-28") {
-                send(&out, &error(-32600, "missing _meta.protocolVersion"));
+            let meta = |k: &str| params.get("_meta").and_then(|m| m.get(format!("io.modelcontextprotocol/{k}"))).cloned();
+            if meta("protocolVersion") != Some(json!("2026-07-28")) || !meta("clientCapabilities").is_some_and(|c| c.is_object()) {
+                send(&out, &error(-32602, "missing _meta fields"));
                 continue;
             }
         } else if !state.lock().unwrap_or_else(|e| e.into_inner()).initialized {

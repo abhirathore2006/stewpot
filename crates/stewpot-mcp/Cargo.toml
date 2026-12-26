@@ -11,6 +11,7 @@ stewpot-core.workspace = true
 stewpot-protocol.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 futures.workspace = true
 hex.workspace = true
 jsonschema.workspace = true

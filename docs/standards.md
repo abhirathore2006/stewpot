@@ -1,0 +1,104 @@
+# Standards
+
+The outside standards Stewpot follows, in which version, how far, and the tests that show it. Test names are in the crate
+given with them; run one with `cargo test -p <crate> <name>`.
+
+None of the official conformance suites has been run. What is checked is the shape of messages, against the published
+schemas where there are any, and behaviour, against test programs written for this project. The adapters have also been
+used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, before the changes of 26 December 2026.
+
+| Standard | Version | Supported | Section |
+| --- | --- | --- | --- |
+| Agent Client Protocol | v1 (schema 1.39.1) | Agent side, on stdio | [ACP](#agent-client-protocol) |
+| Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
+| Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
+| AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
+| Standard Webhooks | 1.0.0 | Sending, `v1` signatures | [Others](#others) |
+| Claude Code and Codex hooks | as of December 2026 | Command hooks | [Others](#others) |
+| Agent Plugins | 1.0.0 and 1.1.0 | Installing and running | [Others](#others) |
+| Agent Skills | `SKILL.md` | Local and in plugins | [Others](#others) |
+
+## Agent Client Protocol
+
+`stewpot acp`. Version 2 is a preview and is not offered. Specification: <https://agentclientprotocol.com>.
+
+| Part | State | Test in `stewpot-adapters`, file `acp` |
+| --- | --- | --- |
+| Every message Stewpot sends fits the published schema | Built | All of them, through `conforms`; `the_schema_check_finds_mistakes` |
+| `session/list`, `resume`, `close` | Built, always advertised | `sessions_are_listed_resumed_closed_and_deleted`, `long_lists_come_in_pages` |
+| `session/delete` | Built. Advertised and accepted only with `stewpot acp --allow-delete` | `deleting_is_offered_only_with_the_scope_and_never_removes_a_working_session`; in `stewpot-core`: `deleting_a_session_takes_its_subagents_and_nothing_else` |
+| `session/set_config_option`: mode, and model if there is a choice (`--offer-model`) | Built | `mode_and_model_are_options` |
+| Authentication methods, session forks, audio | Not offered | |
+
+Where Stewpot differs or the standard leaves a choice:
+
+- The mode `dangerous` cannot be chosen by an editor.
+- Subagent sessions are not listed. A session can be opened only with the folder it has.
+- `session/close` acts only on sessions open on this connection. For others it succeeds and does nothing.
+- `session/delete` is final, takes subagent sessions along, and fails while the session works, while another process has it
+  open, and for the session a named agent lives in. Artifacts stay.
+- MCP servers that come with `session/load` or `session/resume` are ignored; the session keeps those it was created with.
+
+## Agent2Agent
+
+`stewpot service --a2a`. Specification: <https://a2a-protocol.org/v1.0.0/specification/>. Stewpot answers other agents; it
+does not call them yet.
+
+| Part | State | Test in `stewpot-adapters`, file `a2a` |
+| --- | --- | --- |
+| Messages, streams, tasks, cancel, list | Built | `version_1_uses_its_own_message_format`, `stream_emits_task_then_updates_and_context_continues` |
+| Approvals as `input-required` | Built | `approval_maps_to_input_required_and_back` |
+| Push updates: the four `TaskPushNotificationConfig` operations and the configuration that comes with a message | Built. Off unless the service runs with `--a2a-push`; the card says which | `updates_are_pushed_in_order_and_until_the_task_ends`, `a_deleted_push_config_gets_nothing_more_and_version_0_3_gets_the_task` |
+| Push addresses are checked | Built | `push_addresses_inside_the_network_are_refused_and_redirects_not_followed` |
+| File parts, gRPC, HTTP+JSON, extended card, `tenant` | Not supported; the specified errors | `version_1_uses_its_own_message_format` |
+
+Where Stewpot differs or the standard leaves a choice:
+
+- Answers show a push configuration without `credentials` and `token`.
+- Configurations, like task records, are in memory: they do not survive a restart of the service.
+- Pieces of an answer are gathered for up to a second. A receiver that falls far behind gets the whole task instead.
+- An update is tried four times: at once, then after about 5 seconds, 5 minutes and 30 minutes. After that, or a 410, the
+  configuration is dropped.
+- Only schemes whose credentials can be sent as they are, so not `Digest`. `token` goes into `X-A2A-Notification-Token`, as in
+  version 0.3 and the official libraries; the 1.0 text names no header for it.
+- At most 5 configurations for a task and 200 in all. Adding one to a finished task is an `UnsupportedOperationError`.
+
+## Model Context Protocol
+
+Specification: <https://modelcontextprotocol.io/specification/2026-07-28>. This compares the client with that revision, by the
+requirements in [requirements.md](requirements.md). The tests are in `stewpot-mcp` unless noted.
+
+| ID | Requirement | State | Test, or what is missing |
+| --- | --- | --- | --- |
+| MCP-1 | Revision 2026-07-28 | Built for tools | `http_stateless_revision` checks every request against the published schema, and its server checks headers against the body; `stdio_stateless_revision_when_supported`; `marked_parameters_become_headers` (`x-mcp-header`); `http_stateless_cancels_by_closing`. Not used: resources, prompts, completion, `subscriptions/listen` and cache times, so a changed tool list is seen only when the server starts again |
+| MCP-2 | stdio and Streamable HTTP | Built | `stdio_handshake_list_and_call`, `http_json_with_legacy_session`, `http_sse_replies`. The deprecated HTTP+SSE transport is not supported |
+| MCP-3 | Fall back to older revisions | Built | `stdio_older_and_unknown_revisions`, `stdio_discover_timeout_falls_back`, `stdio_server_exiting_on_discover_is_restarted_for_the_handshake`, `other_versions_of_a_modern_server` |
+| MCP-4 | No Roots, Sampling or Logging | Built | `replies_to_server_requests`; no capability is declared |
+| MCP-5 | `input_required` becomes a question | Partial | A result that only asks to come back is followed (`http_stateless_revision`). **Elicitation is missing**: it is not declared, so servers may not ask, and one that does ends the call with an error (`maps_results`) |
+| MCP-6 | Extensions as separate modules | Missing | No extension is declared. A result of an extension is refused (`http_stateless_revision`) |
+| MCP-7 | The policy sees every call | Built | `wrapped_tools_map_annotations_by_trust`; in `stewpot-policy`: `rules_match_mcp_servers_and_tools` |
+| MCP-8 | Authorization | **Missing** | No OAuth. A fixed header can be configured, but it is in the configuration, not in the secrets broker |
+| MCP-9 | Trace context in `_meta` | Missing | |
+| MCP-10 | Entries have transport, tool filter and trust | Built | `wrapped_tools_map_annotations_by_trust`, `validates_specs` |
+| MCP-11 to 13 | Tasks extension: handles in the event log, polling, input and cancellation | **Missing** | Not declared, so servers answer without a task |
+| MCP-14 | One task abstraction | Partial | Background commands and subagents share it (`stewpot-core`: `background_subagent_reports_later`, `background_shell_task_reports_at_next_turn`). MCP tasks have a place in it but do not exist |
+| MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
+
+The large ones, in the order they would help most: authorization (MCP-8), elicitation (MCP-5), Tasks (MCP-11 to 13), Skills
+(MCP-15, 16).
+
+Also:
+
+- Tool schemas are JSON Schema 2020-12 unless `$schema` names draft 4, 6, 7 or 2019-09. References to other addresses are never
+  fetched. A tool whose schema cannot be used is left out. (`stewpot-core`: `schemas_are_2020_12_unless_they_say_otherwise`)
+- A server that uses `x-mcp-header` wrongly loses only that tool (`http_stateless_revision`).
+
+## Others
+
+| Standard | Tests |
+| --- | --- |
+| AG-UI | `stewpot-adapters`, file `ag_ui`: `run_streams_text_events`, `approval_is_an_interactive_event` |
+| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [notices.md](notices.md) |
+| Hooks | `stewpot-core`, file `ecosystem`: `tool_hooks_get_the_shared_input_and_decide`, `hooks_of_a_project_run_after_trust_and_approval`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#where-stewpot-differs) |
+| Agent Plugins | `stewpot-core`: `an_agent_plugin_works_and_gets_what_the_schema_says`, `servers_and_hooks_are_checked_one_by_one`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#agent-plugins) |
+| Agent Skills | `stewpot-core`: `skills_disclose_progressively_and_record_loads`, `skills_respect_trust_imports_and_flags` |

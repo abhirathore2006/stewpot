@@ -92,7 +92,7 @@ pub(crate) fn into_result(body: Value) -> Result<Value, McpError> {
     if let Some(err) = m.remove("error") {
         let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32603);
         let message = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
-        return Err(McpError::Rpc { code, message: truncate(message, 2000) });
+        return Err(McpError::Rpc { code, message: truncate(message, 2000), data: err.get("data").cloned().unwrap_or(Value::Null) });
     }
     m.remove("result").ok_or_else(|| McpError::Protocol("response has neither result nor error".into()))
 }

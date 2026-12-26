@@ -25,6 +25,9 @@ const MAX_PAGES: usize = 100;
 /// Most tools accepted from one server.
 const MAX_TOOLS: usize = 2000;
 
+/// Times a call is sent again because the server asks for it.
+const MAX_ROUNDS: usize = 5;
+
 /// Client settings.
 #[derive(Clone, Debug)]
 pub struct ClientOptions {
@@ -118,6 +121,10 @@ impl McpClient {
         &self.transport
     }
 
+    pub(crate) fn options(&self) -> &ClientOptions {
+        &self.opts
+    }
+
     pub(crate) fn set_negotiated(&self, n: Negotiated) {
         let _ = self.negotiated.set(n);
     }
@@ -135,6 +142,10 @@ impl McpClient {
     /// The revision in use, or an empty string before negotiation.
     pub fn protocol_version(&self) -> &str {
         self.negotiated.get().map(|n| n.protocol_version.as_str()).unwrap_or("")
+    }
+
+    fn is_stateless(&self) -> bool {
+        self.negotiated().is_some_and(|n| n.stateless)
     }
 
     /// Process ID of a stdio server.
@@ -178,9 +189,9 @@ impl McpClient {
         match outcome {
             Ok(r) => jsonrpc::into_result(r?),
             Err((e, reason)) => {
-                if cancellable {
+                if cancellable && self.transport.tells_cancelled() {
                     let params = json!({ "requestId": id, "reason": reason });
-                    let note = jsonrpc::notification("notifications/cancelled", revision::decorate(self.negotiated(), Some(params)));
+                    let note = jsonrpc::notification("notifications/cancelled", revision::decorate(self.negotiated(), &self.opts, Some(params)));
                     let _ = tokio::time::timeout(Duration::from_secs(2), self.transport.notify(note)).await;
                 }
                 Err(e)
@@ -190,13 +201,17 @@ impl McpClient {
 
     /// Send a request, adding per-request `_meta` on stateless connections.
     pub async fn request(&self, method: &str, params: Option<Value>, opts: &CallOptions) -> Result<Value, McpError> {
-        let params = revision::decorate(self.negotiated(), params);
-        self.raw_request(method, params, opts, true).await
+        let params = revision::decorate(self.negotiated(), &self.opts, params);
+        let result = self.raw_request(method, params, opts, true).await?;
+        if self.is_stateless() {
+            revision::check_result(method, &result)?;
+        }
+        Ok(result)
     }
 
     /// Send a notification.
     pub async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), McpError> {
-        let params = revision::decorate(self.negotiated(), params);
+        let params = revision::decorate(self.negotiated(), &self.opts, params);
         self.transport.notify(jsonrpc::notification(method, params)).await
     }
 
@@ -216,12 +231,12 @@ impl McpClient {
             for t in tools {
                 match RemoteTool::parse(t) {
                     Some(rt) if out.len() < MAX_TOOLS => {
-                        if names.insert(rt.name.clone()) {
+                        if self.transport.learn_tool(&rt.name, &rt.input_schema) && names.insert(rt.name.clone()) {
                             out.push(rt);
                         }
                     }
                     Some(_) => {}
-                    None => tracing::warn!(server = %self.server, "skipping a malformed tool definition"),
+                    None => tracing::warn!(server = %self.server, "left out a tool: its definition is malformed"),
                 }
             }
             match res.get("nextCursor").and_then(Value::as_str) {
@@ -241,7 +256,25 @@ impl McpClient {
 
     /// Call a tool and return the raw result object.
     pub async fn call_tool(&self, name: &str, arguments: Value, opts: &CallOptions) -> Result<Value, McpError> {
-        self.request("tools/call", Some(json!({ "name": name, "arguments": arguments })), opts).await
+        let until = tokio::time::Instant::now() + opts.timeout.unwrap_or(self.opts.request_timeout);
+        let mut params = json!({ "name": name, "arguments": arguments });
+        for round in 0.. {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            let opts = CallOptions { timeout: Some(left), ..opts.clone() };
+            match self.request("tools/call", Some(params.clone()), &opts).await {
+                // The tool wants other parameters in headers than when it was listed.
+                Err(McpError::Rpc { code: revision::HEADER_MISMATCH, .. }) if round == 0 => {
+                    self.list_tools().await?;
+                }
+                // Nothing is asked, only to come back with the server's state as it is.
+                Ok(r) if r["resultType"] == "input_required" && r.get("inputRequests").is_none() && round < MAX_ROUNDS => {
+                    let state = r.get("requestState").and_then(Value::as_str);
+                    params["requestState"] = json!(state.ok_or_else(|| McpError::Protocol("input_required without a question or a state".into()))?);
+                }
+                other => return other,
+            }
+        }
+        unreachable!("the last round returns")
     }
 }
 

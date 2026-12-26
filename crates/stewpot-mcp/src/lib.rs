@@ -16,6 +16,7 @@
 pub mod broker;
 pub mod client;
 pub mod error;
+mod headers;
 mod jsonrpc;
 pub mod revision;
 pub mod tools;

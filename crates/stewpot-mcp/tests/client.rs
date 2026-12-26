@@ -287,8 +287,26 @@ async fn http_stateless_revision() {
     assert!(mock.rpc("initialize").is_empty());
     let list = &mock.rpc("tools/list")[0];
     assert_eq!(list.headers.get("mcp-protocol-version").map(String::as_str), Some("2026-07-28"));
-    assert_eq!(list.body["params"]["_meta"]["protocolVersion"], json!("2026-07-28"));
-    assert_eq!(list.body["params"]["_meta"]["clientCapabilities"], json!({}));
+    assert_eq!(list.headers.get("mcp-method").map(String::as_str), Some("tools/list"));
+    assert_eq!(list.body["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"], json!("stewpot"));
+
+    // The server compares headers and body. A value that is not ASCII is encoded.
+    let r = client.call_tool("echo", json!({"text": "é"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "http:é");
+    // Coming back with the server's state, unchanged, under a new ID each time.
+    let r = client.call_tool("echo", json!({"kind": "later"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(map_call_result(&r).output, "at last");
+    let ids: std::collections::BTreeSet<String> = mock.rpc("tools/call").iter().map(|r| r.body["id"].to_string()).collect();
+    assert_eq!(ids.len(), 4);
+    // Tasks are not declared, so this kind of result is no answer.
+    let e = client.call_tool("echo", json!({"kind": "task"}), &CallOptions::default()).await.unwrap_err();
+    assert!(matches!(&e, McpError::Protocol(m) if m.contains("resultType")), "{e:?}");
+
+    // Everything that was sent has the published shape.
+    for r in mock.requests() {
+        conforms(&r.body);
+    }
+    assert!(mock.requests().iter().all(|r| r.method == "POST" && !r.headers.contains_key("mcp-session-id")));
 
     // Wrapped HTTP tools declare the server host and plan to contact it.
     let client = Arc::new(client);
@@ -298,6 +316,48 @@ async fn http_stateless_revision() {
     assert_eq!(echo.plan(&json!({}), &plan_env()).unwrap().hosts, vec!["127.0.0.1".to_string()]);
     assert_eq!(run(echo, json!({"text": "w"})).await, "http:w");
     client.shutdown().await;
+}
+
+/// Check a request against the published schema of 2026-07-28 (github.com/modelcontextprotocol).
+fn conforms(request: &Value) {
+    let schema: Value = serde_json::from_str(include_str!("data/mcp-2026-07-28.schema.json")).unwrap();
+    let kind = match request["method"].as_str().unwrap() {
+        "server/discover" => "DiscoverRequest",
+        "tools/list" => "ListToolsRequest",
+        "tools/call" => "CallToolRequest",
+        other => panic!("{other} is not sent in this revision"),
+    };
+    let one = json!({"$schema": schema["$schema"], "$ref": format!("#/$defs/{kind}"), "$defs": schema["$defs"]});
+    stewpot_core::tool::validate_input(&one, request).unwrap_or_else(|e| panic!("{kind}: {e}: {request}"));
+}
+
+#[test]
+#[should_panic(expected = "CallToolRequest")]
+fn the_schema_check_finds_mistakes() {
+    conforms(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "_meta": {"protocolVersion": "2026-07-28"}}}));
+}
+
+/// A server of this era that lacks our version says which it has.
+#[tokio::test]
+async fn other_versions_of_a_modern_server() {
+    let client = connect(&["--only", "2025-11-25"]).await;
+    assert_eq!(client.protocol_version(), "2025-11-25");
+    client.shutdown().await;
+    let e = McpClient::connect(&fake_spec("fake", &["--only", "2027-01-01"]), ClientOptions::default()).await.unwrap_err();
+    assert!(matches!(&e, McpError::UnsupportedVersion(v) if v == "2027-01-01"), "{e:?}");
+}
+
+/// Giving up on a request closes its stream; no message is sent.
+#[tokio::test]
+async fn http_stateless_cancels_by_closing() {
+    let mock = mock_http(HttpMode { stateless: true, ..Default::default() }).await;
+    let client = McpClient::connect(&http_spec("web", &mock.url), ClientOptions::default()).await.unwrap();
+    // The tools were not listed yet, so a header is missing; the client looks and tries again.
+    let r = client.call_tool("echo", json!({"text": "x"}), &CallOptions::default()).await.unwrap();
+    assert_eq!((map_call_result(&r).output.as_str(), mock.rpc("tools/list").len(), mock.rpc("tools/call").len()), ("http:x", 1, 2));
+    let e = client.call_tool("echo", json!({"kind": "slow"}), &CallOptions { timeout: Some(Duration::from_millis(100)), cancel: None }).await.unwrap_err();
+    assert!(matches!(e, McpError::Timeout), "{e:?}");
+    assert!(mock.rpc("notifications/cancelled").is_empty());
 }
 
 #[tokio::test]

@@ -38,7 +38,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-fat", "tzdb-zoneinfo", "tzdb-bundle-always"] }
-jsonschema = { version = "0.18", default-features = false }
+jsonschema = { version = "0.18", default-features = false, features = ["draft201909", "draft202012"] }
 proptest = "1"
 rand = "0.8"
 rquickjs = "0.15"

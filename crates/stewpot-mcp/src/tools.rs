@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+use stewpot_core::tool::{compile_schema, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_protocol::{CapabilityDecl, Effect, ExecDecl, McpServerSpec, ToolKind, ToolSpec};
 
 use crate::client::CallOptions;
@@ -45,7 +45,7 @@ pub struct RemoteTool {
     pub title: Option<String>,
     /// Description, capped.
     pub description: String,
-    /// Input schema; `{"type":"object"}` when the server's is missing or invalid.
+    /// Input schema; `{"type":"object"}` when the server gives none.
     pub input_schema: Value,
     /// Output schema, if a valid one was given.
     pub output_schema: Option<Value>,
@@ -53,10 +53,13 @@ pub struct RemoteTool {
     pub annotations: ToolAnnotations,
 }
 
-fn schema_or_default(v: Option<&Value>) -> Value {
+/// The input schema. `None`: it is there but cannot be used, and then neither can the tool. Taking
+/// anything instead would hide what the server asks for.
+fn input_schema(v: Option<&Value>) -> Option<Value> {
     match v {
-        Some(s @ Value::Object(_)) if jsonschema::JSONSchema::compile(s).is_ok() => s.clone(),
-        _ => json!({ "type": "object" }),
+        None | Some(Value::Null) => Some(json!({ "type": "object" })),
+        Some(s @ Value::Object(_)) if compile_schema(s).is_ok() => Some(s.clone()),
+        Some(_) => None,
     }
 }
 
@@ -75,14 +78,14 @@ impl RemoteTool {
             .or_else(|| ann.and_then(|a| a.get("title")).and_then(Value::as_str))
             .map(|t| truncate(t, 200));
         let output_schema = match v.get("outputSchema") {
-            Some(s @ Value::Object(_)) if jsonschema::JSONSchema::compile(s).is_ok() => Some(s.clone()),
+            Some(s @ Value::Object(_)) if compile_schema(s).is_ok() => Some(s.clone()),
             _ => None,
         };
         Some(RemoteTool {
             name: name.to_string(),
             title,
             description: truncate(v.get("description").and_then(Value::as_str).unwrap_or(""), MAX_DESCRIPTION),
-            input_schema: schema_or_default(v.get("inputSchema")),
+            input_schema: input_schema(v.get("inputSchema"))?,
             output_schema,
             annotations: ToolAnnotations {
                 read_only_hint: hint("readOnlyHint"),
@@ -157,7 +160,9 @@ pub fn map_call_result(v: &Value) -> ToolResult {
         let mut msg = String::from(
             "The MCP server needs more input to continue (input_required). Answering server input requests is not supported yet, so the call was not completed.",
         );
-        let detail = content_text(v);
+        let asked = v.get("inputRequests").and_then(Value::as_object).into_iter().flat_map(|m| m.values());
+        let asked: Vec<&str> = asked.filter_map(|r| r.pointer("/params/message").and_then(Value::as_str)).collect();
+        let detail = truncate(&asked.join("\n"), 2000);
         if !detail.is_empty() {
             msg.push_str("\nServer said: ");
             msg.push_str(&detail);
@@ -377,7 +382,7 @@ mod tests {
         assert!(RemoteTool::parse(&json!({"description": "no name"})).is_none());
         assert!(RemoteTool::parse(&json!({"name": 5})).is_none());
         let t = RemoteTool::parse(&json!({
-            "name": "t", "inputSchema": "not a schema",
+            "name": "t",
             "annotations": {"readOnlyHint": "yes", "destructiveHint": true, "title": "T"}
         }))
         .unwrap();
@@ -385,8 +390,9 @@ mod tests {
         assert_eq!(t.annotations.read_only_hint, None);
         assert_eq!(t.annotations.destructive_hint, Some(true));
         assert_eq!(t.title.as_deref(), Some("T"));
-        let bad = RemoteTool::parse(&json!({"name": "t", "inputSchema": {"type": 12}})).unwrap();
-        assert_eq!(bad.input_schema, json!({"type": "object"}));
+        for bad in [json!("not a schema"), json!({"type": 12}), json!({"$schema": "https://example.com/mine", "type": "object"}), json!({"$ref": "https://example.com/s.json"})] {
+            assert!(RemoteTool::parse(&json!({"name": "t", "inputSchema": bad})).is_none(), "{bad}");
+        }
     }
 
     #[test]
@@ -408,7 +414,7 @@ mod tests {
         assert!(r.is_error);
         let r = map_call_result(&json!({"content": [], "structuredContent": {"a": 1}}));
         assert_eq!(r.output, "{\"a\":1}");
-        let r = map_call_result(&json!({"resultType": "input_required", "content": [{"type": "text", "text": "which repo?"}]}));
+        let r = map_call_result(&json!({"resultType": "input_required", "inputRequests": {"q": {"method": "elicitation/create", "params": {"message": "which repo?"}}}}));
         assert!(r.is_error && r.output.contains("input_required") && r.output.contains("which repo?"));
         let r = map_call_result(&json!("garbage"));
         assert!(!r.is_error && r.output.is_empty());

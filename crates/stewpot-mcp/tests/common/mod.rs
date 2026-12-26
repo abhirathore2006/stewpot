@@ -174,6 +174,9 @@ async fn serve(mut sock: TcpStream, mode: HttpMode, log: Arc<Mutex<Vec<Recorded>
         let body_bytes: Vec<u8> = buf.drain(..head_end + 4 + len).skip(head_end + 4).collect();
         let body: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
         log.lock().unwrap().push(Recorded { method: method.clone(), headers: headers.clone(), body: body.clone() });
+        if body.pointer("/params/arguments/kind") == Some(&json!("slow")) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         let (status, extra, ctype, payload) = handle(mode, &method, &headers, &body);
         let mut resp = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n", payload.len());
         if !ctype.is_empty() {
@@ -190,6 +193,20 @@ async fn serve(mut sock: TcpStream, mode: HttpMode, log: Arc<Mutex<Vec<Recorded>
 }
 
 type Reply = (&'static str, Vec<(&'static str, String)>, &'static str, String);
+
+/// What a server of 2026-07-28 has to check on every request.
+fn headers_match(headers: &BTreeMap<String, String>, body: &Value) -> bool {
+    let meta = |k: &str| body.pointer("/params/_meta").and_then(|m| m.get(format!("io.modelcontextprotocol/{k}"))).cloned();
+    let header = |k: &str| headers.get(k).map(|v| json!(v));
+    let text = body.pointer("/params/arguments/text").cloned();
+    let decoded = header("mcp-param-text").map(|v| if v == "=?base64?w6k=?=" { json!("é") } else { v });
+    header("mcp-protocol-version") == Some(json!("2026-07-28"))
+        && meta("protocolVersion") == Some(json!("2026-07-28"))
+        && meta("clientCapabilities") == Some(json!({}))
+        && header("mcp-method") == body.get("method").cloned()
+        && header("mcp-name") == body.pointer("/params/name").cloned()
+        && decoded == text
+}
 
 fn handle(mode: HttpMode, method: &str, headers: &BTreeMap<String, String>, body: &Value) -> Reply {
     let bad = |msg: &str| ("400 Bad Request", vec![], "text/plain", msg.to_string());
@@ -208,7 +225,7 @@ fn handle(mode: HttpMode, method: &str, headers: &BTreeMap<String, String>, body
             if !mode.stateless {
                 return bad("Bad Request: Server not initialized");
             }
-            json!({"protocolVersion": "2026-07-28", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock"}})
+            json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}})
         }
         "initialize" => {
             if headers.contains_key("mcp-session-id") {
@@ -222,10 +239,26 @@ fn handle(mode: HttpMode, method: &str, headers: &BTreeMap<String, String>, body
             return if session_ok { ("202 Accepted", vec![], "", String::new()) } else { bad("missing session") };
         }
         _ if !session_ok => return bad("missing session"),
-        _ if mode.stateless && body.pointer("/params/_meta/protocolVersion").and_then(Value::as_str) != Some("2026-07-28") => {
-            return bad("missing _meta");
+        _ if mode.stateless && !headers_match(headers, body) => {
+            let e = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32020, "message": "Header mismatch"}});
+            return ("400 Bad Request", vec![], "application/json", e.to_string());
         }
         _ if headers.get("mcp-protocol-version").is_none() => return bad("missing MCP-Protocol-Version"),
+        "tools/list" if mode.stateless => json!({"resultType": "complete", "ttlMs": 0, "cacheScope": "private", "tools": [
+            {"name": "echo", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object", "properties": {
+                "text": {"type": "string", "x-mcp-header": "Text"}, "kind": {"type": "string"}}}},
+            {"name": "broken", "inputSchema": {"type": "object", "properties": {"n": {"type": "number", "x-mcp-header": "N"}}}},
+        ]}),
+        "tools/call" if mode.stateless && body.pointer("/params/arguments/kind") == Some(&json!("later")) => {
+            // Asks to come back twice, then answers.
+            match body.pointer("/params/requestState").and_then(Value::as_str) {
+                None => json!({"resultType": "input_required", "requestState": "one \u{1F600}"}),
+                Some("one \u{1F600}") => json!({"resultType": "input_required", "requestState": "two"}),
+                Some("two") => json!({"resultType": "complete", "content": [{"type": "text", "text": "at last"}]}),
+                Some(_) => return bad("changed state"),
+            }
+        }
+        "tools/call" if mode.stateless && body.pointer("/params/arguments/kind") == Some(&json!("task")) => json!({"resultType": "task", "taskId": "t1"}),
         "tools/list" => json!({"tools": [
             {"name": "echo", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}},
         ]}),

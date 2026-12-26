@@ -401,6 +401,7 @@ Not built yet:
 - **Always-on:** incoming webhooks, and notices while the web app is closed (Web Push).
 - **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
 
+[docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.
 
 ## Development

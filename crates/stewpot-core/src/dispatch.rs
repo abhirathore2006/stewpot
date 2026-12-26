@@ -143,7 +143,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let s = live_session(rt, client, &r.session_id).await?;
             let mut spec = r.spec;
             spec.kind = ToolKind::Client;
-            jsonschema::JSONSchema::compile(&spec.input_schema).map_err(|e| RpcError::invalid_params(format!("input_schema: {e}")))?;
+            crate::tool::compile_schema(&spec.input_schema).map_err(|e| RpcError::invalid_params(format!("input_schema: {e}")))?;
             let tool = Arc::new(ClientTool::new(spec.clone()));
             {
                 let mut notes = vec![];

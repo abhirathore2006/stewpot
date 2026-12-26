@@ -183,7 +183,7 @@ pub fn validate(key: &str, def: &CommandToolToml) -> Result<(), String> {
     if def.input_schema.get("type").and_then(|t| t.as_str()) != Some("object") {
         return Err("input_schema must be an object schema".into());
     }
-    jsonschema::JSONSchema::compile(&def.input_schema).map_err(|e| format!("input_schema is invalid: {e}"))?;
+    crate::tool::compile_schema(&def.input_schema).map_err(|e| format!("input_schema is invalid: {e}"))?;
     let props = def.input_schema.get("properties").and_then(|p| p.as_object());
     let has = |n: &str| props.is_some_and(|p| p.contains_key(n));
     for arg in &def.command[1..] {

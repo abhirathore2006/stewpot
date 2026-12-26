@@ -151,7 +151,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **The health port has no authentication.** It says only whether the service is up, stopping, or cannot reach its store.
 - **The reviewer is a model.** `stewpot reviewer-test` measures one, but a clean result on 44 cases is not proof. A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this. For a subagent, the user's requests come from the session at the top of the tree; what a parent agent tells its subagent is not shown as a request from the user.
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
-- **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
+- **MCP over HTTP has no sign-in yet.** A fixed header, such as a token, can be configured; it is kept in the configuration as it is.
 - **Token agent binding** is verified at the transport but not yet passed to the engine.
 - **An approved hook's own imports are not checked.** Only the files its command names are pinned, not what those load, nor programs outside the project and the home folder.
 - **Plugin hooks and MCP servers run unsandboxed**, like all hooks and MCP servers; the program allowlist and hash pin are the only gate. Programs found by name, such as `node` or `npx`, are not pinned, nor is what they download.

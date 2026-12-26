@@ -33,6 +33,8 @@ pub enum McpError {
         code: i64,
         /// Error message from the server.
         message: String,
+        /// Its `data`, or null.
+        data: serde_json::Value,
     },
     /// No protocol revision both sides support.
     #[error("MCP server speaks unsupported protocol revision {0}")]

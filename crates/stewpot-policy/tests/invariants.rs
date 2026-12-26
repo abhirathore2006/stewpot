@@ -318,3 +318,27 @@ fn three_rejections_pause_the_turn() {
     assert!(!t.record(&decide(&p, &caps, &a, &[])));
     assert!(t.record(&decide(&p, &caps, &a, &[])));
 }
+
+/// A rule can name an MCP server and its tools (MCP-7).
+#[test]
+fn rules_match_mcp_servers_and_tools() {
+    let mut p = Policy::new("/ws");
+    p.add_deny(Rule::new("no-deletes", Layer::User, Matcher::Mcp { server: "git*".into(), tool: "delete_*".into() }));
+    p.set_mode(Mode::Dangerous, Origin::User).unwrap();
+    let call = |server: &str, tool: &str| {
+        let a = Action {
+            call_id: "c".into(),
+            tool: format!("mcp.{server}.{tool}"),
+            pipelines: vec![],
+            reads: vec![],
+            writes: vec![],
+            hosts: vec![],
+            mcp: Some(McpTarget { server: server.into(), tool: tool.into() }),
+            effect: Effect::Mutating,
+        };
+        decide(&p, &Capabilities { max_effect: Effect::Mutating, ..Capabilities::none() }, &a, &[])
+    };
+    assert!(matches!(call("github", "delete_repo"), Decision::Rejected(r) if r.source == Source::DenyList { rule: "no-deletes".into() }));
+    assert!(!matches!(call("github", "list_repos"), Decision::Rejected(_)));
+    assert!(!matches!(call("files", "delete_repo"), Decision::Rejected(_)));
+}
