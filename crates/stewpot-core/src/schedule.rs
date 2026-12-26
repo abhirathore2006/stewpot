@@ -623,6 +623,21 @@ async fn continue_turns(rt: &Arc<Runtime>) {
     }
 }
 
+/// Start a turn where input arrived too late for the last one before the service stopped.
+async fn answer_late_input(rt: &Arc<Runtime>) {
+    // Those cut short are continued, or given up on, by `continue_turns`.
+    for m in rt.all_meta().into_iter().filter(|m| !m.closed && !m.unfinished && m.crashes == 0 && !crate::agents::held(rt, m)) {
+        if !crate::session::has_unread(&*rt.store, &m.session_id) {
+            continue;
+        }
+        let client = crate::extras::system_client(&m.owner, "late", vec![Scope::SendTurns]);
+        match crate::dispatch::live_session(rt, &client, &m.session_id).await {
+            Ok(s) => crate::extras::settle(rt, &s, None),
+            Err(e) => tracing::warn!(session = %m.session_id, "could not go on with waiting input: {}", e.message),
+        }
+    }
+}
+
 /// Start the scheduler if this engine is the service and no other process runs one.
 /// Also resumes sessions with pending timers so they fire after a restart (TMR-6).
 pub(crate) fn start(rt: &Arc<Runtime>) {
@@ -655,6 +670,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
             }
         }
         if let Some(rt) = weak.upgrade() {
+            answer_late_input(&rt).await;
             continue_turns(&rt).await;
         }
         loop {

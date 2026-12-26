@@ -1910,3 +1910,137 @@ async fn the_same_key_never_starts_a_turn_or_a_session_twice() {
     let long = json!({"session_id": id, "text": "x", "idempotency_key": "k".repeat(300)});
     assert_eq!(h.call("turn/send", long).await.unwrap_err().data.code, ErrorCode::InvalidParams);
 }
+
+// ------------------------------------------------------------------ input in the last instant of a turn
+
+/// A service whose turns stay in their last instant, after the model's final answer, for a second.
+#[cfg(unix)]
+fn lingering(dir: &std::path::Path, model: Arc<Model>) -> (H, EngineConfig) {
+    let mut h = harness_at(dir, model.clone(), false);
+    let mut cfg = engine_cfg(dir, model, true);
+    cfg.shutdown_grace = Duration::from_secs(5);
+    std::fs::write(cfg.data_dir.join("config.toml"), "[[hooks]]\nevent = \"stop\"\ncommand = \"sleep 1\"\n").unwrap();
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    (h, cfg)
+}
+
+/// How often the session was given this text, and the results of its turns.
+#[cfg(unix)]
+fn heard(events: &[Event], needle: &str) -> (usize, Vec<String>) {
+    let given = |e: &&Event| matches!(&e.kind, EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text } if text.contains(needle));
+    let results = events.iter().filter_map(|e| if let EventKind::TurnFinished { result, .. } = &e.kind { result.clone() } else { None });
+    (events.iter().filter(given).count(), results.collect())
+}
+
+#[cfg(unix)]
+fn echo() -> Arc<Model> {
+    Model::routed(|req| Message::assistant_text(if last_text(req).contains("also this") { "did that too" } else { "first answer" }))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_the_user_adds_in_the_last_instant_of_a_turn_starts_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _) = lingering(dir.path(), echo());
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::ModelMessage { .. })).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.call("turn/steer", json!({"session_id": id, "text": "also this"})).await.unwrap();
+    h.call("turn/steer", json!({"session_id": id, "text": "and that"})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r != "first answer")).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let events = h.events(&id).await;
+    assert_eq!(heard(&events, "also this").0, 1);
+    assert_eq!(heard(&events, "and that").0, 1);
+    assert_eq!(heard(&events, "").1.len(), 2, "one more turn, for both");
+    // It is the user's own turn, for the reviewer and for the person reading along.
+    let second = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. })).unwrap();
+    assert_eq!((second.provenance, second.cause.clone(), second.client_id.as_deref()), (Provenance::User, None, Some("c_test")));
+
+    // With no turn running, it starts one too.
+    h.until_idle(&id).await;
+    h.call("turn/steer", json!({"session_id": id, "text": "fresh start"})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnStarted { text, .. } if text == "fresh start")).await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn late_input_is_answered_once_after_a_restart() {
+    for by_user in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, cfg) = lingering(dir.path(), echo());
+        let id = h.create(json!({"mode": "manual", "config_sources": [{"kind": "user"}]})).await;
+        h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+        h.until(10, |e| matches!(e.kind, EventKind::ModelMessage { .. })).await;
+        let engine = h.engine.clone();
+        let stopping = tokio::spawn(async move { engine.shutdown().await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if by_user {
+            h.call("turn/steer", json!({"session_id": id, "text": "also this"})).await.unwrap();
+        } else {
+            h.call("message/send", json!({"to": id, "text": "also this"})).await.unwrap();
+        }
+        stopping.await.unwrap();
+        assert_eq!(heard(&h.events(&id).await, "").1, ["first answer"]);
+        drop(h);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        for _ in 0..2 {
+            let mut h = harness_at(dir.path(), echo(), false);
+            h.engine = Engine::new(cfg.clone()).unwrap();
+            assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "did that too")).await, "by_user {by_user}");
+            h.engine.shutdown().await;
+            assert_eq!(heard(&h.events(&id).await, "also this").0, 1);
+            assert_eq!(heard(&h.events(&id).await, "").1, ["first answer", "did that too"]);
+            drop(h);
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+    }
+}
+
+/// Refused or stopped turns do not start each other forever.
+#[cfg(unix)]
+#[tokio::test]
+async fn late_input_never_loops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, cfg) = lingering(dir.path(), echo());
+    std::fs::write(cfg.data_dir.join("config.toml"), "[[hooks]]\nevent = \"user_prompt\"\ncommand = \"sleep 0.3; exit 2\"\n").unwrap();
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    h.call("turn/steer", json!({"session_id": id, "text": "also this"})).await.unwrap();
+    h.call("message/send", json!({"to": id, "text": "hello"})).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let n = h.events(&id).await.iter().filter(|e| matches!(e.kind, EventKind::TurnFinished { .. })).count();
+    assert!((2..=3).contains(&n), "{n}");
+    // Out of budget: each text is recorded once and the session rests.
+    std::fs::write(cfg.data_dir.join("config.toml"), "[[hooks]]\nevent = \"stop\"\ncommand = \"sleep 1\"\n").unwrap();
+    let id = h.create(json!({"budgets": {"max_tokens": 1}, "config_sources": [{"kind": "user"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::ModelMessage { .. })).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.call("turn/steer", json!({"session_id": id, "text": "also this"})).await.unwrap();
+    h.call("message/send", json!({"to": id, "text": "hello"})).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let events = h.events(&id).await;
+    assert_eq!((heard(&events, "also this").0, heard(&events, "hello").0, heard(&events, "").1.len()), (1, 1, 2));
+}
+
+/// Pausing everything also holds what was typed just before.
+#[cfg(unix)]
+#[tokio::test]
+async fn pausing_everything_holds_late_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _) = lingering(dir.path(), echo());
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::ModelMessage { .. })).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.call("turn/steer", json!({"session_id": id, "text": "also this"})).await.unwrap();
+    h.call("agent/pause_all", json!({})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(heard(&h.events(&id).await, "also this").0, 0);
+    let sid = id.clone();
+    h.call("turn/send", json!({"session_id": id, "text": "go on"})).await.unwrap();
+    h.until(10, move |e| e.session_id.0 == sid && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "did that too")).await;
+}

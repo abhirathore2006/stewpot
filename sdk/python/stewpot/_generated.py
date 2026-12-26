@@ -2710,7 +2710,8 @@ class TurnSteerParams(TypedDict):
     #: Session.
     session_id: SessionId
 
-    #: Message queued for the next step boundary.
+    #: Message queued for the next step boundary. If the turn ends before it is read, or none is
+    #: running, it starts the next turn.
     text: str
 
 

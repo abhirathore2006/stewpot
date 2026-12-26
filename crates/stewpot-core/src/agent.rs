@@ -116,7 +116,7 @@ pub fn recover(s: &Session) {
         }
     }
     drop(live);
-    lock(&s.inbox).extend(unread.into_iter().map(|t| (t, Provenance::OtherSession)));
+    s.restore_inbox(&events, unread);
     for (call, tool, turn) in open {
         s.emit(
             EventKind::ToolFinished {
@@ -246,17 +246,19 @@ pub struct TurnOrigin {
     pub cause: Option<String>,
     /// The client's idempotency key.
     pub key: Option<String>,
+    /// The text is the first of the user's in the inbox, and leaves it once it is in the log.
+    pub queued: bool,
 }
 
 impl TurnOrigin {
     /// A turn the user sent through a client.
     pub fn client(c: &crate::engine::ClientCtx, key: Option<String>) -> Self {
-        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None, key }
+        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None, key, queued: false }
     }
 
     /// A turn no client sent.
     pub fn caused(provenance: Provenance, cause: String) -> Self {
-        TurnOrigin { provenance, client: None, cause: Some(cause), key: None }
+        TurnOrigin { provenance, client: None, cause: Some(cause), key: None, queued: false }
     }
 }
 
@@ -284,13 +286,15 @@ pub async fn run_turn(
         let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
         s.emit(run.event("user_prompt"), tmeta.clone());
         if let policy::HookOutcome::Reject(why) = &run.verdict {
-            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone(), idempotency_key: from.key }, tmeta.clone().with_provenance(from.provenance));
-            finish(&s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None);
+            begun(&s, &tmeta, text, output_schema, from.key, from.provenance, from.queued);
+            // A hook that refuses the harness's own turns would refuse the next one too.
+            let own = from.provenance == Provenance::System;
+            finish(&rt, &s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None, !own);
             return;
         }
     }
 
-    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone(), idempotency_key: from.key }, tmeta.clone().with_provenance(from.provenance));
+    begun(&s, &tmeta, text, output_schema.clone(), from.key, from.provenance, from.queued);
     // Only the service continues turns: one that a person ran and stopped stays stopped.
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;
@@ -311,9 +315,14 @@ pub async fn run_turn(
     let mut schema_retries = 0u32;
     let mut recent: VecDeque<String> = VecDeque::new();
 
+    // Before anything can end the turn: every turn reads what waits, so late input starts one more
+    // turn and not one after another.
+    // A paused agent reads it when it is resumed, and calls left waiting are answered first.
     let mut postponed = false;
     if tmeta.cause.as_deref() == Some(WAITED) {
         postponed = continue_waiting(&rt, &s, &tmeta, &cancel).await;
+    } else if !crate::agents::held(&rt, &lock(&s.meta).clone()) {
+        read_inbox(&s, &tmeta);
     }
 
     let (reason, result, structured): (&str, Option<String>, Option<Value>) = 'turn: loop {
@@ -332,10 +341,7 @@ pub async fn run_turn(
         }
         crate::messaging::collect(&rt, &s);
         // Step boundary: deliver queued input (PROTO-6, MSG-2, TASK-4, TMR-5).
-        let queued: Vec<_> = lock(&s.inbox).drain(..).collect();
-        for (text, prov) in queued {
-            s.emit(EventKind::InputAdded { text }, tmeta.clone().with_provenance(prov));
-        }
+        read_inbox(&s, &tmeta);
 
         let events = match s.log.read_from(1) {
             Ok(e) => e,
@@ -430,7 +436,7 @@ pub async fn run_turn(
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
             // The user added something while this answer was being written: go on with that.
-            if lock(&s.inbox).iter().any(|(_, from)| *from == Provenance::User) {
+            if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
                 continue 'turn;
             }
             if let Some(schema) = &output_schema {
@@ -438,10 +444,11 @@ pub async fn run_turn(
                     Ok(v) => break 'turn ("end_turn", Some(final_text), Some(v)),
                     Err(why) if schema_retries < 2 => {
                         schema_retries += 1;
-                        lock(&s.inbox).push_back((
+                        s.queue(
                             format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
                             Provenance::System,
-                        ));
+                            None,
+                        );
                         continue 'turn;
                     }
                     Err(why) => break 'turn ("error", Some(format!("The final answer did not match the output schema: {why}")), None),
@@ -503,7 +510,7 @@ pub async fn run_turn(
     }
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
-    finish(&s, &tmeta, reason, result, structured);
+    finish(&rt, &s, &tmeta, reason, result, structured, true);
 }
 
 /// Go on with the calls a stopped service left waiting. Each goes through the whole pipeline again, so rules and files that changed meanwhile count. Returns whether the
@@ -523,8 +530,21 @@ async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta
     false
 }
 
-fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>) {
-    s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone());
+fn begun(s: &Session, meta: &EventMeta, text: String, output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) {
+    let logged = s.emit(EventKind::TurnStarted { text: text.clone(), output_schema, idempotency_key }, meta.clone().with_provenance(from)).is_some();
+    if queued && logged {
+        let taken = std::cell::Cell::new(false);
+        s.take_input(|i| i.from == Provenance::User && i.text == text && !taken.replace(true), |_| true);
+    }
+}
+
+fn read_inbox(s: &Session, meta: &EventMeta) {
+    s.take_input(|_| true, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
+}
+
+/// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
+fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>, go_on: bool) {
+    let logged = s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone()).is_some();
     {
         let mut m = lock(&s.meta);
         m.unfinished &= reason == "shutdown";
@@ -532,9 +552,13 @@ fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, s
     }
     s.save_notes();
     lock(&s.live).state = SessionState::Idle;
-    *lock(&s.turn) = None;
+    let ended = lock(&s.turn).take();
     let _ = s.log.sync();
     s.save_meta();
+    // Input is queued before the turn is looked at, so none is missed here. Without a log nothing goes on.
+    if go_on && logged && !ended.as_ref().is_some_and(|t| t.hold) {
+        crate::extras::settle(rt, s, ended.and_then(|t| t.next));
+    }
 }
 
 impl crate::session::Live {
@@ -750,7 +774,7 @@ async fn handle_call(
         let run = run_hook(h, &payload, &s.env.workspace).await;
         s.emit(run.event("pre_tool"), meta.clone());
         if let Some(c) = &run.add_context {
-            lock(&s.inbox).push_back((c.clone(), Provenance::Hook));
+            s.queue(c.clone(), Provenance::Hook, None);
         }
         verdicts.push(run.as_verdict());
     }
@@ -891,7 +915,7 @@ async fn handle_call(
         let run = run_hook(h, &payload, &s.env.workspace).await;
         s.emit(run.event("post_tool"), meta.clone());
         if let Some(c) = run.add_context {
-            lock(&s.inbox).push_back((c, Provenance::Hook));
+            s.queue(c, Provenance::Hook, None);
         }
     }
     CallDone { signature: sig, ok, output, kind: Some(spec.kind), postponed: false }

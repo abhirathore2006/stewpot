@@ -428,6 +428,10 @@ impl App {
                 self.turn_started = Instant::now();
                 self.turn_usage = Usage::default();
                 self.streamed.clear();
+                // Typed in the last instant of a turn, it starts this one.
+                if let Some(i) = self.queued.iter().position(|q| q == text) {
+                    self.queued.remove(i);
+                }
                 self.user(text, e.provenance);
             }
             EventKind::InputAdded { text } => {

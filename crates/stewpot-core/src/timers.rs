@@ -76,7 +76,7 @@ fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, timer_id: &str) {
     let note = armed.info.note.clone();
     s.emit(EventKind::TimerFired { timer_id: timer_id.into(), note: note.clone() }, EventMeta::default().with_provenance(Provenance::Trigger));
     let _ = s.log.sync();
-    lock(&s.inbox).push_back((format!("Timer {timer_id} fired. Its note: {note}"), Provenance::Trigger));
+    s.queue(format!("Timer {timer_id} fired. Its note: {note}"), Provenance::Trigger, None);
     crate::extras::wake(rt, s, format!("timer:{timer_id}"), format!("[Stewpot: timer {timer_id} that you set has fired. Its note is shown below.]"));
 }
 

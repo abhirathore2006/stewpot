@@ -435,7 +435,8 @@ pub struct TurnSendResult {
 pub struct TurnSteerParams {
     /// Session.
     pub session_id: SessionId,
-    /// Message queued for the next step boundary.
+    /// Message queued for the next step boundary. If the turn ends before it is read, or none is
+    /// running, it starts the next turn.
     pub text: String,
 }
 

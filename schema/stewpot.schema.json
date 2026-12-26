@@ -5238,7 +5238,7 @@
           "description": "Session."
         },
         "text": {
-          "description": "Message queued for the next step boundary.",
+          "description": "Message queued for the next step boundary. If the turn ends before it is read, or none is\nrunning, it starts the next turn.",
           "type": "string"
         }
       },

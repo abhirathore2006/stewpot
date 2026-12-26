@@ -54,8 +54,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         }
         "turn/steer" => {
             let r: TurnSteerParams = params(p)?;
+            if crate::agents::held(rt, &check_visible(rt, client, &r.session_id)?) {
+                return Err(RpcError::conflict("this agent is paused; resume it first"));
+            }
             let s = live_session(rt, client, &r.session_id).await?;
-            lock(&s.inbox).push_back((r.text, Provenance::User));
+            s.queue(r.text, Provenance::User, Some(client.client_id.clone()));
+            // The turn may have just ended.
+            crate::extras::settle(rt, &s, None);
             ok(Empty {})
         }
         "events/subscribe" => ok(events_subscribe(rt, client, params(p)?).await?),
@@ -639,7 +644,7 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
         if t.is_some() {
             return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
         }
-        *t = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
+        *t = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
         if let Some(key) = &p.idempotency_key {
             lock(&s.idempotency).insert(key.clone(), turn_id.clone());
         }

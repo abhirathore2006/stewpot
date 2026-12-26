@@ -42,6 +42,7 @@ fn started_by(cause: Option<&str>, sender: &str) -> Option<String> {
     let what = match cause.split(':').next()? {
         "message" if cause == "message:kept" => "messages that came in earlier",
         "message" => return Some(format!("a message from {sender}")),
+        "late" => "something that finished earlier",
         "restart" => "going on after a restart",
         "agent" => "going on after a pause",
         "timer" => "a timer it set",

@@ -165,7 +165,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
 async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task: String, meta: EventMeta, cancel: CancellationToken) -> (bool, String) {
     let c = &child.session;
     let turn_id = new_id("turn");
-    *lock(&c.turn) = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
+    *lock(&c.turn) = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
     crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, TurnOrigin::caused(Provenance::OtherSession, format!("session:{}", parent.id)), cancel).await;
     let (reason, result) = c
         .log

@@ -45,7 +45,7 @@ pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice
     lock(&rt.longrun.tasks).remove(&info.task_id);
     let id = info.task_id.clone();
     update(s, info);
-    lock(&s.inbox).push_back((notice, Provenance::Tool));
+    s.queue(notice, Provenance::Tool, None);
     crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
 }
 

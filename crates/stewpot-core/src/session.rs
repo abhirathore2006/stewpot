@@ -158,6 +158,47 @@ pub struct TurnHandle {
     pub turn_id: String,
     /// Cancels the turn.
     pub cancel: CancellationToken,
+    /// Why the next turn starts, if something arrives that this one does not read: the cause and
+    /// the text for the model.
+    pub next: Option<(String, String)>,
+    /// The user stopped everything: nothing starts after this turn by itself.
+    pub hold: bool,
+}
+
+impl TurnHandle {
+    /// A turn that is about to run.
+    pub fn new(turn_id: String, cancel: CancellationToken) -> Self {
+        TurnHandle { turn_id, cancel, next: None, hold: false }
+    }
+}
+
+/// Input no turn has read yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Input {
+    /// The text, as the model will see it.
+    pub text: String,
+    /// Whose words they are.
+    pub from: Provenance,
+    /// The client that sent it.
+    #[serde(default)]
+    pub client: Option<String>,
+    /// Last event in the log when it arrived.
+    after: u64,
+}
+
+impl Input {
+    /// Whether it must reach the model even if the turn ends. Notes of hooks and of the harness
+    /// are about the running turn only.
+    pub(crate) fn lasting(&self) -> bool {
+        !matches!(self.from, Provenance::Hook | Provenance::System)
+    }
+}
+
+const INBOX: &str = "inbox.json";
+
+/// Whether a session that is not open has input that no turn has read.
+pub(crate) fn has_unread(store: &dyn Store, id: &SessionId) -> bool {
+    store::get_json::<Vec<Input>>(store, &record_key(id, INBOX)).is_some_and(|v| !v.is_empty())
 }
 
 /// A live session.
@@ -187,7 +228,7 @@ pub struct Session {
     /// Pending client-side tool calls.
     pub client_calls: Mutex<HashMap<String, oneshot::Sender<(String, bool)>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).
-    pub inbox: Mutex<VecDeque<(String, Provenance)>>,
+    pub inbox: Mutex<VecDeque<Input>>,
     /// The running turn.
     pub turn: Mutex<Option<TurnHandle>>,
     /// Background tasks.
@@ -377,6 +418,59 @@ impl Session {
                 }
                 None
             }
+        }
+    }
+
+    /// Add input for the next step boundary, or for the next turn when none is running.
+    pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
+        let mut inbox = lock(&self.inbox);
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq() });
+        if inbox.back().is_some_and(Input::lasting) {
+            self.save_inbox(&inbox);
+        }
+    }
+
+    /// Take the waiting input that `which` picks, once `record` has put it in the log.
+    pub(crate) fn take_input(&self, which: impl Fn(&Input) -> bool, mut record: impl FnMut(&Input) -> bool) {
+        let mut inbox = lock(&self.inbox);
+        let before = inbox.iter().filter(|i| i.lasting()).count();
+        inbox.retain(|i| !(which(i) && record(i)));
+        if inbox.iter().filter(|i| i.lasting()).count() != before {
+            // Into the log first: after a crash in between, the log shows that it was read.
+            let _ = self.log.sync();
+            self.save_inbox(&inbox);
+        }
+    }
+
+    fn save_inbox(&self, inbox: &VecDeque<Input>) {
+        let key = record_key(&self.id, INBOX);
+        let kept: Vec<&Input> = inbox.iter().filter(|i| i.lasting()).collect();
+        let done = if kept.is_empty() { self.store.delete(&key).map(drop) } else { store::put_json(&*self.store, &key, &kept) };
+        if let Err(e) = done {
+            tracing::error!(session = %self.id, "could not save the waiting input: {e}");
+        }
+    }
+
+    /// After a restart, find what no turn has read. Messages from other sessions are in the log
+    /// themselves, so `messages` has those.
+    pub(crate) fn restore_inbox(&self, events: &[stewpot_protocol::Event], messages: Vec<String>) {
+        let kept: Vec<Input> = store::get_json(&*self.store, &record_key(&self.id, INBOX)).unwrap_or_default();
+        let had = !kept.is_empty();
+        let mut read = std::collections::HashSet::new();
+        let mut inbox = lock(&self.inbox);
+        for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession) {
+            let seen = events.iter().find(|e| {
+                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text)
+            });
+            match seen {
+                Some(e) => _ = read.insert(e.seq),
+                None => inbox.push_back(i),
+            }
+        }
+        let after = self.log.last_seq();
+        inbox.extend(messages.into_iter().map(|text| Input { text, from: Provenance::OtherSession, client: None, after }));
+        if had || !inbox.is_empty() {
+            self.save_inbox(&inbox);
         }
     }
 

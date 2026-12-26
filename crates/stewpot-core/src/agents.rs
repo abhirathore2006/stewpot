@@ -352,6 +352,10 @@ pub(crate) fn pause_all(rt: &Arc<Runtime>, client: &ClientCtx) -> Result<AgentLi
     })?;
     let live: Vec<Arc<Session>> = lock(&rt.sessions).values().cloned().collect();
     for s in live.iter().filter(|s| lock(&s.meta).owner == client.owner) {
+        // What was typed or sent just before does not start them again.
+        if let Some(t) = lock(&s.turn).as_mut() {
+            t.hold = true;
+        }
         stop_work(rt, s);
     }
     Ok(list(rt, client))
