@@ -69,6 +69,7 @@ pub fn ctx() -> ToolContext {
         declared_secrets: vec![],
         env_allow: vec![],
         traceparent: None,
+        ask: None,
     }
 }
 
@@ -203,7 +204,7 @@ fn headers_match(headers: &BTreeMap<String, String>, body: &Value) -> bool {
     let decoded = header("mcp-param-text").map(|v| if v == "=?base64?w6k=?=" { json!("é") } else { v });
     header("mcp-protocol-version") == Some(json!("2026-07-28"))
         && meta("protocolVersion") == Some(json!("2026-07-28"))
-        && meta("clientCapabilities") == Some(json!({}))
+        && [Some(json!({})), Some(json!({"elicitation": {"form": {}, "url": {}}}))].contains(&meta("clientCapabilities"))
         && header("mcp-method") == body.get("method").cloned()
         && header("mcp-name") == body.pointer("/params/name").cloned()
         && decoded == text
@@ -257,6 +258,18 @@ fn handle(mode: HttpMode, method: &str, headers: &BTreeMap<String, String>, body
                 Some("one \u{1F600}") => json!({"resultType": "input_required", "requestState": "two"}),
                 Some("two") => json!({"resultType": "complete", "content": [{"type": "text", "text": "at last"}]}),
                 Some(_) => return bad("changed state"),
+            }
+        }
+        "tools/call" if mode.stateless && body.pointer("/params/arguments/ask").is_some() => {
+            // Asks whatever the test wants, round by round, then tells what it was sent.
+            let ask = &body["params"]["arguments"]["ask"];
+            let round: usize = body.pointer("/params/requestState").and_then(Value::as_str).and_then(|s| s.strip_prefix("round ")?.parse().ok()).unwrap_or(0);
+            match ask.get(round) {
+                Some(q) if q.get("inputRequests").is_some() => q.clone(),
+                Some(q) if round == 0 || body.pointer("/params/inputResponses").is_some() => {
+                    json!({"resultType": "input_required", "inputRequests": {"q": {"method": "elicitation/create", "params": q}}, "requestState": format!("round {}", round + 1)})
+                }
+                _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("got {}", body["params"]["inputResponses"])}]}),
             }
         }
         "tools/call" if mode.stateless && body.pointer("/params/arguments/kind") == Some(&json!("task")) => json!({"resultType": "task", "taskId": "t1"}),

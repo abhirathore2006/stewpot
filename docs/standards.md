@@ -74,8 +74,8 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-1 | Revision 2026-07-28 | Built for tools | `http_stateless_revision` checks every request against the published schema, and its server checks headers against the body; `stdio_stateless_revision_when_supported`; `marked_parameters_become_headers` (`x-mcp-header`); `http_stateless_cancels_by_closing`. Not used: resources, prompts, completion, `subscriptions/listen` and cache times, so a changed tool list is seen only when the server starts again |
 | MCP-2 | stdio and Streamable HTTP | Built | `stdio_handshake_list_and_call`, `http_json_with_legacy_session`, `http_sse_replies`. The deprecated HTTP+SSE transport is not supported |
 | MCP-3 | Fall back to older revisions | Built | `stdio_older_and_unknown_revisions`, `stdio_discover_timeout_falls_back`, `stdio_server_exiting_on_discover_is_restarted_for_the_handshake`, `other_versions_of_a_modern_server` |
-| MCP-4 | No Roots, Sampling or Logging | Built | `replies_to_server_requests`; no capability is declared |
-| MCP-5 | `input_required` becomes a question | Partial | A result that only asks to come back is followed (`http_stateless_revision`). **Elicitation is missing**: it is not declared, so servers may not ask, and one that does ends the call with an error (`maps_results`) |
+| MCP-4 | No Roots, Sampling or Logging | Built | `replies_to_server_requests`; none of them is declared |
+| MCP-5 | `input_required` becomes a question | Built | Forms and pages: `servers_can_ask_the_user` (every retry checked against the published schema), `a_question_does_not_hold_the_servers_place`, `http_stateless_revision` (only coming back); in `stewpot-core`: `only_the_user_answers_a_question`, `only_the_flat_schema_is_a_form`, `answers_must_fit`, `secrets_are_not_asked_for_in_forms`; in `stewpot-cli`: `a_servers_question_in_the_full_interface`, `a_servers_question_in_plain_lines`, `nobody_at_the_terminal_closes_a_question`. Also tried with a server written with the official Python library 2.4.1 (form accepted, declined and closed), and in a browser with a local server. Differences below |
 | MCP-6 | Extensions as separate modules | Missing | No extension is declared. A result of an extension is refused (`http_stateless_revision`) |
 | MCP-7 | The policy sees every call | Built | `wrapped_tools_map_annotations_by_trust`; in `stewpot-policy`: `rules_match_mcp_servers_and_tools` |
 | MCP-8 | Authorization | Built, not yet tried with a real service | `signs_in_uses_the_token_and_signs_out` (discovery, PKCE with S256, `resource`, state, revocation), `answers_that_are_not_ours_are_not_used` (state, `iss`), `metadata_that_does_not_fit_is_refused` (issuer, resource, no redirects), `stewpot_is_known_in_the_order_of_the_spec` (registration), `tokens_are_renewed_once_and_not_lost`, `a_missing_permission_is_asked_for_at_the_next_sign_in`; in `stewpot-cli`: `signs_in_to_an_mcp_server`. Differences below |
@@ -85,7 +85,19 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-14 | One task abstraction | Partial | Background commands and subagents share it (`stewpot-core`: `background_subagent_reports_later`, `background_shell_task_reports_at_next_turn`). MCP tasks have a place in it but do not exist |
 | MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
 
-The large ones, in the order they would help most: elicitation (MCP-5), Tasks (MCP-11 to 13), Skills (MCP-15, 16).
+The large ones, in the order they would help most: Tasks (MCP-11 to 13), Skills (MCP-15, 16).
+
+How questions (MCP-5) differ from the specification, or narrow it:
+
+- Only on 2026-07-28 and only during a tool call. Servers of older revisions are told that nobody can be asked.
+- When nobody answers in time, or nobody can, the server gets `cancel`, not `decline`: nobody said no. A server that then asks
+  again, or that has asked ten times, ends the call with an error.
+- A form that asks for a password, key, token, code or card number is refused, and the call ends with an error. This goes by the
+  English words in the form.
+- `pattern`, and rules for the whole form such as `allOf`, are refused, as the specification leaves them out. Fields are shown in
+  alphabetical order, those that must be filled in first; the server's order is lost.
+- Pages open only at `https` addresses, or `http` on this computer, and never with a user name in the address.
+- Editors on ACP show no such questions: they are closed at once. A caller over A2A hears that the owner was asked, but not what.
 
 How sign-in (MCP-8) differs from the specification, or narrows it:
 

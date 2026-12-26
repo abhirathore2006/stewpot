@@ -5,6 +5,7 @@
 //! - [`revision`]: protocol revision negotiation. Tries the stateless 2026-07-28
 //!   revision (best effort) and falls back to the 2025-11-25 handshake (MCP-1,
 //!   MCP-3). Never advertises Roots, Sampling or Logging (MCP-4).
+//! - `questions`: what a server may ask the user during a call (MCP-5).
 //! - [`sign_in`]: the user signs in to a server over HTTP, and its tokens are used and
 //!   renewed (MCP-8).
 //! - [`tools`]: server tools wrapped as [`stewpot_core::tool::Tool`]s named
@@ -20,6 +21,7 @@ pub mod client;
 pub mod error;
 mod headers;
 mod jsonrpc;
+mod questions;
 pub mod revision;
 pub mod sign_in;
 pub mod tools;

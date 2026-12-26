@@ -9,7 +9,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSender};
+use stewpot_core::questions::{form_fields, Answer, Question};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
+use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
 use tokio::sync::mpsc;
@@ -2326,4 +2328,114 @@ async fn deleting_a_session_takes_its_subagents_and_nothing_else() {
     assert_eq!(left.len(), 2, "{left:?}");
     assert!(!dir.path().join("scratch").join(&id).exists() && dir.path().join("scratch").join(&other).exists());
     h.turn(&other, "still there?").await;
+}
+
+/// Asks the user as an MCP tool does, and says what they answered.
+struct Asks;
+
+#[async_trait]
+impl Tool for Asks {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "test.ask".into(),
+            description: "test".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            capabilities: CapabilityDecl::read_only(),
+            role: None,
+            kind: ToolKind::Builtin,
+        }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan::default())
+    }
+    async fn run(&self, _: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let schema = json!({"type": "object", "properties": {"branch": {"type": "string", "maxLength": 20}}, "required": ["branch"]});
+        let q = Question { server: "docs".into(), message: "Which branch?".into(), fields: form_fields(&schema).unwrap(), url: None };
+        Ok(ToolResult::ok(match ctx.ask.unwrap().ask(q).await {
+            Answer::Accept(c) => format!("{} letters", c["branch"].as_str().unwrap().len()),
+            other => format!("{other:?}"),
+        }))
+    }
+}
+
+async fn question(h: &mut H, id: &str) -> String {
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    let ev = h.until(10, |e| matches!(e.kind, EventKind::QuestionRequested { .. })).await;
+    let Some(EventKind::QuestionRequested { request_id, server, fields, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
+    assert_eq!((server.as_deref(), fields[0].name.as_str()), (Some("docs"), "branch"));
+    request_id
+}
+
+/// A question goes to the user, in the mode that asks about nothing else. Only an answer that fits
+/// counts, once, and the log does not keep it (MCP-5).
+#[tokio::test]
+async fn only_the_user_answers_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |id: &str| call(id, "test__ask", json!({}));
+    let model = Model::scripted(vec![ask("c0"), Message::assistant_text("ok"), ask("c1"), Message::assistant_text("ok"), ask("c2"), ask("c3")]);
+    let to = Arc::new(Receiver::default());
+    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
+    cfg.extra_tools = vec![Arc::new(Asks)];
+    cfg.approval_timeout = Duration::from_secs(3);
+    let mut h = with_engine(dir.path(), model.clone(), cfg.clone());
+    h.call("notice/set", json!({"web": true})).await.unwrap();
+    let id = h.create(json!({"mode": "dangerous", "name": "builder", "extra_tools": ["test.ask"]})).await;
+    let ended = |events: &[Event]| (finished_outputs(events)[0].1.clone(), events.iter().find_map(|e| if let EventKind::QuestionResolved { answer, .. } = &e.kind { Some(answer.clone()) } else { None }).unwrap());
+    let over = |e: &Event| matches!(e.kind, EventKind::TurnFinished { .. });
+
+    let request = question(&mut h, &id).await;
+    let answer = |more: Value| {
+        let mut p = json!({"session_id": id, "request_id": request});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let info = h.call("session/list", json!({})).await.unwrap();
+    assert_eq!(info["sessions"][0]["state"], "waiting");
+    for (bad, why) in [
+        (json!({}), "action"),
+        (json!({"action": "yes"}), "action"),
+        (json!({"action": "accept"}), "needed"),
+        (json!({"action": "accept", "content": {"branch": "x".repeat(21)}}), "at most 20"),
+        (json!({"action": "accept", "content": {"branch": "a", "more": 1}}), "nobody asked"),
+    ] {
+        let e = h.call("question/respond", answer(bad.clone())).await.unwrap_err();
+        assert!(e.kind() == ErrorCode::InvalidParams || e.message.contains(why), "{bad}: {e:?}");
+    }
+    // Somebody without the right to answer.
+    let reader = ClientCtx { scopes: vec![Scope::ReadEvents], ..h.client.clone() };
+    assert!(h.engine.handle(&reader, "question/respond", answer(json!({"action": "decline"}))).await.is_err());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.notices[0].notification_type, l.notices[0].message.as_str()), (NoticeType::AgentNeedsInput, "A session needs your input"));
+    let yes = answer(json!({"action": "accept", "content": {"branch": "hush-branch"}}));
+    h.call("question/respond", yes.clone()).await.unwrap();
+    assert_eq!(h.call("question/respond", yes).await.unwrap_err().kind(), ErrorCode::NotFound);
+    let events = h.until(10, over).await;
+    assert_eq!(ended(&events), ("11 letters".into(), Some("accepted".into())));
+    assert!(!serde_json::to_string(&h.events(&id).await).unwrap().contains("hush"));
+
+    // Nobody answers, and the turn goes on.
+    question(&mut h, &id).await;
+    assert_eq!(ended(&h.until(10, over).await), ("Nobody".into(), None));
+    // Stopping the turn closes the question.
+    let request = question(&mut h, &id).await;
+    h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
+    let events = h.until(10, over).await;
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::QuestionResolved { answer: None, request_id } if *request_id == request)));
+    assert!(h.call("question/respond", json!({"session_id": id, "request_id": request, "action": "decline"})).await.is_err());
+
+    // One log that ends in the middle of a question, as after a crash.
+    question(&mut h, &id).await;
+    let copy = tempfile::tempdir().unwrap();
+    let ok = std::process::Command::new("cp").arg("-R").arg(dir.path().join("data")).arg(copy.path()).status().unwrap();
+    assert!(ok.success());
+    let model = Model::scripted(vec![]);
+    let mut cfg = notice_cfg(copy.path(), model.clone(), &to);
+    cfg.extra_tools = vec![Arc::new(Asks)];
+    let after = with_engine(copy.path(), model, cfg);
+    after.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let events = after.events(&id).await;
+    let count = |f: fn(&EventKind) -> bool| events.iter().filter(|e| f(&e.kind)).count();
+    assert_eq!(count(|k| matches!(k, EventKind::QuestionRequested { .. })), count(|k| matches!(k, EventKind::QuestionResolved { .. })));
 }

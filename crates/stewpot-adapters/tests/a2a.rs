@@ -489,3 +489,48 @@ async fn revoking_a_token_ends_its_push_updates_and_its_stream() {
     assert!(rx.try_recv().is_err(), "no update after the token was revoked");
     assert_eq!(s.rpc("ListTaskPushNotificationConfigs", json!({"taskId": task})).await["result"]["configs"], json!([]));
 }
+
+/// The caller can be a model. It hears that the owner is asked, not what, and its words are no answer.
+#[tokio::test]
+async fn questions_of_servers_wait_for_the_owner() {
+    let s = start(Scripted::new(vec![call("c1", "test.ask", json!({})), Message::assistant_text("ok")]), true).await;
+    let r = s.rpc("message/send", json!({"message": user("go"), "configuration": {"blocking": false}})).await;
+    let (task, context) = (r["result"]["id"].as_str().unwrap().to_string(), r["result"]["contextId"].as_str().unwrap().to_string());
+    let say = |data: Value| json!({"message": {"kind": "message", "messageId": uuid(), "role": "user", "taskId": task, "contextId": context, "parts": [data]}, "configuration": {"blocking": false}});
+    let mut approved = false;
+    let shown = loop {
+        let r = s.rpc("tasks/get", json!({"id": task})).await;
+        if r["result"]["status"]["state"] == "input-required" && !approved {
+            approved = true;
+            s.rpc("message/send", say(json!({"kind": "data", "data": {"decision": "allow_once"}}))).await;
+        }
+        if r.to_string().contains("for the owner") {
+            break r;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(shown["result"]["status"]["state"], "working", "{shown}");
+    assert!(shown.to_string().contains("docs has a question") && !shown.to_string().contains("Which branch"));
+    s.rpc("message/send", say(json!({"kind": "text", "text": "main"}))).await;
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let owner = stewpot_core::ClientCtx {
+        client_id: "c_owner".into(),
+        owner: "tester".into(),
+        scopes: stewpot_protocol::Scope::ALL.to_vec(),
+        sessions: None,
+        capabilities: Default::default(),
+        outbound: tx,
+    };
+    let log = s._env.engine.handle(&owner, "events/read", json!({"session_id": context, "from_seq": 1})).await.unwrap().to_string();
+    assert!(log.contains("question.requested") && !log.contains("question.resolved"), "{log}");
+    let id = log.split("question.requested").next().unwrap().rsplit("\"request_id\":\"").next().unwrap().split('"').next().unwrap().to_string();
+    s._env.engine.handle(&owner, "question/respond", json!({"session_id": context, "request_id": id, "action": "decline"})).await.unwrap();
+    for _ in 0..200 {
+        if s.rpc("tasks/get", json!({"id": task})).await["result"]["status"]["state"] == "completed" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the task did not end");
+}

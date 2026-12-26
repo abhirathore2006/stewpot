@@ -512,14 +512,90 @@ pub struct ApprovalRespondParams {
 }
 
 /// `question/respond` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QuestionRespondParams {
     /// Session.
     pub session_id: SessionId,
     /// Request being answered.
     pub request_id: String,
-    /// Answer.
-    pub answer: String,
+    /// What the user chose.
+    pub action: QuestionAction,
+    /// With `accept`: the values of the form, by field name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// How the user answers a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionAction {
+    /// Agree, and send what was filled in.
+    Accept,
+    /// Say no.
+    Decline,
+    /// Close the question without a choice.
+    Cancel,
+}
+
+/// One thing to fill in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FormField {
+    /// Key in the answer.
+    pub name: String,
+    /// Name to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Kind of value.
+    pub kind: FieldKind,
+    /// Whether it may not be left out.
+    #[serde(default)]
+    pub required: bool,
+    /// For text: `email`, `uri`, `date` or `date-time`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Smallest number, shortest text or fewest choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// Largest number, longest text or most choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<FormOption>,
+    /// Value to start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+/// Kinds of [`FormField`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    /// Text.
+    Text,
+    /// A number.
+    Number,
+    /// A whole number.
+    Integer,
+    /// Yes or no.
+    Boolean,
+    /// One of `options`.
+    Choice,
+    /// Any of `options`, as a list.
+    Choices,
+}
+
+/// A choice in a [`FormField`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FormOption {
+    /// Value to answer with.
+    pub value: String,
+    /// Name to show, when it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 // ------------------------------------------------------------------ tools
@@ -838,13 +914,15 @@ pub struct ScheduleListResult {
 
 // ------------------------------------------------------------------ notices
 
-/// What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+/// What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
 /// are Stewpot's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeType {
     /// An approval request has waited for some seconds.
     PermissionPrompt,
+    /// A question has waited for some seconds.
+    AgentNeedsInput,
     /// A scheduled run could not start or did not end well.
     ScheduledRunFailed,
     /// A budget or daily limit stopped an agent.
@@ -858,6 +936,7 @@ impl NoticeType {
     pub fn as_str(self) -> &'static str {
         match self {
             NoticeType::PermissionPrompt => "permission_prompt",
+            NoticeType::AgentNeedsInput => "agent_needs_input",
             NoticeType::ScheduledRunFailed => "scheduled_run_failed",
             NoticeType::BudgetExceeded => "budget_exceeded",
             NoticeType::Test => "test",
@@ -868,6 +947,7 @@ impl NoticeType {
     pub fn webhook_type(self) -> &'static str {
         match self {
             NoticeType::PermissionPrompt => "notification.permission_prompt",
+            NoticeType::AgentNeedsInput => "notification.agent_needs_input",
             NoticeType::ScheduledRunFailed => "notification.scheduled_run_failed",
             NoticeType::BudgetExceeded => "notification.budget_exceeded",
             NoticeType::Test => "notification.test",

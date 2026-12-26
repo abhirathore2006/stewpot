@@ -2,7 +2,8 @@
 //! reached (CLD-10, CLD-12).
 //!
 //! Names, fields and timing follow Claude Code's `Notification` hook where it has the same thing:
-//! `permission_prompt` is sent when a request has waited six seconds. `scheduled_run_failed` and
+//! `permission_prompt` is sent when a request has waited six seconds, and `agent_needs_input` when a
+//! question of an MCP server has. `scheduled_run_failed` and
 //! `budget_exceeded` are Stewpot's own; neither Claude Code nor Codex has a name for them. A
 //! `Notification` hook of the session runs for each notice, whether or not notices are turned on.
 //!
@@ -148,6 +149,7 @@ fn message(kind: NoticeType, agent: Option<&str>) -> String {
     };
     match kind {
         NoticeType::PermissionPrompt => format!("{who} needs your permission"),
+        NoticeType::AgentNeedsInput => format!("{who} needs your input"),
         NoticeType::ScheduledRunFailed => format!("{who} failed"),
         NoticeType::BudgetExceeded => format!("{who} reached a limit and stopped"),
         NoticeType::Test => "This is a test notice from Stewpot".into(),
@@ -207,10 +209,28 @@ fn name_of(rt: &Runtime, meta: &SessionMeta) -> Option<String> {
     crate::agents::saved_name(rt, meta).or_else(|| meta.agent.clone())
 }
 
-/// An approval request was made. Someone at the screen answers within seconds, so wait first. An
-/// agent that leads this one (`led`) gets some minutes to decide.
+/// An approval request was made. An agent that leads this one (`led`) gets some minutes to decide.
 pub(crate) fn approval_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, led: bool) {
-    let (delay, stopping) = (rt.cfg.notice_delay * if led { LEADER_FACTOR } else { 1 }, rt.stopping.clone());
+    waits_for_user(rt, s, request_id, NoticeType::PermissionPrompt, if led { LEADER_FACTOR } else { 1 });
+}
+
+/// The user was asked a question, which nobody else may answer.
+pub(crate) fn question_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str) {
+    waits_for_user(rt, s, request_id, NoticeType::AgentNeedsInput, 1);
+}
+
+/// Whether the request a notice is about still waits.
+fn is_open(s: &Session, kind: NoticeType, request: &str) -> bool {
+    match kind {
+        NoticeType::PermissionPrompt => lock(&s.approvals).contains_key(request),
+        NoticeType::AgentNeedsInput => lock(&s.questions).contains_key(request),
+        _ => false,
+    }
+}
+
+/// Someone at the screen answers within seconds, so wait first.
+fn waits_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, kind: NoticeType, factor: u32) {
+    let (delay, stopping) = (rt.cfg.notice_delay * factor, rt.stopping.clone());
     let (rt, s, request) = (Arc::downgrade(rt), Arc::downgrade(s), request_id.to_string());
     tokio::spawn(async move {
         tokio::select! {
@@ -218,18 +238,15 @@ pub(crate) fn approval_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &s
             _ = stopping.cancelled() => return,
         }
         let (Some(rt), Some(s)) = (rt.upgrade(), s.upgrade()) else { return };
-        if !lock(&s.approvals).contains_key(&request) {
+        if !is_open(&s, kind, &request) {
             return;
         }
         let meta = lock(&s.meta).clone();
         let agent = name_of(&rt, &meta);
-        let raised = Raised { kind: NoticeType::PermissionPrompt, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key: request };
-        // One notice for all that a session asks at once.
-        raise(&rt, raised, |q| {
-            let open = lock(&s.approvals);
-            q.iter().any(|n| n.notice.session_id.as_ref() == Some(&s.id) && open.contains_key(&n.key))
-        });
-        hooks(&rt, &s, NoticeType::PermissionPrompt, agent.as_deref()).await;
+        let raised = Raised { kind, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key: request };
+        // One notice of a kind for all that a session asks at once.
+        raise(&rt, raised, |q| q.iter().any(|n| n.notice.notification_type == kind && n.notice.session_id.as_ref() == Some(&s.id) && is_open(&s, kind, &n.key)));
+        hooks(&rt, &s, kind, agent.as_deref()).await;
     });
 }
 
@@ -313,8 +330,8 @@ async fn send_due(weak: &Weak<Runtime>) {
         let to = settings(&rt).webhook.filter(|w| !w.disabled);
         // Answered while a try failed: nobody is needed any more.
         let answered = tries > 0
-            && n.notice.notification_type == NoticeType::PermissionPrompt
-            && n.notice.session_id.as_ref().and_then(|id| rt.live(id)).is_some_and(|s| !lock(&s.approvals).contains_key(&n.key));
+            && matches!(n.notice.notification_type, NoticeType::PermissionPrompt | NoticeType::AgentNeedsInput)
+            && n.notice.session_id.as_ref().and_then(|id| rt.live(id)).is_some_and(|s| !is_open(&s, n.notice.notification_type, &n.key));
         let (Some(to), Some(sender), false) = (to, rt.cfg.webhooks.clone(), answered) else {
             settle(&rt, &n.notice.id, |q| (q.next_try, q.notice.delivery) = (None, None));
             continue;

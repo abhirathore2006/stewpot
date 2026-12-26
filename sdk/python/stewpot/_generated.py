@@ -1131,12 +1131,19 @@ class EventApprovalResolved(EventBase, _EventApprovalResolvedOptional):
 
 
 class _EventQuestionRequestedOptional(TypedDict, total=False):
-    #: Suggested answers.
-    options: List[str]
+    #: What to fill in. When this and `url` are absent, it is a yes or no.
+    fields: List[FormField]
+
+    #: The MCP server that asks. Show its name. The question, `fields` and `url` are its own
+    #: words, and untrusted.
+    server: Optional[str]
+
+    #: A page the user is asked to open. Show all of it, and open it only when they say so.
+    url: Optional[str]
 
 
 class EventQuestionRequested(EventBase, _EventQuestionRequestedOptional):
-    """The core asks the user a question."""
+    """The user is asked a question. Only they may answer it."""
 
     type: Literal["question.requested"]
 
@@ -1151,7 +1158,8 @@ class EventQuestionRequested(EventBase, _EventQuestionRequestedOptional):
 
 
 class _EventQuestionResolvedOptional(TypedDict, total=False):
-    #: Answer, absent on timeout.
+    #: `accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in
+    #: is not recorded.
     answer: Optional[str]
 
 
@@ -1509,6 +1517,17 @@ class ExecDecl(TypedDict, total=False):
     binaries: List[str]
 
 
+# Kinds of [`FormField`].
+FieldKind = Literal[
+    "text",  # Text.
+    "number",  # A number.
+    "integer",  # A whole number.
+    "boolean",  # Yes or no.
+    "choice",  # One of `options`.
+    "choices",  # Any of `options`, as a list.
+]
+
+
 class _FileChangeOptional(TypedDict, total=False):
     #: SHA-256 of the content after, or absent for a deleted file.
     hash_after: Optional[str]
@@ -1606,6 +1625,54 @@ class FlagsListResult(TypedDict):
 
     #: Registry.
     flags: List[FlagDef]
+
+
+class _FormFieldOptional(TypedDict, total=False):
+    #: Value to start with.
+    default: Any
+
+    #: Explanation.
+    description: Optional[str]
+
+    #: For text: `email`, `uri`, `date` or `date-time`.
+    format: Optional[str]
+
+    #: Largest number, longest text or most choices.
+    max: Optional[float]
+
+    #: Smallest number, shortest text or fewest choices.
+    min: Optional[float]
+
+    #: The choices.
+    options: List[FormOption]
+
+    #: Whether it may not be left out.
+    required: bool
+
+    #: Name to show.
+    title: Optional[str]
+
+
+class FormField(_FormFieldOptional):
+    """One thing to fill in."""
+
+    #: Key in the answer.
+    name: str
+
+    #: Kind of value.
+    kind: FieldKind
+
+
+class _FormOptionOptional(TypedDict, total=False):
+    #: Name to show, when it differs.
+    title: Optional[str]
+
+
+class FormOption(_FormOptionOptional):
+    """A choice in a [`FormField`]."""
+
+    #: Value to answer with.
+    value: str
 
 
 class _InitializeParamsOptional(TypedDict, total=False):
@@ -1912,10 +1979,11 @@ class NoticeSetResult(_NoticeSetResultOptional):
     web: bool
 
 
-# What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+# What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
 # are Stewpot's own.
 NoticeType = Literal[
     "permission_prompt",  # An approval request has waited for some seconds.
+    "agent_needs_input",  # A question has waited for some seconds.
     "scheduled_run_failed",  # A scheduled run could not start or did not end well.
     "budget_exceeded",  # A budget or daily limit stopped an agent.
     "test",  # Sent by `notice/test`.
@@ -2023,7 +2091,20 @@ Provenance = Literal[
 ]
 
 
-class QuestionRespondParams(TypedDict):
+# How the user answers a question.
+QuestionAction = Literal[
+    "accept",  # Agree, and send what was filled in.
+    "decline",  # Say no.
+    "cancel",  # Close the question without a choice.
+]
+
+
+class _QuestionRespondParamsOptional(TypedDict, total=False):
+    #: With `accept`: the values of the form, by field name.
+    content: Optional[Dict[str, Any]]
+
+
+class QuestionRespondParams(_QuestionRespondParamsOptional):
     """`question/respond` parameters."""
 
     #: Session.
@@ -2032,8 +2113,8 @@ class QuestionRespondParams(TypedDict):
     #: Request being answered.
     request_id: str
 
-    #: Answer.
-    answer: str
+    #: What the user chose.
+    action: QuestionAction
 
 
 class _RequestOptional(TypedDict, total=False):

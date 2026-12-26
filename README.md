@@ -398,8 +398,8 @@ tools, the model sees a search tool instead of the whole catalogue.
 
 Not built yet:
 
-- **MCP:** input requests during a call, long-running tasks, server skills,
-  MCP Apps, file uploads, and Stewpot as an MCP server.
+- **MCP:** long-running tasks, server skills, MCP Apps,
+  file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** incoming webhooks, and notices while the web app is closed (Web Push).
 - **Other:** OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.

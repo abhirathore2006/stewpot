@@ -270,10 +270,10 @@ impl AgUiMapper {
                 ));
                 out.push(self.state_snapshot());
             }
-            EventKind::QuestionRequested { request_id, question, options, timeout_ms } => {
+            EventKind::QuestionRequested { request_id, question, timeout_ms, server, fields, url } => {
                 out.push(Self::custom(
                     custom::QUESTION_REQUESTED,
-                    json!({"sessionId": self.session_id, "requestId": request_id, "question": question, "options": options, "timeoutMs": timeout_ms}),
+                    json!({"sessionId": self.session_id, "requestId": request_id, "question": question, "server": server, "fields": fields, "url": url, "timeoutMs": timeout_ms}),
                 ));
             }
             EventKind::FileChanged { change } => {

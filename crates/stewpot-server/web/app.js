@@ -188,7 +188,7 @@ const asked = new Map(); // session -> { seq, questions }
 async function openRequests() {
   const [{ approvals }, { sessions }] = await Promise.all([call('approval/list'), call('session/list')]);
   const questions = [];
-  for (const s of sessions.filter((s) => s.state === 'waiting' && !approvals.some((a) => a.session_id === s.session_id))) {
+  for (const s of sessions.filter((s) => s.state === 'waiting')) {
     let known = asked.get(s.session_id);
     if (!known || known.seq !== s.last_seq) {
       const { events } = await call('events/read', { session_id: s.session_id, from_seq: Math.max(0, s.last_seq - 200) });
@@ -228,19 +228,87 @@ function approvalTicket(a, done) {
       button('Allow for this session', answer('allow_session', 'Allowed for this session'), 'plain', `s${key}`)));
 }
 
+const NAMES_ODD = 'This name is written with unusual letters. It can look like another one.';
+
+/** Where one value of a form is filled in. Returns the node, and how to read it: undefined when left empty. */
+function formField(f, key) {
+  const name = f.title || f.name, start = f.default;
+  const title = [name, !f.required && el('span', { class: 'quiet small' }, ' may be left empty')];
+  const about = f.description && el('span', { class: 'small quiet text' }, f.description);
+  const optionName = (o) => (o.title && o.title !== o.value ? `${o.title} (${o.value})` : o.value);
+  if (f.kind === 'choices') {
+    const boxes = f.options.map((o, i) => el('input', { type: 'checkbox', checked: (start || []).includes(o.value), 'data-key': `${key}-${i}` }));
+    return {
+      node: el('fieldset', null, el('legend', null, title), about, f.options.map((o, i) => el('label', { class: 'check' }, boxes[i], el('span', null, optionName(o))))),
+      read: () => { const on = f.options.filter((o, i) => boxes[i].checked).map((o) => o.value); return on.length || f.required ? on : undefined; },
+    };
+  }
+  if (f.kind === 'choice' || f.kind === 'boolean') {
+    const all = f.kind === 'boolean' ? [{ name: 'Yes', value: true }, { name: 'No', value: false }] : f.options.map((o) => ({ name: optionName(o), value: o.value }));
+    const s = el('select', { 'data-key': key, required: !!f.required }, el('option', { value: '' }, f.required ? 'Choose' : 'Leave it empty'), all.map((o, i) => el('option', { value: String(i) }, o.name)));
+    const at = all.findIndex((o) => o.value === start);
+    s.value = at < 0 ? '' : String(at);
+    return { node: el('label', null, title, about, s), read: () => (s.value === '' ? undefined : all[Number(s.value)].value) };
+  }
+  const number = f.kind === 'number' || f.kind === 'integer';
+  const type = number ? 'number' : { email: 'email', uri: 'url', date: 'date' }[f.format] || 'text';
+  const input = el('input', { type, 'data-key': key, required: !!f.required, autocomplete: 'off', placeholder: f.format === 'date-time' ? '2026-12-31T18:00:00Z' : null });
+  if (number) input.step = f.kind === 'integer' ? '1' : 'any';
+  for (const [k, v] of Object.entries(number ? { min: f.min, max: f.max } : { minlength: f.min, maxlength: f.max })) if (v !== undefined) input.setAttribute(k, v);
+  if (start !== undefined) input.value = start;
+  return { node: el('label', null, title, about, input), read: () => (input.value.trim() === '' ? undefined : number ? Number(input.value) : input.value.trim()) };
+}
+
+/** Tickets of open questions. Kept, so that drawing the page again does not empty a form. */
+const questionNodes = new Map();
+
+/** A question of an MCP server. Everything in it is the server's words. */
 function questionTicket(q, done) {
-  const send = async (answer) => {
-    await call('question/respond', { session_id: q.session_id, request_id: q.request_id, answer });
-    toast('Answer sent');
+  const kept = questionNodes.get(q.request_id);
+  if (kept) return kept;
+  const key = q.request_id;
+  const send = async (action, said, content) => {
+    await call('question/respond', { session_id: q.session_id, request_id: key, action, content });
+    toast(said);
     done();
   };
-  const input = el('input', { 'aria-label': 'Your answer', placeholder: 'Your answer', 'data-key': `q${q.request_id}` });
-  return el('article', { class: 'ticket' },
-    el('h2', null, who(q), ' has a question'),
+  const fields = (q.fields || []).map((f, i) => ({ name: f.name, ...formField(f, `f${i}${key}`) }));
+  const typed = (q.fields || []).some((f) => ['text', 'number', 'integer'].includes(f.kind));
+  const no = [button('Decline', () => send('decline', 'Declined'), 'danger', `n${key}`), button('Close', () => send('cancel', 'Question closed'), 'plain', `x${key}`)];
+  let answer;
+  if (q.url) {
+    let u = null;
+    try { u = new URL(q.url); } catch { /* cannot be opened */ }
+    if (u && !/^https?:$/.test(u.protocol)) u = null;
+    answer = [
+      el('p', null, 'It wants you to open a page at ', el('strong', null, u ? u.host : 'an address that cannot be read')),
+      u && /(^|\.)xn--/.test(u.hostname) && el('p', { class: 'problem' }, NAMES_ODD),
+      el('pre', { class: 'address' }, q.url),
+      el('div', { class: 'row' },
+        // The browser opens it because of this click, and tells the page nothing about this one.
+        u && el('a', { class: 'button main', href: u.href, target: '_blank', rel: 'noopener noreferrer', 'data-key': `o${key}`, on: { click: () => send('accept', 'Page opened').catch((e) => toast(e.message)) } }, 'Open this page'), no),
+    ];
+  } else {
+    const submit = async (e) => {
+      e.preventDefault();
+      const b = e.submitter;
+      if (b) b.disabled = true;
+      const content = {};
+      for (const f of fields) { const v = f.read(); if (v !== undefined) content[f.name] = v; }
+      try { await send('accept', 'Answer sent', content); } catch (err) { toast(err.message); }
+      if (b) b.disabled = false;
+    };
+    answer = el('form', { class: 'stack', on: { submit } }, fields.map((f) => f.node),
+      typed && el('p', { class: 'small quiet' }, 'Do not type passwords, keys or codes here.'),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'main', 'data-key': `y${key}` }, fields.length ? `Send to ${q.server || 'the server'}` : 'Yes'), no));
+  }
+  const node = el('article', { class: 'ticket' },
+    el('h2', null, `The MCP server ${q.server || ''} asks you`),
+    el('p', { class: 'small quiet' }, 'In a call of ', who(q)),
     el('p', { class: 'text' }, q.question),
-    q.options && el('div', { class: 'row' }, q.options.map((o, i) => button(o, () => send(o), '', `${i}${q.request_id}`))),
-    el('form', { class: 'row', on: { submit: (e) => { e.preventDefault(); if (input.value.trim()) send(input.value.trim()).catch((err) => toast(err.message)); } } },
-      input, el('button', { type: 'submit' }, 'Send answer')));
+    answer);
+  questionNodes.set(key, node);
+  return node;
 }
 
 const requests = {
@@ -411,7 +479,9 @@ function sessionScreen(id) {
     const state = info.state === 'closed' ? 'Closed' : pending.size && busy ? 'Waiting for you' : busy ? 'Working' : 'Ready';
     status.replaceChildren(clean(`${state} in ${short(info.workspace)}, ${info.mode} mode, ${info.model}`));
     stop.hidden = !busy;
-    open.replaceChildren(...(busy ? [...pending.values()].map((e) => (e.type === 'approval.requested' ? approvalTicket : questionTicket)({ ...e, requested_at: e.ts, agent: info.agent }, () => {})) : []));
+    const tickets = busy ? [...pending.values()].map((e) => (e.type === 'approval.requested' ? approvalTicket : questionTicket)({ ...e, requested_at: e.ts, agent: info.agent }, () => {})) : [];
+    // Putting the same form back would take the keyboard away from it.
+    if (tickets.length !== open.children.length || tickets.some((t, i) => t !== open.children[i])) open.replaceChildren(...tickets);
   }
 
   const SHOW = {
@@ -465,14 +535,18 @@ function sessionScreen(id) {
       else if (e.decision === 'rejected') note(`Blocked: ${e.reason}`, true);
     },
     'approval.requested': (e) => pending.set(e.request_id, e),
-    'question.requested': (e) => { pending.set(e.request_id, e); note(`Asked you: ${e.question}`); },
+    'question.requested': (e) => { pending.set(e.request_id, e); note(`${e.server || 'A tool'} asked you: ${e.question}`); },
     'approval.resolved': (e) => {
       pending.delete(e.request_id);
       const by = e.timed_out ? 'Nobody answered in time' : e.decision === 'reject' ? `${e.by || 'You'} rejected it` : `${e.by || 'You'} allowed it${e.decision === 'allow_session' ? ' for this session' : ''}`;
       const s = steps.get(e.call_id);
       if (s && !e.reason && !e.timed_out) s.by = by.replace(/^(.*?) (allowed|rejected) it/, (_, name, did) => `${did} by ${name === 'You' ? 'you' : name}`); else note(e.reason ? `${by}: ${e.reason}` : by);
     },
-    'question.resolved': (e) => { pending.delete(e.request_id); note(e.answer ? `Answer: ${e.answer}` : 'No answer'); },
+    'question.resolved': (e) => {
+      pending.delete(e.request_id);
+      questionNodes.delete(e.request_id);
+      note({ accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question');
+    },
     'message.received': (e) => note(`Message from ${e.from}: ${e.text}`),
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),

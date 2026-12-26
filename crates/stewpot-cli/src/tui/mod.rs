@@ -1,5 +1,6 @@
 //! The terminal interface: connects the terminal, the engine and the [`view`].
 
+pub mod form;
 mod input;
 mod screen;
 pub mod text;
@@ -21,6 +22,7 @@ use crate::setup::Backend;
 use screen::Screen;
 pub use text::{clean, fit, reveal};
 use text::Theme;
+use form::Reply;
 use view::{Action, App, Info, Key};
 
 /// What to show.
@@ -234,8 +236,21 @@ impl Ui {
             Action::Approve { session, request, decision } => {
                 self.answer("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision})).await
             }
-            Action::Answer { session, request, answer } => {
-                self.answer("question/respond", json!({"session_id": session, "request_id": request, "answer": answer})).await
+            Action::Answer { session, request, reply } => {
+                let mut p = json!({"session_id": session, "request_id": request, "action": "accept"});
+                let mut page = None;
+                match reply {
+                    Reply::Send(content) => p["content"] = content,
+                    Reply::Open(url) => page = Some(url),
+                    Reply::Decline => p["action"] = json!("decline"),
+                    Reply::Cancel => p["action"] = json!("cancel"),
+                }
+                let sent = self.answer("question/respond", p).await;
+                if let Some(url) = page.filter(|_| sent.is_ok()) {
+                    // Over SSH there may be no browser here.
+                    self.app.note(&if crate::open_browser(&url) { format!("Opened {url}") } else { format!("Open this page in your browser: {url}") });
+                }
+                sent
             }
             Action::Resume(other) => self.switch(&other).await,
             Action::Command(c) => self.command(c).await,
@@ -339,6 +354,13 @@ impl Ui {
                 if let Some(e) = events.iter().rev().find(same) {
                     self.app.reopen(e);
                 }
+            }
+        }
+        // A question is closed in the log however it ends, so one without an end is open.
+        let closed = |id: &str| events.iter().any(|e| matches!(&e.kind, EventKind::QuestionResolved { request_id, .. } if request_id == id));
+        for e in events.iter().filter(|_| running.is_some()) {
+            if matches!(&e.kind, EventKind::QuestionRequested { request_id, .. } if !closed(request_id)) {
+                self.app.reopen(e);
             }
         }
         let last = events.last().map_or(0, |e| e.seq);

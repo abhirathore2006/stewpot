@@ -410,3 +410,19 @@ async fn long_lists_come_in_pages() {
 fn the_schema_check_finds_mistakes() {
     conforms("SessionNotification", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "title": "no id"}}));
 }
+
+/// An editor may answer its permission dialog by itself, so a server's question is not put there.
+#[tokio::test]
+async fn questions_of_servers_are_closed_and_the_user_is_told() {
+    let mut ed = start(Scripted::new(vec![call("c1", "test.ask", json!({})), Message::assistant_text("ok")]), true);
+    let sid = ed.init_and_new().await;
+    let started = std::time::Instant::now();
+    let prompt = json!({"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]});
+    let (resp, notes) = ed.request("session/prompt", prompt, select("allow_once"), |_| vec![]).await;
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+    assert!(started.elapsed() < Duration::from_secs(5), "nobody waits for an answer");
+    let all = json!(updates(&notes)).to_string();
+    assert!(all.contains("docs asked you something") && all.contains("Cancel"), "{all}");
+    let asked = notes.iter().filter(|n| n["method"] == "session/request_permission");
+    assert!(asked.into_iter().all(|n| !n.to_string().contains("branch")));
+}

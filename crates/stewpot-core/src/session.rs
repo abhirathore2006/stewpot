@@ -233,7 +233,7 @@ pub struct Session {
     /// Pending approvals.
     pub approvals: Mutex<HashMap<String, OpenApproval>>,
     /// Pending questions.
-    pub questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    pub questions: Mutex<HashMap<String, crate::questions::OpenQuestion>>,
     /// Pending client-side tool calls.
     pub client_calls: Mutex<HashMap<String, oneshot::Sender<(String, bool)>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).

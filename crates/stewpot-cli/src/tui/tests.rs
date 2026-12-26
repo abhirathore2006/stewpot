@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use stewpot_protocol::{decode_event, Event, Mode};
 
+use super::form::Reply;
 use super::screen::Screen;
 use super::text::{flat, plain, Line, Theme};
 use super::view::{Action, App, Info, Key};
@@ -218,4 +219,78 @@ fn background_colour() {
     assert!(super::is_light("\x1b]11;rgb:f0/f0/e0\x07"));
     assert!(!super::is_light("\x1b]11;rgb:2323/2727/3333\x1b\\"));
     assert!(!super::is_light("\x1b[?62c"));
+}
+
+fn question(more: Value) -> Event {
+    let mut v = json!({"type": "question.requested", "request_id": "q1", "server": "docs", "question": "Where to?", "timeout_ms": 1000});
+    v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    ev("main", "c1", v)
+}
+
+fn press(a: &mut App, keys: &[Key]) {
+    keys.iter().for_each(|k| assert_eq!(a.key(*k, later()), None, "{k:?}"));
+}
+
+#[test]
+fn a_servers_form_is_filled_in_step_by_step() {
+    let mut a = app();
+    a.approve_all = true;
+    let fields = json!([
+        {"name": "env", "kind": "choice", "required": true, "options": [{"value": "s", "title": "Staging"}, {"value": "p"}]},
+        {"name": "note", "title": "A note", "kind": "text", "max": 5.0},
+        {"name": "parts", "kind": "choices", "options": [{"value": "web"}, {"value": "api"}]}
+    ]);
+    a.event(&question(json!({"fields": fields})), true);
+    assert!(a.automatic().is_empty(), "approving everything answers no questions");
+    let shown = live(&a);
+    assert!(shown.contains("The MCP server docs asks you") && shown.contains("Where to?") && shown.contains("It asks for: env, A note, parts"), "{shown}");
+    // Typing that was meant for something else.
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    assert!(live(&a).contains("Decline") || live(&a).contains("decline"));
+    press(&mut a, &[Key::Char('a')]);
+    assert!(live(&a).contains("❯ Staging (s)"), "{}", live(&a));
+    press(&mut a, &[Key::Down, Key::Enter]);
+    assert!(live(&a).contains("Do not type passwords"));
+    for c in "longer".chars() {
+        press(&mut a, &[Key::Char(c)]);
+    }
+    press(&mut a, &[Key::Enter]);
+    assert!(live(&a).contains("A note can be at most 5"), "{}", live(&a));
+    press(&mut a, &[Key::Backspace, Key::Enter, Key::Down, Key::Char(' '), Key::Enter]);
+    let last = live(&a);
+    assert!(last.contains("env: p") && last.contains("A note: longe") && last.contains("parts: api") && last.contains("Send this to docs"), "{last}");
+    // A second enter that follows at once does not send.
+    a.event(&question(json!({"request_id": "q2"})), true);
+    press(&mut a, &[Key::Esc, Key::Enter]);
+    let at = later();
+    assert_eq!(a.key(Key::Enter, at), None);
+    let sent = Action::Answer { session: "main".into(), request: "q1".into(), reply: Reply::Send(json!({"env": "p", "note": "longe", "parts": ["api"]})) };
+    assert_eq!(a.key(Key::Char('s'), at + Duration::from_secs(1)), Some(sent));
+    // It did not arrive: shown again, still filled in.
+    a.delivered(false);
+    assert!(live(&a).contains("A note: longe"));
+    feed(&mut a, "c1", json!({"type": "question.resolved", "request_id": "q1", "answer": "accepted"}));
+    // The next one is a yes or no.
+    assert!(live(&a).contains("y  Yes"), "{}", live(&a));
+    assert_eq!(a.key(Key::Esc, later()), Some(Action::Answer { session: "main".into(), request: "q2".into(), reply: Reply::Cancel }));
+    assert!(live(&a).contains("What should Stewpot do?") || live(&a).contains("Add something"));
+}
+
+#[test]
+fn a_page_opens_only_when_asked_and_its_address_is_shown_whole() {
+    let mut a = app();
+    let url = format!("https://xn--exmple-4nf.com:8443/{}/end", "a".repeat(200));
+    a.event(&question(json!({"url": url})), true);
+    let shown = live(&a);
+    let joined: String = shown.lines().map(|l| l.trim_start_matches("│").trim_end_matches("│").trim()).collect();
+    assert!(joined.contains(&url) && shown.contains("page at xn--exmple-4nf.com:8443") && shown.contains("unusual letters"), "{shown}");
+    assert_eq!(a.key(Key::Char('o'), Instant::now()), None, "too soon");
+    assert_eq!(a.key(Key::Char('o'), later()), Some(Action::Answer { session: "main".into(), request: "q1".into(), reply: Reply::Open(url) }));
+
+    // Too much for the panel: printed whole, also while the call that asks is running.
+    feed(&mut a, "c1", json!({"type": "tool.requested", "tool": "mcp.docs.x", "input": {}}));
+    let long = (0..50).map(|i| format!("point {i}")).collect::<Vec<_>>().join("\n");
+    a.event(&question(json!({"question": long, "request_id": "q3"})), true);
+    let printed = done(&mut a);
+    assert!(printed.contains("point 0\n") && printed.contains("point 49") && live(&a).contains("shown in full above"), "{printed}");
 }

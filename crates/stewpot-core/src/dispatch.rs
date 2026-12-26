@@ -134,8 +134,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "question/respond" => {
             let r: QuestionRespondParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            let tx = lock(&s.questions).remove(&r.request_id).ok_or_else(|| RpcError::not_found("no open question with that ID"))?;
-            let _ = tx.send(r.answer);
+            crate::questions::respond(&s, r, &rt.cfg.secrets.known_values()).map_err(|e| match e {
+                crate::questions::RespondError::NotOpen => RpcError::not_found("no open question with that ID"),
+                crate::questions::RespondError::Unfit(why) => RpcError::invalid_params(why),
+            })?;
             ok(Empty {})
         }
         "tool/register" => {

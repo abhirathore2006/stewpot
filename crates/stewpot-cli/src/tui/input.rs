@@ -2,7 +2,9 @@
 
 use unicode_width::UnicodeWidthChar;
 
-#[derive(Default)]
+use super::view::Key;
+
+#[derive(Clone, Default)]
 pub struct Input {
     text: String,
     /// Byte position, always between characters.
@@ -60,6 +62,24 @@ impl Input {
     fn cut(&mut self, from: usize, to: usize) {
         self.text.replace_range(from..to, "");
         self.at = from;
+    }
+    /// Handle a key that types or moves within the text.
+    pub fn edit(&mut self, k: Key) {
+        match k {
+            Key::Char(c) => self.insert(&c.to_string()),
+            Key::Backspace => self.backspace(),
+            Key::Delete | Key::Ctrl('d') => self.delete(),
+            Key::DeleteWord | Key::Ctrl('w') => self.delete_word(),
+            Key::Ctrl('u') => self.delete_to_start(),
+            Key::Ctrl('k') => self.delete_to_end(),
+            Key::Left | Key::Ctrl('b') => self.left(false),
+            Key::Right | Key::Ctrl('f') => self.right(false),
+            Key::WordLeft => self.left(true),
+            Key::WordRight => self.right(true),
+            Key::Home | Key::Ctrl('a') => self.home(),
+            Key::End | Key::Ctrl('e') => self.end(),
+            _ => {}
+        }
     }
     pub fn backspace(&mut self) {
         self.cut(self.prev(), self.at);

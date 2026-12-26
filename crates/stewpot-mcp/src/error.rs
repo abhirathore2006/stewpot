@@ -31,6 +31,9 @@ pub enum McpError {
         /// What is wrong, without anything the server said.
         why: String,
     },
+    /// The server asked the user something in a way that is not allowed.
+    #[error("{0}")]
+    Question(String),
     /// The server broke the protocol (malformed message, missing fields).
     #[error("MCP protocol error: {0}")]
     Protocol(String),

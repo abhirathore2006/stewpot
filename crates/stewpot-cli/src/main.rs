@@ -1120,6 +1120,9 @@ pub fn hidden_line() -> Result<String> {
 
 /// Whether the program that opens browsers could be started.
 fn open_browser(url: &str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return false;
+    }
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {

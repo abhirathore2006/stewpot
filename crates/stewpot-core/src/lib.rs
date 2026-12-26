@@ -46,6 +46,7 @@ mod extras;
 mod messaging;
 mod notices;
 pub use notices::retry_wait;
+pub mod questions;
 mod runtime;
 mod schedule;
 pub use schedule::parse_duration;

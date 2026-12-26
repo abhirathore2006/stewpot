@@ -47,5 +47,24 @@ The sign-in is a file for each server in `auth/mcp/` in Stewpot's data folder. O
 over unencrypted `http` except on this computer, and is taken out of what the server sends back. If the configuration
 gives a server an `Authorization` header, that is used and signing in is refused.
 
+## Questions from servers
+
+A server can ask you something in the middle of a call: to fill in a short form, to say yes or no, or to open a web page.
+The question names the server and shows up where you follow the session: in the terminal interface, in the plain one, and
+in the web app under Requests. With [notices](notices.md) on, you hear of it when it has waited 6 seconds.
+
+- **Only you answer.** No model, no leader, no mode and no rule does, nor `--approve-all`, nor a script on standard input.
+- You see everything before it is sent, and can change it, decline, or close the question. An answer counts once.
+- What you fill in goes to the server. The session's log only says whether you answered. A server can repeat your answer in
+  its result, which the model then reads.
+- A page shows its whole address first, and opens only when you say so, on the device you are using.
+- **Never type a password, key or code in a form.** Stewpot refuses forms that ask for one, but it can only go by their words.
+  Servers have to use a web page for that.
+- If nobody answers, or nobody is at the terminal, the question is closed and the server is told so. The time you take does
+  not count against the call. A restart of Stewpot closes open questions too.
+
+Only servers that speak the 2026-07-28 revision can ask. Sessions started in the web app do not read `config.toml`, so they
+have no MCP servers yet; sessions started with `stewpot run` and named agents have.
+
 [spec]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 [cimd]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration

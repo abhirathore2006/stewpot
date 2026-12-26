@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use stewpot_core::questions::AskUser;
 use stewpot_protocol::McpServerSpec;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::McpError;
 use crate::jsonrpc;
+use crate::questions;
 use crate::revision::{self, Negotiated};
 use crate::sign_in::SignIns;
 use crate::tools::{CallTarget, RemoteTool};
@@ -27,7 +29,7 @@ const MAX_PAGES: usize = 100;
 const MAX_TOOLS: usize = 2000;
 
 /// Times a call is sent again because the server asks for it.
-const MAX_ROUNDS: usize = 5;
+const MAX_ROUNDS: usize = 10;
 
 /// Client settings.
 #[derive(Clone, Debug)]
@@ -64,7 +66,7 @@ impl Default for ClientOptions {
 }
 
 /// Per-call settings.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct CallOptions {
     /// Timeout; the client default when `None`.
     pub timeout: Option<Duration>,
@@ -72,6 +74,9 @@ pub struct CallOptions {
     pub cancel: Option<CancellationToken>,
     /// W3C `traceparent` of the caller, sent in `_meta` of a tool call (MCP-9).
     pub traceparent: Option<String>,
+    /// Puts the server's questions to the user (MCP-5). Without it, the server is told that nobody
+    /// can be asked. The time the user takes does not count against `timeout`.
+    pub ask: Option<Arc<dyn AskUser>>,
 }
 
 /// A connected, negotiated MCP client.
@@ -262,11 +267,16 @@ impl McpClient {
 
     /// Call a tool and return the raw result object.
     pub async fn call_tool(&self, name: &str, arguments: Value, opts: &CallOptions) -> Result<Value, McpError> {
-        let until = tokio::time::Instant::now() + opts.timeout.unwrap_or(self.opts.request_timeout);
+        let mut until = tokio::time::Instant::now() + opts.timeout.unwrap_or(self.opts.request_timeout);
         let mut params = json!({ "name": name, "arguments": arguments });
         if let Some(t) = &opts.traceparent {
             params["_meta"] = json!({ "traceparent": t });
         }
+        let ask = opts.ask.as_deref().filter(|_| self.is_stateless());
+        if ask.is_some() {
+            params["_meta"][revision::META_CLIENT_CAPABILITIES] = questions::capability();
+        }
+        let mut closed = false;
         for round in 0.. {
             let left = until.saturating_duration_since(tokio::time::Instant::now());
             let opts = CallOptions { timeout: Some(left), ..opts.clone() };
@@ -275,10 +285,36 @@ impl McpClient {
                 Err(McpError::Rpc { code: revision::HEADER_MISMATCH, .. }) if round == 0 => {
                     self.list_tools().await?;
                 }
-                // Nothing is asked, only to come back with the server's state as it is.
-                Ok(r) if r["resultType"] == "input_required" && r.get("inputRequests").is_none() && round < MAX_ROUNDS => {
-                    let state = r.get("requestState").and_then(Value::as_str);
-                    params["requestState"] = json!(state.ok_or_else(|| McpError::Protocol("input_required without a question or a state".into()))?);
+                Ok(r) if r["resultType"] == "input_required" && (ask.is_some() || r.get("inputRequests").is_none()) => {
+                    if round >= MAX_ROUNDS {
+                        return Err(McpError::Question(format!("MCP server {} kept asking, so the call was ended", self.server)));
+                    }
+                    // Both belong to this round only: an old state must not go with a new answer.
+                    let state = r.get("requestState").cloned();
+                    if state.as_ref().is_some_and(|s| !s.is_string()) {
+                        return Err(McpError::Protocol("requestState is not text".into()));
+                    }
+                    if let Some(p) = params.as_object_mut() {
+                        p.remove("requestState");
+                        p.remove("inputResponses");
+                    }
+                    match (r.get("inputRequests"), ask) {
+                        (Some(_), Some(_)) if closed => {
+                            return Err(McpError::Question(format!("MCP server {} asked again after its question was closed, so the call was ended", self.server)));
+                        }
+                        (Some(q), Some(ask)) => {
+                            let asked = tokio::time::Instant::now();
+                            let (answers, c) = questions::answer(&self.server, q, ask).await?;
+                            until += asked.elapsed();
+                            (params["inputResponses"], closed) = (answers, c);
+                        }
+                        // Nothing is asked, only to come back with the server's state as it is.
+                        _ if state.is_none() => return Err(McpError::Protocol("input_required without a question or a state".into())),
+                        _ => {}
+                    }
+                    if let Some(s) = state {
+                        params["requestState"] = s;
+                    }
                 }
                 other => return other,
             }

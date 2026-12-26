@@ -157,6 +157,8 @@ pub struct ToolContext {
     pub env_allow: Vec<String>,
     /// W3C `traceparent` to hand on, when telemetry is on (TEL-6).
     pub traceparent: Option<String>,
+    /// Asks the user something the tool needs. The time they take is not the tool's.
+    pub ask: Option<Arc<dyn crate::questions::AskUser>>,
 }
 
 impl ToolContext {

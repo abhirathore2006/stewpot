@@ -396,25 +396,33 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// The core asks the user a question.
+    /// The user is asked a question. Only they may answer it.
     #[serde(rename = "question.requested")]
     QuestionRequested {
         /// Request ID to answer with question/respond.
         request_id: String,
         /// The question.
         question: String,
-        /// Suggested answers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        options: Vec<String>,
         /// Timeout.
         timeout_ms: u64,
+        /// The MCP server that asks. Show its name. The question, `fields` and `url` are its own
+        /// words, and untrusted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        /// What to fill in. When this and `url` are absent, it is a yes or no.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<crate::FormField>,
+        /// A page the user is asked to open. Show all of it, and open it only when they say so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// A question was answered or timed out.
     #[serde(rename = "question.resolved")]
     QuestionResolved {
         /// Request ID.
         request_id: String,
-        /// Answer, absent on timeout.
+        /// `accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in
+        /// is not recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<String>,
     },

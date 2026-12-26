@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use serde_json::{json, Value};
-use stewpot_protocol::{ContentBlock, ErrorCode, Event, EventKind, EventNotification, Mode, Notification, RpcError, ToolOutcome};
+use stewpot_core::questions::{label, typed};
+use stewpot_protocol::{ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
 use tokio::sync::mpsc;
 
 use crate::remote::LINK;
 use crate::setup::{Backend, Patience};
+use crate::tui::form::{host_of, in_words, option_name, Reply, NO_SECRETS};
 use crate::tui::{self, clean, fit, reveal};
 use crate::Common;
 
@@ -362,6 +364,9 @@ impl Client {
                     }
                 }
             }
+            if let EventKind::QuestionRequested { .. } = &e.kind {
+                self.question(&e, &mut at_line_start).await?;
+            }
             if !opts.json && ours {
                 self.render(&e, &mut at_line_start, &mut streamed);
             }
@@ -444,6 +449,184 @@ impl Client {
                 "s" | "session" => return Ok(Some("allow_session".into())),
                 "n" | "no" | "" => return Ok(Some("reject".into())),
                 _ => {}
+            }
+        }
+    }
+
+    /// Put a question of an MCP server to the user (MCP-5). Only a person at a terminal answers it:
+    /// not `--approve-all`, and not a script on standard input.
+    async fn question(&mut self, e: &Event, at_line_start: &mut bool) -> Result<()> {
+        let EventKind::QuestionRequested { request_id, question, server, fields, url, .. } = &e.kind else { return Ok(()) };
+        if self.backend.remote().is_some() {
+            // It may be an old one, seen again.
+            let later = self.call("events/read", json!({"session_id": e.session_id, "from_seq": e.seq})).await?;
+            if later["events"].as_array().into_iter().flatten().any(|x| x["type"] == "question.resolved" && x["request_id"] == request_id.as_str()) {
+                return Ok(());
+            }
+        }
+        if !*at_line_start {
+            eprintln!();
+            *at_line_start = true;
+        }
+        let from = clean(server.as_deref().unwrap_or("A tool"));
+        eprintln!("{} {}", self.term.ember("?"), self.term.ember(&format!("The MCP server {from} asks you")));
+        eprintln!("  {}", reveal(question).replace('\n', "\n  "));
+        let mut answer = json!({"session_id": e.session_id, "request_id": request_id, "action": "cancel"});
+        if !std::io::stdin().is_terminal() {
+            eprintln!("  {}", self.term.dim("nobody is here to answer: closing the question"));
+        } else {
+            let got = match url {
+                Some(u) => self.page(request_id, u, at_line_start).await?,
+                None => self.fill_in(request_id, &from, fields, at_line_start).await?,
+            };
+            match got {
+                None => {
+                    eprintln!("  {}", self.term.dim("the question was closed"));
+                    return Ok(());
+                }
+                Some(Reply::Send(content)) => (answer["action"], answer["content"]) = (json!("accept"), content),
+                Some(Reply::Open(_)) => answer["action"] = json!("accept"),
+                Some(Reply::Decline) => answer["action"] = json!("decline"),
+                Some(Reply::Cancel) => {}
+            }
+        }
+        let open = url.as_ref().filter(|_| answer["action"] == "accept");
+        match self.try_call("question/respond", answer).await? {
+            Ok(_) => {
+                if let Some(u) = open {
+                    if !crate::open_browser(u) {
+                        eprintln!("  Open this page in your browser: {u}");
+                    }
+                }
+            }
+            // It was answered on another device, or is out of time.
+            Err(why) if why.kind() == ErrorCode::NotFound => {}
+            Err(why) => {
+                eprintln!("  {}", self.term.red(&clean(&why.message)));
+                let close = json!({"session_id": e.session_id, "request_id": request_id, "action": "cancel"});
+                let _ = self.try_call("question/respond", close).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Show an address, and ask whether to open it.
+    async fn page(&mut self, request: &str, url: &str, at_line_start: &mut bool) -> Result<Option<Reply>> {
+        let (host, odd) = host_of(url);
+        eprintln!("  It wants you to open a page at {}:\n  {}", self.term.ember(&host), reveal(url));
+        if odd {
+            eprintln!("  {}", self.term.red("This name is written with unusual letters. It can look like another one."));
+        }
+        loop {
+            match self.typed(request, "  open it? [o] open in the browser  [n] no  [x] close › ", at_line_start).await? {
+                None => return Ok(None),
+                Some(None) => return Ok(Some(Reply::Cancel)),
+                Some(Some(l)) => match l.trim().to_lowercase().as_str() {
+                    "o" | "open" => return Ok(Some(Reply::Open(url.into()))),
+                    "n" | "no" => return Ok(Some(Reply::Decline)),
+                    "x" => return Ok(Some(Reply::Cancel)),
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    /// Ask for each field, then show what will be sent.
+    async fn fill_in(&mut self, request: &str, from: &str, fields: &[FormField], at_line_start: &mut bool) -> Result<Option<Reply>> {
+        let mut values: Vec<Option<Value>> = fields.iter().map(|f| f.default.clone()).collect();
+        if !fields.is_empty() {
+            let names: Vec<_> = fields.iter().map(|f| clean(label(f))).collect();
+            eprintln!("  It asks for: {}\n  {}", names.join(", "), self.term.dim(NO_SECRETS));
+        }
+        let mut filled = false;
+        loop {
+            let last = filled || fields.is_empty();
+            if filled {
+                eprintln!("  {}", self.term.dim(&format!("This will be sent to {from}:")));
+                for (f, v) in fields.iter().zip(&values) {
+                    eprintln!("  {}: {}", clean(label(f)), reveal(&in_words(f, v.as_ref())));
+                }
+            }
+            let prompt = match (last, filled) {
+                (true, true) => "  send it? [y] yes  [c] change  [n] no, decline  [x] close › ",
+                (true, false) => "  [y] yes  [n] no  [x] close › ",
+                _ => "  answer? [y] yes  [n] no, decline  [x] close › ",
+            };
+            let Some(line) = self.typed(request, prompt, at_line_start).await? else { return Ok(None) };
+            match line.as_deref().map_or("x".into(), |l| l.trim().to_lowercase()).as_str() {
+                "y" | "yes" if last => {
+                    let content: serde_json::Map<String, Value> = fields.iter().zip(&values).filter_map(|(f, v)| Some((f.name.clone(), v.clone()?))).collect();
+                    return Ok(Some(Reply::Send(content.into())));
+                }
+                "y" | "yes" => {}
+                "c" | "change" if filled => {}
+                "n" | "no" => return Ok(Some(Reply::Decline)),
+                "x" => return Ok(Some(Reply::Cancel)),
+                _ => continue,
+            }
+            for (f, v) in fields.iter().zip(&mut values) {
+                eprintln!("  {}{}", self.term.ember(&clean(label(f))), if f.required { "" } else { " (may be left empty)" });
+                if let Some(d) = &f.description {
+                    eprintln!("  {}", self.term.dim(&clean(d)));
+                }
+                for (i, o) in f.options.iter().enumerate() {
+                    eprintln!("    {} {}", i + 1, clean(&option_name(o)));
+                }
+                let how = match (f.kind, v.as_ref()) {
+                    (_, Some(v)) => format!("  enter for \"{}\", - for nothing › ", fit(&reveal(&in_words(f, Some(v))), 60)),
+                    (FieldKind::Boolean, _) => "  yes or no › ".into(),
+                    (FieldKind::Choice, _) => "  number › ".into(),
+                    (FieldKind::Choices, _) => "  numbers, with commas between › ".into(),
+                    _ => "  › ".into(),
+                };
+                loop {
+                    let line = match self.typed(request, &how, at_line_start).await? {
+                        None => return Ok(None),
+                        Some(None) => return Ok(Some(Reply::Cancel)),
+                        Some(Some(l)) => l,
+                    };
+                    let got = match line.trim() {
+                        "" => Ok(v.clone()),
+                        "-" => Ok(None),
+                        l => typed(f, l),
+                    };
+                    match got {
+                        Ok(None) if f.required => eprintln!("  {}", self.term.red(&format!("{} is needed", clean(label(f))))),
+                        Ok(got) => {
+                            *v = got;
+                            break;
+                        }
+                        Err(why) => eprintln!("  {}", self.term.red(&clean(&why))),
+                    }
+                }
+            }
+            filled = true;
+        }
+    }
+
+    /// Read a line for a question. The outer `None` means that it was settled elsewhere or is out
+    /// of time, the inner one that there is no more input.
+    async fn typed(&mut self, request: &str, prompt: &str, at_line_start: &mut bool) -> Result<Option<Option<String>>> {
+        eprint!("{prompt}");
+        let _ = std::io::stderr().flush();
+        loop {
+            tokio::select! {
+                line = self.input.get_or_insert_with(stdin_lines).recv() => return Ok(Some(line)),
+                _ = tokio::signal::ctrl_c() => bail!(self.left()),
+                n = self.rx.recv() => {
+                    let n = n.ok_or_else(|| anyhow!("engine stopped"))?;
+                    if n.method == LINK {
+                        eprintln!();
+                        self.link(&n, None, at_line_start)?;
+                        continue;
+                    }
+                    let settled = n.params["event"]["type"] == "question.resolved" && n.params["event"]["request_id"] == request;
+                    self.held.push_back(n);
+                    if settled {
+                        eprintln!();
+                        return Ok(None);
+                    }
+                }
             }
         }
     }

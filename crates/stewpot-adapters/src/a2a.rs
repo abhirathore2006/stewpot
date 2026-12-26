@@ -239,18 +239,14 @@ fn is_settled(s: &str) -> bool {
     is_terminal(s) || s == state::INPUT_REQUIRED
 }
 
-enum Pending {
-    Approval(String),
-    Question(String, Vec<String>),
-}
-
 struct TaskData {
     state: &'static str,
     message: Option<Value>,
     timestamp: String,
     response: String,
     history: Vec<Value>,
-    pending: Option<Pending>,
+    /// The approval request it waits for.
+    pending: Option<String>,
     artifact_started: bool,
 }
 
@@ -427,7 +423,7 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
                 task.set_status(state::WORKING, Some(m));
             }
             EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, .. } => {
-                lock(&task.data).pending = Some(Pending::Approval(request_id.clone()));
+                lock(&task.data).pending = Some(request_id.clone());
                 let m = task.agent_message(json!([
                     {"kind": "text", "text": format!(
                         "Approval needed: {summary} ({reason}). Reply on this task with allow_once, allow_session or reject."
@@ -440,23 +436,18 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
                 ]));
                 task.set_status(state::INPUT_REQUIRED, Some(m));
             }
-            EventKind::QuestionRequested { request_id, question, options, timeout_ms } => {
-                lock(&task.data).pending = Some(Pending::Question(request_id.clone(), options.clone()));
-                let m = task.agent_message(json!([
-                    {"kind": "text", "text": question},
-                    {"kind": "data", "data": {"stewpot": {
-                        "type": "question", "requestId": request_id, "options": options, "timeoutMs": timeout_ms,
-                    }}},
-                ]));
-                task.set_status(state::INPUT_REQUIRED, Some(m));
+            // The caller may be a model, and only the user may answer a server. It waits for them,
+            // in the web app or a terminal.
+            EventKind::QuestionRequested { server, .. } => {
+                let from = server.as_deref().unwrap_or("A tool");
+                let m = task.agent_message(json!([{"kind": "text", "text": format!("{from} has a question for the owner of this Stewpot. Only they can answer it; nothing is needed from you.")}]));
+                task.set_status(state::WORKING, Some(m));
             }
-            EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => {
+            EventKind::QuestionResolved { .. } => task.set_status(state::WORKING, None),
+            EventKind::ApprovalResolved { request_id, .. } => {
                 let was_pending = {
                     let mut d = lock(&task.data);
-                    let matches = match &d.pending {
-                        Some(Pending::Approval(r)) | Some(Pending::Question(r, _)) => r == request_id,
-                        None => false,
-                    };
+                    let matches = d.pending.as_ref() == Some(request_id);
                     if matches {
                         d.pending = None;
                     }
@@ -927,17 +918,10 @@ async fn answer(st: &Arc<HttpState>, ctx: &ClientCtx, task: &Arc<Task>, msg: &In
             d.get(key).or_else(|| d.pointer(&format!("/stewpot/{key}"))).and_then(|v| v.as_str()).map(String::from)
         })
     };
-    let pending = {
-        let d = lock(&task.data);
-        match &d.pending {
-            Some(Pending::Approval(r)) => Some((true, r.clone(), vec![])),
-            Some(Pending::Question(r, o)) => Some((false, r.clone(), o.clone())),
-            None => None,
-        }
-    };
+    let pending = lock(&task.data).pending.clone();
     let state_now = task.state();
     match pending {
-        Some((true, request_id, _)) => {
+        Some(request_id) => {
             let raw = structured("decision").unwrap_or_else(|| msg.text.clone());
             let decision = parse_decision(&raw)
                 .ok_or_else(|| A2aError::invalid_params("answer with allow_once, allow_session or reject"))?;
@@ -947,14 +931,6 @@ async fn answer(st: &Arc<HttpState>, ctx: &ClientCtx, task: &Arc<Task>, msg: &In
                     "approval/respond",
                     json!({"session_id": task.context_id, "request_id": request_id, "decision": decision_str(decision)}),
                 )
-                .await?;
-            record_answer(task, msg);
-            Ok(())
-        }
-        Some((false, request_id, _options)) => {
-            let ans = structured("answer").unwrap_or_else(|| msg.text.clone());
-            st.engine
-                .handle(ctx, "question/respond", json!({"session_id": task.context_id, "request_id": request_id, "answer": ans}))
                 .await?;
             record_answer(task, msg);
             Ok(())

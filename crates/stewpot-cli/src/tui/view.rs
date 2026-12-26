@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use stewpot_protocol::{ContentBlock, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
 
+use super::form::{Form, Reply};
 use super::input::Input;
 use super::text::*;
 
 /// Keys that decide something are ignored for this long after a question appears or a key is
 /// pressed, so typing that was meant for the message box cannot approve anything.
-const GUARD: Duration = Duration::from_millis(600);
+pub(super) const GUARD: Duration = Duration::from_millis(600);
 /// Output lines shown per step; ctrl+o prints the rest.
 const OUTPUT_LINES: usize = 5;
 const DIFF_LINES: usize = 24;
@@ -39,7 +40,7 @@ pub enum Action {
     SetMode(Mode),
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
-    Answer { session: String, request: String, answer: String },
+    Answer { session: String, request: String, reply: Reply },
     /// A command that needs the engine: `sessions`, `status`, `tasks` or `team`.
     Command(&'static str),
 }
@@ -109,11 +110,24 @@ struct Ask {
     reason: String,
     /// The subagent asking.
     who: Option<String>,
-    options: Vec<String>,
     /// The whole call was too tall for the panel and was printed above it.
     printed: bool,
     since: Instant,
     sel: usize,
+}
+
+enum Answered {
+    Ask(Ask),
+    Form(Box<Form>),
+}
+
+impl Answered {
+    fn request(&self) -> &str {
+        match self {
+            Answered::Ask(a) => &a.request,
+            Answered::Form(f) => &f.request,
+        }
+    }
 }
 
 struct Pick {
@@ -152,9 +166,9 @@ pub struct App {
     streamed: String,
     thinking: bool,
     asks: VecDeque<Ask>,
-    questions: VecDeque<Ask>,
+    questions: VecDeque<Form>,
     /// The request answered last, until the answer has arrived.
-    answered: Option<Ask>,
+    answered: Option<Answered>,
     pick: Option<Pick>,
     palette: usize,
     children: HashMap<String, String>,
@@ -360,7 +374,7 @@ impl App {
 
     /// Whether a list of choices is open, which needs no cursor.
     pub fn choosing(&self) -> bool {
-        !self.asks.is_empty() || self.pick.is_some() || !self.chat
+        !self.asks.is_empty() || self.questions.front().map_or(self.pick.is_some() || !self.chat, |q| !q.typing())
     }
 
     pub fn note(&mut self, text: &str) {
@@ -405,7 +419,7 @@ impl App {
     /// session to subscribe to.
     pub fn event(&mut self, e: &Event, live: bool) -> Option<String> {
         if let EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } = &e.kind {
-            self.answered.take_if(|a| a.request == *request_id);
+            self.answered.take_if(|a| a.request() == request_id);
         }
         if e.session_id.0 != self.info.session {
             self.child_event(e);
@@ -648,12 +662,16 @@ impl App {
 
     /// The last answer arrived, or (`false`) it may not have: then the request is shown again.
     pub fn delivered(&mut self, yes: bool) {
-        let Some(mut a) = self.answered.take().filter(|_| !yes) else { return };
-        a.since = Instant::now();
-        // Only a question has no tool.
-        let list = if a.tool.is_empty() { &mut self.questions } else { &mut self.asks };
-        if list.iter().all(|b| b.request != a.request) {
-            list.push_front(a);
+        match self.answered.take().filter(|_| !yes) {
+            Some(Answered::Ask(mut a)) if self.asks.iter().all(|b| b.request != a.request) => {
+                a.since = Instant::now();
+                self.asks.push_front(a);
+            }
+            Some(Answered::Form(mut f)) if self.questions.iter().all(|b| b.request != f.request) => {
+                f.since = Instant::now();
+                self.questions.push_front(*f);
+            }
+            _ => {}
         }
     }
 
@@ -671,41 +689,39 @@ impl App {
             self.asks.retain(|a| a.request != *request_id);
         }
         let session = e.session_id.0.clone();
-        let base = |request: &str, tool: &str, input: &Value, reason: &str, options: Vec<String>| Ask {
-            session,
-            call: e.call_id.clone().unwrap_or_default(),
-            request: request.into(),
-            tool: tool.into(),
-            input: input.clone(),
-            reason: reason.into(),
-            who,
-            options,
-            printed: false,
-            since: Instant::now(),
-            sel: 0,
-        };
         match &e.kind {
             EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } => {
                 let reason = match leader {
                     Some(l) => format!("{reason}; {} was asked too", clean(l)),
                     None => reason.clone(),
                 };
-                self.asks.push_back(base(request_id, tool, input, &reason, vec![]));
+                self.asks.push_back(Ask {
+                    session,
+                    call: e.call_id.clone().unwrap_or_default(),
+                    request: request_id.clone(),
+                    tool: tool.clone(),
+                    input: input.clone(),
+                    reason,
+                    who,
+                    printed: false,
+                    since: Instant::now(),
+                    sel: 0,
+                });
             }
-            EventKind::QuestionRequested { request_id, question, options, .. } => {
-                self.questions.push_back(base(request_id, "", &Value::Null, question, options.clone()));
+            EventKind::QuestionRequested { request_id, question, server, fields, url, .. } => {
+                self.questions.push_back(Form::new(&session, request_id, who, server.as_deref(), question, fields, url.as_deref()));
             }
             _ => return,
         }
         self.bell = true;
     }
 
-    /// Approvals to give without asking (`--approve-all`).
+    /// Approvals to give without asking (`--approve-all`). Never answers to questions.
     pub fn automatic(&mut self) -> Vec<Action> {
         if !self.approve_all {
             return vec![];
         }
-        self.bell = false;
+        self.bell = !self.questions.is_empty();
         self.asks.drain(..).map(|a| Action::Approve { session: a.session, request: a.request, decision: "allow_once" }).collect()
     }
 
@@ -905,6 +921,16 @@ impl App {
                 self.asks.push_front(a);
             }
         }
+        // The call that asks is still running, so this does not wait for it.
+        if let Some(q) = self.questions.front_mut().filter(|q| !q.printed) {
+            let body = q.body(w.saturating_sub(4));
+            if body.len() > ask_room(height) {
+                q.printed = true;
+                out.push(vec![]);
+                out.push(vec![colored("  This is the whole question:", Color::Ember)]);
+                out.extend(prefix(body, vec![dim("  │ ")], vec![dim("  │ ")]));
+            }
+        }
         out
     }
 
@@ -998,6 +1024,14 @@ impl App {
                 out.push(self.status(w));
             }
             (out, c)
+        } else if let Some(q) = self.questions.front() {
+            let below = self.offline.is_some() as usize;
+            let (l, c) = q.panel(w.saturating_sub(4), height.saturating_sub(3 + below));
+            let (mut out, c) = framed(l, c, w, Color::Ember, "a question for you");
+            if below > 0 {
+                out.push(self.status(w));
+            }
+            (out, c)
         } else if let Some(p) = &self.pick {
             let from = p.sel.saturating_sub(7);
             let mut l = vec![vec![bold(p.title), dim("  enter to choose, esc to go back")]];
@@ -1026,7 +1060,7 @@ impl App {
             top.push(vec![]);
             top.extend(self.render(&Block::Text(self.stream.clone()), w, true));
         }
-        if self.running && self.asks.is_empty() {
+        if self.running && self.asks.is_empty() && self.questions.is_empty() {
             top.push(vec![]);
             top.push(self.working(now));
         }
@@ -1083,27 +1117,18 @@ impl App {
         let max = (height / 3).clamp(1, 12);
         let from = (row + 1).saturating_sub(max);
         let mut lines: Vec<Line> = vec![];
-        if let Some(q) = self.questions.front() {
-            lines.extend(wrap(&[bold(clean(&q.reason))], w.saturating_sub(4)));
-            for (i, o) in q.options.iter().enumerate() {
-                lines.push(vec![colored(format!("{} ", i + 1), Color::Ember), plain(fit(&clean(o), inner))]);
-            }
-        }
-        let before = lines.len();
         for (i, r) in rows.iter().enumerate().skip(from).take(max) {
             lines.push(vec![if i == 0 { span("❯ ", Style { fg: Some(Color::Ember), bold: true, ..Style::default() }) } else { plain("  ") }, plain(r.clone())]);
         }
         if self.input.is_empty() {
-            let hint = if !self.questions.is_empty() {
-                "Type your answer, or a number"
-            } else if self.running {
+            let hint = if self.running {
                 "Add something while Stewpot works"
             } else {
                 "What should Stewpot do?"
             };
-            lines[before].push(dim(hint));
+            lines[0].push(dim(hint));
         }
-        let (mut out, cursor) = framed(lines, (before + row - from, 2 + col), w, mode_color(self.mode), mode_name(self.mode));
+        let (mut out, cursor) = framed(lines, (row - from, 2 + col), w, mode_color(self.mode), mode_name(self.mode));
 
         let found = self.matches();
         for (i, (n, d)) in found.iter().enumerate() {
@@ -1147,7 +1172,9 @@ impl App {
 
     /// Handle a paste.
     pub fn paste(&mut self, s: &str) {
-        if self.asks.is_empty() && self.pick.is_none() && self.chat {
+        if let Some(q) = self.questions.front_mut().filter(|_| self.asks.is_empty()) {
+            q.paste(s);
+        } else if self.asks.is_empty() && self.pick.is_none() && self.chat {
             self.input.insert(s);
         }
         self.typed();
@@ -1206,14 +1233,20 @@ impl App {
                         return None;
                     }
                     let a = self.asks.pop_front()?;
-                    self.answered = Some(a.clone());
-                    if let Some(next) = self.asks.front_mut() {
-                        next.since = now;
-                    }
+                    self.answered = Some(Answered::Ask(a.clone()));
+                    self.next(now);
                     return Some(Action::Approve { session: a.session, request: a.request, decision: ["allow_once", "allow_session", "reject"][pick] });
                 }
             }
             return None;
+        }
+        if let Some(q) = self.questions.front_mut() {
+            let reply = q.key(k, now)?;
+            let q = self.questions.pop_front()?;
+            let done = Action::Answer { session: q.session.clone(), request: q.request.clone(), reply };
+            self.answered = Some(Answered::Form(Box::new(q)));
+            self.next(now);
+            return Some(done);
         }
         if let Some(p) = &mut self.pick {
             match k {
@@ -1257,24 +1290,22 @@ impl App {
                 }));
             }
             Key::Ctrl('d') if self.input.is_empty() => return Some(Action::Quit),
-            Key::Char(c) => self.input.insert(&c.to_string()),
             Key::Newline | Key::Ctrl('j') => self.input.insert("\n"),
-            Key::Backspace => self.input.backspace(),
-            Key::Delete | Key::Ctrl('d') => self.input.delete(),
-            Key::DeleteWord | Key::Ctrl('w') => self.input.delete_word(),
-            Key::Ctrl('u') => self.input.delete_to_start(),
-            Key::Ctrl('k') => self.input.delete_to_end(),
-            Key::Left | Key::Ctrl('b') => self.input.left(false),
-            Key::Right | Key::Ctrl('f') => self.input.right(false),
-            Key::WordLeft => self.input.left(true),
-            Key::WordRight => self.input.right(true),
-            Key::Home | Key::Ctrl('a') => self.input.home(),
-            Key::End | Key::Ctrl('e') => self.input.end(),
             Key::Up | Key::Ctrl('p') => self.input.up(),
             Key::Down | Key::Ctrl('n') => self.input.down(),
-            Key::Tab | Key::Ctrl(_) => {}
+            k => self.input.edit(k),
         }
         None
+    }
+
+    /// Another request takes the place of the one just answered.
+    fn next(&mut self, now: Instant) {
+        if let Some(a) = self.asks.front_mut() {
+            a.since = now;
+        }
+        if let Some(q) = self.questions.front_mut() {
+            q.since = now;
+        }
     }
 
     fn submit(&mut self) -> Option<Action> {
@@ -1286,16 +1317,6 @@ impl App {
             return None;
         }
         let text = self.input.take().trim().to_string();
-        if let Some(q) = self.questions.front() {
-            let n: Option<usize> = text.parse().ok();
-            let answer = n.and_then(|n| q.options.get(n.wrapping_sub(1))).cloned().unwrap_or(text);
-            if answer.is_empty() {
-                return None;
-            }
-            let q = self.questions.pop_front()?;
-            self.answered = Some(q.clone());
-            return Some(Action::Answer { session: q.session, request: q.request, answer });
-        }
         if text.is_empty() {
             return None;
         }
@@ -1422,7 +1443,7 @@ fn step_title_of(app: &App, s: &Step) -> Line {
     l
 }
 
-fn choice(on: bool, text: Line, key: Option<&str>) -> Line {
+pub(super) fn choice(on: bool, text: Line, key: Option<&str>) -> Line {
     let mut l = vec![if on { colored("❯ ", Color::Ember) } else { plain("  ") }];
     if let Some(k) = key {
         l.push(colored(format!("{k}  "), Color::Ember));

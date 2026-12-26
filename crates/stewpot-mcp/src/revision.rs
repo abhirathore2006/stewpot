@@ -16,8 +16,9 @@
 //! A server that knows `server/discover` but not our version says which versions it
 //! has. One we know is used through its handshake; otherwise connecting fails.
 //!
-//! The client advertises no capabilities: no Roots, Sampling, Logging or
-//! Elicitation (MCP-4), so a server never has a reason to call back.
+//! The client advertises no Roots, Sampling or Logging (MCP-4), so a server never has a
+//! reason to call back. A tool call says that the user can be asked (elicitation, MCP-5)
+//! when there is a user to ask, and only on 2026-07-28, where questions come as a result.
 
 use std::time::Duration;
 
@@ -68,7 +69,7 @@ pub struct Negotiated {
     pub instructions: Option<String>,
 }
 
-/// Capabilities this client advertises: none (MCP-4).
+/// Capabilities this client advertises, except in a tool call that can ask the user: none (MCP-4).
 pub fn client_capabilities() -> Value {
     json!({})
 }
@@ -93,7 +94,10 @@ pub(crate) fn decorate(neg: Option<&Negotiated>, opts: &ClientOptions, params: O
         Some(other) => return Some(other),
     };
     let meta = obj.entry("_meta").or_insert_with(|| Value::Object(Map::new()));
-    if let (Value::Object(m), Value::Object(add)) = (meta, request_meta(opts)) {
+    if let (Value::Object(m), Value::Object(mut add)) = (meta, request_meta(opts)) {
+        if let Some(own) = m.remove(META_CLIENT_CAPABILITIES) {
+            add.insert(META_CLIENT_CAPABILITIES.into(), own);
+        }
         m.extend(add);
     }
     Some(Value::Object(obj))

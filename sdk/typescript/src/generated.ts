@@ -820,7 +820,7 @@ export interface EventApprovalResolved extends EventBase {
   timed_out?: boolean;
 }
 
-/** The core asks the user a question. */
+/** The user is asked a question. Only they may answer it. */
 export interface EventQuestionRequested extends EventBase {
   type: "question.requested";
   /** Request ID to answer with question/respond. */
@@ -829,8 +829,15 @@ export interface EventQuestionRequested extends EventBase {
   question: string;
   /** Timeout. */
   timeout_ms: number;
-  /** Suggested answers. */
-  options?: string[];
+  /** What to fill in. When this and `url` are absent, it is a yes or no. */
+  fields?: FormField[];
+  /**
+   * The MCP server that asks. Show its name. The question, `fields` and `url` are its own
+   * words, and untrusted.
+   */
+  server?: string | null;
+  /** A page the user is asked to open. Show all of it, and open it only when they say so. */
+  url?: string | null;
 }
 
 /** A question was answered or timed out. */
@@ -838,7 +845,10 @@ export interface EventQuestionResolved extends EventBase {
   type: "question.resolved";
   /** Request ID. */
   request_id: string;
-  /** Answer, absent on timeout. */
+  /**
+   * `accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in
+   * is not recorded.
+   */
   answer?: string | null;
 }
 
@@ -1101,6 +1111,15 @@ export interface ExecDecl {
   binaries?: string[];
 }
 
+/** Kinds of [`FormField`]. */
+export type FieldKind =
+  | "text" // Text.
+  | "number" // A number.
+  | "integer" // A whole number.
+  | "boolean" // Yes or no.
+  | "choice" // One of `options`.
+  | "choices"; // Any of `options`, as a list.
+
 /** One file a tool changed (TOOL-4). */
 export interface FileChange {
   /** Absolute path. */
@@ -1172,6 +1191,38 @@ export interface FlagState {
 export interface FlagsListResult {
   /** Registry. */
   flags: FlagDef[];
+}
+
+/** One thing to fill in. */
+export interface FormField {
+  /** Key in the answer. */
+  name: string;
+  /** Kind of value. */
+  kind: FieldKind;
+  /** Value to start with. */
+  default?: unknown;
+  /** Explanation. */
+  description?: string | null;
+  /** For text: `email`, `uri`, `date` or `date-time`. */
+  format?: string | null;
+  /** Largest number, longest text or most choices. */
+  max?: number | null;
+  /** Smallest number, shortest text or fewest choices. */
+  min?: number | null;
+  /** The choices. */
+  options?: FormOption[];
+  /** Whether it may not be left out. */
+  required?: boolean;
+  /** Name to show. */
+  title?: string | null;
+}
+
+/** A choice in a [`FormField`]. */
+export interface FormOption {
+  /** Value to answer with. */
+  value: string;
+  /** Name to show, when it differs. */
+  title?: string | null;
 }
 
 /** `initialize` parameters (PROTO-3). */
@@ -1388,11 +1439,12 @@ export interface NoticeSetResult {
 }
 
 /**
- * What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+ * What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
  * are Stewpot's own.
  */
 export type NoticeType =
   | "permission_prompt" // An approval request has waited for some seconds.
+  | "agent_needs_input" // A question has waited for some seconds.
   | "scheduled_run_failed" // A scheduled run could not start or did not end well.
   | "budget_exceeded" // A budget or daily limit stopped an agent.
   | "test"; // Sent by `notice/test`.
@@ -1473,14 +1525,22 @@ export type Provenance =
   | "hook" // Added by a hook.
   | "trigger"; // A trigger: schedule, timer, webhook.
 
+/** How the user answers a question. */
+export type QuestionAction =
+  | "accept" // Agree, and send what was filled in.
+  | "decline" // Say no.
+  | "cancel"; // Close the question without a choice.
+
 /** `question/respond` parameters. */
 export interface QuestionRespondParams {
   /** Session. */
   session_id: SessionId;
   /** Request being answered. */
   request_id: string;
-  /** Answer. */
-  answer: string;
+  /** What the user chose. */
+  action: QuestionAction;
+  /** With `accept`: the values of the form, by field name. */
+  content?: { [key: string]: unknown } | null;
 }
 
 /** A request from client to core. */

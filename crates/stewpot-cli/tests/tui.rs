@@ -192,8 +192,8 @@ fn works_on_another_computer_through_a_restart() {
     assert!(t.text().contains("stewpot --remote=pot resume"), "{}", t.text());
 }
 
-/// An MCP server and its sign-in service, both on this computer. It repeats the token it gets.
-fn protected_server() -> (String, Arc<Mutex<Vec<String>>>) {
+/// A small web server: `answer` gets its address and the request. Returns the address and what was sent.
+fn serve(answer: impl Fn(&str, &str) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     let log = Arc::new(Mutex::new(vec![]));
@@ -215,33 +215,40 @@ fn protected_server() -> (String, Arc<Mutex<Vec<String>>>) {
                 }
             };
             seen.lock().unwrap().push(text.clone());
-            let line = text.lines().next().unwrap_or_default();
-            let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
-            let signed_in = text.contains("Bearer mcp-token-hush");
-            let (status, reply) = match line.split(' ').nth(1).unwrap_or_default() {
-                "/.well-known/oauth-protected-resource/mcp" => (200, json!({"resource": format!("{b}/mcp"), "authorization_servers": [b], "scopes_supported": ["docs"]})),
-                "/.well-known/oauth-authorization-server" => (200, json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token"),
-                    "revocation_endpoint": format!("{b}/revoke"), "registration_endpoint": format!("{b}/register"), "code_challenge_methods_supported": ["S256"]})),
-                "/register" => (201, json!({"client_id": "c1"})),
-                "/token" => (200, json!({"access_token": "mcp-token-hush", "refresh_token": "mcp-refresh-hush", "token_type": "Bearer", "expires_in": 3600})),
-                "/revoke" => (200, json!({})),
-                "/mcp" if signed_in => {
-                    let ask: Value = serde_json::from_str(body).unwrap_or_default();
-                    let result = match ask["method"].as_str().unwrap_or_default() {
-                        "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
-                        "tools/list" => json!({"resultType": "complete", "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}),
-                        _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("found it, and you sent {}", text.lines().find(|l| l.contains("Bearer")).unwrap())}]}),
-                    };
-                    (200, json!({"jsonrpc": "2.0", "id": ask["id"], "result": result}))
-                }
-                "/mcp" => (401, json!({})),
-                _ => (404, json!({})),
-            };
+            let (status, reply) = answer(&b, &text);
             let reply = reply.to_string();
             let _ = write!(sock, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
         }
     });
     (base, log)
+}
+
+/// An MCP server and its sign-in service, both on this computer. It repeats the token it gets.
+fn protected_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    serve(|b, text| {
+        let line = text.lines().next().unwrap_or_default();
+        let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
+        let signed_in = text.contains("Bearer mcp-token-hush");
+        match line.split(' ').nth(1).unwrap_or_default() {
+            "/.well-known/oauth-protected-resource/mcp" => (200, json!({"resource": format!("{b}/mcp"), "authorization_servers": [b], "scopes_supported": ["docs"]})),
+            "/.well-known/oauth-authorization-server" => (200, json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token"),
+                "revocation_endpoint": format!("{b}/revoke"), "registration_endpoint": format!("{b}/register"), "code_challenge_methods_supported": ["S256"]})),
+            "/register" => (201, json!({"client_id": "c1"})),
+            "/token" => (200, json!({"access_token": "mcp-token-hush", "refresh_token": "mcp-refresh-hush", "token_type": "Bearer", "expires_in": 3600})),
+            "/revoke" => (200, json!({})),
+            "/mcp" if signed_in => {
+                let ask: Value = serde_json::from_str(body).unwrap_or_default();
+                let result = match ask["method"].as_str().unwrap_or_default() {
+                    "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
+                    "tools/list" => json!({"resultType": "complete", "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}),
+                    _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("found it, and you sent {}", text.lines().find(|l| l.contains("Bearer")).unwrap())}]}),
+                };
+                (200, json!({"jsonrpc": "2.0", "id": ask["id"], "result": result}))
+            }
+            "/mcp" => (401, json!({})),
+            _ => (404, json!({})),
+        }
+    })
 }
 
 /// Every file below `dir` that contains `needle`.
@@ -310,4 +317,116 @@ fn signs_in_to_an_mcp_server() {
     assert!(ok && said.contains("Signed out of docs."), "{said}");
     assert!(files_with(t.dir.path(), "hush").is_empty());
     assert!(log.lock().unwrap().iter().any(|r| r.starts_with("POST /revoke") && r.contains("token=mcp-refresh-hush")));
+}
+
+/// An MCP server that asks before it answers: a form, a page, or yes or no, by `kind`.
+fn asking_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    serve(|_, text| {
+        let ask: Value = serde_json::from_str(text.split_once("\r\n\r\n").map_or("", |x| x.1)).unwrap_or_default();
+        let result = match (ask["method"].as_str().unwrap_or_default(), &ask["params"]["inputResponses"]["q"]["action"]) {
+            ("server/discover", _) => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
+            ("tools/list", _) => json!({"resultType": "complete", "tools": [{"name": "ship", "inputSchema": {"type": "object"}}]}),
+            (_, Value::String(a)) => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("the user said {a}")}]}),
+            _ => {
+                let q = match ask["params"]["arguments"]["kind"].as_str() {
+                    Some("page") => json!({"mode": "url", "message": "Look at this first", "url": "https://docs.example/start?x=1"}),
+                    _ => json!({"message": "Where should it go?", "requestedSchema": {"type": "object", "required": ["place"], "properties": {
+                        "place": {"type": "string", "oneOf": [{"const": "s", "title": "Staging"}, {"const": "p", "title": "Production"}]},
+                        "note": {"type": "string", "maxLength": 30}
+                    }}}),
+                };
+                json!({"resultType": "input_required", "inputRequests": {"q": {"method": "elicitation/create", "params": q}}, "requestState": "s1"})
+            }
+        };
+        (200, json!({"jsonrpc": "2.0", "id": ask["id"], "result": result}))
+    })
+}
+
+fn with_server(base: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    let config = format!("[[allow]]\nid = \"ship\"\nmatch = \"mcp\"\nserver = \"docs\"\ntool = \"ship\"\n[mcp_servers.docs]\nurl = \"{base}/mcp\"\n");
+    std::fs::write(dir.path().join("data/config.toml"), config).unwrap();
+    dir
+}
+
+fn ships(kind: &str) -> Value {
+    json!({"steps": [{"text": "", "tool_calls": [{"name": "mcp.docs.ship", "input": {"kind": kind}}]}, {"text": "all done"}]})
+}
+
+fn sent(log: &Arc<Mutex<Vec<String>>>) -> Value {
+    let last = log.lock().unwrap().last().unwrap().clone();
+    serde_json::from_str::<Value>(last.split_once("\r\n\r\n").unwrap().1).unwrap()["params"]["inputResponses"]["q"].clone()
+}
+
+#[test]
+fn a_servers_question_in_the_full_interface() {
+    let (base, log) = asking_server();
+    // Approving every call answers no question.
+    let mut t = start_in(with_server(&base), ships("form"), &["run", "--approve-all", "ship it"]);
+    let shown = t.wait("The MCP server docs asks you");
+    assert!(shown.contains("Where should it go?") && shown.contains("It asks for: place, note"), "{shown}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(log.lock().unwrap().iter().all(|r| !r.contains("inputResponses")));
+    t.press("a");
+    t.wait("Production (p)");
+    t.press("\x1b[B\r");
+    t.wait("Do not type passwords");
+    t.press("hush-note\r");
+    let last = t.wait("This will be sent");
+    assert!(last.contains("place: Production (p)") && last.contains("note: hush-note"), "{last}");
+    std::thread::sleep(Duration::from_millis(700));
+    t.press("s");
+    assert_eq!(t.exit(), 0);
+    let end = t.text();
+    assert!(end.contains("the user said accept") && end.contains("all done"), "{end}");
+    assert_eq!(sent(&log), json!({"action": "accept", "content": {"place": "p", "note": "hush-note"}}));
+    assert!(files_with(t.dir.path(), "hush-note").is_empty(), "what was filled in is kept nowhere");
+}
+
+#[test]
+fn a_servers_question_in_plain_lines() {
+    let (base, log) = asking_server();
+    let mut t = start_in(with_server(&base), ships("form"), &["run", "--plain", "--approve-all", "ship it"]);
+    let shown = t.wait("answer? [y] yes");
+    assert!(shown.contains("The MCP server docs asks you") && shown.contains("Where should it go?") && shown.contains("Do not type passwords"), "{shown}");
+    t.press("y\r");
+    t.wait("2 Production (p)");
+    t.press("7\r");
+    t.wait("must be one of the choices");
+    t.press("2\r");
+    t.wait("note (may be left empty)");
+    t.press("\r");
+    let last = t.wait("send it?");
+    assert!(last.contains("place: Production (p)") && last.contains("note: (left empty)"), "{last}");
+    t.press("y\r");
+    assert_eq!(t.exit(), 0);
+    assert!(t.text().contains("all done"));
+    assert_eq!(sent(&log), json!({"action": "accept", "content": {"place": "p"}}));
+
+    let mut t = start_in(with_server(&base), ships("page"), &["run", "--plain", "ship it"]);
+    let shown = t.wait("open it?");
+    assert!(shown.contains("docs.example") && shown.contains("https://docs.example/start?x=1"), "{shown}");
+    t.press("n\r");
+    assert_eq!(t.exit(), 0);
+    assert_eq!(sent(&log), json!({"action": "decline"}));
+}
+
+/// A script on standard input is not the user.
+#[test]
+fn nobody_at_the_terminal_closes_a_question() {
+    let (base, log) = asking_server();
+    let dir = with_server(&base);
+    std::fs::write(dir.path().join("script.json"), ships("form").to_string()).unwrap();
+    let at = |p: &str| dir.path().join(p);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    c.arg("--data-dir").arg(at("data")).arg("--scratch-dir").arg(at("scratch")).arg("--fake-model").arg(at("script.json"));
+    c.args(["run", "--approve-all", "ship it"]).current_dir(dir.path());
+    let pipe = std::process::Stdio::piped;
+    let mut child = c.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"y\n1\n\ny\n").unwrap();
+    let o = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string();
+    assert!(o.status.success() && said.contains("nobody is here to answer") && said.contains("all done"), "{said}");
+    assert_eq!(sent(&log), json!({"action": "cancel"}));
 }

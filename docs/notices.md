@@ -20,15 +20,16 @@ stewpot notices off                          # forget the address too
 | Happens when | `notification_type` | Webhook `type` | Name from |
 |---|---|---|---|
 | An approval request has waited 6 seconds, or 2 minutes when another agent was asked to decide first | `permission_prompt` | `notification.permission_prompt` | Claude Code |
+| A question of an [MCP server](mcp.md#questions-from-servers) has waited 6 seconds | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
 | A scheduled run could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | You ran `stewpot notices test` | `test` | `notification.test` | Stewpot |
 
-Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own. Claude Code's
-`agent_needs_input` is not used, because nothing in Stewpot asks the user a question yet. `idle_prompt` and `agent_completed`
-are not sent.
+Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own.
+`idle_prompt` and `agent_completed` are not sent.
 
-A session has one open `permission_prompt` notice at a time. The same schedule or agent sends the same kind at most once an hour,
+A session has one open `permission_prompt` and one open `agent_needs_input` notice at a time. A notice does not say what the
+question is, nor which server asks. The same schedule or agent sends the same kind at most once an hour,
 and a daily limit counts once a day.
 
 ### Webhooks

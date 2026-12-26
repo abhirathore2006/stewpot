@@ -2091,12 +2091,12 @@
           "type": "object"
         },
         {
-          "description": "The core asks the user a question.",
+          "description": "The user is asked a question. Only they may answer it.",
           "properties": {
-            "options": {
-              "description": "Suggested answers.",
+            "fields": {
+              "description": "What to fill in. When this and `url` are absent, it is a yes or no.",
               "items": {
-                "type": "string"
+                "$ref": "#/$defs/FormField"
               },
               "type": "array"
             },
@@ -2108,6 +2108,13 @@
               "description": "Request ID to answer with question/respond.",
               "type": "string"
             },
+            "server": {
+              "description": "The MCP server that asks. Show its name. The question, `fields` and `url` are its own\nwords, and untrusted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "timeout_ms": {
               "description": "Timeout.",
               "format": "uint64",
@@ -2117,6 +2124,13 @@
             "type": {
               "const": "question.requested",
               "type": "string"
+            },
+            "url": {
+              "description": "A page the user is asked to open. Show all of it, and open it only when they say so.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2131,7 +2145,7 @@
           "description": "A question was answered or timed out.",
           "properties": {
             "answer": {
-              "description": "Answer, absent on timeout.",
+              "description": "`accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in\nis not recorded.",
               "type": [
                 "string",
                 "null"
@@ -2816,6 +2830,41 @@
       },
       "type": "object"
     },
+    "FieldKind": {
+      "description": "Kinds of [`FormField`].",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "Text.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "A number.",
+          "type": "string"
+        },
+        {
+          "const": "integer",
+          "description": "A whole number.",
+          "type": "string"
+        },
+        {
+          "const": "boolean",
+          "description": "Yes or no.",
+          "type": "string"
+        },
+        {
+          "const": "choice",
+          "description": "One of `options`.",
+          "type": "string"
+        },
+        {
+          "const": "choices",
+          "description": "Any of `options`, as a list.",
+          "type": "string"
+        }
+      ]
+    },
     "FileChange": {
       "description": "One file a tool changed (TOOL-4).",
       "properties": {
@@ -3015,6 +3064,96 @@
       },
       "required": [
         "flags"
+      ],
+      "type": "object"
+    },
+    "FormField": {
+      "description": "One thing to fill in.",
+      "properties": {
+        "default": {
+          "description": "Value to start with."
+        },
+        "description": {
+          "description": "Explanation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "For text: `email`, `uri`, `date` or `date-time`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/FieldKind",
+          "description": "Kind of value."
+        },
+        "max": {
+          "description": "Largest number, longest text or most choices.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "description": "Smallest number, shortest text or fewest choices.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Key in the answer.",
+          "type": "string"
+        },
+        "options": {
+          "description": "The choices.",
+          "items": {
+            "$ref": "#/$defs/FormOption"
+          },
+          "type": "array"
+        },
+        "required": {
+          "default": false,
+          "description": "Whether it may not be left out.",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "Name to show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "FormOption": {
+      "description": "A choice in a [`FormField`].",
+      "properties": {
+        "title": {
+          "description": "Name to show, when it differs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "Value to answer with.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
       ],
       "type": "object"
     },
@@ -3621,11 +3760,16 @@
       "type": "object"
     },
     "NoticeType": {
-      "description": "What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others\nare Stewpot's own.",
+      "description": "What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others\nare Stewpot's own.",
       "oneOf": [
         {
           "const": "permission_prompt",
           "description": "An approval request has waited for some seconds.",
+          "type": "string"
+        },
+        {
+          "const": "agent_needs_input",
+          "description": "A question has waited for some seconds.",
           "type": "string"
         },
         {
@@ -3883,12 +4027,40 @@
         }
       ]
     },
+    "QuestionAction": {
+      "description": "How the user answers a question.",
+      "oneOf": [
+        {
+          "const": "accept",
+          "description": "Agree, and send what was filled in.",
+          "type": "string"
+        },
+        {
+          "const": "decline",
+          "description": "Say no.",
+          "type": "string"
+        },
+        {
+          "const": "cancel",
+          "description": "Close the question without a choice.",
+          "type": "string"
+        }
+      ]
+    },
     "QuestionRespondParams": {
       "description": "`question/respond` parameters.",
       "properties": {
-        "answer": {
-          "description": "Answer.",
-          "type": "string"
+        "action": {
+          "$ref": "#/$defs/QuestionAction",
+          "description": "What the user chose."
+        },
+        "content": {
+          "additionalProperties": true,
+          "description": "With `accept`: the values of the form, by field name.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "request_id": {
           "description": "Request being answered.",
@@ -3902,7 +4074,7 @@
       "required": [
         "session_id",
         "request_id",
-        "answer"
+        "action"
       ],
       "type": "object"
     },

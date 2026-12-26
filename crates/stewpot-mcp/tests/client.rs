@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::{json, Value};
-use stewpot_core::tool::{Tool, ToolError};
+use stewpot_core::interfaces::McpConnector;
+use stewpot_core::questions::{Answer, AskUser, Question};
+use stewpot_core::tool::{Tool, ToolContext, ToolError};
 use stewpot_mcp::tools::{map_call_result, wrap_tools};
-use stewpot_mcp::{CallOptions, CallTarget, ClientOptions, McpClient, McpError, WrapOptions};
-use stewpot_protocol::Effect;
+use stewpot_mcp::{BrokerConfig, CallOptions, CallTarget, ClientOptions, McpBroker, McpClient, McpError, WrapOptions};
+use stewpot_protocol::{Effect, SessionId};
 use tokio_util::sync::CancellationToken;
 
 async fn connect(args: &[&str]) -> McpClient {
@@ -370,4 +372,112 @@ async fn http_errors_surface() {
     // Nothing listens on port 1.
     let e = McpClient::connect(&http_spec("down", "http://127.0.0.1:1/mcp"), ClientOptions::default()).await.unwrap_err();
     assert!(matches!(e, McpError::Transport(_)), "{e:?}");
+}
+
+/// Answers from a list, and remembers what was asked.
+struct User {
+    answers: std::sync::Mutex<std::collections::VecDeque<Answer>>,
+    asked: std::sync::Mutex<Vec<Question>>,
+    thinks: Duration,
+}
+
+impl User {
+    fn new(answers: Vec<Answer>, thinks: u64) -> Arc<User> {
+        Arc::new(User { answers: std::sync::Mutex::new(answers.into()), asked: Default::default(), thinks: Duration::from_millis(thinks) })
+    }
+}
+
+#[async_trait::async_trait]
+impl AskUser for User {
+    async fn ask(&self, q: Question) -> Answer {
+        self.asked.lock().unwrap().push(q);
+        tokio::time::sleep(self.thinks).await;
+        self.answers.lock().unwrap().pop_front().expect("nobody should be asked")
+    }
+}
+
+fn accept(v: Value) -> Answer {
+    Answer::Accept(v.as_object().unwrap().clone())
+}
+
+#[tokio::test]
+async fn servers_can_ask_the_user() {
+    let mock = mock_http(HttpMode { stateless: true, ..Default::default() }).await;
+    let client = McpClient::connect(&http_spec("web", &mock.url), ClientOptions::default()).await.unwrap();
+    client.list_tools().await.unwrap();
+    let call = |ask: Value, user: Arc<User>, ms: u64| {
+        let opts = CallOptions { timeout: Some(Duration::from_millis(ms)), ask: Some(user), ..Default::default() };
+        let client = &client;
+        async move { client.call_tool("echo", json!({"ask": ask}), &opts).await.map(|r| map_call_result(&r).output) }
+    };
+    let form = json!({"message": "Which \u{1b}[31mbranch?", "requestedSchema": {"type": "object", "properties": {"branch": {"type": "string"}}, "required": ["branch"]}});
+    let page = json!({"mode": "url", "message": "Sign in there", "url": "https://Example.com/x"});
+
+    // The user takes longer than the call may.
+    let user = User::new(vec![accept(json!({"branch": "main"}))], 700);
+    assert_eq!(call(json!([form]), user.clone(), 500).await.unwrap(), r#"got {"q":{"action":"accept","content":{"branch":"main"}}}"#);
+    {
+        let asked = user.asked.lock().unwrap();
+        assert_eq!((asked[0].server.as_str(), asked[0].message.as_str(), asked[0].fields[0].name.as_str()), ("web", "Which [31mbranch?", "branch"));
+    }
+    // Two rounds. A page has no content, and what is shown is what is opened.
+    let user = User::new(vec![Answer::Decline, accept(json!({}))], 0);
+    assert_eq!(call(json!([form, page]), user.clone(), 5000).await.unwrap(), r#"got {"q":{"action":"accept"}}"#);
+    assert_eq!(user.asked.lock().unwrap()[1].url.as_deref(), Some("https://example.com/x"));
+    assert_eq!(call(json!([form]), User::new(vec![Answer::Nobody], 0), 5000).await.unwrap(), r#"got {"q":{"action":"cancel"}}"#);
+    // Asking again after that does not work, nor does asking for ever.
+    let e = call(json!([form, form]), User::new(vec![Answer::Cancel], 0), 5000).await.unwrap_err();
+    assert!(e.to_string().contains("asked again"), "{e}");
+    let e = call(vec![form.clone(); 30].into(), User::new(vec![Answer::Decline; 10], 0), 5000).await.unwrap_err();
+    assert!(e.to_string().contains("kept asking"), "{e}");
+    assert!(matches!(call(json!([form]), User::new(vec![Answer::Stopped], 0), 5000).await, Err(McpError::Cancelled)));
+
+    // The state goes back only when the last reply had one.
+    let both = json!({"resultType": "input_required", "inputRequests": {"a": {"method": "elicitation/create", "params": form}, "b": {"method": "elicitation/create", "params": page}}});
+    let before = mock.rpc("tools/call").len();
+    let e = call(json!([form, both]), User::new(vec![accept(json!({"branch": "x"})), Answer::Decline, Answer::Cancel], 0), 5000).await.unwrap_err();
+    assert!(e.to_string().contains("asked again"), "this server starts over without a state: {e}");
+    let sent = mock.rpc("tools/call");
+    let params: Vec<_> = sent[before..].iter().map(|r| (r.body["params"].get("requestState").cloned(), r.body["params"].get("inputResponses").cloned())).collect();
+    assert_eq!(params[1], (Some(json!("round 1")), Some(json!({"q": {"action": "accept", "content": {"branch": "x"}}}))));
+    assert_eq!(params[2], (None, Some(json!({"a": {"action": "decline"}, "b": {"action": "cancel"}}))));
+
+    // Not put to the user at all.
+    for (what, bad) in [
+        ("secret", json!({"message": "Hello", "requestedSchema": {"type": "object", "properties": {"k": {"type": "string", "title": "API key"}}}})),
+        ("https", json!({"mode": "url", "message": "Hello", "url": "http://example.com/"})),
+        ("sampling", json!({"resultType": "input_required", "inputRequests": {"a": {"method": "sampling/createMessage", "params": {}}}})),
+        ("properties", json!({"message": "Hello", "requestedSchema": {"type": "object"}})),
+    ] {
+        let e = call(json!([bad]), User::new(vec![], 0), 5000).await.unwrap_err();
+        assert!(matches!(&e, McpError::Question(m) if m.contains(what)), "{e}");
+    }
+    // The capability is declared only when there is somebody to ask, and all of it has the published shape.
+    let calls = mock.rpc("tools/call");
+    let caps = |r: &Value| r["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"].clone();
+    assert_eq!(caps(&calls[0].body), json!({"elicitation": {"form": {}, "url": {}}}));
+    calls.iter().for_each(|r| conforms(&r.body));
+    client.call_tool("echo", json!({"text": "t"}), &CallOptions::default()).await.unwrap();
+    assert_eq!(caps(&mock.rpc("tools/call").last().unwrap().body), json!({}));
+}
+
+/// Someone who thinks about a question keeps nobody else from the server.
+#[tokio::test]
+async fn a_question_does_not_hold_the_servers_place() {
+    let mock = mock_http(HttpMode { stateless: true, ..Default::default() }).await;
+    let broker = McpBroker::new(BrokerConfig { max_concurrency: 1, ..Default::default() });
+    let tools = broker.connect(&http_spec("web", &mock.url), &SessionId("s1".into()), "me").await.unwrap();
+    let echo = find(&tools, "mcp.web.echo").clone();
+    let form = json!([{"message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}}]);
+    let user = User::new(vec![accept(json!({}))], 800);
+    let asking = tokio::spawn({
+        let (echo, user) = (echo.clone(), user.clone());
+        async move { echo.run(json!({"ask": form}), ToolContext { ask: Some(user), ..ctx() }).await.unwrap().output }
+    });
+    while user.asked.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(run(&echo, json!({"text": "me too"})).await, "http:me too");
+    assert!(!asking.is_finished());
+    assert_eq!(asking.await.unwrap(), r#"got {"q":{"action":"accept","content":{}}}"#);
 }

@@ -76,6 +76,7 @@ pub fn recover(s: &Session) {
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
     let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
     let mut turn_open: Option<String> = None;
+    let mut asked: Vec<(String, EventMeta)> = vec![];
     // Messages that arrived but that no turn has read, such as those of a paused agent.
     let mut unread: Vec<String> = vec![];
     let mut live = lock(&s.live);
@@ -113,10 +114,18 @@ pub fn recover(s: &Session) {
             EventKind::TaskUpdated { task } => {
                 lock(&s.tasks).insert(task.task_id.clone(), task.clone());
             }
+            EventKind::QuestionRequested { request_id, .. } => {
+                asked.push((request_id.clone(), EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), ..Default::default() }));
+            }
+            EventKind::QuestionResolved { request_id, .. } => asked.retain(|(id, _)| id != request_id),
             _ => {}
         }
     }
     drop(live);
+    // The call that asked is gone, so nobody can use an answer any more.
+    for (request_id, meta) in asked {
+        s.emit(EventKind::QuestionResolved { request_id, answer: None }, meta);
+    }
     s.restore_inbox(&events, unread);
     for (call, tool, turn) in open {
         s.emit(
@@ -1302,11 +1311,7 @@ async fn ask_user(
     let (tx, rx) = oneshot::channel();
     let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone() };
     lock(&s.approvals).insert(request_id.clone(), open);
-    {
-        let mut live = lock(&s.live);
-        live.state = SessionState::Waiting;
-        live.waiting_since.get_or_insert_with(Instant::now);
-    }
+    waits(s);
     // A hook that asks wants the user, not the agent that leads this one.
     let leader = if by_hook { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
     let led = leader.is_some();
@@ -1332,19 +1337,8 @@ async fn ask_user(
         _ = cancel.cancelled() => Ok(None),
         _ = tokio::time::sleep(left) => Ok(None),
     };
-    // Another call in the same batch may still be waiting for its own answer.
-    let others = {
-        let mut open = lock(&s.approvals);
-        open.remove(&request_id);
-        !open.is_empty()
-    };
-    if !others {
-        let mut live = lock(&s.live);
-        live.state = SessionState::Running;
-        if let Some(t) = live.waiting_since.take() {
-            live.waited += t.elapsed();
-        }
-    }
+    lock(&s.approvals).remove(&request_id);
+    goes_on(s);
     let answer = answer?;
     s.emit(
         EventKind::ApprovalResolved {
@@ -1357,6 +1351,25 @@ async fn ask_user(
         meta.clone(),
     );
     Ok(answer.map(|a| a.decision))
+}
+
+/// The session waits for the user.
+pub(crate) fn waits(s: &Session) {
+    let mut live = lock(&s.live);
+    live.state = SessionState::Waiting;
+    live.waiting_since.get_or_insert_with(Instant::now);
+}
+
+/// One request was settled. Another call in the same batch may still wait for its own answer.
+pub(crate) fn goes_on(s: &Session) {
+    if !lock(&s.approvals).is_empty() || !lock(&s.questions).is_empty() {
+        return;
+    }
+    let mut live = lock(&s.live);
+    if let Some(t) = live.waiting_since.take() {
+        live.state = SessionState::Running;
+        live.waited += t.elapsed();
+    }
 }
 
 async fn client_call(
@@ -1406,6 +1419,8 @@ async fn execute(
         }
     });
     let call_cancel = cancel.child_token();
+    let clock = Arc::<crate::questions::Clock>::default();
+    let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
         call_id: meta.call_id.clone().unwrap_or_default(),
         env: s.env.clone(),
@@ -1418,6 +1433,7 @@ async fn execute(
         declared_secrets: spec.capabilities.secrets.clone(),
         env_allow: vec![],
         traceparent: None,
+        ask: Some(Arc::new(asker)),
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));
@@ -1427,7 +1443,7 @@ async fn execute(
         biased;
         _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
         r = crate::extras::scoped(rt, s, meta, tool.run(input, ctx)) => r,
-        _ = tokio::time::sleep(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
+        _ = clock.over(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
     };
     let _ = fwd.await;
     let outcome = match &res {

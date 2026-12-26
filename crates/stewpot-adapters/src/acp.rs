@@ -818,7 +818,7 @@ impl Conn {
                 EventKind::QuestionRequested { .. } => {
                     let conn = self.clone();
                     let (sid, ev2) = (s.id.clone(), ev.clone());
-                    tokio::spawn(async move { conn.ask_question(sid, ev2).await });
+                    tokio::spawn(async move { conn.close_question(sid, ev2).await });
                 }
                 EventKind::Error { message, .. } => last_error = Some(message.clone()),
                 EventKind::TurnFinished { reason, .. } => {
@@ -920,48 +920,19 @@ impl Conn {
         }
     }
 
-    /// Questions with suggested answers go through the permission dialog, one
-    /// option per answer. Free-form questions cannot be asked over ACP and time out.
-    async fn ask_question(self: Arc<Self>, sid: SessionId, ev: Event) {
-        let EventKind::QuestionRequested { request_id, question, options, .. } = &ev.kind else { return };
-        if options.is_empty() || !self.ctx.has(Scope::AnswerApprovals) {
-            self.notify_update(
-                &sid,
-                json!({
-                    field::SESSION_UPDATE: update::AGENT_MESSAGE_CHUNK,
-                    "content": {"type": "text", "text": format!("\n[stewpot asks: {question} — this client cannot answer free-form questions]\n")},
-                }),
-            );
-            return;
-        }
-        let opts: Vec<Value> = options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| json!({field::OPTION_ID: format!("answer_{i}"), "name": o, "kind": permission::KIND_ALLOW_ONCE}))
-            .collect();
-        let params = json!({
-            field::SESSION_ID: sid,
-            "toolCall": {
-                field::TOOL_CALL_ID: request_id,
-                "title": question,
-                "kind": "think",
-                "status": status::PENDING,
-            },
-            "options": opts,
-        });
-        let Ok(v) = self.request(method::REQUEST_PERMISSION, params).await else { return };
-        let picked = v
-            .pointer("/outcome/optionId")
-            .and_then(|o| o.as_str())
-            .and_then(|o| o.strip_prefix("answer_"))
-            .and_then(|i| i.parse::<usize>().ok())
-            .and_then(|i| options.get(i));
-        if let Some(answer) = picked {
-            let _ = self
-                .engine
-                .handle(&self.ctx, "question/respond", json!({"session_id": sid, "request_id": request_id, "answer": answer}))
-                .await;
-        }
+    /// ACP cannot show forms, and an editor may answer its permission dialog by itself. So a
+    /// question is closed at once, and the user is told.
+    async fn close_question(self: Arc<Self>, sid: SessionId, ev: Event) {
+        let EventKind::QuestionRequested { request_id, server, .. } = &ev.kind else { return };
+        let from = server.as_deref().unwrap_or("A tool");
+        self.notify_update(
+            &sid,
+            json!({
+                field::SESSION_UPDATE: update::AGENT_MESSAGE_CHUNK,
+                "content": {"type": "text", "text": format!("\n[{from} asked you something that this editor cannot show, so the question was closed. Use `stewpot resume {sid}` in a terminal to answer such questions.]\n")},
+            }),
+        );
+        let _ = self.engine.handle(&self.ctx, "question/respond", json!({"session_id": sid, "request_id": request_id, "action": "cancel"})).await;
     }
 }
 

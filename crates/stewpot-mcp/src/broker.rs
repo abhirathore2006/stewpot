@@ -24,9 +24,11 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stewpot_core::interfaces::McpConnector;
+use stewpot_core::questions::{Answer, AskUser, Question};
 use stewpot_core::tool::Tool;
 use stewpot_protocol::{McpServerInfo, McpServerSpec, SessionId};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crate::client::{CallOptions, ClientOptions, McpClient};
 use crate::error::McpError;
@@ -185,7 +187,7 @@ struct Instance {
     per_session: bool,
     config: BrokerConfig,
     events: broadcast::Sender<BrokerEvent>,
-    semaphore: Semaphore,
+    semaphore: Arc<Semaphore>,
     start_lock: tokio::sync::Mutex<()>,
     st: Mutex<InstState>,
 }
@@ -458,8 +460,8 @@ impl CallTarget for SessionHandle {
         let timeout = opts.timeout.unwrap_or(inst.config.client.request_timeout);
         let deadline = tokio::time::Instant::now() + timeout;
         let cancel = opts.cancel.clone().unwrap_or_default();
-        let _permit = tokio::select! {
-            p = inst.semaphore.acquire() => p.map_err(|_| McpError::Unavailable { server: inst.name.clone(), reason: "closed".into() })?,
+        let permit = tokio::select! {
+            p = inst.semaphore.clone().acquire_owned() => p.map_err(|_| McpError::Unavailable { server: inst.name.clone(), reason: "closed".into() })?,
             _ = tokio::time::sleep_until(deadline) => return Err(McpError::Timeout),
             _ = cancel.cancelled() => return Err(McpError::Cancelled),
         };
@@ -487,7 +489,34 @@ impl CallTarget for SessionHandle {
         if remaining.is_zero() {
             return Err(McpError::Timeout);
         }
-        client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent }).await
+        // Held until the call ends, but not while the user thinks.
+        let place = Arc::new(Mutex::new(Some(permit)));
+        let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
+        let r = client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask }).await;
+        lock(&place).take();
+        r
+    }
+}
+
+/// Gives the call's place at the server to others while the user is asked.
+struct Yielding {
+    ask: Arc<dyn AskUser>,
+    place: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
+    semaphore: Arc<Semaphore>,
+    cancel: CancellationToken,
+}
+
+#[async_trait]
+impl AskUser for Yielding {
+    async fn ask(&self, q: Question) -> Answer {
+        lock(&self.place).take();
+        let answer = self.ask.ask(q).await;
+        let again = tokio::select! {
+            p = self.semaphore.clone().acquire_owned() => p.ok(),
+            _ = self.cancel.cancelled() => return Answer::Stopped,
+        };
+        *lock(&self.place) = again;
+        answer
     }
 }
 
@@ -611,7 +640,7 @@ impl McpBroker {
                         per_session,
                         config,
                         events: self.inner.events.clone(),
-                        semaphore: Semaphore::new(self.inner.config.max_concurrency.max(1)),
+                        semaphore: Arc::new(Semaphore::new(self.inner.config.max_concurrency.max(1))),
                         start_lock: tokio::sync::Mutex::new(()),
                         st: Mutex::new(InstState {
                             client: None,

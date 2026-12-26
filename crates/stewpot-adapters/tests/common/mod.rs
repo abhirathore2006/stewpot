@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry, StreamDelta};
+use stewpot_core::questions::{form_fields, Answer, Question};
+use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{Engine, EngineConfig};
-use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
+use stewpot_protocol::{CapabilityDecl, ContentBlock, Message, Role, StopReason, ToolKind, ToolSpec, Usage};
 
 /// A model that replays scripted replies.
 pub struct Scripted {
@@ -66,7 +68,37 @@ pub fn env(model: Arc<Scripted>) -> Env {
     reg.set_default("fake", "m1");
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(10);
+    cfg.extra_tools = vec![Arc::new(Asks)];
     let data = cfg.data_dir.clone();
     let engine = Engine::new(cfg).unwrap();
     Env { engine, ws, data, dir }
+}
+
+/// Asks the user as an MCP tool does, and says what they answered.
+pub struct Asks;
+
+#[async_trait]
+impl Tool for Asks {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "test.ask".into(),
+            description: "test".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            capabilities: CapabilityDecl::read_only(),
+            role: None,
+            kind: ToolKind::Builtin,
+        }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan::default())
+    }
+    async fn run(&self, _: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let schema = json!({"type": "object", "properties": {"branch": {"type": "string", "maxLength": 20}}, "required": ["branch"]});
+        let q = Question { server: "docs".into(), message: "Which branch?".into(), fields: form_fields(&schema).unwrap(), url: None };
+        Ok(ToolResult::ok(match ctx.ask.unwrap().ask(q).await {
+            Answer::Accept(c) => format!("{} letters", c["branch"].as_str().unwrap().len()),
+            other => format!("{other:?}"),
+        }))
+    }
 }
