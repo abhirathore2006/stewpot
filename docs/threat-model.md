@@ -117,6 +117,8 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 |---|---|
 | A skill smuggles in permissions | Skills are text only: they grant nothing, and imported or plugin skills are marked untrusted. A skill file changed after session start is refused. |
 | A plugin widens access | Plugins are hash-pinned at install, must fit their declared capabilities, cannot add allow rules, change mode or widen the sandbox, and are skipped if their hash changes. |
+| A plugin in the Agent Plugins format, which declares no capabilities | The programs, hosts and hooks it will use are worked out from its files, shown before install with hidden characters spelled out, and compared again at every load. Paths and links that leave the plugin are refused. |
+| A sandboxed command redirects a copy Stewpot makes | Files of a plugin's skill are copied next to the scratchpad, where commands cannot write, and then moved in under a new name. |
 | Command tools inject shell syntax | Declarative tools are argv arrays with whole-argument placeholders; no shell is involved, and `-`-prefixed values are refused by default. |
 | Memory poisons later sessions | Memory entries are labelled with the provenance that produced them and injected as data. Secrets are scrubbed on write. |
 | A subagent escapes its parent | Child policy is derived with `derive_child`, keeps the parent's deny rules, gets the stricter mode and a subset of tools, never client tools. Depth and count are capped. |
@@ -149,7 +151,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
 - **Token agent binding** is verified at the transport but not yet passed to the engine.
 - **An approved hook's own imports are not checked.** Only the files its command names are pinned, not what those load, nor programs outside the project and the home folder.
-- **Plugin hooks run unsandboxed**, like all hooks; the program allowlist and hash pin are the only gate.
+- **Plugin hooks and MCP servers run unsandboxed**, like all hooks and MCP servers; the program allowlist and hash pin are the only gate. Programs found by name, such as `node` or `npx`, are not pinned, nor is what they download.
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met).
 - **Without a sandbox, an agent can change where notices go.** Its commands then run as you, and can run `stewpot notices` as you do. The receiver also learns the names of your agents and when they need you.

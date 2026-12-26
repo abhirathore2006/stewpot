@@ -24,6 +24,8 @@ pub fn fake_spec(name: &str, args: &[&str]) -> McpServerSpec {
         args: args.iter().map(|s| s.to_string()).collect(),
         env: BTreeMap::new(),
         url: None,
+        cwd: None,
+        headers: BTreeMap::new(),
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "shared".into(),

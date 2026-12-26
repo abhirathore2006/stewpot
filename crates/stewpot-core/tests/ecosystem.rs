@@ -381,7 +381,7 @@ command = "echo"
     )
     .unwrap();
     std::fs::write(src.join("skills/kit-guide/SKILL.md"), "---\nname: kit-guide\ndescription: How to use the kit\n---\nKit body\n").unwrap();
-    let rec = h.engine.plugin_install(&src).unwrap();
+    let rec = h.engine.plugin_install(&src, None).unwrap();
     assert_eq!((rec.name.as_str(), rec.version.as_str(), rec.enabled), ("kit", "1.2.0", true));
     assert_eq!(h.engine.plugin_list().len(), 1);
 
@@ -695,5 +695,104 @@ mod shared_hooks {
         assert!(tries[1].0 == ToolOutcome::Ok && tries[1].2.contains("not approved"), "{tries:?}");
         assert!(tries[2].0 == ToolOutcome::Rejected && tries[2].1.contains("no"), "{tries:?}");
         assert!(tries[3].0 == ToolOutcome::Rejected && tries[3].1.contains("changed since you approved"), "{tries:?}");
+    }
+
+    /// A plugin in the Agent Plugins format: every payload against the published schema.
+    #[tokio::test]
+    async fn an_agent_plugin_works_and_gets_what_the_schema_says() {
+        let steps = vec![
+            sh("c1", "echo one; exit 3"),
+            sh("c2", "rm x"),
+            call("c3", "core__edit", json!({"path": "new.txt", "new_string": "hi"})),
+            call("c4", "core__read", json!({"path": "new.txt"})),
+            Message::assistant_text("half"),
+            Message::assistant_text("whole"),
+        ];
+        let model = Scripted::new(steps);
+        let mut h = harness(model.clone());
+        let src = h.home.join("src");
+        std::fs::create_dir_all(src.join("skills/greet")).unwrap();
+        std::fs::write(src.join("skills/greet/SKILL.md"), "---\nname: greet\ndescription: Say hello\n---\nHello.\n").unwrap();
+        std::fs::write(src.join("skills/greet/hi.sh"), "cat \"$(dirname \"$0\")\"/../../shared.txt\n").unwrap();
+        std::fs::write(src.join("shared.txt"), "from the plugin").unwrap();
+        let id = |k: &str| format!("https://agent-plugins.org/schemas/1.1.0/{k}.schema.json");
+        std::fs::write(src.join("plugin.json"), json!({"$schema": id("plugin"), "name": "acme.kit", "description": "Kit"}).to_string()).unwrap();
+        let script = r#"#!/bin/sh
+in=$(cat)
+printf '%s\n' "$in" >> "$PLUGIN_DATA/log"
+printf '%s|%s|%s\n' "$PWD" "$PLUGIN_ROOT" "$1" >> "$PLUGIN_DATA/env"
+case "$in" in
+  *SessionStart*) echo '{"additional_context":"start-context"}';;
+  *UserPromptSubmit*) echo '{"additional_context":"prompt-context"}';;
+  *PreToolUse*'rm x'*) echo '{"decision":"deny","reason":"no rm"}';;
+  *PreToolUse*) echo '{"decision":"allow"}';;
+  *PostToolUse*) echo '{"additional_context":"post-context"}';;
+  *'"continuation_active":false'*) echo '{"decision":"continue","reason":"finish it"}';;
+esac
+"#;
+        std::fs::write(src.join("run.sh"), script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(src.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = json!([{"command": "./run.sh", "args": ["${PLUGIN_ROOT}|${PLUGIN_DATA}"]}]);
+        let hooks = json!({"SessionStart": run, "UserPromptSubmit": run, "PreToolUse": run, "PostToolUse": run, "Stop": run});
+        std::fs::write(src.join("hooks.json"), json!({"$schema": id("hooks"), "hooks": hooks}).to_string()).unwrap();
+
+        let seen = h.engine.plugin_preview(&src).unwrap();
+        assert!(seen.does.contains(&"skill greet".to_string()) && seen.does.len() == 6, "{seen:?}");
+        assert!(h.engine.plugin_list().is_empty(), "looking installs nothing");
+        std::fs::write(src.join("extra"), "x").unwrap();
+        assert!(h.engine.plugin_install(&src, Some(&seen.record.hash)).is_err(), "changed since it was shown");
+        std::fs::remove_file(src.join("extra")).unwrap();
+        h.engine.plugin_install(&src, Some(&seen.record.hash)).unwrap();
+        assert_eq!(std::fs::read_dir(h.data.join("plugins")).unwrap().count(), 2, "no copies are left behind");
+
+        let sid = h.create(json!({"config_sources": [{"kind": "user"}], "mode": "dangerous"})).await;
+        let events = h.turn(&sid, "go", None).await;
+        let out = outputs(&events);
+        assert!(out[1].1 == ToolOutcome::Rejected && out[1].2.contains("no rm"), "{out:?}");
+        assert_eq!(end(&events), ("end_turn".into(), "whole".into()));
+        let first = told(&model, 0);
+        assert!(first.contains("start-context") && first.contains("prompt-context") && model.seen.lock().unwrap()[0].system.contains("greet"));
+        assert!(told(&model, 1).contains("post-context") && told(&model, 5).contains("finish it"));
+
+        let data = std::fs::canonicalize(h.data.join("plugin-data/acme.kit")).unwrap();
+        let root = std::fs::canonicalize(h.data.join("plugins/acme.kit")).unwrap();
+        let env = std::fs::read_to_string(data.join("env")).unwrap();
+        assert_eq!(env.lines().next().unwrap(), format!("{0}|{0}|{0}|{1}", root.display(), data.display()));
+        let schema: Value = serde_json::from_str(include_str!("../schemas/agent-plugins/1.1.0/hooks.schema.json")).unwrap();
+        let mut got = std::collections::BTreeMap::new();
+        for line in std::fs::read_to_string(data.join("log")).unwrap().lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let event = v["hook_event_name"].as_str().unwrap();
+            let def = format!("#/$defs/{}{}Input", event[..1].to_lowercase(), &event[1..]);
+            let part = json!({"$schema": schema["$schema"], "$ref": def, "$defs": schema["$defs"]});
+            let check = jsonschema::JSONSchema::compile(&part).unwrap();
+            assert!(check.is_valid(&v), "{:?}\n{line}", check.validate(&v).err().map(|e| e.map(|e| e.to_string()).collect::<Vec<_>>()));
+            *got.entry(event.to_string()).or_insert(0) += 1;
+            if v["tool_use_id"] == "c1" && event == "PostToolUse" {
+                assert_eq!(v["tool_profile"]["result"]["exit_code"], 3);
+            }
+        }
+        assert_eq!(serde_json::to_value(&got).unwrap(), json!({"SessionStart": 1, "UserPromptSubmit": 1, "PreToolUse": 4, "PostToolUse": 3, "Stop": 2}));
+
+        // The agent gets a copy of the plugin's files, which a skill's scripts may need.
+        model.steps.lock().unwrap().push_back(call("s1", "core__skill", json!({"name": "greet"})));
+        let text = outputs(&h.turn(&sid, "greet", None).await)[0].2.clone();
+        let file = text.lines().find(|l| l.ends_with("hi.sh")).expect(&text).to_string();
+        assert!(!file.starts_with(root.to_str().unwrap()), "{file}");
+        model.steps.lock().unwrap().push_back(sh("s2", &format!("sh '{file}'")));
+        let out = outputs(&h.turn(&sid, "run it", None).await);
+        assert!(out[0].1 == ToolOutcome::Ok && out[0].2.contains("from the plugin"), "{out:?}");
+
+        // Its data outlives an update; a changed file stops the plugin.
+        h.engine.plugin_install(&src, None).unwrap();
+        assert!(data.join("log").exists());
+        std::fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap();
+        model.steps.lock().unwrap().push_back(Message::assistant_text("ok"));
+        let sid = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+        let events = h.turn(&sid, "go", None).await;
+        assert!(config_loaded(&events).1.iter().any(|s| s.contains("changed since it was installed")));
+        h.engine.plugin_uninstall("acme.kit").unwrap();
+        assert!(!data.exists() && !root.exists());
     }
 }

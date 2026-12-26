@@ -569,6 +569,8 @@ impl Loader<'_> {
                 args: s.args,
                 env: s.env,
                 url: s.url,
+                cwd: None,
+                headers: BTreeMap::new(),
                 enabled_tools: s.enabled_tools,
                 trust: s.trust.unwrap_or_else(|| "untrusted".into()),
                 instance: s.instance.unwrap_or_else(|| "shared".into()),

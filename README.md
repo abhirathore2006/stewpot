@@ -35,7 +35,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
 | `stewpot service [--ws addr] [--a2a] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp` | Agent Client Protocol on stdio, for editors such as Zed. |
-| `stewpot plugin install <dir>` | Install a plugin bundling skills, command tools, hooks and MCP servers. |
+| `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 
 ### Using a plan you already pay for
 

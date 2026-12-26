@@ -547,3 +547,29 @@ fn hooks_of_a_project_are_approved_by_hand() {
     std::fs::write(ws.join(".claude/settings.json"), hooks.to_string().replace("exit 2", "exit 2 ")).unwrap();
     assert!(!run().contains("blocked by the hook"));
 }
+
+/// An Agent Plugins folder: shown first, installed only when told to, then its skill is offered.
+#[test]
+fn plugin_install_shows_what_it_does_and_asks() {
+    let f = Fixture::new(json!({"steps": [{"text": "ok"}]}));
+    let kit = f.dir.path().join("kit");
+    std::fs::create_dir_all(kit.join("skills/greet")).unwrap();
+    std::fs::write(kit.join("skills/greet/SKILL.md"), "---\nname: greet\ndescription: Say hello\n---\nHello.\n").unwrap();
+    let id = |k: &str| format!("https://agent-plugins.org/schemas/1.1.0/{k}.schema.json");
+    std::fs::write(kit.join("plugin.json"), json!({"$schema": id("plugin"), "name": "acme.kit", "description": "Kit\u{1b}[2J"}).to_string()).unwrap();
+    let servers = json!({"a": {"type": "stdio", "command": "node", "args": ["x y"]}, "b": {"type": "sse", "url": "https://example.com"}});
+    std::fs::write(kit.join("mcp.json"), json!({"$schema": id("mcp"), "mcpServers": servers}).to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let o = f.cmd().args(args).arg(&kit).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, text) = run(&["plugin", "install"]);
+    assert!(!ok && text.contains("add --yes"), "{text}");
+    for part in ["MCP server a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "outside the sandbox"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let list = || String::from_utf8(f.cmd().args(["plugin", "list"]).output().unwrap().stdout).unwrap();
+    assert!(list().contains("no plugins"));
+    assert!(run(&["plugin", "install", "--yes"]).0);
+    assert!(list().contains("acme.kit"));
+}

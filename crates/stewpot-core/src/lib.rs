@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod agent;
+pub mod agent_plugins;
 pub mod agents;
 pub mod artifacts;
 pub mod backup;

@@ -534,14 +534,16 @@ pub fn expand_spec(spec: &McpServerSpec, vars: &BTreeMap<String, String>) -> Mcp
 }
 
 /// Hash of everything that affects the running process: name, command, args,
-/// env (which is where credentials go for stdio servers) and url.
+/// env (which is where credentials go for stdio servers), cwd, url and headers.
 pub fn spec_hash(spec: &McpServerSpec) -> String {
     let canonical = serde_json::json!({
         "name": spec.name,
         "command": spec.command,
         "args": spec.args,
         "env": spec.env,
+        "cwd": spec.cwd,
         "url": spec.url,
+        "headers": spec.headers,
     });
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
@@ -702,6 +704,8 @@ mod tests {
             args: vec!["--x".into()],
             env: BTreeMap::new(),
             url: None,
+            cwd: None,
+            headers: BTreeMap::new(),
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "shared".into(),

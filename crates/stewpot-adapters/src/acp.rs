@@ -453,6 +453,8 @@ impl Conn {
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                         .unwrap_or_default(),
                     env,
+                    cwd: None,
+                    headers: Default::default(),
                     url: s.get("url").and_then(|c| c.as_str()).map(String::from),
                     enabled_tools: vec![],
                     trust: "untrusted".into(),

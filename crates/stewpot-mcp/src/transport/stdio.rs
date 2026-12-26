@@ -76,8 +76,8 @@ fn kill_group(pid: u32) {
 fn kill_group(_pid: u32) {}
 
 impl StdioTransport {
-    /// Start `command` with exactly `env` as its environment.
-    pub(crate) fn spawn(command: &str, args: &[String], env: BTreeMap<String, String>) -> Result<Self, McpError> {
+    /// Start `command` with exactly `env` as its environment, in the folder `cwd` if given.
+    pub(crate) fn spawn(command: &str, args: &[String], env: BTreeMap<String, String>, cwd: Option<&str>) -> Result<Self, McpError> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .env_clear()
@@ -86,6 +86,9 @@ impl StdioTransport {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(d) = cwd {
+            cmd.current_dir(d);
+        }
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd.spawn().map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;

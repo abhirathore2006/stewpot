@@ -3168,6 +3168,13 @@
             "null"
           ]
         },
+        "cwd": {
+          "description": "Working folder of a stdio server; by default the one Stewpot runs in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled_tools": {
           "default": [],
           "description": "Tools to expose; empty means all.",
@@ -3182,6 +3189,13 @@
           },
           "default": {},
           "description": "Environment variables passed to a stdio server.",
+          "type": "object"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Headers sent to `url`. Those that HTTP and MCP need win over them.",
           "type": "object"
         },
         "instance": {

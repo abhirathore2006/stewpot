@@ -78,6 +78,16 @@ async fn stdio_environment_is_allowlisted() {
 }
 
 #[tokio::test]
+async fn stdio_server_runs_in_the_given_folder() {
+    let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let spec = stewpot_protocol::McpServerSpec { cwd: Some(dir.display().to_string()), ..fake_spec("fake", &[]) };
+    let client = McpClient::connect(&spec, ClientOptions::default()).await.unwrap();
+    let said = map_call_result(&client.call_tool("echo", json!({"text": "", "folder": true}), &CallOptions::default()).await.unwrap()).output;
+    assert_eq!(std::fs::canonicalize(said.trim()).unwrap(), dir);
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn stdio_stateless_revision_when_supported() {
     let client = connect(&["--stateless"]).await;
     let neg = client.negotiated().unwrap();

@@ -12,9 +12,9 @@
 //! order the session names them; project before home). The first skill with a
 //! given name wins; the same file found twice loads once (XH-4).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -465,13 +465,54 @@ pub fn prompt_section(skills: &[SkillInfo]) -> String {
 pub struct SkillTool {
     skills: Arc<LocalSkills>,
     link: SessionLink,
+    /// Folders copied into the scratchpad, and where to.
+    copies: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl SkillTool {
     /// A tool over discovered skills.
     pub fn new(skills: Arc<LocalSkills>, link: SessionLink) -> Self {
-        SkillTool { skills, link }
+        SkillTool { skills, link, copies: Mutex::default() }
     }
+}
+
+/// Agents cannot open the data folder, so what a skill kept there brings has to be copied. A
+/// plugin's skill may use other files of its plugin. `None` for skills elsewhere.
+fn to_copy(skill: &SkillInfo) -> Option<PathBuf> {
+    let dir = PathBuf::from(skill.path.as_deref()?);
+    match skill.origin.strip_prefix("plugin:") {
+        Some(name) => {
+            let of_plugin = |d: &&Path| d.file_name().is_some_and(|n| n == name) && d.parent().and_then(Path::file_name).is_some_and(|n| n == "plugins");
+            dir.ancestors().filter(of_plugin).last().map(Path::to_path_buf)
+        }
+        None => (skill.origin == "user").then_some(dir),
+    }
+}
+
+/// Copy a folder into the scratchpad. The copy is made next to the scratchpad, where the agent's
+/// commands cannot write, and then moved, so that they cannot redirect it.
+fn copy_into(from: &Path, scratch: &Path) -> std::io::Result<PathBuf> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let (kind, to) = (e.file_type()?, to.join(e.file_name()));
+            if kind.is_dir() {
+                copy(&e.path(), &to)?;
+            } else if kind.is_file() {
+                std::fs::copy(e.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    let name = crate::ids::new_id("skill");
+    let staging = scratch.parent().unwrap_or(scratch).join(format!(".{name}"));
+    let to = scratch.join(&name);
+    let done = copy(from, &staging).and_then(|()| std::fs::rename(&staging, &to));
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    done.map(|()| to)
 }
 
 fn supporting_files(dir: &Path) -> Vec<String> {
@@ -549,7 +590,23 @@ impl Tool for SkillTool {
         out.push_str(
             "Loading a skill grants no permissions; scripts it mentions run as ordinary tool calls through the policy pipeline.\n",
         );
-        let dir = skill.info.path.clone().unwrap_or_default();
+        let mut dir = skill.info.path.clone().unwrap_or_default();
+        let mut files = supporting_files(Path::new(&dir));
+        if let Some(from) = to_copy(&skill.info).filter(|_| !files.is_empty()) {
+            let known = lock(&self.copies).get(&from).filter(|d| d.is_dir()).cloned();
+            let to = match known {
+                Some(to) => to,
+                None => {
+                    let (from, scratch) = (from.clone(), ctx.env.scratch.clone());
+                    let copied = tokio::task::spawn_blocking(move || copy_into(&from, &scratch)).await;
+                    copied.map_err(|e| ToolError::Failed(e.to_string()))?.map_err(|e| ToolError::Failed(format!("could not copy the skill's files: {e}")))?
+                }
+            };
+            let here = Path::new(&dir).strip_prefix(&from).map_or_else(|_| to.clone(), |rel| to.join(rel));
+            lock(&self.copies).insert(from, to);
+            dir = here.display().to_string();
+            files = supporting_files(&here);
+        }
         out.push_str(&format!(
             "<skill name=\"{}\" origin=\"{}\" content_hash=\"{}\" provenance=\"{}\" folder=\"{}\">\n",
             skill.info.name,
@@ -565,7 +622,6 @@ impl Tool for SkillTool {
         }
         out.push_str(body.trim());
         out.push_str("\n</skill>");
-        let files = supporting_files(Path::new(&dir));
         if !files.is_empty() {
             out.push_str("\nFiles in the skill folder:\n");
             out.push_str(&files.join("\n"));

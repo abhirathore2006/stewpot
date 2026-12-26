@@ -1681,11 +1681,17 @@ class _McpServerSpecOptional(TypedDict, total=False):
     #: Command for stdio servers.
     command: Optional[str]
 
+    #: Working folder of a stdio server; by default the one Stewpot runs in.
+    cwd: Optional[str]
+
     #: Tools to expose; empty means all.
     enabled_tools: List[str]
 
     #: Environment variables passed to a stdio server.
     env: Dict[str, str]
+
+    #: Headers sent to `url`. Those that HTTP and MCP need win over them.
+    headers: Dict[str, str]
 
     #: `shared` or `per_session` (MCP-22).
     instance: str

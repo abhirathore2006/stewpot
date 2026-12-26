@@ -386,10 +386,14 @@ enum HooksCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Install a plugin from a local folder containing stewpot-plugin.toml.
+    /// Install a plugin from a local folder with a stewpot-plugin.toml, or with a plugin.json as
+    /// in the Agent Plugins specification. Shows what it can do and asks first.
     Install {
         /// Plugin folder.
         path: PathBuf,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// List installed plugins.
     List,
@@ -884,8 +888,7 @@ fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> 
     if all.is_empty() && not.is_empty() {
         println!("no hooks of Claude Code or Codex found for {}", ws.display());
     }
-    // What the files say goes to a terminal, so without control characters.
-    let clean = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let clean = one_line;
     for (eco, h) in &all {
         let state = if approved.contains(&h.id) { "approved" } else { "not approved" };
         println!("{}  {} {}  ({state})", &h.id[..12], h.def.event, clean(h.def.matcher.as_deref().unwrap_or("*")));
@@ -904,15 +907,56 @@ fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> 
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// What a file says, for the user to approve: on one line, with hidden characters shown.
+fn one_line(s: &str) -> String {
+    tui::text::reveal(&s.replace(['\n', '\r'], " "))
+}
+
 fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
     let mut cfg = setup::engine_config(common)?;
     cfg.providers = Default::default();
     let engine = stewpot_core::Engine::new(cfg)?;
     match cmd {
-        PluginCmd::Install { path } => {
-            let r = engine.plugin_install(&std::path::absolute(path)?).map_err(|e| anyhow::anyhow!("{e}"))?;
-            println!("installed {} {} ({})", r.name, r.version, &r.hash[..12.min(r.hash.len())]);
-            println!("It loads in new sessions that use user config. Review its capabilities with `stewpot plugin list`.");
+        PluginCmd::Install { path, yes } => {
+            use std::io::{IsTerminal, Write};
+            let path = std::path::absolute(path)?;
+            let p = engine.plugin_preview(&path).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
+            println!("{} {}", p.record.name, one_line(&p.record.version));
+            if !p.record.description.is_empty() {
+                println!("{}", one_line(&p.record.description));
+            }
+            println!("\nIt brings:");
+            for line in &p.does {
+                println!("  {}", one_line(line));
+            }
+            if p.does.is_empty() {
+                println!("  nothing that Stewpot uses");
+            }
+            if !p.unused.is_empty() {
+                println!("\nNot used:");
+                for line in &p.unused {
+                    println!("  {}", one_line(line));
+                }
+            }
+            if p.does.iter().any(|d| d.contains("runs ") || d.contains(": starts ")) {
+                println!("\nIts programs run outside the sandbox, as you. Only install what you trust.");
+            }
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    anyhow::bail!("not installed: nobody to ask; add --yes to install it");
+                }
+                print!("\nInstall it? [y/N] ");
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                    println!("not installed");
+                    return Ok(std::process::ExitCode::FAILURE);
+                }
+            }
+            let r = engine.plugin_install(&path, Some(&p.record.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
+            println!("It loads in new sessions that use user config.");
         }
         PluginCmd::List => {
             let all = engine.plugin_list();
@@ -923,9 +967,9 @@ fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
                 println!(
                     "{:<20} {:<10} {:<8} {}",
                     r.name,
-                    r.version,
+                    one_line(&r.version),
                     if r.enabled { "enabled" } else { "disabled" },
-                    r.description
+                    one_line(&r.description)
                 );
             }
         }

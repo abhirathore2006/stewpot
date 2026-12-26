@@ -102,9 +102,9 @@ impl McpClient {
                 if cmd.trim().is_empty() {
                     return Err(McpError::InvalidSpec("command is empty".into()));
                 }
-                Ok(Arc::new(StdioTransport::spawn(cmd, &spec.args, server_env(spec, &opts.env_allow))?))
+                Ok(Arc::new(StdioTransport::spawn(cmd, &spec.args, server_env(spec, &opts.env_allow), spec.cwd.as_deref())?))
             }
-            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(url)?)),
+            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(url, &spec.headers)?)),
             (Some(_), Some(_)) => Err(McpError::InvalidSpec(format!("server {} sets both command and url", spec.name))),
             (None, None) => Err(McpError::InvalidSpec(format!("server {} sets neither command nor url", spec.name))),
         }

@@ -307,9 +307,15 @@ pub struct McpServerSpec {
     /// Environment variables passed to a stdio server.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// Working folder of a stdio server; by default the one Stewpot runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// URL for Streamable HTTP servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Headers sent to `url`. Those that HTTP and MCP need win over them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
     /// Tools to expose; empty means all.
     #[serde(default)]
     pub enabled_tools: Vec<String>,

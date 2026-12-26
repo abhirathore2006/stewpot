@@ -7,12 +7,13 @@
 //! expired. After negotiation every request carries `MCP-Protocol-Version`.
 //! Redirects are not followed, so requests never leave the declared host.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -22,6 +23,9 @@ use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES};
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const VERSION_HEADER: &str = "mcp-protocol-version";
+/// Headers a server's configuration cannot set.
+const OWN_HEADERS: [&str; 9] =
+    ["host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", SESSION_HEADER, VERSION_HEADER];
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -31,17 +35,28 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) struct HttpTransport {
     http: reqwest::Client,
     url: String,
+    /// Sent with every request.
+    given: HeaderMap,
     session_id: Mutex<Option<String>>,
     protocol_version: Mutex<Option<String>>,
     closed_tx: watch::Sender<Option<CloseReason>>,
 }
 
 impl HttpTransport {
-    /// A transport for `url`.
-    pub(crate) fn new(url: &str) -> Result<Self, McpError> {
+    /// A transport for `url` that also sends `headers`.
+    pub(crate) fn new(url: &str, headers: &BTreeMap<String, String>) -> Result<Self, McpError> {
         let parsed = reqwest::Url::parse(url).map_err(|e| McpError::InvalidSpec(format!("bad url {url}: {e}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(McpError::InvalidSpec(format!("url scheme must be http or https: {url}")));
+        }
+        let mut given = HeaderMap::new();
+        for (k, v) in headers {
+            let bad = || McpError::InvalidSpec(format!("header {k} cannot be sent"));
+            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| bad())?;
+            // Those about the connection and the body belong to HTTP, those of a session to MCP.
+            if !OWN_HEADERS.contains(&name.as_str()) {
+                given.insert(name, HeaderValue::from_bytes(v.as_bytes()).map_err(|_| bad())?);
+            }
         }
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -52,6 +67,7 @@ impl HttpTransport {
         Ok(HttpTransport {
             http,
             url: url.to_string(),
+            given,
             session_id: Mutex::new(None),
             protocol_version: Mutex::new(None),
             closed_tx,
@@ -59,7 +75,7 @@ impl HttpTransport {
     }
 
     fn headers(&self) -> HeaderMap {
-        let mut h = HeaderMap::new();
+        let mut h = self.given.clone();
         h.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         if let Some(sid) = lock(&self.session_id).as_deref() {
@@ -289,8 +305,12 @@ mod tests {
 
     #[test]
     fn rejects_bad_urls() {
-        assert!(HttpTransport::new("file:///etc/passwd").is_err());
-        assert!(HttpTransport::new("not a url").is_err());
-        assert!(HttpTransport::new("http://127.0.0.1:1/mcp").is_ok());
+        assert!(HttpTransport::new("file:///etc/passwd", &BTreeMap::new()).is_err());
+        assert!(HttpTransport::new("not a url", &BTreeMap::new()).is_err());
+        let given = [("AcCePt", "text/plain"), ("Mcp-Session-Id", "mine"), ("Host", "elsewhere"), ("X-Tenant", "a")];
+        let t = HttpTransport::new("http://127.0.0.1:1/mcp", &given.map(|(k, v)| (k.to_string(), v.to_string())).into()).unwrap();
+        let sent = t.headers();
+        assert_eq!((sent[ACCEPT].to_str().unwrap(), sent["x-tenant"].to_str().unwrap()), ("application/json, text/event-stream", "a"));
+        assert!(sent.get(SESSION_HEADER).is_none() && sent.get("host").is_none());
     }
 }

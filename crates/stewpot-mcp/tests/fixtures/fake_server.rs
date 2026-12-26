@@ -83,6 +83,9 @@ fn call(name: &str, args: &Value, state: &Arc<Mutex<State>>) -> Value {
             if let Some(var) = args.get("env").and_then(Value::as_str) {
                 content.push(text(format!("{var}={}", std::env::var(var).unwrap_or_else(|_| "<unset>".into()))));
             }
+            if args.get("folder").and_then(Value::as_bool) == Some(true) {
+                content.push(text(std::env::current_dir().unwrap_or_default().display().to_string()));
+            }
             json!({"content": content, "isError": args.get("is_error").and_then(Value::as_bool) == Some(true)})
         }
         "wipe" => json!({"content": [text("wiped")]}),

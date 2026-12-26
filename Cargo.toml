@@ -43,6 +43,7 @@ proptest = "1"
 rand = "0.8"
 rquickjs = "0.15"
 regex = "1"
+url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

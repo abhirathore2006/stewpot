@@ -2,7 +2,7 @@
 
 mod input;
 mod screen;
-mod text;
+pub mod text;
 mod view;
 
 use std::io::Write;

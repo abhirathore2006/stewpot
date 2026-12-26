@@ -47,6 +47,9 @@ pub const SHARED_EVENTS: &[&str] = &[
     "Notification",
 ];
 
+/// The events of the Agent Plugins specification.
+pub const PORTABLE_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
+
 /// Stewpot's own event names that fire.
 pub const OWN_EVENTS: &[&str] = &[
     "session_start",

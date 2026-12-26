@@ -35,6 +35,9 @@
 //! program = "rm"
 //! ```
 //!
+//! A folder with a `plugin.json` instead follows the Agent Plugins specification; see
+//! [`crate::agent_plugins`]. What it can do is worked out from its files.
+//!
 //! [`install`] copies a plugin from a local folder into `<data_dir>/plugins/<name>`
 //! and records its version and content hash in `<data_dir>/plugins/registry.json`.
 //! Installing is the user's approval of the declared capabilities. Enabled plugins
@@ -52,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, RuleSpec};
 
+use crate::agent_plugins;
 use crate::config::{rule_from_spec, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
@@ -132,6 +136,16 @@ pub struct PluginManifest {
     pub deny: Vec<RuleSpec>,
 }
 
+impl PluginManifest {
+    /// Folders with skills: the ones it names, or `skills`.
+    fn skill_dirs(&self, root: &Path) -> Vec<String> {
+        if self.skills.is_empty() && root.join("skills").is_dir() {
+            return vec!["skills".into()];
+        }
+        self.skills.clone()
+    }
+}
+
 /// An installed plugin, as recorded in the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginRecord {
@@ -159,7 +173,7 @@ pub struct PluginRecord {
 #[error("{0}")]
 pub struct PluginError(pub String);
 
-fn err(s: impl Into<String>) -> PluginError {
+pub(crate) fn err(s: impl Into<String>) -> PluginError {
     PluginError(s.into())
 }
 
@@ -167,9 +181,19 @@ fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// Whether a plugin's folder may have this name. Agent Plugins may have periods in theirs.
+fn valid_folder(n: &str) -> bool {
+    valid_name(&n.replace('.', "-")) && !n.starts_with('.') && !n.ends_with('.') && !n.starts_with("registry.json")
+}
+
 /// Where plugins live.
 pub fn plugins_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("plugins")
+}
+
+/// What a plugin keeps for itself (`PLUGIN_DATA`); it outlives updates.
+fn plugin_data(data_dir: &Path, name: &str) -> PathBuf {
+    data_dir.join("plugin-data").join(name)
 }
 
 fn registry_path(data_dir: &Path) -> PathBuf {
@@ -225,7 +249,7 @@ fn exec_within(program: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| a == program)
 }
 
-fn url_host(url: &str) -> Option<String> {
+pub(crate) fn url_host(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?;
@@ -352,44 +376,147 @@ pub fn tree_hash(root: &Path) -> Result<String, PluginError> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// Install a plugin from a local folder, replacing an installed one of the same
-/// name. The plugin starts enabled: installing is the user's approval of its
-/// declared capabilities (PLG-2).
-pub fn install(data_dir: &Path, src: &Path) -> Result<PluginRecord, PluginError> {
-    let src = crate::paths::normalize(src);
-    let text = std::fs::read_to_string(src.join(MANIFEST)).map_err(|e| err(format!("{}: {e}", src.join(MANIFEST).display())))?;
+/// A plugin as its manifest and files describe it.
+enum Plugin {
+    Native(Box<PluginManifest>),
+    Portable(Box<agent_plugins::Plugin>),
+}
+
+/// Whether the folder follows Agent Plugins and has no manifest for Stewpot.
+fn portable(root: &Path) -> bool {
+    !root.join(MANIFEST).exists() && agent_plugins::is_one(root)
+}
+
+/// Read the plugin in `root`, which has no links; its own data is in `data_dir`.
+fn read(root: &Path, data_dir: &Path) -> Result<Plugin, PluginError> {
+    if portable(root) {
+        let p = agent_plugins::read(root, Path::new(""))?;
+        if !valid_folder(&p.name) {
+            return Err(err(format!("a plugin cannot be named {}", p.name)));
+        }
+        let data = crate::paths::normalize(&plugin_data(data_dir, &p.name));
+        return Ok(Plugin::Portable(Box::new(agent_plugins::read(root, &data)?)));
+    }
+    let text = std::fs::read_to_string(root.join(MANIFEST))
+        .map_err(|e| err(format!("{}: {e}. A plugin has a {MANIFEST} or a {}", root.join(MANIFEST).display(), agent_plugins::MANIFEST)))?;
     let m = parse_manifest(&text)?;
     check_manifest(&m)?;
-    let files = tree_files(&src)?;
-    let dir = plugins_dir(data_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
-    let dest = dir.join(&m.name);
-    let staging = dir.join(format!(".{}.installing", m.name));
-    let _ = std::fs::remove_dir_all(&staging);
-    for rel in &files {
-        let to = staging.join(rel);
-        if let Some(p) = to.parent() {
-            std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
-        }
-        std::fs::copy(src.join(rel), &to).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+    Ok(Plugin::Native(Box::new(m)))
+}
+
+/// What installing a plugin would bring, for the user to approve (PLG-2).
+#[derive(Clone, Debug)]
+pub struct Preview {
+    /// As it would be recorded.
+    pub record: PluginRecord,
+    /// What it will be able to do, one line each.
+    pub does: Vec<String>,
+    /// What of it will not be used, and why.
+    pub unused: Vec<String>,
+}
+
+/// A copy of the plugin in `src`, not yet installed.
+struct Staged {
+    dir: PathBuf,
+    preview: Preview,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
-    let hash = tree_hash(&staging)?;
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| err(e.to_string()))?;
-    }
-    std::fs::rename(&staging, &dest).map_err(|e| err(e.to_string()))?;
-    let rec = PluginRecord {
-        name: m.name.clone(),
-        version: m.version.clone(),
-        description: m.description.clone(),
-        hash,
+}
+
+fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
+    let src = crate::paths::normalize(src);
+    let (files, left_out) = if portable(&src) {
+        agent_plugins::files(&src)?
+    } else if src.join(MANIFEST).exists() {
+        (tree_files(&src)?.into_iter().map(|rel| (rel.clone(), src.join(rel))).collect(), vec![])
+    } else {
+        // For the error it gives.
+        read(&src, data_dir)?;
+        return Err(err("not a plugin"));
+    };
+    let plugins = plugins_dir(data_dir);
+    std::fs::create_dir_all(&plugins).map_err(|e| err(e.to_string()))?;
+    let dir = crate::paths::normalize(&plugins).join(format!(".installing-{}", crate::ids::new_id("p")));
+    let record = PluginRecord {
+        name: String::new(),
+        version: String::new(),
+        description: String::new(),
+        hash: String::new(),
         enabled: true,
         source: src.display().to_string(),
         installed_at: crate::ids::now(),
-        capabilities: m.capabilities.clone(),
+        capabilities: PluginCaps::default(),
     };
+    let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![] } };
+    for (rel, from) in &files {
+        let to = staged.dir.join(rel);
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
+        }
+        std::fs::copy(from, &to).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+    }
+    let Preview { record, does, unused } = &mut staged.preview;
+    record.hash = tree_hash(&staged.dir)?;
+    unused.extend(left_out.iter().map(|p| format!("{}: {}", p.name, p.why)));
+    let skill_dirs = match read(&staged.dir, data_dir)? {
+        Plugin::Portable(p) => {
+            (record.name, record.version, record.description) = (p.name.clone(), p.version.clone(), p.description.clone());
+            record.capabilities = p.caps.clone();
+            does.extend(p.does.iter().cloned());
+            unused.extend(p.problems.iter().map(|p| format!("{} {}: {}", p.kind, p.name, p.why)));
+            if p.skills { vec!["skills".to_string()] } else { vec![] }
+        }
+        Plugin::Native(m) => {
+            (record.name, record.version, record.description) = (m.name.clone(), m.version.clone(), m.description.clone());
+            let c = &m.capabilities;
+            record.capabilities = c.clone();
+            for (what, list) in [("runs", &c.exec), ("reads files in", &c.fs_read), ("changes files in", &c.fs_write), ("contacts", &c.network)] {
+                if !list.is_empty() {
+                    does.push(format!("{what} {}", list.join(", ")));
+                }
+            }
+            does.extend(m.tools.keys().map(|t| format!("tool plugin.{}.{t}", m.name)));
+            does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
+            does.extend(m.mcp_servers.keys().map(|s| format!("MCP server {s}")));
+            m.skill_dirs(&staged.dir)
+        }
+    };
+    let dirs: Vec<_> = skill_dirs.iter().map(|d| (String::new(), staged.dir.join(d))).collect();
+    let (mut found, mut skipped) = (vec![], vec![]);
+    crate::skills::discover(&dirs, &[], &mut found, &mut skipped);
+    does.extend(found.iter().map(|s| format!("skill {}", s.name)));
+    unused.extend(skipped.iter().map(|s| {
+        let name = Path::new(&s.name).strip_prefix(&staged.dir).map_or(s.name.clone(), |p| p.display().to_string());
+        format!("skill {name}: {}", s.note.as_deref().unwrap_or_default())
+    }));
+    Ok(staged)
+}
+
+/// Look at the plugin in `src` without installing it.
+pub fn preview(data_dir: &Path, src: &Path) -> Result<Preview, PluginError> {
+    Ok(stage(data_dir, src)?.preview.clone())
+}
+
+/// Install a plugin from a local folder, replacing an installed one of the same
+/// name. The plugin starts enabled: installing is the user's approval of what it can do
+/// (PLG-2). With `approved`, the hash of a [`preview`], it must still be what the user saw.
+pub fn install(data_dir: &Path, src: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
+    let staged = stage(data_dir, src)?;
+    let rec = staged.preview.record.clone();
+    if approved.is_some_and(|h| h != rec.hash) {
+        return Err(err("the plugin changed since it was shown"));
+    }
+    let dest = plugins_dir(data_dir).join(&rec.name);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| err(e.to_string()))?;
+    }
+    std::fs::rename(&staged.dir, &dest).map_err(|e| err(e.to_string()))?;
     let mut reg = load_registry(data_dir);
-    reg.insert(m.name.clone(), rec.clone());
+    reg.insert(rec.name.clone(), rec.clone());
     save_registry(data_dir, &reg)?;
     Ok(rec)
 }
@@ -409,14 +536,15 @@ pub fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginR
     Ok(out)
 }
 
-/// Remove an installed plugin.
+/// Remove an installed plugin, with what it stored.
 pub fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
     let mut reg = load_registry(data_dir);
     if reg.remove(name).is_none() {
         return Err(err(format!("no plugin named {name} is installed")));
     }
-    if valid_name(name) {
+    if valid_folder(name) {
         let _ = std::fs::remove_dir_all(plugins_dir(data_dir).join(name));
+        let _ = std::fs::remove_dir_all(plugin_data(data_dir, name));
     }
     save_registry(data_dir, &reg)
 }
@@ -429,22 +557,53 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Load a plugin that follows Agent Plugins into `out`.
+fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, data: &Path, origin: &str) -> Result<(), String> {
+    if !p.hooks.is_empty() || !p.servers.is_empty() {
+        std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    }
+    let version = if p.version.is_empty() { "no version".into() } else { format!("version {}", p.version) };
+    out.items.push(item("plugin", &p.name, origin, Some(version)));
+    out.skipped.extend(p.problems.iter().map(|x| item(x.kind, &x.name, origin, Some(x.why.clone()))));
+    for h in p.hooks {
+        out.add_hook(h, origin);
+    }
+    for mut s in p.servers {
+        if out.mcp_servers.iter().any(|x| x.name == s.name) {
+            s.name = format!("{}-{}", p.name, s.name);
+        }
+        out.items.push(item("mcp_server", &s.name, origin, None));
+        out.mcp_servers.push(s);
+    }
+    if p.skills {
+        out.skill_dirs.push((origin.into(), root.join("skills")));
+    }
+    Ok(())
+}
+
 /// Load one installed, enabled plugin into `out`.
 fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env: &PlanEnv) -> Result<(), String> {
-    let root = plugins_dir(data_dir).join(&rec.name);
+    let root = crate::paths::normalize(&plugins_dir(data_dir).join(&rec.name));
     let origin = format!("plugin:{}", rec.name);
     let hash = tree_hash(&root).map_err(|e| e.0)?;
     if hash != rec.hash {
         return Err("its files changed since it was installed; reinstall it to approve the new content".into());
     }
-    let text = std::fs::read_to_string(root.join(MANIFEST)).map_err(|e| e.to_string())?;
-    let m = parse_manifest(&text).map_err(|e| e.0)?;
-    check_manifest(&m).map_err(|e| e.0)?;
-    if m.capabilities != rec.capabilities {
-        return Err("its declared capabilities differ from those approved at install; reinstall it".into());
+    let plugin = read(&root, data_dir).map_err(|e| e.0)?;
+    let caps = match &plugin {
+        Plugin::Native(m) => &m.capabilities,
+        Plugin::Portable(p) => &p.caps,
+    };
+    if *caps != rec.capabilities {
+        return Err("what it can do differs from what was approved at install; reinstall it".into());
     }
+    let m = match plugin {
+        Plugin::Native(m) => *m,
+        Plugin::Portable(p) => return load_portable(out, *p, &root, &plugin_data(data_dir, &rec.name), &origin),
+    };
     let root_s = root.display().to_string();
     out.items.push(item("plugin", &rec.name, &origin, Some(format!("version {}", m.version))));
+    let skill_dirs = m.skill_dirs(&root);
     for (key, def) in m.tools {
         crate::declarative::push(out, CommandToolDef { name: format!("plugin.{}.{key}", rec.name), origin: origin.clone(), def });
     }
@@ -468,6 +627,8 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             args: s.args.into_iter().map(sub).collect(),
             env: s.env,
             url: s.url,
+            cwd: None,
+            headers: Default::default(),
             enabled_tools: s.enabled_tools,
             trust: s.trust.unwrap_or_else(|| "untrusted".into()),
             instance: s.instance.unwrap_or_else(|| "shared".into()),
@@ -476,10 +637,6 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
     for r in &m.deny {
         out.deny.push(rule_from_spec(r, policy::Layer::User, env));
         out.items.push(item("deny_rule", &r.id, &origin, None));
-    }
-    let mut skill_dirs = m.skills.clone();
-    if skill_dirs.is_empty() && root.join("skills").is_dir() {
-        skill_dirs.push("skills".into());
     }
     for d in skill_dirs {
         out.skill_dirs.push((origin.clone(), root.join(d)));
@@ -593,8 +750,13 @@ pub async fn session_ecosystem(
 
 impl crate::Engine {
     /// Install a plugin from a local folder (PLG-1, PLG-2).
-    pub fn plugin_install(&self, path: &Path) -> Result<PluginRecord, PluginError> {
-        install(&self.config().data_dir, path)
+    pub fn plugin_install(&self, path: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
+        install(&self.config().data_dir, path, approved)
+    }
+
+    /// Look at a plugin without installing it.
+    pub fn plugin_preview(&self, path: &Path) -> Result<Preview, PluginError> {
+        preview(&self.config().data_dir, path)
     }
 
     /// Installed plugins.
@@ -679,7 +841,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let data = t.path().join("data");
         let src = t.path().join("src");
         make_plugin(&src, MANIFEST_OK);
-        let rec = install(&data, &src).unwrap();
+        let rec = install(&data, &src, None).unwrap();
         assert!(rec.enabled);
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h") };
         let mut out = LoadedConfig::default();

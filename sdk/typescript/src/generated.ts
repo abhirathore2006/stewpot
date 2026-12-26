@@ -1230,10 +1230,14 @@ export interface McpServerSpec {
   args?: string[];
   /** Command for stdio servers. */
   command?: string | null;
+  /** Working folder of a stdio server; by default the one Stewpot runs in. */
+  cwd?: string | null;
   /** Tools to expose; empty means all. */
   enabled_tools?: string[];
   /** Environment variables passed to a stdio server. */
   env?: { [key: string]: string };
+  /** Headers sent to `url`. Those that HTTP and MCP need win over them. */
+  headers?: { [key: string]: string };
   /** `shared` or `per_session` (MCP-22). */
   instance?: string;
   /** Trust level: `untrusted` (default) or `trusted`. */
