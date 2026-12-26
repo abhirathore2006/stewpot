@@ -225,9 +225,11 @@ stewpot web devices                          # who is signed in
 stewpot web revoke tok_…                     # or --all; open pages stop within seconds
 ```
 
-See what your agents do and what they cost, pause and resume them, answer their requests, follow and write to a session,
-and manage tasks, artifacts and memory, on a computer or a phone. The app is part of the binary and loads nothing from
-elsewhere. A browser stays signed in for 30 days.
+See what your agents do and what they cost, create, pause and resume them, set their daily limits, answer their requests,
+follow and write to a session, and manage schedules, tasks, artifacts and memory, on a computer or a phone. Times are in the
+time zone of the browser, unless another is named. The app is part of the binary and loads nothing from
+elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
+change them. A schedule goes on after the browser that made it is signed out.
 
 To use it from other devices, put it behind a proxy with HTTPS and name the address people open, such as
 `--web 127.0.0.1:7343 --web-url https://pot.example.com`. Then it answers under that name only. The proxy has to pass on the

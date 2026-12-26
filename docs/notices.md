@@ -92,8 +92,8 @@ notice for.
 `every:` and `once:`.
 
 `cron:` takes the usual five fields: minute, hour, day of month, month, day of week. `time_zone` is an
-[IANA name](https://www.iana.org/time-zones) such as `Europe/Berlin`, `UTC`, or an offset such as `+05:30`. Without one it is UTC; the command line and the web app fill in the zone of the computer you
-use them on.
+[IANA name](https://www.iana.org/time-zones) such as `Europe/Berlin`, `UTC`, or an offset such as `+05:30`. Without one it is UTC;
+the command line and the web app fill in the zone of the computer you use them on.
 
 When clocks change, schedules do what Vixie cron does:
 

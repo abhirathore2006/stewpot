@@ -63,8 +63,8 @@ in the web app under Requests. With [notices](notices.md) on, you hear of it whe
 - If nobody answers, or nobody is at the terminal, the question is closed and the server is told so. The time you take does
   not count against the call. A restart of Stewpot closes open questions too.
 
-Only servers that speak the 2026-07-28 revision can ask. Sessions started in the web app do not read `config.toml`, so they
-have no MCP servers yet; sessions started with `stewpot run` and named agents have.
+Only servers that speak the 2026-07-28 revision can ask. Sessions and agents started in the web app use the servers
+in your `config.toml`, like `stewpot run`, but cannot bring others. Runs of a schedule have none.
 
 [spec]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 [cimd]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration

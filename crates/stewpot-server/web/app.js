@@ -73,6 +73,8 @@ function rich(text) {
   return out;
 }
 
+const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const moment = (at) => new Date(at).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', ...(new Date(at).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }), hour: 'numeric', minute: '2-digit' });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 function ago(at) {
   const s = Math.max(0, (Date.now() - (typeof at === 'number' ? at * 1000 : Date.parse(at))) / 1000);
@@ -103,13 +105,26 @@ function toast(text) {
   toastTimer = setTimeout(() => { $('toast').textContent = ''; }, 5000);
 }
 
-/** A question in a dialog. Resolves to the form's values, or null. */
-function ask({ title, body, action, danger, fields }) {
+/** A question in a dialog. Resolves to the form's values, or null. With `work`, the dialog stays open
+ *  until that went well, so nobody has to fill it in twice. */
+function ask({ title, body, action, danger, fields, work }) {
   const d = $('ask');
   return new Promise((done) => {
     let answer = null;
-    const form = el('form', { class: 'stack', on: { submit: (e) => { e.preventDefault(); answer = Object.fromEntries(new FormData(form)); d.close(); } } },
-      el('h2', null, title), body, fields,
+    const problem = el('p', { class: 'problem', role: 'alert' });
+    const submit = async (e) => {
+      e.preventDefault();
+      const values = Object.fromEntries(new FormData(form)), b = form.querySelector('button[type=submit]');
+      if (work) {
+        b.disabled = true;
+        problem.textContent = '';
+        try { await work(values); } catch (err) { problem.textContent = clean(err.message); b.disabled = false; return; }
+      }
+      answer = values;
+      if (form.isConnected) d.close();
+    };
+    const form = el('form', { class: 'stack', on: { submit } },
+      el('h2', null, title), body, fields, problem,
       el('div', { class: 'row' },
         el('button', { type: 'submit', class: danger ? 'danger' : 'main' }, action),
         el('button', { type: 'button', on: { click: () => d.close() } }, 'Cancel')));
@@ -129,7 +144,7 @@ const press = (work) => async (e) => {
 const button = (label, work, cls, key) => el('button', { type: 'button', class: cls, 'data-key': key || label, on: { click: press(work) } }, label);
 
 // ------------------------------------------------------------------ connection
-let socket, ready, nextId = 1, retry = 0;
+let socket, ready, nextId = 1, retry = 0, scopes = [];
 const waiting = new Map();
 
 function connect() {
@@ -138,7 +153,7 @@ function connect() {
     socket = s;
     s.onopen = async () => {
       try {
-        await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } });
+        ({ scopes } = await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } }));
       } catch { s.close(); return; }
       retry = 0;
       $('offline').hidden = true;
@@ -322,6 +337,16 @@ const requests = {
   ],
 };
 
+// ------------------------------------------------------------------ forms for work that goes on by itself
+const folderField = (workspaces, value) => [
+  el('label', null, 'Folder on the computer that runs Stewpot', el('input', { name: 'workspace', required: true, value: value || workspaces[0] || '', list: 'folders', autocomplete: 'off' })),
+  el('datalist', { id: 'folders' }, workspaces.map((w) => el('option', { value: w })))];
+const pickField = (label, name, value, options, on) => el('label', null, label, el('select', { name, on }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t))));
+const MODES = [['manual', 'Ask before it changes anything'], ['plan', 'Only read and plan'], ['auto', 'Decide by itself, checked by a second model']];
+const modeField = (value) => pickField('What it may do', 'mode', value, MODES.some(([m]) => m === value) ? MODES : [...MODES, [value, 'Anything, without asking']]);
+const modelField = (value) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off' }));
+const numberOr = (v) => (v === '' || v === undefined ? undefined : Number(v));
+
 // ------------------------------------------------------------------ team
 const head = (title, ...actions) => el('div', { class: 'head' }, el('h1', { class: 'wrap' }, title), el('div', { class: 'row' }, actions));
 
@@ -332,10 +357,61 @@ function agentState(m) {
   return { look: 'resting', text: 'Idle' };
 }
 
+/** The fields for limits per day. */
+const limitFields = (daily) => {
+  const midnight = new Date().setUTCHours(24, 0, 0, 0);
+  return [
+    el('label', null, 'Most US dollars a day', el('input', { type: 'number', name: 'cost', min: '0.01', step: '0.01', value: daily?.max_cost_usd ?? '' })),
+    el('label', null, 'Most tokens a day', el('input', { type: 'number', name: 'tokens', min: '1', step: '1', value: daily?.max_tokens ?? '' })),
+    el('p', { class: 'small quiet' }, `Leave empty for no limit. Its helpers count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
+  ];
+};
+const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) }; return d.max_cost_usd || d.max_tokens ? d : undefined; };
+
+async function newAgent() {
+  const { workspaces } = await places();
+  await ask({
+    title: 'New agent', action: 'Create agent',
+    fields: [
+      el('label', null, 'Name', el('input', { name: 'name', required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', title: 'Letters, digits, - and _', autocomplete: 'off' })),
+      el('label', null, 'What is it for?', el('textarea', { name: 'description', rows: 3 }), el('span', { class: 'small quiet' }, 'The agent reads this too.')),
+      folderField(workspaces),
+      modeField('manual'),
+      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField(), limitFields())),
+    ],
+    work: async (f) => {
+      await call('agent/create', {
+        name: f.name, description: f.description, daily: limitsOf(f),
+        session: { workspace: f.workspace, mode: f.mode, model: f.model.trim() || undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] },
+      });
+      toast(`Created ${f.name}. Open it to give it work.`);
+    },
+  });
+  refresh(true);
+}
+
+const setLimits = (name) => async () => {
+  const { spec } = await call('agent/get', { name });
+  await ask({
+    title: `Daily limits of ${name}`, action: 'Save limits', fields: limitFields(spec.daily),
+    // The call replaces both settings, so the other one goes along.
+    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), peers: spec.peers }); toast(limitsOf(f) ? 'Limits saved' : 'Limits lifted'); },
+  });
+  refresh(true);
+};
+
 const team = {
   title: 'Team',
-  load: () => call('agent/team'),
-  draw: ({ members }) => {
+  load: async () => {
+    const [{ members }, { agents }] = await Promise.all([call('agent/team'), call('agent/list')]);
+    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])) };
+  },
+  draw: ({ members, daily }) => {
+    const limit = (m) => {
+      const d = daily[m.name] || {};
+      const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })].filter(Boolean);
+      return parts.length > 0 && el('span', { class: 'quiet' }, `limit ${parts.join(' or ')} a day`);
+    };
     const set = (m, method, withTeam) => async () => {
       await call(method, { name: m.name, team: withTeam });
       const done = method === 'agent/pause' ? 'Paused' : 'Resumed';
@@ -354,8 +430,9 @@ const team = {
           m.detail && m.state === 'active' && el('p', { class: 'small' }, firstLine(m.detail)),
           m.tasks.map((t) => el('p', { class: 'small' }, `Task ${t}`)),
           m.workers.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.workers.length, 'helper')}: ${m.workers.map((w) => w.name).join(', ')}`)),
-        el('div', { class: 'cost small' }, el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)),
+        el('div', { class: 'cost small' }, el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`), ' ', limit(m)),
         el('div', { class: 'row' },
+          button('Limits', setLimits(m.name), 'plain', `l${m.name}`),
           button(step[0], set(m, step[1], false), '', `p${m.name}`),
           leads && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`))));
       li.firstChild.style.setProperty('--depth', Math.min(depth, 4));
@@ -377,11 +454,11 @@ const team = {
       refresh();
     };
     if (!members.length) {
-      return [head('Team'), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'Create one on the computer that runs Stewpot:'), el('pre', null, 'stewpot agents create builder --description "builds what we plan"'))];
+      return [head('Team'), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'An agent has a name, a job and its own session. It keeps what it learns, and others can write to it.'), el('div', { class: 'row' }, button('New agent', newAgent, 'main')))];
     }
     const count = (a) => active.filter((m) => m.activity === a).length;
     return [
-      head('Team', active.length > 0 && button('Pause all', pauseAll)),
+      head('Team', active.length > 0 && button('Pause all', pauseAll), button('New agent', newAgent, 'main')),
       el('p', { class: 'quiet' }, `${count('working')} working, ${count('waiting')} waiting, ${count('idle')} idle, ${members.length - active.length} paused or stopped`),
       el('br'),
       el('ul', { class: 'list' }, rows),
@@ -799,6 +876,128 @@ const memory = (() => {
   };
 })();
 
+// ------------------------------------------------------------------ schedules
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const UNITS = { s: 'second', m: 'minute', h: 'hour', d: 'day' };
+const two = (n) => String(n).padStart(2, '0');
+
+/** Take the time of a schedule apart, as the form shows it. What the form has no fields for stays `cron`. */
+function readWhen(when) {
+  const at = when.indexOf(':'), rest = when.slice(at + 1).trim();
+  const cron = rest.match(/^(\d{1,2}) +(\d{1,2}) +\* +\* +(\*|1-5|[0-7])$/), every = rest.match(/^(\d+)([smhd]?)$/);
+  switch (when.slice(0, at)) {
+    case 'once': return { kind: 'once', at: rest };
+    case 'every': return every ? { kind: 'every', n: Number(every[1]), unit: every[2] || 's' } : { kind: 'cron', cron: rest };
+    default: return cron ? { kind: { '*': 'day', '1-5': 'weekdays' }[cron[3]] || 'week', time: `${two(cron[2])}:${two(cron[1])}`, day: Number(cron[3]) % 7 || 0, cron: rest } : { kind: 'cron', cron: rest };
+  }
+}
+
+function sayWhen(spec) {
+  const w = readWhen(spec.when);
+  const zone = spec.time_zone === HERE ? '' : `, ${spec.time_zone} time`;
+  const time = w.time && new Date(2000, 0, 1, ...w.time.split(':')).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  switch (w.kind) {
+    case 'once': return `Once, ${moment(w.at)}`;
+    case 'every': return w.n === 1 ? `Every ${UNITS[w.unit]}` : `Every ${w.n} ${UNITS[w.unit]}s`;
+    case 'day': return `Every day at ${time}${zone}`;
+    case 'weekdays': return `Monday to Friday at ${time}${zone}`;
+    case 'week': return `Every ${DAYS[w.day]} at ${time}${zone}`;
+    default: return `At "${w.cron}"${zone || `, ${HERE} time`}`;
+  }
+}
+
+function writeWhen(f) {
+  const [h, m] = (f.time || '0:0').split(':').map(Number);
+  switch (f.kind) {
+    case 'once': return `once:${new Date(f.at).toISOString()}`;
+    case 'every': return `every:${f.n}${f.unit}`;
+    case 'cron': return `cron:${f.cron.trim()}`;
+    default: return `cron:${m} ${h} * * ${{ day: '*', weekdays: '1-5' }[f.kind] || f.day}`;
+  }
+}
+
+/** The dialog for a new schedule, or to change the one of this name. */
+async function editSchedule(name) {
+  // Saving sends all of it, so it starts from what it is now and not from what the page showed.
+  const [{ workspaces, agents }, all] = await Promise.all([places(), name && call('schedule/list')]);
+  const old = all && all.schedules.find((s) => s.spec.name === name)?.spec;
+  if (name && !old) { refresh(true); throw new Error(`${name} is gone`); }
+  const now = old ? readWhen(old.when) : { kind: 'day', time: '08:00' };
+  const start = new Date(now.at || Date.now() + 3600e3);
+  const at = `${start.getFullYear()}-${two(start.getMonth() + 1)}-${two(start.getDate())}T${two(start.getHours())}:${two(now.at ? start.getMinutes() : 0)}`;
+  const zones = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : [];
+  const part = (kinds, ...nodes) => el('fieldset', { 'data-for': kinds }, nodes);
+  const parts = [
+    part('week', pickField('Day', 'day', String(now.day ?? 1), [1, 2, 3, 4, 5, 6, 0].map((d) => [String(d), DAYS[d]]))),
+    part('day weekdays week', el('label', null, 'Time', el('input', { type: 'time', name: 'time', required: true, value: now.time || '08:00' }))),
+    part('every', el('label', null, 'Every', el('input', { type: 'number', name: 'n', required: true, min: '1', step: '1', value: now.n || 6 })),
+      pickField('Unit', 'unit', now.unit || 'h', Object.entries(UNITS).filter(([u]) => u !== 's' || now.unit === 's').map(([u, t]) => [u, `${t}s`]))),
+    part('once', el('label', null, `Date and time (${HERE})`, el('input', { type: 'datetime-local', name: 'at', required: true, value: at }))),
+    part('cron', el('label', null, 'Minute, hour, day of month, month, day of week', el('input', { name: 'cron', required: true, value: now.cron || '0 8 * * *', autocomplete: 'off', spellcheck: false }))),
+    part('day weekdays week cron', el('label', null, 'Time zone', el('input', { name: 'zone', required: true, value: old && now.kind !== 'once' && now.kind !== 'every' ? old.time_zone : HERE, list: 'zones', autocomplete: 'off' })), el('datalist', { id: 'zones' }, zones.map((z) => el('option', { value: z })))),
+  ];
+  // A disabled part is neither checked nor sent.
+  const pick = (kind) => { for (const p of parts) p.hidden = p.disabled = !p.dataset.for.split(' ').includes(kind); };
+  pick(now.kind);
+  const names = agents.map((a) => a.spec.name);
+  if (old?.resume && !names.includes(old.resume)) names.push(old.resume);
+  await ask({
+    title: old ? `Change ${old.name}` : 'New schedule', action: old ? 'Save changes' : 'Create schedule',
+    fields: [
+      !old && el('label', null, 'Name', el('input', { name: 'name', required: true, pattern: '[A-Za-z0-9._\\-]{1,64}', title: 'Letters, digits, - _ and .', autocomplete: 'off' })),
+      el('label', null, 'What should it do?', el('textarea', { name: 'prompt', rows: 4, required: true, value: old?.prompt || '' }), el('span', { class: 'small quiet' }, 'Write down all it needs to know. Nobody may be there to ask.')),
+      folderField(workspaces, old?.workspace),
+      pickField('When', 'kind', now.kind, [['day', 'Every day'], ['weekdays', 'Monday to Friday'], ['week', 'Every week'], ['every', 'Again and again'], ['once', 'Once'], ['cron', 'Other times (cron)']], { change: (e) => pick(e.target.value) }),
+      parts,
+      modeField(old?.mode || 'manual'),
+      el('details', null, el('summary', null, 'More choices'), el('div', { class: 'stack' }, el('span'),
+        pickField('Where it works', 'resume', old?.resume || '', [['', 'In a new session each time'], ...names.map((n) => [n, `In the session of ${n}`])]),
+        pickField('Times that passed while Stewpot was off', 'missed', old?.missed || 'run_once', [['run_once', 'Run once for all of them'], ['run_all', 'Run for each'], ['skip', 'Leave them out']]),
+        pickField('When the last run is still going', 'overlap', old?.overlap || 'skip', [['skip', 'Leave the new run out'], ['queue', 'Wait for it'], ['replace', 'Stop it']]),
+        modelField(old?.model))),
+    ],
+    work: async (f) => {
+      await call(old ? 'schedule/update' : 'schedule/create', {
+        ...old, name: old ? old.name : f.name, prompt: f.prompt, workspace: f.workspace, when: writeWhen(f), time_zone: f.zone || HERE,
+        mode: f.mode, missed: f.missed, overlap: f.overlap, resume: f.resume || undefined, model: f.model.trim() || undefined,
+      });
+      toast(old ? `Changed ${old.name}` : `Created ${f.name}`);
+    },
+  });
+  refresh(true);
+}
+
+const schedules = {
+  title: 'Schedules',
+  load: () => call('schedule/list'),
+  draw: ({ schedules: all }) => {
+    const may = scopes.includes('manage_schedules');
+    const run = (name) => async () => { const s = await call('schedule/run', { name }); toast(`Started ${name}`); location.hash = `#/session/${s.session_id}`; };
+    const remove = (name) => async () => {
+      const f = await ask({ title: `Remove ${name}?`, body: el('p', null, 'It does not run again. Sessions it started stay.'), action: 'Remove', danger: true, work: () => call('schedule/delete', { name }) });
+      if (f) { toast(`Removed ${name}`); refresh(true); }
+    };
+    const outcome = (r) => ({ ok: 'Started', failed: 'Failed', skipped: 'Left out' }[r.outcome] || r.outcome);
+    const one = ({ spec, next_fire: next, history }) => el('li', { class: 'stack' },
+      el('div', { class: 'wrap' },
+        el('h2', null, spec.name),
+        el('p', null, sayWhen(spec)),
+        el('p', { class: 'quiet' }, next ? `Next: ${moment(next)}` : 'Does not run again')),
+      el('p', { class: 'text' }, spec.prompt),
+      el('p', { class: 'small quiet wrap' }, `In ${short(spec.workspace)}${spec.resume ? `, in the session of ${spec.resume}` : ''}. ${{ manual: 'It asks before it changes anything.', plan: 'It only reads and plans.', auto: 'It decides by itself, checked by a second model.' }[spec.mode] || 'It does anything without asking.'}`),
+      history.length > 0 ? el('details', { 'data-key': `h${spec.name}` },
+        el('summary', null, 'Last run ', ago(history[0].at), history[0].outcome !== 'ok' && el('span', { class: history[0].outcome === 'failed' ? 'bad' : 'quiet' }, `, ${outcome(history[0]).toLowerCase()}`)),
+        el('ul', { class: 'runs' }, history.map((r) => el('li', { class: r.outcome === 'failed' ? 'bad' : null }, `${outcome(r)} ${moment(r.at)}`, r.session_id && [' ', el('a', { href: `#/session/${r.session_id}`, 'aria-label': `Session of the run at ${moment(r.at)}` }, 'Open session')])))) : el('p', { class: 'small quiet' }, 'Has not run yet'),
+      may && el('div', { class: 'row' }, button('Run now', run(spec.name), '', `r${spec.name}`), button('Change', () => editSchedule(spec.name), '', `c${spec.name}`), button('Remove', remove(spec.name), 'danger', `x${spec.name}`)));
+    return [
+      head('Schedules', may && all.length > 0 && button('New schedule', () => editSchedule(), 'main')),
+      !may && [el('p', null, 'This browser was signed in before schedules could be changed here. To change them, sign it out under ', el('a', { href: '#/devices' }, 'Devices'), ' and sign in with a new link.'), el('br')],
+      all.length ? [el('p', { class: 'quiet' }, `Times are in your time zone, ${HERE}, unless another is named.`), el('br'), el('ul', { class: 'list' }, all.map(one))]
+        : el('div', { class: 'empty' }, el('h2', null, 'No schedules yet'), el('p', null, 'A schedule gives an agent work at set times, such as a report every morning.'), may && el('div', { class: 'row' }, button('New schedule', () => editSchedule(), 'main'))),
+    ];
+  },
+};
+
 // ------------------------------------------------------------------ devices
 const devices = {
   title: 'Devices',
@@ -873,10 +1072,10 @@ async function news() {
   }
 }
 
-const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, ['artifacts', 'memory', 'notices', 'devices'].map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
+const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, ['schedules', 'artifacts', 'memory', 'notices', 'devices'].map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
 
 // ------------------------------------------------------------------ screens
-const SCREENS = { team, requests, sessions, tasks, artifacts, memory, notices, devices, more };
+const SCREENS = { team, requests, sessions, tasks, schedules, artifacts, memory, notices, devices, more };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 
 function drawNav() {
@@ -884,7 +1083,7 @@ function drawNav() {
   const current = { session: 'sessions', artifact: 'artifacts' }[now] || now || 'team';
   const link = (k, cls) => el('a', { href: `#/${k}`, class: cls, 'aria-current': current === k ? 'page' : null }, SCREENS[k].title,
     k === 'requests' && waitingCount > 0 && el('span', { class: 'count', 'aria-label': `${waitingCount} waiting` }, waitingCount));
-  const extra = ['artifacts', 'memory', 'notices', 'devices'];
+  const extra = ['schedules', 'artifacts', 'memory', 'notices', 'devices'];
   const last = link('more', 'more');
   if (extra.includes(current)) last.setAttribute('aria-current', 'page');
   $('nav').replaceChildren(el('div', { class: 'brand' }, el('img', { src: '/mark.svg', alt: '', width: 36, height: 36 }), 'Stewpot'),

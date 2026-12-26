@@ -264,8 +264,25 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     let policy = call(&mut s, "policy/get", json!({"session_id": r["result"]["session_id"]})).await;
     assert!(policy["result"]["deny"].to_string().contains("mine"), "{r} {policy}");
 
-    let mut bad = base;
+    let mut bad = base.clone();
     bad["mcp_servers"] = json!([{"name": "x", "command": "/usr/bin/true"}]);
-    let r = call(&mut s, "session/create", bad).await;
+    let r = call(&mut s, "session/create", bad.clone()).await;
     assert_eq!(r["error"]["data"]["code"], "forbidden", "{r}");
+
+    // Named agents made there are held to the same.
+    let agent = app.split("call('agent/create'").nth(1).unwrap().split("});").next().unwrap();
+    assert!(agent.contains(sources) && !agent.contains("mcp_servers") && !agent.contains("allow"), "{agent}");
+    let r = call(&mut s, "agent/create", json!({"name": "bad", "description": "d", "session": bad})).await;
+    assert_eq!(r["error"]["data"]["code"], "forbidden", "{r}");
+    let r = call(&mut s, "agent/create", json!({"name": "good", "description": "d", "session": base, "daily": {"max_tokens": 5}})).await;
+    let policy = call(&mut s, "policy/get", json!({"session_id": r["result"]["session_id"]})).await;
+    assert!(policy["result"]["deny"].to_string().contains("mine"), "{r} {policy}");
+
+    // A schedule cannot bring any, and its runs keep to the user's deny rules.
+    let mut spec = json!({"name": "n", "when": "every:9h", "time_zone": "UTC", "prompt": "go", "workspace": ws, "mode": "manual", "missed": "skip", "overlap": "skip", "model": "idle/x"});
+    spec["mcp_servers"] = json!([{"name": "x", "command": "/usr/bin/true"}]);
+    spec["allow"] = json!([{"id": "a", "match": "tool", "tool": "*"}]);
+    let r = call(&mut s, "schedule/create", spec).await;
+    let list = call(&mut s, "schedule/list", json!({})).await.to_string();
+    assert!(!list.contains("mcp_servers") && !list.contains("allow"), "{r} {list}");
 }

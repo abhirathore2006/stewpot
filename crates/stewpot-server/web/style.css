@@ -168,6 +168,8 @@ details > summary { cursor: pointer; }
 .artifact select { max-width: 28rem; }
 .artifact pre { max-height: 60vh; overflow: auto; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem; margin-bottom: 1.25rem; }
+.runs { margin: .5rem 0 0; padding-left: 1.25rem; }
+.runs li { padding: .25rem 0; }
 .group + .group { margin-top: 1.75rem; }
 .group > h2 { margin-bottom: .625rem; }
 
@@ -188,7 +190,7 @@ dialog::backdrop { background: #10222bb3; }
   h1 { font-size: 1.5rem; }
   .agent { grid-template-columns: 2.5rem minmax(0, 1fr); margin-left: calc(var(--depth, 0) * 1rem); }
   .agent .cost { grid-column: 2; display: block; text-align: left; }
-  .agent .cost strong::after { content: ','; }
+  .agent .cost > :not(:last-child)::after { content: ','; }
   .agent .row { grid-column: 2; justify-content: flex-start; }
   .ticket .row button { flex: 1 1 auto; }
   .session { min-height: calc(100dvh - 5rem - env(safe-area-inset-bottom)); }
