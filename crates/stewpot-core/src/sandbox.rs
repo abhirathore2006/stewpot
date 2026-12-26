@@ -327,7 +327,8 @@ pub(crate) async fn run_streams(
     let mut kept: Vec<u8> = Vec::new();
     let due = tokio::time::Instant::now() + limits.wall;
     let deadline = tokio::time::sleep_until(due);
-    let watch = crate::limits::watch(pid, limits);
+    let over = std::sync::Arc::new(std::sync::OnceLock::new());
+    let watch = crate::limits::watch(pid, limits, over.clone());
     tokio::pin!(deadline, watch);
     let mut streams_done = false;
     let mut exited = None;
@@ -369,9 +370,8 @@ pub(crate) async fn run_streams(
                 out.timed_out = true;
                 break None;
             }
-            over = &mut watch => {
+            _ = &mut watch => {
                 let _ = child.wait().await;
-                out.over = Some(over);
                 break None;
             }
             _ = cancel.cancelled() => {
@@ -382,7 +382,8 @@ pub(crate) async fn run_streams(
             }
         }
     };
-    out.status = status;
+    out.over = over.get().copied();
+    out.status = status.filter(|_| out.over.is_none());
     out.output = String::from_utf8_lossy(&kept).into_owned();
     Ok(out)
 }

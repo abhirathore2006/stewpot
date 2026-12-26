@@ -12,6 +12,7 @@
 //! over. Something that takes gigabytes within that time gets further than its limit. On Linux the
 //! kernel is told to end commands before Stewpot when memory runs out, which covers that case.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::sandbox::ResourceLimits;
@@ -129,7 +130,7 @@ impl LimitsToml {
 
 /// Limits no ordinary build comes near on this computer.
 fn default() -> LimitsToml {
-    static ONCE: std::sync::OnceLock<LimitsToml> = std::sync::OnceLock::new();
+    static ONCE: OnceLock<LimitsToml> = OnceLock::new();
     *ONCE.get_or_init(|| {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
         LimitsToml {
@@ -148,8 +149,11 @@ fn memory_for(total: u64) -> u64 {
     (total / 4 * 3).max(total.min(8 * GB))
 }
 
-/// Never answers unless the command goes over a limit. Then everything it started has been ended.
-pub(crate) async fn watch(root: u32, limits: &ResourceLimits) -> Over {
+/// Never ends unless the command goes over a limit. Then everything it started has been ended.
+///
+/// `over` is set before that, because the caller may notice that the command is gone before this
+/// returns.
+pub(crate) async fn watch(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
     let l = (limits.memory_bytes, limits.cpu_secs, limits.processes);
     if root <= 1 || l == (None, None, None) {
         return std::future::pending().await;
@@ -157,7 +161,8 @@ pub(crate) async fn watch(root: u32, limits: &ResourceLimits) -> Over {
     let mut pause = Duration::from_millis(100);
     loop {
         tokio::time::sleep(pause).await;
-        let (over, near) = tokio::task::spawn_blocking(move || {
+        let told = over.clone();
+        let (ended, near) = tokio::task::spawn_blocking(move || {
             let u = sys::look(root, l.0);
             let over = match l {
                 (Some(m), _, _) if u.memory > m => Some(Over::Memory(m)),
@@ -165,15 +170,19 @@ pub(crate) async fn watch(root: u32, limits: &ResourceLimits) -> Over {
                 (_, _, Some(p)) if u.pids.len() as u64 > p => Some(Over::Processes(p)),
                 _ => None,
             };
-            if over.is_some() {
+            if let Some(o) = over {
+                let _ = told.set(o);
                 sys::end(root, &u.pids);
+                // The slowest case for the caller, which the tests should meet every time.
+                #[cfg(test)]
+                std::thread::sleep(Duration::from_millis(30));
             }
-            (over, l.0.is_some_and(|m| u.memory > m / 2) || l.2.is_some_and(|p| u.pids.len() as u64 > p / 2))
+            (over.is_some(), l.0.is_some_and(|m| u.memory > m / 2) || l.2.is_some_and(|p| u.pids.len() as u64 > p / 2))
         })
         .await
         .unwrap_or_default();
-        if let Some(o) = over {
-            return o;
+        if ended {
+            return;
         }
         // Looking takes a few milliseconds, so it is done less often once nothing is near.
         pause = Duration::from_millis(100).max(if near { Duration::ZERO } else { (pause * 2).min(Duration::from_millis(500)) });
@@ -462,6 +471,17 @@ mod tests {
             let busy = sh("(while :; do :; done) & while :; do :; done", ResourceLimits { cpu_secs: Some(1), ..Default::default() });
             let (many, busy) = tokio::join!(many, busy);
             assert_eq!((many.over, busy.over), (Some(Over::Processes(5)), Some(Over::Cpu(1))));
+        }
+
+        #[tokio::test]
+        async fn the_limit_is_named_even_when_the_command_is_gone_first() {
+            // Ending a command closes its output, which may be noticed before the watcher returns.
+            for _ in 0..3 {
+                let all = (0..5).map(|_| sh("sleep 15 & sleep 15 & sleep 15 & wait", ResourceLimits { processes: Some(2), ..Default::default() }));
+                for out in futures::future::join_all(all).await {
+                    assert_eq!((out.over, out.status), (Some(Over::Processes(2)), None));
+                }
+            }
         }
     }
 }
