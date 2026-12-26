@@ -286,6 +286,11 @@ pub async fn run_turn(
         if cancel.is_cancelled() || rt.stopping.is_cancelled() {
             break 'turn ("interrupted", None, None);
         }
+        // Paused, perhaps from another process.
+        let meta = lock(&s.meta).clone();
+        if crate::agents::held(&rt, &meta) {
+            break 'turn ("paused", Some("This agent was paused.".into()), None);
+        }
         // Budgets (CTX-5).
         if let Some(b) = check_budgets(&s, &budgets, steps, max_steps, started) {
             s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
@@ -740,7 +745,7 @@ async fn handle_call(
                         None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
                         None => "no allow rule matches this call".to_string(),
                     };
-                    match ask_user(rt, s, &meta, &spec.name, &plan.summary, &input, &reason, cancel).await {
+                    match ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, &reason, cancel).await {
                         Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
                         Some(ApprovalDecision::AllowSession) => {
                             lock(&s.live).session_approved.insert(sig.clone());
@@ -828,7 +833,8 @@ async fn ask_user(
     rt: &Arc<Runtime>,
     s: &Arc<Session>,
     meta: &EventMeta,
-    tool: &str,
+    spec: &ToolSpec,
+    (action, effect): (&policy::Action, Effect),
     summary: &str,
     input: &Value,
     reason: &str,
@@ -836,13 +842,14 @@ async fn ask_user(
 ) -> Option<ApprovalDecision> {
     let request_id = crate::ids::new_id("req");
     let (tx, rx) = oneshot::channel();
-    lock(&s.approvals).insert(request_id.clone(), tx);
+    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone() };
+    lock(&s.approvals).insert(request_id.clone(), open);
     let timeout = rt.cfg.approval_timeout;
     lock(&s.live).state = SessionState::Waiting;
     s.emit(
         EventKind::ApprovalRequested {
             request_id: request_id.clone(),
-            tool: tool.into(),
+            tool: spec.name.clone(),
             summary: summary.into(),
             input: input.clone(),
             reason: reason.into(),
@@ -850,6 +857,7 @@ async fn ask_user(
         },
         meta.clone(),
     );
+    crate::agents::ask_leader(rt, s, &request_id, input, reason);
     let answer = tokio::select! {
         r = rx => r.ok(),
         _ = tokio::time::sleep(timeout) => None,
@@ -865,10 +873,16 @@ async fn ask_user(
         lock(&s.live).state = SessionState::Running;
     }
     s.emit(
-        EventKind::ApprovalResolved { request_id, decision: answer.unwrap_or(ApprovalDecision::Reject), timed_out: answer.is_none() },
+        EventKind::ApprovalResolved {
+            request_id,
+            decision: answer.as_ref().map_or(ApprovalDecision::Reject, |a| a.decision),
+            timed_out: answer.is_none(),
+            by: answer.as_ref().and_then(|a| a.by.clone()),
+            reason: answer.as_ref().and_then(|a| a.reason.clone()),
+        },
         meta.clone(),
     );
-    answer
+    answer.map(|a| a.decision)
 }
 
 async fn client_call(

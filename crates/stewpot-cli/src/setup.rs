@@ -50,6 +50,14 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
             default = Some((id, model));
         }
     }
+    let chatgpt = stewpot_providers::ChatGptProvider::new(&engine_config(common)?.data_dir);
+    if let Some(models) = chatgpt.models() {
+        reg.add(Arc::new(chatgpt));
+        // Keys set in the environment come first: they were there before the sign-in.
+        if let (None, Some(m)) = (&default, models.first()) {
+            default = Some(("chatgpt".into(), m.slug.clone()));
+        }
+    }
     if let Ok(m) = std::env::var("STEWPOT_MODEL") {
         if let Some((p, model)) = m.split_once('/') {
             default = Some((p.into(), model.into()));

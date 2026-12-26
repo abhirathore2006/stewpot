@@ -133,6 +133,7 @@ fn block_to_wire(b: &ContentBlock) -> Option<Value> {
         }
         // The API only accepts thinking blocks it signed; unsigned ones (from
         // another provider) are dropped.
+        ContentBlock::Thinking { signature: Some(sig), .. } if sig.starts_with(crate::chatgpt::REASONING_PREFIX) => return None,
         ContentBlock::Thinking { thinking, signature: Some(sig) } => {
             json!({"type": "thinking", "thinking": thinking, "signature": sig})
         }

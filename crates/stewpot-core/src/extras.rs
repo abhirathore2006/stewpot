@@ -62,6 +62,8 @@ pub struct LongRun {
     pub(crate) sent: Mutex<HashMap<SessionId, u32>>,
     /// Subagents started per session (SUB-4 fan-out).
     pub(crate) children: Mutex<HashMap<SessionId, u32>>,
+    /// Held while the named agents are changed.
+    pub(crate) agents: Mutex<()>,
     /// Scheduler state.
     pub(crate) scheduler: crate::schedule::SchedulerState,
 }
@@ -119,6 +121,11 @@ pub(crate) fn wake(rt: &Arc<Runtime>, s: &Arc<Session>, cause: String, why: Stri
     // What a stopping server leaves in an inbox is not lost: it is in the log, and the turn that
     // continues after the restart sees it.
     if lock(&s.meta).closed || rt.stopping.is_cancelled() {
+        return;
+    }
+    // A paused agent keeps what arrived in its inbox and is woken when it is resumed.
+    let meta = lock(&s.meta).clone();
+    if crate::agents::held(rt, &meta) {
         return;
     }
     let turn_id = new_id("turn");

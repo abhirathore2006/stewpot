@@ -53,12 +53,12 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-13 | **Named agents** | Missing. The planned `agent/*` methods do not exist | Create, pause, resume, stop; each with its own mode, rules, credentials and budget; restart after a crash |
+| CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; in the web app |
 | CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
 | CLD-9 | **Approvals that wait for days** | Partial. Expire to "reject" after 5 minutes by default; held in memory | Saved, survive a restart, answerable from any client |
 | CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
-| CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session | Daily limits per agent; stop everything at once, subagents included |
+| CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session. `agent/pause_all` stops everything, subagents included | Daily limits per agent, shared by an agent and its workers |
 | CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row | Idempotency keys that survive a restart |
 
 ### Orchestration
@@ -71,7 +71,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-39 | **One view of the whole team** | Partial. Child sessions record their parent | See who is doing what, waiting for whom, and the cost; pause or stop the whole tree |
 | CLD-40 | **Passing work by reference** | Missing | Agents share artifacts instead of pasting content. A message never grants permission |
 
-| CLD-50 | **A leader that takes decisions** | Missing. A parent agent can start subagents, but cannot approve their actions | The user names the leader and sets its authority. See below |
+| CLD-50 | **A leader that takes decisions** | Built. `agent/set_leader`: a leader answers its workers' approval requests, within the limits below | Answer workers' questions; work across processes; assign work through the shared task list (CLD-37) |
 
 **What a leader may do.** Plan, assign and reorder work, start and stop workers, answer their questions, accept or
 return results, and approve worker actions inside the authority the user gave it.
@@ -85,7 +85,7 @@ still applies to approved actions. Each decision is logged as the leader's, with
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects. `stewpot reviewer-test` measures a model on 44 labelled commands | More cases, from real use |
-| CLD-52 | **Choose the mode and the reviewer model** | Partial. Both can be set per session from the CLI, config and SDKs | Per named agent (CLD-13) and in the web app (CLD-44) |
+| CLD-52 | **Choose the mode and the reviewer model** | Mostly built. Set per session, and per named agent when it is created | In the web app (CLD-44) |
 | CLD-53 | **Choose how much is checked** | Built. `review_all` sends every action to the model, and `reviewer_guidance` adds the user's own instructions | |
 | CLD-54 | **Explain and account for each check** | Built. The approval request shows the reviewer's reason, and its tokens count toward budgets | |
 
@@ -154,6 +154,23 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 **Exit test for stage 1:** a person installs Stewpot on a small server, starts a team of agents from the web, and closes
 the laptop. The server is killed several times. The work finishes with every log intact and no action silently
 repeated, approvals reach the owner, and the result is published to a link.
+
+## Suggested by a second reviewer
+
+Codex reviewed the code on 2026-12-26 and ranked 15 additions. Ten were already here: CLD-9 (its first choice), 7, 14, 11,
+4, 37 and 38, 24, 20, 26 and 45. New ones, in its order:
+
+| ID | Capability | What the user gets |
+| --- | --- | --- |
+| CLD-55 | **Isolated workspaces** | Several agents try the same task in separate copies; compare, and keep the changes you want |
+| CLD-56 | **Personal evaluation** | Turn past sessions into tests; compare models, prompts and rules on them before changing defaults |
+| CLD-57 | **Sandboxed extensions** | Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3) |
+| CLD-58 | **Context inspector** | See what the model will receive and what each part costs; pin or leave out parts |
+| CLD-59 | **Policy simulation** | See how a rule change would have affected past calls |
+
+It also named design problems to fix along the way: a waiting approval lives inside the running turn, which CLD-9 must change;
+`agent.rs` does too much; and the ways of starting work (subagent, schedule, agent, hook) each work out their permissions
+separately.
 
 ## Working assumptions
 

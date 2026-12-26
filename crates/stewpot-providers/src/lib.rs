@@ -8,6 +8,8 @@
 //!   prompt caching on the system prompt and tool list (MDL-5).
 //! - [`OpenAiProvider`] (`openai` or any configured ID): OpenAI-compatible Chat
 //!   Completions, including local endpoints without an API key (MDL-4).
+//! - [`ChatGptProvider`] (`chatgpt`): the Responses API on the user's own ChatGPT plan, after
+//!   signing in with ChatGPT.
 //! - [`FakeProvider`] (`fake`): a scripted model for tests and deterministic
 //!   replay (SDK-9).
 //!
@@ -19,12 +21,14 @@
 #![forbid(unsafe_code)]
 
 pub mod anthropic;
+pub mod chatgpt;
 pub mod fake;
 mod http;
 pub mod openai;
 pub mod pricing;
 pub mod sse;
 
+pub use chatgpt::ChatGptProvider;
 pub use anthropic::{AnthropicProvider, ANTHROPIC_VERSION, DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_ANTHROPIC_MODEL};
 pub use fake::{FakeProvider, FakeScript, FakeScriptError, FakeStep, FakeToolCall, SCRIPT_EXHAUSTED_TEXT};
 pub use openai::{OpenAiProvider, DEFAULT_OPENAI_BASE_URL};

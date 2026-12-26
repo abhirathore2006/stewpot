@@ -382,6 +382,12 @@ pub enum EventKind {
         /// True when nobody answered in time.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         timed_out: bool,
+        /// Name of the leading agent that answered. Absent when the user did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// The leader's reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// The core asks the user a question.
     #[serde(rename = "question.requested")]

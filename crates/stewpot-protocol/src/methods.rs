@@ -815,6 +815,87 @@ pub struct ScheduleListResult {
     pub schedules: Vec<ScheduleInfo>,
 }
 
+// ------------------------------------------------------------------ named agents
+
+/// A long-running agent with a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSpec {
+    /// Name: letters, digits, `-` and `_`. Its session has the same name.
+    pub name: String,
+    /// What it is for. The agent sees this too.
+    #[serde(default)]
+    pub description: String,
+    /// How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent`
+    /// are filled in.
+    pub session: SessionCreateParams,
+    /// The agent that may decide on its approval requests, besides the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<AgentLeader>,
+}
+
+/// Who leads an agent, and how far that goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentLeader {
+    /// Name of the leading agent.
+    pub agent: String,
+    /// Let it approve destructive actions and publishing too. Otherwise those go to the user only.
+    #[serde(default)]
+    pub destructive: bool,
+}
+
+/// Whether an agent may work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It works when it is given something to do.
+    Active,
+    /// It does nothing until it is resumed. Messages to it are kept.
+    Paused,
+    /// Like paused, and its session is closed.
+    Stopped,
+}
+
+/// A named agent and what it is doing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentInfo {
+    /// Its settings.
+    pub spec: AgentSpec,
+    /// State.
+    pub state: AgentState,
+    /// Its session.
+    pub session_id: SessionId,
+    /// A turn is running in this process.
+    pub working: bool,
+    /// Tokens and cost so far.
+    pub usage: crate::Usage,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+}
+
+/// Parameters naming one agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRef {
+    /// Name.
+    pub name: String,
+}
+
+/// `agent/set_leader` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSetLeaderParams {
+    /// Agent to change.
+    pub name: String,
+    /// Its new leader. Absent: only the user decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<AgentLeader>,
+}
+
+/// `agent/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentListResult {
+    /// Agents the client may see.
+    pub agents: Vec<AgentInfo>,
+}
+
 // ------------------------------------------------------------------ MCP servers
 
 /// One MCP server, as `mcp/list` shows it (MCP-33).
@@ -877,6 +958,15 @@ methods! {
     ScheduleUpdate = "schedule/update", Some(Scope::ManageSchedules), ScheduleSpec => ScheduleInfo;
     ScheduleDelete = "schedule/delete", Some(Scope::ManageSchedules), ScheduleRef => Empty;
     ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
+    AgentCreate = "agent/create", Some(Scope::ManageConfig), AgentSpec => AgentInfo;
+    AgentList = "agent/list", Some(Scope::ReadEvents), Empty => AgentListResult;
+    AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
+    AgentSetLeader = "agent/set_leader", Some(Scope::ManageConfig), AgentSetLeaderParams => AgentInfo;
+    AgentPause = "agent/pause", Some(Scope::SendTurns), AgentRef => AgentInfo;
+    AgentResume = "agent/resume", Some(Scope::SendTurns), AgentRef => AgentInfo;
+    AgentStop = "agent/stop", Some(Scope::SendTurns), AgentRef => AgentInfo;
+    AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
+    AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
 }
 

@@ -582,7 +582,7 @@ async fn continue_turns(rt: &Arc<Runtime>) {
     let cut_short = |m: &crate::session::SessionMeta| {
         m.unfinished && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
     };
-    for m in rt.all_meta().into_iter().filter(cut_short) {
+    for m in rt.all_meta().into_iter().filter(cut_short).filter(|m| !crate::agents::held(rt, m)) {
         let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
         let s = match crate::dispatch::live_session(rt, &client, &m.session_id).await {
             Ok(s) => s,

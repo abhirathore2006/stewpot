@@ -16,7 +16,7 @@ hash-chained log you can resume, fork, rewind and replay.
 
 ```sh
 cargo build --release -p stewpot-cli
-export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
+export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: see below
 
 ./target/release/stewpot doctor         # sandbox, providers, trust
 ./target/release/stewpot run "summarise this repo"
@@ -35,6 +35,20 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
 | `stewpot service [--ws addr] [--a2a] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp` | Agent Client Protocol on stdio, for editors such as Zed. |
 | `stewpot plugin install <dir>` | Install a plugin bundling skills, command tools, hooks and MCP servers. |
+
+### Using a plan you already pay for
+
+**ChatGPT:** `stewpot login chatgpt` opens your browser, and you allow Stewpot to use your plan. Models are then
+named `chatgpt/<model>`. This is OpenAI's documented [preview for open-source and locally hosted apps][siwc]. Usage
+counts towards your plan, and you can see and limit it in [ChatGPT's settings](https://chatgpt.com/settings/usage).
+`stewpot logout chatgpt` signs out. For your own server, sign in on your computer, then move `chatgpt.json` from
+Stewpot's data folder to the server's over SSH. Do not keep using it in both places: each renewal replaces the token.
+The sign-in has been tested against a stand-in for OpenAI's servers, not yet with a real account.
+
+**Claude:** not supported. Anthropic does not let other apps offer Claude sign-in or use a plan's tokens, so use an API
+key. Stewpot never reads the logins of Claude Code or Codex.
+
+[siwc]: https://developers.openai.com/siwc/token-sharing-open-source
 
 ## SDKs
 
@@ -90,6 +104,23 @@ A project's own config can turn `review_all` on, but cannot choose or instruct t
 
 `stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
 running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
+
+## Named agents and leaders
+
+```sh
+stewpot agents create boss --mode auto --description "plans and checks the work"
+stewpot agents create builder --leader boss --max-cost 5
+stewpot resume builder "add tests for the parser"
+stewpot agents list
+stewpot agents pause --all              # stop everything, subagents included
+```
+
+Each agent has its own session, mode, models, rules and budget. A paused agent keeps the messages it gets and sees them
+when it is resumed; pausing also reaches agents running in another Stewpot process, at their next step.
+
+When a worker needs approval, you and its leader are both asked, and the first answer counts. The log names the leader and
+its reason. A leader cannot approve what its own rules refuse. Destructive commands and publishing, such as `git push`, go
+to you alone unless you add `--leader-destructive`. The leader has to run in the same Stewpot process as the worker.
 
 ## The terminal interface
 
@@ -167,7 +198,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-protocol` | The client protocol: methods, events, types, flags and the JSON Schema |
 | `crates/stewpot-core` | The engine: event log, agent loop, sessions, tools, config, hooks, checkpoints |
 | `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy |
-| `crates/stewpot-providers` | Anthropic, OpenAI-compatible and scripted fake model providers |
+| `crates/stewpot-providers` | Anthropic, OpenAI-compatible, ChatGPT plan and scripted fake model providers |
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP) and shared-instance broker |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
@@ -202,7 +233,7 @@ Not built yet:
 - **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
   MCP Apps, file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** named agents (`agent/*`), webhooks, named time zones in schedules.
+- **Always-on:** approvals that wait for days, webhooks, named time zones in schedules.
 - **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

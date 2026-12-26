@@ -71,7 +71,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let s = live_session(rt, client, &r.session_id).await?;
             // Single-use, and must match an open request (CSEC-8).
             let tx = lock(&s.approvals).remove(&r.request_id).ok_or_else(|| RpcError::not_found("no open approval request with that ID"))?;
-            let _ = tx.send(r.decision);
+            let _ = tx.answer.send(crate::session::ApprovalAnswer { decision: r.decision, by: None, reason: None });
             ok(Empty {})
         }
         "question/respond" => {
@@ -215,6 +215,21 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "schedule/run" => {
             let r: ScheduleRef = params(p)?;
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
+        }
+        "agent/create" => ok(crate::agents::create(rt, client, params(p)?).await?),
+        "agent/list" => ok(crate::agents::list(rt, client)),
+        "agent/get" => ok(crate::agents::get(rt, client, &params::<AgentRef>(p)?.name)?),
+        "agent/set_leader" => {
+            let r: AgentSetLeaderParams = params(p)?;
+            ok(crate::agents::lead(rt, client, &r.name, r.leader)?)
+        }
+        "agent/pause" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Paused).await?),
+        "agent/resume" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Active).await?),
+        "agent/stop" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Stopped).await?),
+        "agent/pause_all" => ok(crate::agents::pause_all(rt, client)?),
+        "agent/delete" => {
+            crate::agents::delete(rt, client, &params::<AgentRef>(p)?.name).await?;
+            ok(Empty {})
         }
         "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
@@ -490,6 +505,10 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
 async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
     if rt.stopping.is_cancelled() {
         return Err(RpcError::new(ErrorCode::Unavailable, "the server is stopping; try again when it is back"));
+    }
+    let meta = check_visible(rt, client, &p.session_id)?;
+    if crate::agents::held(rt, &meta) {
+        return Err(RpcError::conflict("this agent is paused; resume it first"));
     }
     let s = live_session(rt, client, &p.session_id).await?;
     if let Some(key) = &p.idempotency_key {

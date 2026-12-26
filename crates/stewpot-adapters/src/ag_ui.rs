@@ -262,7 +262,7 @@ impl AgUiMapper {
                 out.push(Self::custom(custom::APPROVAL_REQUESTED, value));
                 out.push(self.state_snapshot());
             }
-            EventKind::ApprovalResolved { request_id, decision, timed_out } => {
+            EventKind::ApprovalResolved { request_id, decision, timed_out, .. } => {
                 self.pending.retain(|p| p.get("requestId").and_then(|r| r.as_str()) != Some(request_id.as_str()));
                 out.push(Self::custom(
                     custom::APPROVAL_RESOLVED,

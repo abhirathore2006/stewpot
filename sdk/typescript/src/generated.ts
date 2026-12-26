@@ -4,6 +4,71 @@
 /** Protocol version these types describe (SDK-10). */
 export const PROTOCOL_VERSION = "0.1";
 
+/** A named agent and what it is doing. */
+export interface AgentInfo {
+  /** Its settings. */
+  spec: AgentSpec;
+  /** State. */
+  state: AgentState;
+  /** Its session. */
+  session_id: SessionId;
+  /** A turn is running in this process. */
+  working: boolean;
+  /** Tokens and cost so far. */
+  usage: Usage;
+  /** Creation time, RFC 3339. */
+  created_at: string;
+}
+
+/** Who leads an agent, and how far that goes. */
+export interface AgentLeader {
+  /** Name of the leading agent. */
+  agent: string;
+  /** Let it approve destructive actions and publishing too. Otherwise those go to the user only. */
+  destructive?: boolean;
+}
+
+/** `agent/list` result. */
+export interface AgentListResult {
+  /** Agents the client may see. */
+  agents: AgentInfo[];
+}
+
+/** Parameters naming one agent. */
+export interface AgentRef {
+  /** Name. */
+  name: string;
+}
+
+/** `agent/set_leader` parameters. */
+export interface AgentSetLeaderParams {
+  /** Agent to change. */
+  name: string;
+  /** Its new leader. Absent: only the user decides. */
+  leader?: AgentLeader | null;
+}
+
+/** A long-running agent with a name. */
+export interface AgentSpec {
+  /** Name: letters, digits, `-` and `_`. Its session has the same name. */
+  name: string;
+  /**
+   * How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent`
+   * are filled in.
+   */
+  session: SessionCreateParams;
+  /** What it is for. The agent sees this too. */
+  description?: string;
+  /** The agent that may decide on its approval requests, besides the user. */
+  leader?: AgentLeader | null;
+}
+
+/** Whether an agent may work. */
+export type AgentState =
+  | "active" // It works when it is given something to do.
+  | "paused" // It does nothing until it is resumed. Messages to it are kept.
+  | "stopped"; // Like paused, and its session is closed.
+
 /** An answer to an approval request (POL-9). */
 export type ApprovalDecision =
   | "allow_once" // Allow this call only.
@@ -506,6 +571,10 @@ export interface EventApprovalResolved extends EventBase {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
+  /** Name of the leading agent that answered. Absent when the user did. */
+  by?: string | null;
+  /** The leader's reason. */
+  reason?: string | null;
   /** True when nobody answered in time. */
   timed_out?: boolean;
 }
@@ -1651,6 +1720,15 @@ export type EventType = Event["type"];
 
 /** Parameter and result types of every method. */
 export interface Methods {
+  "agent/create": { params: AgentSpec; result: AgentInfo };
+  "agent/delete": { params: AgentRef; result: Empty };
+  "agent/get": { params: AgentRef; result: AgentInfo };
+  "agent/list": { params: Empty; result: AgentListResult };
+  "agent/pause": { params: AgentRef; result: AgentInfo };
+  "agent/pause_all": { params: Empty; result: AgentListResult };
+  "agent/resume": { params: AgentRef; result: AgentInfo };
+  "agent/set_leader": { params: AgentSetLeaderParams; result: AgentInfo };
+  "agent/stop": { params: AgentRef; result: AgentInfo };
   "approval/respond": { params: ApprovalRespondParams; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
@@ -1696,6 +1774,15 @@ export type MethodName = keyof Methods;
 
 /** Scope each method needs; `null` for methods callable before authentication. */
 export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
+  "agent/create": "manage_config",
+  "agent/delete": "manage_config",
+  "agent/get": "read_events",
+  "agent/list": "read_events",
+  "agent/pause": "send_turns",
+  "agent/pause_all": "send_turns",
+  "agent/resume": "send_turns",
+  "agent/set_leader": "manage_config",
+  "agent/stop": "send_turns",
   "approval/respond": "answer_approvals",
   "config/explain": "manage_config",
   "config/get": "manage_config",

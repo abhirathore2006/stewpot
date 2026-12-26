@@ -63,3 +63,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 [profile.release]
 lto = "thin"
 strip = true
+
+# Enough for backtraces, at a fraction of the disk space.
+[profile.dev]
+debug = "line-tables-only"

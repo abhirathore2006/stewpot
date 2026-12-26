@@ -1,5 +1,168 @@
 {
   "$defs": {
+    "AgentInfo": {
+      "description": "A named agent and what it is doing.",
+      "properties": {
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Its session."
+        },
+        "spec": {
+          "$ref": "#/$defs/AgentSpec",
+          "description": "Its settings."
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState",
+          "description": "State."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Tokens and cost so far."
+        },
+        "working": {
+          "description": "A turn is running in this process.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "spec",
+        "state",
+        "session_id",
+        "working",
+        "usage",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "AgentLeader": {
+      "description": "Who leads an agent, and how far that goes.",
+      "properties": {
+        "agent": {
+          "description": "Name of the leading agent.",
+          "type": "string"
+        },
+        "destructive": {
+          "default": false,
+          "description": "Let it approve destructive actions and publishing too. Otherwise those go to the user only.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "AgentListResult": {
+      "description": "`agent/list` result.",
+      "properties": {
+        "agents": {
+          "description": "Agents the client may see.",
+          "items": {
+            "$ref": "#/$defs/AgentInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "type": "object"
+    },
+    "AgentRef": {
+      "description": "Parameters naming one agent.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "AgentSetLeaderParams": {
+      "description": "`agent/set_leader` parameters.",
+      "properties": {
+        "leader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentLeader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its new leader. Absent: only the user decides."
+        },
+        "name": {
+          "description": "Agent to change.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "AgentSpec": {
+      "description": "A long-running agent with a name.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "What it is for. The agent sees this too.",
+          "type": "string"
+        },
+        "leader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentLeader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent that may decide on its approval requests, besides the user."
+        },
+        "name": {
+          "description": "Name: letters, digits, `-` and `_`. Its session has the same name.",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionCreateParams",
+          "description": "How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent`\nare filled in."
+        }
+      },
+      "required": [
+        "name",
+        "session"
+      ],
+      "type": "object"
+    },
+    "AgentState": {
+      "description": "Whether an agent may work.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "It works when it is given something to do.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "It does nothing until it is resumed. Messages to it are kept.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Like paused, and its session is closed.",
+          "type": "string"
+        }
+      ]
+    },
     "ApprovalDecision": {
       "description": "An answer to an approval request (POL-9).",
       "oneOf": [
@@ -1229,9 +1392,23 @@
         {
           "description": "An approval request was answered or timed out.",
           "properties": {
+            "by": {
+              "description": "Name of the leading agent that answered. Absent when the user did.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "decision": {
               "$ref": "#/$defs/ApprovalDecision",
               "description": "Answer."
+            },
+            "reason": {
+              "description": "The leader's reason.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "request_id": {
               "description": "Request ID.",
@@ -4404,6 +4581,87 @@
     }
   },
   "methods": {
+    "agent/create": {
+      "params": {
+        "$ref": "#/$defs/AgentSpec"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "manage_config"
+    },
+    "agent/delete": {
+      "params": {
+        "$ref": "#/$defs/AgentRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "agent/get": {
+      "params": {
+        "$ref": "#/$defs/AgentRef"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "read_events"
+    },
+    "agent/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentListResult"
+      },
+      "scope": "read_events"
+    },
+    "agent/pause": {
+      "params": {
+        "$ref": "#/$defs/AgentRef"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "send_turns"
+    },
+    "agent/pause_all": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentListResult"
+      },
+      "scope": "send_turns"
+    },
+    "agent/resume": {
+      "params": {
+        "$ref": "#/$defs/AgentRef"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "send_turns"
+    },
+    "agent/set_leader": {
+      "params": {
+        "$ref": "#/$defs/AgentSetLeaderParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "manage_config"
+    },
+    "agent/stop": {
+      "params": {
+        "$ref": "#/$defs/AgentRef"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "send_turns"
+    },
     "approval/respond": {
       "params": {
         "$ref": "#/$defs/ApprovalRespondParams"

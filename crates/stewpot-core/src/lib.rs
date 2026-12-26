@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod agent;
+pub mod agents;
 pub mod checkpoint;
 pub mod config;
 pub mod context;

@@ -126,6 +126,28 @@ pub struct Live {
     pub loaded: std::collections::BTreeSet<String>,
 }
 
+/// An approval request nobody has answered yet.
+pub struct OpenApproval {
+    /// Takes the answer, once.
+    pub answer: oneshot::Sender<ApprovalAnswer>,
+    /// What would run.
+    pub action: policy::Action,
+    /// Its effect.
+    pub effect: stewpot_protocol::Effect,
+    /// What the tool declares it may do.
+    pub capabilities: stewpot_protocol::CapabilityDecl,
+}
+
+/// An answer to an approval request.
+pub struct ApprovalAnswer {
+    /// The decision.
+    pub decision: ApprovalDecision,
+    /// The leading agent that gave it, if the user did not.
+    pub by: Option<String>,
+    /// That agent's reason.
+    pub reason: Option<String>,
+}
+
 /// A running turn.
 pub struct TurnHandle {
     /// Turn ID.
@@ -155,7 +177,7 @@ pub struct Session {
     /// System prompt.
     pub system_prompt: String,
     /// Pending approvals.
-    pub approvals: Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
+    pub approvals: Mutex<HashMap<String, OpenApproval>>,
     /// Pending questions.
     pub questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
     /// Pending client-side tool calls.
@@ -503,6 +525,10 @@ pub async fn open_session(
     for r in cfg.allow.iter().cloned() {
         let _ = pol.add_allow(r);
     }
+    if meta.agent.is_some() && meta.parent.is_none() {
+        // Naming a leader is the user's permission for it to answer; each answer is checked in `agents`.
+        let _ = pol.add_allow(policy::Rule::new("leader-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
+    }
     for r in &meta.params.allow {
         let _ = pol.add_allow(rule_from_spec(r, policy::Layer::Session, &env));
     }
@@ -566,6 +592,9 @@ pub async fn open_session(
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));
     builtins.extend(eco.builtins);
+    if meta.agent.is_some() && meta.parent.is_none() {
+        builtins.push(Arc::new(crate::agents::DecideTool));
+    }
     let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();

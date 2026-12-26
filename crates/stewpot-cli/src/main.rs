@@ -2,6 +2,7 @@
 //!
 //! The CLI uses only the core's public API, the same API every SDK uses (P-1).
 
+mod agents;
 mod run;
 mod setup;
 mod tui;
@@ -77,6 +78,29 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Sign in so Stewpot can use a plan you already pay for.
+    Login {
+        /// What to sign in to.
+        #[arg(value_enum)]
+        with: Plan,
+        /// Only print the address; do not open a browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Sign out again.
+    Logout {
+        /// What to sign out of.
+        #[arg(value_enum)]
+        from: Plan,
+        /// Also forget the account, so that another one can sign in.
+        #[arg(long)]
+        forget: bool,
+    },
+    /// Create and manage named agents.
+    Agents {
+        #[command(subcommand)]
+        cmd: agents::AgentCmd,
+    },
     /// Print a session's events as NDJSON.
     Events {
         /// Session ID.
@@ -147,6 +171,13 @@ enum Cmd {
     },
     /// Print the protocol JSON Schema.
     Schema,
+}
+
+/// Plans Stewpot can sign in to.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Plan {
+    /// Your ChatGPT plan.
+    Chatgpt,
 }
 
 #[derive(Args)]
@@ -397,6 +428,23 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Service(a) => service(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Login { with: Plan::Chatgpt, no_browser } => {
+            login(&common, no_browser).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Logout { from: Plan::Chatgpt, forget } => {
+            let p = stewpot_providers::ChatGptProvider::new(&setup::engine_config(&common)?.data_dir);
+            if p.logout(forget).await.map_err(|e| anyhow::anyhow!(e.message))? {
+                println!("Signed out of ChatGPT.");
+            } else {
+                println!("Signed out here, but OpenAI did not confirm it. You can disconnect Stewpot in ChatGPT's settings.");
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Agents { cmd } => {
+            agents::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Doctor => doctor(&common),
         Cmd::ReviewerTest { reviewer_model, cases, guidance, parallel, json } => {
             reviewer_test(&common, reviewer_model, cases, guidance, parallel, json).await
@@ -608,6 +656,48 @@ fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+async fn login(common: &Common, no_browser: bool) -> Result<()> {
+    let p = stewpot_providers::ChatGptProvider::new(&setup::engine_config(common)?.data_dir);
+    let r = p
+        .login(std::time::Duration::from_secs(600), |url| {
+            println!("Continue with ChatGPT in your browser:\n\n{url}\n");
+            if !no_browser {
+                open_browser(url);
+            }
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    let who = r.email.map(|e| format!(" as {e}")).unwrap_or_default();
+    if !r.plan {
+        println!("Signed in{who}, but Stewpot may not use your ChatGPT plan. Sign in again and allow it.");
+        return Ok(());
+    }
+    println!("Signed in{who}. You're using your ChatGPT plan.");
+    if r.first {
+        println!("Requests to chatgpt/ models count towards your plan's limits.");
+    }
+    println!("Manage usage: {}\n\nModels:", stewpot_providers::chatgpt::USAGE_URL);
+    for m in r.models {
+        println!("  chatgpt/{:<24} {}", m.slug, m.display_name);
+    }
+    if let Some(d) = setup::providers(common)?.default_model() {
+        println!("\nDefault model: {d}. Choose another with --model or STEWPOT_MODEL.");
+    }
+    Ok(())
+}
+
+fn open_browser(url: &str) {
+    let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    let quiet = std::process::Stdio::null;
+    let _ = std::process::Command::new(program).args(args).arg(url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn();
+}
+
 fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     let cfg = setup::engine_config(common)?;
     println!("stewpot {}", env!("CARGO_PKG_VERSION"));
@@ -624,7 +714,7 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!();
     let reg = setup::providers(common)?;
     if reg.ids().is_empty() {
-        println!("providers  none: set ANTHROPIC_API_KEY or OPENAI_API_KEY");
+        println!("providers  none: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or run `stewpot login chatgpt`");
     } else {
         println!("providers  {}", reg.ids().join(", "));
         if let Some(m) = reg.default_model() {

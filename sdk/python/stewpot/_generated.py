@@ -9,6 +9,93 @@ from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple, TypedD
 PROTOCOL_VERSION = "0.1"
 
 
+class AgentInfo(TypedDict):
+    """A named agent and what it is doing."""
+
+    #: Its settings.
+    spec: AgentSpec
+
+    #: State.
+    state: AgentState
+
+    #: Its session.
+    session_id: SessionId
+
+    #: A turn is running in this process.
+    working: bool
+
+    #: Tokens and cost so far.
+    usage: Usage
+
+    #: Creation time, RFC 3339.
+    created_at: str
+
+
+class _AgentLeaderOptional(TypedDict, total=False):
+    #: Let it approve destructive actions and publishing too. Otherwise those go to the user only.
+    destructive: bool
+
+
+class AgentLeader(_AgentLeaderOptional):
+    """Who leads an agent, and how far that goes."""
+
+    #: Name of the leading agent.
+    agent: str
+
+
+class AgentListResult(TypedDict):
+    """`agent/list` result."""
+
+    #: Agents the client may see.
+    agents: List[AgentInfo]
+
+
+class AgentRef(TypedDict):
+    """Parameters naming one agent."""
+
+    #: Name.
+    name: str
+
+
+class _AgentSetLeaderParamsOptional(TypedDict, total=False):
+    #: Its new leader. Absent: only the user decides.
+    leader: Optional[AgentLeader]
+
+
+class AgentSetLeaderParams(_AgentSetLeaderParamsOptional):
+    """`agent/set_leader` parameters."""
+
+    #: Agent to change.
+    name: str
+
+
+class _AgentSpecOptional(TypedDict, total=False):
+    #: What it is for. The agent sees this too.
+    description: str
+
+    #: The agent that may decide on its approval requests, besides the user.
+    leader: Optional[AgentLeader]
+
+
+class AgentSpec(_AgentSpecOptional):
+    """A long-running agent with a name."""
+
+    #: Name: letters, digits, `-` and `_`. Its session has the same name.
+    name: str
+
+    #: How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent`
+    #: are filled in.
+    session: SessionCreateParams
+
+
+# Whether an agent may work.
+AgentState = Literal[
+    "active",  # It works when it is given something to do.
+    "paused",  # It does nothing until it is resumed. Messages to it are kept.
+    "stopped",  # Like paused, and its session is closed.
+]
+
+
 # An answer to an approval request (POL-9).
 ApprovalDecision = Literal[
     "allow_once",  # Allow this call only.
@@ -682,6 +769,12 @@ class EventApprovalRequested(EventBase):
 
 
 class _EventApprovalResolvedOptional(TypedDict, total=False):
+    #: Name of the leading agent that answered. Absent when the user did.
+    by: Optional[str]
+
+    #: The leader's reason.
+    reason: Optional[str]
+
     #: True when nobody answered in time.
     timed_out: bool
 
@@ -2259,6 +2352,15 @@ class MethodSpec(NamedTuple):
 
 #: Every method, by wire name.
 METHODS: Dict[str, MethodSpec] = {
+    "agent/create": MethodSpec("AgentSpec", "AgentInfo", "manage_config"),
+    "agent/delete": MethodSpec("AgentRef", "Empty", "manage_config"),
+    "agent/get": MethodSpec("AgentRef", "AgentInfo", "read_events"),
+    "agent/list": MethodSpec("Empty", "AgentListResult", "read_events"),
+    "agent/pause": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "agent/pause_all": MethodSpec("Empty", "AgentListResult", "send_turns"),
+    "agent/resume": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "agent/set_leader": MethodSpec("AgentSetLeaderParams", "AgentInfo", "manage_config"),
+    "agent/stop": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
@@ -2310,6 +2412,51 @@ class TypedRequests:
 
     async def _request(self, method: str, params: Any) -> Any:
         raise NotImplementedError
+
+    @overload
+    async def request(
+        self, method: Literal["agent/create"], params: AgentSpec
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/delete"], params: AgentRef
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/get"], params: AgentRef
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/list"], params: Optional[Empty] = None
+    ) -> AgentListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/pause"], params: AgentRef
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/pause_all"], params: Optional[Empty] = None
+    ) -> AgentListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/resume"], params: AgentRef
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/set_leader"], params: AgentSetLeaderParams
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/stop"], params: AgentRef
+    ) -> AgentInfo: ...
 
     @overload
     async def request(

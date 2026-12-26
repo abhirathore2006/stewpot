@@ -1122,3 +1122,186 @@ async fn edits_of_one_file_are_not_lost() {
         assert!(missing.is_empty(), "lost: {missing:?}");
     }
 }
+
+// ------------------------------------------------------------------ named agents and leaders
+
+impl H {
+    async fn agent(&self, name: &str, session: Value, leader: Value) -> Result<String, RpcError> {
+        let mut s = json!({"workspace": self.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "manual"});
+        for (k, v) in session.as_object().unwrap() {
+            s[k] = v.clone();
+        }
+        let mut p = json!({"name": name, "description": "test agent", "session": s});
+        if !leader.is_null() {
+            p["leader"] = leader;
+        }
+        let info = self.call("agent/create", p).await?;
+        let id = info["session_id"].as_str().unwrap().to_string();
+        self.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+        Ok(id)
+    }
+}
+
+/// `boss` answers every request with `decision`; `worker` makes one call, then stops.
+fn team(decision: &'static str, tool: &'static str, input: Value) -> Arc<Model> {
+    Model::routed(move |req| {
+        if answering_tool(req) {
+            return Message::assistant_text("done");
+        }
+        if req.system.contains("You are boss,") {
+            let text = last_text(req).replace("\\n", "\n");
+            return match text.split("request_id: ").nth(1).and_then(|t| t.lines().next()) {
+                Some(id) => call("d1", "core__decide", json!({"request_id": id, "decision": decision, "reason": "fits the plan"})),
+                None => Message::assistant_text("nothing to decide"),
+            };
+        }
+        call("w1", tool, input.clone())
+    })
+}
+
+fn edit() -> Value {
+    json!({"path": "new.txt", "new_string": "hi"})
+}
+
+fn resolved(events: &[Event]) -> (ApprovalDecision, bool, Option<String>, Option<String>) {
+    events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ApprovalResolved { decision, timed_out, by, reason, .. } => Some((*decision, *timed_out, by.clone(), reason.clone())),
+            _ => None,
+        })
+        .expect("approval.resolved")
+}
+
+#[tokio::test]
+async fn a_leader_answers_for_the_user_and_is_named_in_the_log() {
+    for (decision, written) in [("approve", true), ("reject", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness_at(dir.path(), team(decision, "core__edit", edit()), false);
+        h.agent("boss", json!({}), Value::Null).await.unwrap();
+        let w = h.agent("worker", json!({}), json!({"agent": "boss"})).await.unwrap();
+        let events = h.turn(&w, "write the file").await;
+        let want = if written { ApprovalDecision::AllowOnce } else { ApprovalDecision::Reject };
+        assert_eq!(resolved(&events), (want, false, Some("boss".into()), Some("fits the plan".into())));
+        assert_eq!(h.ws.join("new.txt").exists(), written);
+    }
+}
+
+#[tokio::test]
+async fn a_leader_cannot_approve_what_its_own_rules_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = team("approve", "core__edit", edit());
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    h.agent("boss", json!({"mode": "plan"}), Value::Null).await.unwrap();
+    let w = h.agent("worker", json!({}), json!({"agent": "boss"})).await.unwrap();
+    let events = h.turn(&w, "write the file").await;
+    // Nobody else answered, so the request ran out.
+    let (decision, timed_out, by, _) = resolved(&events);
+    assert_eq!((decision, timed_out, by), (ApprovalDecision::Reject, true, None));
+    assert!(!h.ws.join("new.txt").exists());
+    assert!(model.saw("You cannot approve what your own rules refuse"));
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_lead_the_worker_cannot_decide() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        if answering_tool(req) {
+            Message::assistant_text("done")
+        } else if req.system.contains("You are other,") {
+            let id = last_text(req).split("decide ").nth(1).unwrap().split('"').next().unwrap().to_string();
+            call("d1", "core__decide", json!({"request_id": id, "decision": "approve", "reason": "why not"}))
+        } else {
+            call("w1", "core__edit", edit())
+        }
+    });
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let o = h.agent("other", json!({}), Value::Null).await.unwrap();
+    let w = h.agent("worker", json!({}), Value::Null).await.unwrap();
+    h.call("turn/send", json!({"session_id": w, "text": "go"})).await.unwrap();
+    let ev = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    let Some(EventKind::ApprovalRequested { request_id, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
+    h.turn(&o, &format!("decide {request_id}")).await;
+    assert!(model.saw("There is no open request with that ID"));
+    assert!(!h.ws.join("new.txt").exists());
+    // The user still can.
+    h.call("approval/respond", json!({"session_id": w, "request_id": request_id, "decision": "allow_once"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::ApprovalResolved { .. })).await;
+}
+
+#[tokio::test]
+async fn leaders_cannot_form_a_circle_and_naming_one_needs_the_approval_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    h.agent("a", json!({}), Value::Null).await.unwrap();
+    h.agent("b", json!({}), json!({"agent": "a"})).await.unwrap();
+    assert!(h.agent("c", json!({}), json!({"agent": "c"})).await.is_err());
+    assert!(h.agent("c", json!({}), json!({"agent": "nobody"})).await.is_err());
+    let lead = |l: &str| json!({"name": "a", "leader": {"agent": l}});
+    assert!(h.call("agent/set_leader", lead("b")).await.unwrap_err().message.contains("lead itself"));
+    assert!(h.call("agent/delete", json!({"name": "a"})).await.unwrap_err().message.contains("leads b"));
+    h.client.scopes = vec![Scope::ManageConfig, Scope::SendTurns, Scope::ReadEvents];
+    assert!(h.call("agent/set_leader", json!({"name": "b", "leader": {"agent": "a", "destructive": true}})).await.is_err());
+}
+
+#[tokio::test]
+async fn a_paused_agent_keeps_its_messages_and_works_again_when_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.agent("worker", json!({}), Value::Null).await.unwrap();
+    h.call("agent/pause", json!({"name": "worker"})).await.unwrap();
+    assert!(h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap_err().message.contains("paused"));
+    h.call("message/send", json!({"to": id, "text": "remember the milk"})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(model.seen.lock().unwrap().is_empty());
+    h.call("agent/resume", json!({"name": "worker"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(model.saw("remember the milk"));
+}
+
+#[tokio::test]
+async fn pausing_everything_stops_running_work_and_outlives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), team("approve", "core__edit", edit()), false);
+    let id = h.agent("worker", json!({}), Value::Null).await.unwrap();
+    let plain = h.create(json!({"mode": "manual"})).await;
+    for s in [&id, &plain] {
+        h.call("turn/send", json!({"session_id": s, "text": "go"})).await.unwrap();
+    }
+    for _ in 0..2 {
+        h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    }
+    let r = h.call("agent/pause_all", json!({})).await.unwrap();
+    assert_eq!(r["agents"][0]["state"], "paused");
+    for _ in 0..2 {
+        h.until(5, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    }
+    assert!(!h.ws.join("new.txt").exists());
+    h.engine.shutdown().await;
+    drop(h);
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let a = h.call("agent/get", json!({"name": "worker"})).await.unwrap();
+    assert_eq!((a["state"].as_str(), a["session_id"].as_str()), (Some("paused"), Some(id.as_str())));
+    h.call("agent/resume", json!({"name": "worker"})).await.unwrap();
+    h.call("agent/delete", json!({"name": "worker"})).await.unwrap();
+    assert!(h.call("agent/get", json!({"name": "worker"})).await.is_err());
+    // The history is kept, and the name is free again.
+    assert!(!h.events(&id).await.is_empty());
+    h.agent("worker", json!({}), Value::Null).await.unwrap();
+}
+
+#[tokio::test]
+async fn publishing_and_destruction_go_past_the_leader_unless_delegated() {
+    for (command, delegated) in [("git push nowhere main", false), ("rm -rf gone", false), ("rm -rf gone", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let model = team("approve", "core__shell", json!({"command": command}));
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        h.agent("boss", json!({}), Value::Null).await.unwrap();
+        let w = h.agent("worker", json!({}), json!({"agent": "boss", "destructive": delegated})).await.unwrap();
+        let events = h.turn(&w, "go").await;
+        let (_, timed_out, by, _) = resolved(&events);
+        assert_eq!((timed_out, by.is_some()), (!delegated, delegated), "{command}");
+        assert_eq!(model.saw("request_id: "), delegated, "{command}");
+    }
+}

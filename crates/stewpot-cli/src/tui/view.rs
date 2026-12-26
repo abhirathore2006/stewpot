@@ -71,6 +71,8 @@ struct Step {
     tool: String,
     input: Value,
     started: Instant,
+    /// The leading agent that answered for the user.
+    decided_by: Option<String>,
     /// It is running, not waiting for a decision.
     began: bool,
     /// Who allowed it.
@@ -449,6 +451,7 @@ impl App {
                     input: input.clone(),
                     started: Instant::now(),
                     began: false,
+                    decided_by: None,
                     by: None,
                     output: String::new(),
                     outcome: None,
@@ -468,7 +471,10 @@ impl App {
                     _ => dim(""),
                 };
                 if let Some(s) = self.step(call) {
-                    s.by = Some(by);
+                    s.by = Some(match (&s.decided_by, source) {
+                        (Some(who), DecisionSource::User) => dim(format!("{who} said yes")),
+                        _ => by,
+                    });
                 }
             }
             EventKind::ToolStarted { .. } => {
@@ -502,7 +508,14 @@ impl App {
                 }
             }
             EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } if live => self.ask(e, None),
-            EventKind::ApprovalResolved { request_id, timed_out, .. } => {
+            EventKind::ApprovalResolved { request_id, timed_out, by, reason, .. } => {
+                if let Some(by) = by {
+                    let why = fit(&clean(reason.as_deref().unwrap_or_default()), 200);
+                    self.note(&format!("{} decided: {why}", clean(by)));
+                    if let Some(s) = self.step(call) {
+                        s.decided_by = Some(clean(by));
+                    }
+                }
                 self.asks.retain(|a| a.request != *request_id);
                 if *timed_out && live {
                     self.note("Nobody answered in time, so the call was refused.");
@@ -717,7 +730,7 @@ impl App {
             Some(ToolOutcome::Rejected) => {
                 let why = text.split_once("): ").map_or(text.as_str(), |(_, r)| r).trim();
                 let who = if text.contains("(User)") { "You said no" } else if text.contains("(Reviewer)") { "The reviewer said no" } else { "Blocked" };
-                return one(if why.is_empty() || who == "You said no" { who.into() } else { format!("{who}: {why}") }, Color::Red);
+                return one(if why.is_empty() || who == "You said no" { s.decided_by.as_ref().map_or(who.into(), |b| format!("{b} said no")) } else { format!("{who}: {why}") }, Color::Red);
             }
             Some(ToolOutcome::Cancelled) => return vec![vec![dim("Stopped")]],
             _ => {}
