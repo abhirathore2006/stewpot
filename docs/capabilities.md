@@ -26,7 +26,7 @@ code and its tests on 27 December 2026.
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 18 | 2 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 3 | 0 | 4 | 2 |
-| [Stability](#stability) | 6 | 0 | 6 | 0 |
+| [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
@@ -38,7 +38,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 0 | 5 |
-| **All 371** | **224** | **16** | **90** | **41** |
+| **All 371** | **225** | **16** | **89** | **41** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,11 +55,10 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
-| 2 | **Rewind covers only the edit tool** (STB-3) | What a shell command deletes does not come back | Medium |
-| 3 | **Two sessions in one folder do not notice each other**, and there are no separate copies to work in (STB-7, SUB-5, CLD-55) | Agents can undo each other's work | Medium |
-| 4 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 5 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 6 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 2 | **No separate copies to work in** (SUB-5, CLD-55) | Agents in one folder notice each other's changes, but still get in each other's way | Medium |
+| 3 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
+| 4 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
+| 5 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -389,7 +388,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-2 | Built | `invariants::child_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::subagent_child_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
-| SUB-5 | Missing |  |
+| SUB-5 | Missing | Subagents share the folder. Changes to the same file are noticed: STB-7 |
 | SUB-6 | Built | `longrun::subagent_returns_its_answer_to_the_parent` |
 | TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
 | TASK-2 | Partial | `longrun::background_subagent_reports_later`. Progress is never filled in |
@@ -482,11 +481,11 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | --- | --- | --- |
 | STB-1 | Built | `longrun::nothing_runs_once_the_log_cannot_be_written`, `file-store::a_torn_line_is_dropped_and_overwritten`, `real-storage::a_killed_database_keeps_what_was_saved` |
 | STB-2 | Built | `context::crash_mid_call_reports_unknown`, `longrun::a_crashed_turn_is_continued_a_few_times` |
-| STB-3 | Built | `engine::edits_checkpoint_and_rewind`. Only for the edit tool, not for what shell commands change |
+| STB-3 | Built | `rewind::a_command_is_undone_whole_and_the_rewind_too`, `rewind::hooks_and_background_tasks_and_subagents_are_covered`, `rewind::work_of_others_is_never_lost`, `rewind::what_is_not_covered_is_said`. Large files, folders made by tools and things outside the project are left out and named: [rewind.md](rewind.md) |
 | STB-4 | Built | `engine::repeated_identical_calls_are_stuck`, `engine::edits_that_undo_each_other_are_stuck`, `loops::a_failure_no_change_helps_against_is_found`, `loops::the_same_error_from_different_attempts_is_found`; what must pass: `loops::asking_until_something_is_done_is_no_loop`, `loops::tests_that_run_again_after_a_change_are_no_loop`. Edits by shell commands are not seen, nor loops over several turns |
 | STB-5 | Partial | With a hook of your own: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No ready-made check |
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
-| STB-7 | Partial | `engine::second_writer_is_refused`. Two sessions in one workspace are not noticed |
+| STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
 | STB-8 | Partial | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. An MCP server that dies later shows only in the next call to it |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open` |
@@ -612,7 +611,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-48 | Missing |  |
 | CLD-28 | Missing |  |
 | CLD-5 | Missing |  |
-| CLD-6 | Missing | Checkpoints of edited files only |
+| CLD-6 | Missing | Checkpoints of the project's files only |
 | CLD-23 | Missing |  |
 | CLD-16 | Partial | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. No logs |
 | CLD-24 | Missing |  |
@@ -642,7 +641,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-55 | Missing |  |
+| CLD-55 | Missing | There are no separate copies |
 | CLD-56 | Missing |  |
 | CLD-57 | Missing |  |
 | CLD-58 | Missing |  |
@@ -659,6 +658,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
+| rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |
 | backup | [crates/stewpot-core/src/backup.rs](../crates/stewpot-core/src/backup.rs) |
 | code | [crates/stewpot-core/src/code.rs](../crates/stewpot-core/src/code.rs) |
@@ -677,6 +677,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | loops | [crates/stewpot-core/src/loops.rs](../crates/stewpot-core/src/loops.rs) |
 | schedule | [crates/stewpot-core/src/schedule.rs](../crates/stewpot-core/src/schedule.rs) |
 | secrets | [crates/stewpot-core/src/secrets.rs](../crates/stewpot-core/src/secrets.rs) |
+| shared | [crates/stewpot-core/src/shared.rs](../crates/stewpot-core/src/shared.rs) |
 | shellparse | [crates/stewpot-core/src/shellparse.rs](../crates/stewpot-core/src/shellparse.rs) |
 | skills | [crates/stewpot-core/src/skills.rs](../crates/stewpot-core/src/skills.rs) |
 | allow-covers | [crates/stewpot-policy/tests/allow_covers.rs](../crates/stewpot-policy/tests/allow_covers.rs) |

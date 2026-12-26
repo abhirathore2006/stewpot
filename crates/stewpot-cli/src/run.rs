@@ -689,6 +689,8 @@ impl Client {
                 line(t.dim(&format!("  {} decided: {}", clean(by), fit(&clean(reason.as_deref().unwrap_or_default()), 200))));
             }
             EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", clean(&change.path)))),
+            EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
+            EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
@@ -871,6 +873,29 @@ async fn drain_startup(c: &mut Client) {
     }
 }
 
+/// The ID of a session given by ID or name, or as `last`.
+pub async fn find(backend: &Backend, session: String) -> Result<String> {
+    if stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-') {
+        return Ok(session);
+    }
+    // There, `last` is the latest one in its usual folder, or of all.
+    let here = match backend.remote() {
+        _ if session != "last" => None,
+        Some(r) => r.folder().map(str::to_string),
+        None => Some(backend.folder(None)?),
+    };
+    let list = backend.call("session/list", json!({"workspace": here})).await.map_err(|e| anyhow!("{}", e.message))?;
+    // Newest first. Subagents' sessions are not ones a person started.
+    let found = list["sessions"].as_array().into_iter().flatten().find(|s| {
+        if session == "last" { s["parent"]["kind"] != "subagent" } else { s["name"] == session.as_str() }
+    });
+    match found {
+        Some(s) => Ok(s["session_id"].as_str().unwrap_or_default().to_string()),
+        None if session == "last" => bail!("no session in this folder yet; `stewpot sessions` lists the others"),
+        None => bail!("no session named {session}; `stewpot sessions` lists them"),
+    }
+}
+
 /// `stewpot resume`.
 pub async fn resume(common: &Common, session: String, prompt: Option<String>, salvage: bool, opts: TurnOpts) -> Result<ExitCode> {
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
@@ -878,26 +903,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
         let backend = &backend;
         async move { backend.call(method, p).await.map_err(|e| anyhow!("{}", e.message)) }
     };
-    let id = if stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-') {
-        session
-    } else {
-        // There, `last` is the latest one in its usual folder, or of all.
-        let here = match backend.remote() {
-            _ if session != "last" => None,
-            Some(r) => r.folder().map(str::to_string),
-            None => Some(backend.folder(None)?),
-        };
-        let list = call("session/list", json!({"workspace": here})).await?;
-        // Newest first. Subagents' sessions are not ones a person started.
-        let found = list["sessions"].as_array().into_iter().flatten().find(|s| {
-            if session == "last" { s["parent"]["kind"] != "subagent" } else { s["name"] == session.as_str() }
-        });
-        match found {
-            Some(s) => s["session_id"].as_str().unwrap_or_default().to_string(),
-            None if session == "last" => bail!("no session in this folder yet; `stewpot sessions` lists the others"),
-            None => bail!("no session named {session}; `stewpot sessions` lists them"),
-        }
-    };
+    let id = find(&backend, session).await?;
     let info = if salvage {
         call("session/fork", json!({"session_id": id, "salvage": true})).await?
     } else {

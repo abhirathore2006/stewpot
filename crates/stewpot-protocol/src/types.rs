@@ -224,6 +224,15 @@ pub struct ParentRef {
     pub kind: ParentKind,
 }
 
+/// Something a checkpoint or a rewind does not cover.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftOut {
+    /// The file or folder.
+    pub path: String,
+    /// Why.
+    pub why: String,
+}
+
 /// Kind of parent link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

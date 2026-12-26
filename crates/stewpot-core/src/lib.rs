@@ -57,9 +57,11 @@ mod repeat;
 mod runtime;
 mod schedule;
 pub use schedule::parse_duration;
+mod shared;
 mod subagent;
 mod tasks;
 mod team;
+mod tree;
 mod timers;
 mod toolsearch;
 

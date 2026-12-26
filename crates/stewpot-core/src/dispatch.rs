@@ -589,17 +589,27 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     if lock(&s.turn).is_some() {
         return Err(RpcError::conflict("a turn is running"));
     }
-    let cps = crate::checkpoint::Checkpoints::new(&*s.store, &s.id);
-    let seq = cps.seq_of(&p.checkpoint_id).ok_or_else(|| RpcError::not_found("no such checkpoint"))?;
-    let files = cps.restore(&p.checkpoint_id).map_err(|e| RpcError::internal(e.to_string()))?;
-    s.emit(EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id.clone(), files: files.clone() }, EventMeta::default());
-    let parent = lock(&s.meta).clone();
-    let events = s.log.read_from(1).map_err(|e| RpcError::internal(e.to_string()))?;
+    if !p.preview && !lock(&s.around_tasks).is_empty() {
+        return Err(RpcError::conflict("a background task that may change files is running; cancel it or wait for it"));
+    }
+    let done = crate::checkpoint::rewind(rt, &s, p.checkpoint_id.clone(), p.overwrite, p.preview).await.map_err(|e| match e {
+        crate::checkpoint::RewindError::Unknown => RpcError::not_found("no such checkpoint"),
+        crate::checkpoint::RewindError::Failed(e) => RpcError::internal(e),
+    })?;
+    let crate::checkpoint::Rewound { owner, seq, files, changes, left_out, undo } = done;
+    if p.preview {
+        return Ok(SessionRewindResult { files, session: s.info(), changes, left_out, undo });
+    }
+    let conflicts = changes.iter().filter(|c| c.conflict.is_some()).map(|c| c.path.clone()).collect();
+    let restored = EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id, files: files.clone(), conflicts, undo: undo.clone() };
+    s.emit(restored.clone(), EventMeta::default());
+    let parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
+    let events = rt.events(&owner).map_err(|e| RpcError::internal(e.to_string()))?;
     let info = fork_from(rt, client, &parent, &events, seq).await?;
     if let Some(fork) = rt.live(&info.session_id) {
-        fork.emit(EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id, files: files.clone() }, EventMeta::default());
+        fork.emit(restored, EventMeta::default());
     }
-    Ok(SessionRewindResult { files, session: info })
+    Ok(SessionRewindResult { files, session: info, changes, left_out, undo })
 }
 
 fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> SessionListResult {

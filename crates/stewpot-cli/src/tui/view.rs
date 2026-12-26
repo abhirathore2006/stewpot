@@ -568,6 +568,12 @@ impl App {
                 self.children.remove(&child.0);
             }
             EventKind::ModeChanged { to, .. } => self.mode = *to,
+            EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => self.note(&clean(&crate::rewind::not_kept(not_kept))),
+            EventKind::CheckpointRestored { files, conflicts, .. } => {
+                let left = if conflicts.is_empty() { String::new() } else { format!("; {} left as they are, because someone else changed them", conflicts.len()) };
+                self.note(&format!("Rewound: {} files restored{left}.", files.len()));
+            }
+            EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
             EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
                 self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));

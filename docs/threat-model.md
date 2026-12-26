@@ -140,7 +140,10 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Someone between Stewpot and its storage | TLS with a valid certificate for the host is required except on this computer, and there is no way back to an unencrypted connection. S3 requests are signed (SigV4) and redirects are not followed. CLD-33 |
 | A record that pretends to be an object in the bucket | The name of an object always starts with the key of its record, so a forged note leads to nothing of anyone else's. Each object is checked against the hash kept in the main store. CLD-33 |
 | A damaged or altered backup | A restore checks a hash of every file and the hash chain of every session before it writes, takes only names a backup can have, and refuses to touch existing state. |
-| Destroyed work | Files are checkpointed before edits; `session/rewind` restores them into a fork. |
+| Destroyed work | What a call changes is kept from before it, also for commands, hooks, servers and subagents; `session/rewind` brings it back and can itself be undone. What is not covered is named. STB-3, [rewind.md](rewind.md) |
+| A rewind destroys someone else's work | It only touches a file that is still as the agent left it. Others are named and left, unless the user names them; their content is then kept. It never touches Git's data. |
+| A rewind or a copy is led out of the project, by a link put in the way or a changed record | Each folder on the way is opened from the one above without following links, for reading and for writing, and a path from a record has to lie in the project. Files closed by a deny rule are not read. The copies are in the data folder, for the user only, where no tool can reach them. |
+| Two agents overwrite each other's changes | A write to a file that someone else changed since the session saw it is stopped before it happens. What a command replaced unannounced is reported afterwards, with the other version kept. Locks end with their holder. STB-7 |
 
 ### Ecosystem and long-running features
 

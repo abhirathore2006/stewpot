@@ -46,6 +46,8 @@ pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice
     let id = info.task_id.clone();
     update(s, info);
     s.queue(notice, Provenance::Tool, None);
+    let (rt2, s2, task) = (rt.clone(), s.clone(), id.clone());
+    tokio::spawn(async move { crate::checkpoint::task_over(&rt2, &s2, &task).await });
     crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
 }
 

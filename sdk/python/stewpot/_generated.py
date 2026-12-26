@@ -1305,19 +1305,38 @@ class EventContextCompacted(EventBase):
     through_seq: int
 
 
-class EventCheckpointCreated(EventBase):
-    """Files were snapshotted before an edit (STB-3)."""
+class _EventCheckpointCreatedOptional(TypedDict, total=False):
+    #: How many more files were captured than `files` names.
+    more: int
+
+    #: What the call changed too, but a rewind cannot bring back.
+    not_kept: List[LeftOut]
+
+
+class EventCheckpointCreated(EventBase, _EventCheckpointCreatedOptional):
+    """The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
+    that names its files this comes before the change; for a command, a hook or a server's tool
+    it comes after, with what turned out to have changed.
+    """
 
     type: Literal["checkpoint.created"]
 
-    #: Checkpoint ID.
+    #: Checkpoint ID. Empty when nothing could be kept; `not_kept` says why.
     checkpoint_id: str
 
     #: Files captured.
     files: List[str]
 
 
-class EventCheckpointRestored(EventBase):
+class _EventCheckpointRestoredOptional(TypedDict, total=False):
+    #: Files left as they are, because someone else changed them after the agent did.
+    conflicts: List[str]
+
+    #: Checkpoint that undoes this rewind.
+    undo: Optional[str]
+
+
+class EventCheckpointRestored(EventBase, _EventCheckpointRestoredOptional):
     """Files and conversation were rewound to a checkpoint."""
 
     type: Literal["checkpoint.restored"]
@@ -1327,6 +1346,27 @@ class EventCheckpointRestored(EventBase):
 
     #: Files restored.
     files: List[str]
+
+
+class _EventWorkspaceConflictOptional(TypedDict, total=False):
+    #: The other session, when it is known.
+    other: Optional[SessionId]
+
+
+class EventWorkspaceConflict(EventBase, _EventWorkspaceConflictOptional):
+    """Two sessions, or a session and something outside Stewpot, changed the same file (STB-7)."""
+
+    type: Literal["workspace.conflict"]
+
+    #: The file.
+    path: str
+
+    #: The call was stopped before it could overwrite the other change. When false, the file
+    #: was already replaced.
+    prevented: bool
+
+    #: What happened, for people.
+    detail: str
 
 
 class EventBudgetExceeded(EventBase):
@@ -1475,6 +1515,7 @@ Event = Union[
     "EventContextCompacted",
     "EventCheckpointCreated",
     "EventCheckpointRestored",
+    "EventWorkspaceConflict",
     "EventBudgetExceeded",
     "EventTaskUpdated",
     "EventMessageReceived",
@@ -1749,6 +1790,16 @@ class InitializeResult(_InitializeResultOptional):
 
     #: Client ID assigned to this connection.
     client_id: str
+
+
+class LeftOut(TypedDict):
+    """Something a checkpoint or a rewind does not cover."""
+
+    #: The file or folder.
+    path: str
+
+    #: Why.
+    why: str
 
 
 class McpListResult(TypedDict):
@@ -2195,6 +2246,29 @@ class Response(_ResponseOptional):
 
     #: Always `"2.0"`.
     jsonrpc: str
+
+
+# What a rewind does with a file.
+RewindAction = Literal[
+    "create",  # Was deleted, and comes back.
+    "replace",  # Gets its earlier content, link target or permissions back.
+    "remove",  # Was not there, and goes away.
+]
+
+
+class _RewindChangeOptional(TypedDict, total=False):
+    #: Why it is left as it is, if it is.
+    conflict: Optional[str]
+
+
+class RewindChange(_RewindChangeOptional):
+    """One file in a rewind."""
+
+    #: The file or folder.
+    path: str
+
+    #: What brings it back to the checkpoint.
+    action: RewindAction
 
 
 # Who wrote a message.
@@ -2647,25 +2721,46 @@ class SessionResumeParams(TypedDict, total=False):
     session_id: Optional[SessionId]
 
 
-class SessionRewindParams(TypedDict):
+class _SessionRewindParamsOptional(TypedDict, total=False):
+    #: Files to restore although someone else changed them after the agent did. Each has to be
+    #: named; their present content is kept in the `undo` checkpoint.
+    overwrite: List[str]
+
+    #: Only say what would happen. Changes no file and starts no session.
+    preview: bool
+
+
+class SessionRewindParams(_SessionRewindParamsOptional):
     """`session/rewind` parameters (STB-3)."""
 
     #: Session.
     session_id: SessionId
 
-    #: Checkpoint to restore.
+    #: Checkpoint to restore: one of this session, or of a session it was forked from.
     checkpoint_id: str
 
 
-class SessionRewindResult(TypedDict):
+class _SessionRewindResultOptional(TypedDict, total=False):
+    #: What was done with each file, or would be.
+    changes: List[RewindChange]
+
+    #: What a rewind does not cover: changes that were not kept, and parts of the folder nobody
+    #: looks into. When this is not empty, the folder may differ from how it was.
+    left_out: List[LeftOut]
+
+    #: Checkpoint that undoes this rewind, when it changed a file.
+    undo: Optional[str]
+
+
+class SessionRewindResult(_SessionRewindResultOptional):
     """`session/rewind` result: files are restored in place and the conversation
     continues in a fork taken just before the checkpoint.
     """
 
-    #: Files restored.
+    #: Files restored. Empty for a preview.
     files: List[str]
 
-    #: The fork holding the rewound conversation.
+    #: The fork holding the rewound conversation; for a preview, the session itself.
     session: SessionInfo
 
 
@@ -3078,6 +3173,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "context.compacted",
     "checkpoint.created",
     "checkpoint.restored",
+    "workspace.conflict",
     "budget.exceeded",
     "task.updated",
     "message.received",
@@ -3118,6 +3214,7 @@ EventType = Literal[
     "context.compacted",
     "checkpoint.created",
     "checkpoint.restored",
+    "workspace.conflict",
     "budget.exceeded",
     "task.updated",
     "message.received",
