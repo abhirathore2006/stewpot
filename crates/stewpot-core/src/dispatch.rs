@@ -302,9 +302,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::board::remove(rt, &client.owner, &params::<BoardRef>(p)?.id)?;
             ok(Empty {})
         }
-        "agent/pause" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Paused).await?),
-        "agent/resume" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Active).await?),
-        "agent/stop" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Stopped).await?),
+        "agent/team" => ok(crate::team::list(rt, client)),
+        "agent/pause" => ok(crate::team::set_state(rt, client, params(p)?, AgentState::Paused).await?),
+        "agent/resume" => ok(crate::team::set_state(rt, client, params(p)?, AgentState::Active).await?),
+        "agent/stop" => ok(crate::team::set_state(rt, client, params(p)?, AgentState::Stopped).await?),
         "agent/pause_all" => ok(crate::agents::pause_all(rt, client)?),
         "agent/delete" => {
             crate::agents::delete(rt, client, &params::<AgentRef>(p)?.name).await?;

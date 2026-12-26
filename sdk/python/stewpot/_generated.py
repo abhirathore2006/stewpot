@@ -9,6 +9,14 @@ from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple, TypedD
 PROTOCOL_VERSION = "0.1"
 
 
+# What a session is doing.
+Activity = Literal[
+    "idle",  # No turn is running.
+    "working",  # A turn is running, or was when the process running it was killed: see when its last event was.
+    "waiting",  # Its turn waits for an approval, an answer or another agent.
+]
+
+
 class AgentInfo(TypedDict):
     """A named agent and what it is doing."""
 
@@ -118,6 +126,18 @@ AgentState = Literal[
     "paused",  # It does nothing until it is resumed. Messages to it are kept.
     "stopped",  # Like paused, and its session is closed.
 ]
+
+
+class _AgentStateParamsOptional(TypedDict, total=False):
+    #: Also every agent it leads, directly or through others.
+    team: bool
+
+
+class AgentStateParams(_AgentStateParamsOptional):
+    """`agent/pause`, `agent/resume` and `agent/stop` parameters."""
+
+    #: Name.
+    name: str
 
 
 # An answer to an approval request (POL-9).
@@ -2313,6 +2333,85 @@ TaskState = Literal[
 ]
 
 
+class TeamListResult(TypedDict):
+    """`agent/team` result."""
+
+    #: Every named agent, oldest first.
+    members: List[TeamMember]
+
+
+class _TeamMemberOptional(TypedDict, total=False):
+    #: Time of the last event in its log.
+    last_event_at: Optional[str]
+
+    #: Its leader.
+    leader: Optional[str]
+
+    #: When that began.
+    since: Optional[str]
+
+    #: Who it waits for: an agent, or `you`.
+    waiting_for: Optional[str]
+
+
+class TeamMember(_TeamMemberOptional):
+    """A named agent, seen as part of the team."""
+
+    #: Name.
+    name: str
+
+    #: Its session.
+    session_id: SessionId
+
+    #: State.
+    state: AgentState
+
+    #: What it is doing, in whichever process it runs.
+    activity: Activity
+
+    #: The call it is making or what it asks, shortened.
+    detail: str
+
+    #: Tasks it has claimed on the shared list.
+    tasks: List[str]
+
+    #: Subagents that have not finished.
+    workers: List[TeamWorker]
+
+    #: Tokens and cost so far.
+    usage: Usage
+
+    #: The part of it used today (UTC), subagents included.
+    today: Usage
+
+
+class _TeamWorkerOptional(TypedDict, total=False):
+    #: Who it waits for.
+    waiting_for: Optional[str]
+
+
+class TeamWorker(_TeamWorkerOptional):
+    """A subagent that has not finished."""
+
+    #: Name.
+    name: str
+
+    #: Its session.
+    session_id: SessionId
+
+    #: Its task, shortened.
+    task: str
+
+    #: What it is doing.
+    activity: Activity
+
+    #: The call it is making or what it asks, shortened.
+    detail: str
+
+    #: Its own subagents.
+    workers: List[TeamWorker]
+
+
 class TimerCancelParams(TypedDict):
     """`timer/cancel` parameters."""
 
@@ -2586,12 +2685,13 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/delete": MethodSpec("AgentRef", "Empty", "manage_config"),
     "agent/get": MethodSpec("AgentRef", "AgentInfo", "read_events"),
     "agent/list": MethodSpec("Empty", "AgentListResult", "read_events"),
-    "agent/pause": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "agent/pause": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/pause_all": MethodSpec("Empty", "AgentListResult", "send_turns"),
-    "agent/resume": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "agent/resume": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/set_leader": MethodSpec("AgentSetLeaderParams", "AgentInfo", "manage_config"),
     "agent/set_limits": MethodSpec("AgentSetLimitsParams", "AgentInfo", "manage_config"),
-    "agent/stop": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "agent/stop": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
+    "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
     "board/add": MethodSpec("BoardAddParams", "BoardTask", "send_turns"),
@@ -2674,7 +2774,7 @@ class TypedRequests:
 
     @overload
     async def request(
-        self, method: Literal["agent/pause"], params: AgentRef
+        self, method: Literal["agent/pause"], params: AgentStateParams
     ) -> AgentInfo: ...
 
     @overload
@@ -2684,7 +2784,7 @@ class TypedRequests:
 
     @overload
     async def request(
-        self, method: Literal["agent/resume"], params: AgentRef
+        self, method: Literal["agent/resume"], params: AgentStateParams
     ) -> AgentInfo: ...
 
     @overload
@@ -2699,8 +2799,13 @@ class TypedRequests:
 
     @overload
     async def request(
-        self, method: Literal["agent/stop"], params: AgentRef
+        self, method: Literal["agent/stop"], params: AgentStateParams
     ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/team"], params: Optional[Empty] = None
+    ) -> TeamListResult: ...
 
     @overload
     async def request(

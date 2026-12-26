@@ -227,6 +227,14 @@ impl Ui {
                 let rows = self.app.status_rows();
                 self.app.table(&rows);
             }
+            "team" => {
+                let rows = crate::team::rows(&serde_json::from_value(self.call("agent/team", json!({})).await?)?);
+                if rows.is_empty() {
+                    self.app.note("There are no named agents. Create one with `stewpot agents create`.");
+                } else {
+                    self.app.table(&rows);
+                }
+            }
             "tasks" => {
                 let r = self.call("task/list", json!({"session_id": id})).await?;
                 let rows: Vec<(String, String)> = r["tasks"]

@@ -46,6 +46,7 @@ mod schedule;
 pub use schedule::parse_duration;
 mod subagent;
 mod tasks;
+mod team;
 mod timers;
 mod toolsearch;
 

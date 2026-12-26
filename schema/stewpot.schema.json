@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "Activity": {
+      "description": "What a session is doing.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "No turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "A turn is running, or was when the process running it was killed: see when its last event was.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "Its turn waits for an approval, an answer or another agent.",
+          "type": "string"
+        }
+      ]
+    },
     "AgentInfo": {
       "description": "A named agent and what it is doing.",
       "properties": {
@@ -222,6 +242,24 @@
           "type": "string"
         }
       ]
+    },
+    "AgentStateParams": {
+      "description": "`agent/pause`, `agent/resume` and `agent/stop` parameters.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "team": {
+          "default": false,
+          "description": "Also every agent it leads, directly or through others.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "ApprovalDecision": {
       "description": "An answer to an approval request (POL-9).",
@@ -4472,6 +4510,157 @@
         }
       ]
     },
+    "TeamListResult": {
+      "description": "`agent/team` result.",
+      "properties": {
+        "members": {
+          "description": "Every named agent, oldest first.",
+          "items": {
+            "$ref": "#/$defs/TeamMember"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "type": "object"
+    },
+    "TeamMember": {
+      "description": "A named agent, seen as part of the team.",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity",
+          "description": "What it is doing, in whichever process it runs."
+        },
+        "detail": {
+          "description": "The call it is making or what it asks, shortened.",
+          "type": "string"
+        },
+        "last_event_at": {
+          "description": "Time of the last event in its log.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leader": {
+          "description": "Its leader.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Its session."
+        },
+        "since": {
+          "description": "When that began.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState",
+          "description": "State."
+        },
+        "tasks": {
+          "description": "Tasks it has claimed on the shared list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "today": {
+          "$ref": "#/$defs/Usage",
+          "description": "The part of it used today (UTC), subagents included."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Tokens and cost so far."
+        },
+        "waiting_for": {
+          "description": "Who it waits for: an agent, or `you`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workers": {
+          "description": "Subagents that have not finished.",
+          "items": {
+            "$ref": "#/$defs/TeamWorker"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "session_id",
+        "state",
+        "activity",
+        "detail",
+        "tasks",
+        "workers",
+        "usage",
+        "today"
+      ],
+      "type": "object"
+    },
+    "TeamWorker": {
+      "description": "A subagent that has not finished.",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity",
+          "description": "What it is doing."
+        },
+        "detail": {
+          "description": "The call it is making or what it asks, shortened.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Its session."
+        },
+        "task": {
+          "description": "Its task, shortened.",
+          "type": "string"
+        },
+        "waiting_for": {
+          "description": "Who it waits for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workers": {
+          "description": "Its own subagents.",
+          "items": {
+            "$ref": "#/$defs/TeamWorker"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "session_id",
+        "task",
+        "activity",
+        "detail",
+        "workers"
+      ],
+      "type": "object"
+    },
     "TimerCancelParams": {
       "description": "`timer/cancel` parameters.",
       "properties": {
@@ -5066,7 +5255,7 @@
     },
     "agent/pause": {
       "params": {
-        "$ref": "#/$defs/AgentRef"
+        "$ref": "#/$defs/AgentStateParams"
       },
       "result": {
         "$ref": "#/$defs/AgentInfo"
@@ -5084,7 +5273,7 @@
     },
     "agent/resume": {
       "params": {
-        "$ref": "#/$defs/AgentRef"
+        "$ref": "#/$defs/AgentStateParams"
       },
       "result": {
         "$ref": "#/$defs/AgentInfo"
@@ -5111,12 +5300,21 @@
     },
     "agent/stop": {
       "params": {
-        "$ref": "#/$defs/AgentRef"
+        "$ref": "#/$defs/AgentStateParams"
       },
       "result": {
         "$ref": "#/$defs/AgentInfo"
       },
       "scope": "send_turns"
+    },
+    "agent/team": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/TeamListResult"
+      },
+      "scope": "read_events"
     },
     "approval/list": {
       "params": {

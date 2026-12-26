@@ -5,6 +5,7 @@ use clap::Subcommand;
 use serde_json::{json, Value};
 use stewpot_protocol::{MemoryListResult, Scope};
 
+use crate::tui::clean;
 use crate::{setup, Common};
 
 #[derive(Subcommand)]
@@ -69,7 +70,7 @@ pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
         println!("nothing remembered");
     }
     for e in entries {
-        println!("{}/{}  {}\n    {}", e.scope, e.id, e.created_at.get(..10).unwrap_or_default(), e.text.replace('\n', "\n    "));
+        println!("{}/{}  {}\n    {}", e.scope, e.id, e.created_at.get(..10).unwrap_or_default(), clean(&e.text).replace('\n', "\n    "));
     }
     Ok(())
 }

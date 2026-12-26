@@ -24,6 +24,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("sessions", "Switch to another session in this folder"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
+    ("team", "What your named agents are doing, and what they cost"),
     ("output", "Show the last step's output in full (ctrl+o)"),
     ("quit", "Leave; you can resume the session later"),
 ];
@@ -39,7 +40,7 @@ pub enum Action {
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
     Answer { session: String, request: String, answer: String },
-    /// A command that needs the engine: `sessions`, `status` or `tasks`.
+    /// A command that needs the engine: `sessions`, `status`, `tasks` or `team`.
     Command(&'static str),
 }
 

@@ -947,6 +947,91 @@ pub struct AgentRef {
     pub name: String,
 }
 
+/// `agent/pause`, `agent/resume` and `agent/stop` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentStateParams {
+    /// Name.
+    pub name: String,
+    /// Also every agent it leads, directly or through others.
+    #[serde(default)]
+    pub team: bool,
+}
+
+/// What a session is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    /// No turn is running.
+    #[default]
+    Idle,
+    /// A turn is running, or was when the process running it was killed: see when its last event was.
+    Working,
+    /// Its turn waits for an approval, an answer or another agent.
+    Waiting,
+}
+
+/// A subagent that has not finished.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamWorker {
+    /// Name.
+    pub name: String,
+    /// Its session.
+    pub session_id: SessionId,
+    /// Its task, shortened.
+    pub task: String,
+    /// What it is doing.
+    pub activity: Activity,
+    /// The call it is making or what it asks, shortened.
+    pub detail: String,
+    /// Who it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
+    /// Its own subagents.
+    pub workers: Vec<TeamWorker>,
+}
+
+/// A named agent, seen as part of the team.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamMember {
+    /// Name.
+    pub name: String,
+    /// Its session.
+    pub session_id: SessionId,
+    /// State.
+    pub state: AgentState,
+    /// Its leader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<String>,
+    /// What it is doing, in whichever process it runs.
+    pub activity: Activity,
+    /// The call it is making or what it asks, shortened.
+    pub detail: String,
+    /// Who it waits for: an agent, or `you`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
+    /// When that began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Time of the last event in its log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<String>,
+    /// Tasks it has claimed on the shared list.
+    pub tasks: Vec<String>,
+    /// Subagents that have not finished.
+    pub workers: Vec<TeamWorker>,
+    /// Tokens and cost so far.
+    pub usage: crate::Usage,
+    /// The part of it used today (UTC), subagents included.
+    pub today: crate::Usage,
+}
+
+/// `agent/team` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamListResult {
+    /// Every named agent, oldest first.
+    pub members: Vec<TeamMember>,
+}
+
 /// `agent/set_leader` parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSetLeaderParams {
@@ -1176,9 +1261,10 @@ methods! {
     BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;
     BoardRelease = "board/release", Some(Scope::SendTurns), BoardRef => BoardTask;
     BoardRemove = "board/remove", Some(Scope::SendTurns), BoardRef => Empty;
-    AgentPause = "agent/pause", Some(Scope::SendTurns), AgentRef => AgentInfo;
-    AgentResume = "agent/resume", Some(Scope::SendTurns), AgentRef => AgentInfo;
-    AgentStop = "agent/stop", Some(Scope::SendTurns), AgentRef => AgentInfo;
+    AgentTeam = "agent/team", Some(Scope::ReadEvents), Empty => TeamListResult;
+    AgentPause = "agent/pause", Some(Scope::SendTurns), AgentStateParams => AgentInfo;
+    AgentResume = "agent/resume", Some(Scope::SendTurns), AgentStateParams => AgentInfo;
+    AgentStop = "agent/stop", Some(Scope::SendTurns), AgentStateParams => AgentInfo;
     AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;

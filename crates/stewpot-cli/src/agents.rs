@@ -43,6 +43,12 @@ pub enum AgentCmd {
         #[arg(long = "peer")]
         peers: Vec<String>,
     },
+    /// Show who is doing what, who waits for whom and what it costs, in every Stewpot process.
+    Team {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the task list the agents share.
     Tasks {
         /// Print JSON.
@@ -74,16 +80,25 @@ pub enum AgentCmd {
         /// Pause every agent.
         #[arg(long, conflicts_with = "name")]
         all: bool,
+        /// Also every agent it leads, directly or through others.
+        #[arg(long, requires = "name")]
+        team: bool,
     },
     /// Let a paused or stopped agent work again.
     Resume {
         /// Agent.
         name: String,
+        /// Also every agent it leads, directly or through others.
+        #[arg(long)]
+        team: bool,
     },
     /// Pause an agent and close its session.
     Stop {
         /// Agent.
         name: String,
+        /// Also every agent it leads, directly or through others.
+        #[arg(long)]
+        team: bool,
     },
     /// Remove an agent. Its session's history is kept.
     Delete {
@@ -174,6 +189,10 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
             let daily = (daily_cost.is_some() || daily_tokens.is_some()).then(|| json!({"max_cost_usd": daily_cost, "max_tokens": daily_tokens}));
             ("agent/set_limits", json!({"name": name, "daily": daily, "peers": (!peers.is_empty()).then_some(peers)}))
         }
+        AgentCmd::Team { json } => {
+            as_json = json;
+            ("agent/team", json!({}))
+        }
         AgentCmd::Tasks { json } => {
             as_json = json;
             ("board/list", json!({}))
@@ -182,20 +201,32 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
             let ws = std::path::absolute(workspace.unwrap_or(std::env::current_dir()?))?;
             ("board/add", json!({"workspace": ws.display().to_string(), "title": title, "details": details, "assignee": assignee, "after": after}))
         }
-        AgentCmd::Pause { name: Some(name), .. } => ("agent/pause", json!({"name": name})),
+        AgentCmd::Pause { name: Some(name), team, .. } => ("agent/pause", json!({"name": name, "team": team})),
         AgentCmd::Pause { name: None, .. } => ("agent/pause_all", json!({})),
-        AgentCmd::Resume { name } => ("agent/resume", json!({"name": name})),
-        AgentCmd::Stop { name } => ("agent/stop", json!({"name": name})),
+        AgentCmd::Resume { name, team } => ("agent/resume", json!({"name": name, "team": team})),
+        AgentCmd::Stop { name, team } => ("agent/stop", json!({"name": name, "team": team})),
         AgentCmd::Delete { name } => ("agent/delete", json!({"name": name})),
     };
     let r: Value = engine.handle(&client, method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
-    if let Some(list) = r.get("tasks") {
+    if method == "agent/team" {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&r["members"])?);
+            return Ok(());
+        }
+        let rows = crate::team::rows(&serde_json::from_value(r)?);
+        if rows.is_empty() {
+            println!("no agents");
+        }
+        for (who, what) in rows {
+            println!("{who:<22} {what}");
+        }
+    } else if let Some(list) = r.get("tasks") {
         if as_json {
             println!("{}", serde_json::to_string_pretty(list)?);
         } else {
             for t in serde_json::from_value::<Vec<stewpot_protocol::BoardTask>>(list.clone())? {
                 let who = t.claimed_by.or(t.assignee).unwrap_or_default();
-                println!("{:<5} {:<8} {who:<16} {}", t.id, format!("{:?}", t.state).to_lowercase(), t.title);
+                println!("{:<5} {:<8} {who:<16} {}", t.id, format!("{:?}", t.state).to_lowercase(), crate::tui::clean(&t.title).replace('\n', " "));
             }
         }
     } else if let Some(id) = r.get("created_by").and(r["id"].as_str()) {

@@ -6,6 +6,7 @@ mod agents;
 mod memory;
 mod run;
 mod setup;
+mod team;
 mod tui;
 
 use std::path::PathBuf;

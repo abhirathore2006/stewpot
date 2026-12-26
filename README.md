@@ -143,6 +143,11 @@ Daily limits count in UTC and include the agent's subagents. A limit is checked 
 go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `limits` replaces all of an
 agent's limits, so repeat the ones you want to keep.
 
+`stewpot agents team`, or `/team` in the terminal interface, shows who is doing what, who waits for whom, and what it costs,
+also for agents in other Stewpot processes. If a process was killed, its agents still show as working; the time of their last
+sign of life tells you. `stewpot agents pause boss --team` pauses an agent and everyone it leads; `resume` and `stop` take
+`--team` too.
+
 For work inside one session, the `core.team` tool runs subagents in three ready-made ways: `fan_out` (at the same time, with
 an optional merge), `pipeline` (each gets the result before it) and `review` (a second subagent that cannot change anything
 checks the work and sends it back). A session can start up to 16 subagents in total.

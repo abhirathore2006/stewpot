@@ -1,0 +1,166 @@
+//! `agent/team` (CLD-39): who is doing what, who waits for whom, and what it costs. Everything is
+//! read from the session logs and the store, so agents that run in another process show up too.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use stewpot_protocol::{Activity, AgentState, BoardState, Event, EventKind, RpcError, SessionId, TeamListResult, TeamMember, TeamWorker};
+
+use crate::engine::ClientCtx;
+use crate::runtime::Runtime;
+
+/// Longest text shown of a task or a call.
+const SHOWN: usize = 160;
+
+#[derive(Default)]
+struct Now {
+    activity: Activity,
+    detail: String,
+    waiting_for: Option<String>,
+    since: Option<String>,
+    last: Option<String>,
+    /// Subagents that have not finished: session, name and task.
+    workers: Vec<(SessionId, String, String)>,
+}
+
+fn short(s: &str) -> String {
+    let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(SHOWN) {
+        Some((i, _)) => format!("{}…", &line[..i]),
+        None => line,
+    }
+}
+
+fn call(tool: &str, input: &serde_json::Value) -> String {
+    let main = ["command", "path", "to", "task", "pattern", "query", "action"].iter().find_map(|k| input.get(k).and_then(|v| v.as_str()));
+    short(&format!("{} {}", tool.trim_start_matches("core."), main.unwrap_or_default()))
+}
+
+/// What a session is doing, from the events of its latest turn.
+fn now(events: Vec<Event>) -> Now {
+    let last = events.last().map(|e| e.ts.clone());
+    let mut n = Now::default();
+    let mut calls: BTreeMap<u64, (Option<String>, String, Option<String>, String)> = BTreeMap::new();
+    let mut asked: Vec<(String, String, String, String)> = vec![];
+    let mut sender = String::new();
+    for e in events {
+        match e.kind {
+            EventKind::MessageReceived { from, .. } => sender = from,
+            EventKind::TurnStarted { text, .. } => {
+                (calls, asked) = (BTreeMap::new(), vec![]);
+                n = Now { activity: Activity::Working, detail: if e.cause.is_some_and(|c| c.starts_with("message:")) { format!("a message from {sender}") } else { short(&text) }, since: Some(e.ts), ..Now::default() };
+            }
+            EventKind::TurnFinished { .. } => {
+                // Subagents in the background go on after the turn.
+                n = Now { workers: n.workers, since: Some(e.ts), ..Now::default() };
+                (calls, asked) = (BTreeMap::new(), vec![]);
+            }
+            EventKind::ToolRequested { tool, input, .. } => {
+                let answer_from = (tool == "core.message" && input["wait"] == true).then(|| input["to"].as_str().unwrap_or_default().to_string());
+                calls.insert(e.seq, (e.call_id, call(&tool, &input), answer_from, e.ts));
+            }
+            EventKind::ToolFinished { .. } => calls.retain(|_, c| c.0 != e.call_id),
+            EventKind::ApprovalRequested { request_id, summary, leader, .. } => {
+                asked.retain(|a| a.0 != request_id);
+                asked.push((request_id, short(&summary), leader.map_or("you".into(), |l| format!("you or {l}")), e.ts));
+            }
+            EventKind::QuestionRequested { request_id, question, .. } => asked.push((request_id, short(&question), "you".into(), e.ts)),
+            EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => asked.retain(|a| a.0 != request_id),
+            EventKind::SubagentStarted { child, name, task } => n.workers.push((child, name, short(&task))),
+            EventKind::SubagentFinished { child, .. } => n.workers.retain(|w| w.0 != child),
+            _ => {}
+        }
+    }
+    n.last = last;
+    if n.activity == Activity::Working {
+        if let Some((_, what, who, at)) = asked.pop() {
+            (n.activity, n.detail, n.waiting_for, n.since) = (Activity::Waiting, what, Some(who), Some(at));
+        } else if let Some((_, (_, what, answer_from, at))) = calls.pop_last() {
+            (n.detail, n.since) = (what, Some(at));
+            if let Some(who) = answer_from {
+                (n.activity, n.waiting_for) = (Activity::Waiting, Some(who));
+            }
+        }
+    }
+    n
+}
+
+fn workers(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamWorker> {
+    if depth > crate::subagent::MAX_DEPTH {
+        return vec![];
+    }
+    let one = |(session_id, name, task): (SessionId, String, String)| {
+        let n = now(rt.events(&session_id).unwrap_or_default());
+        TeamWorker { name, task, activity: n.activity, detail: n.detail, waiting_for: n.waiting_for, workers: workers(rt, n.workers, depth + 1), session_id }
+    };
+    found.into_iter().map(one).collect()
+}
+
+pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> TeamListResult {
+    let tasks = if client.sessions.is_none() { crate::board::list(rt, &client.owner, None) } else { vec![] };
+    let agents = crate::agents::list(rt, client).agents;
+    let named: BTreeMap<String, String> = agents.iter().map(|a| (a.session_id.0.clone(), a.spec.name.clone())).collect();
+    let members = agents
+        .into_iter()
+        .map(|a| {
+            let mut n = now(rt.events(&a.session_id).unwrap_or_default());
+            if a.state != AgentState::Active {
+                // Its turn was cut short.
+                (n.activity, n.waiting_for) = (Activity::Idle, None);
+                n.detail.clear();
+            }
+            // Agents write to each other by name or by session.
+            for (id, name) in &named {
+                n.detail = n.detail.replace(id, name);
+            }
+            TeamMember {
+                leader: a.spec.leader.map(|l| l.agent),
+                tasks: tasks
+                    .iter()
+                    .filter(|t| t.state == BoardState::Claimed && t.claimed_by.as_deref() == Some(a.spec.name.as_str()))
+                    .map(|t| format!("{} {}", t.id, t.title))
+                    .collect(),
+                name: a.spec.name,
+                state: a.state,
+                activity: n.activity,
+                detail: n.detail,
+                // A session can be written to by its ID.
+                waiting_for: n.waiting_for.map(|w| named.get(&w).cloned().unwrap_or(w)),
+                since: n.since,
+                last_event_at: n.last,
+                workers: workers(rt, n.workers, 0),
+                session_id: a.session_id,
+                usage: a.usage,
+                today: a.today,
+            }
+        })
+        .collect();
+    TeamListResult { members }
+}
+
+/// Change the state of an agent and, with `team`, of every agent below it. Leaders go first when
+/// stopping, so they do not hand out work to agents that are about to stop.
+pub(crate) async fn set_state(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentStateParams, state: AgentState) -> Result<stewpot_protocol::AgentInfo, RpcError> {
+    let first = crate::agents::set_state(rt, client, &p.name, state).await?;
+    if p.team {
+        let all = crate::agents::list(rt, client).agents;
+        let mut group = vec![p.name];
+        let mut i = 0;
+        while i < group.len() {
+            for a in &all {
+                if a.spec.leader.as_ref().is_some_and(|l| l.agent == group[i]) && !group.contains(&a.spec.name) {
+                    group.push(a.spec.name.clone());
+                }
+            }
+            i += 1;
+        }
+        for name in &group[1..] {
+            // Pausing a stopped agent would open it up again.
+            if state == AgentState::Paused && all.iter().any(|a| a.spec.name == *name && a.state == AgentState::Stopped) {
+                continue;
+            }
+            crate::agents::set_state(rt, client, name, state).await?;
+        }
+    }
+    Ok(first)
+}

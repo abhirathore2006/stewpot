@@ -4,6 +4,12 @@
 /** Protocol version these types describe (SDK-10). */
 export const PROTOCOL_VERSION = "0.1";
 
+/** What a session is doing. */
+export type Activity =
+  | "idle" // No turn is running.
+  | "working" // A turn is running, or was when the process running it was killed: see when its last event was.
+  | "waiting"; // Its turn waits for an approval, an answer or another agent.
+
 /** A named agent and what it is doing. */
 export interface AgentInfo {
   /** Its settings. */
@@ -84,6 +90,14 @@ export type AgentState =
   | "active" // It works when it is given something to do.
   | "paused" // It does nothing until it is resumed. Messages to it are kept.
   | "stopped"; // Like paused, and its session is closed.
+
+/** `agent/pause`, `agent/resume` and `agent/stop` parameters. */
+export interface AgentStateParams {
+  /** Name. */
+  name: string;
+  /** Also every agent it leads, directly or through others. */
+  team?: boolean;
+}
 
 /** An answer to an approval request (POL-9). */
 export type ApprovalDecision =
@@ -1702,6 +1716,60 @@ export type TaskState =
   | "cancelled" // Cancelled.
   | "lost"; // Lost across a restart (TASK-3).
 
+/** `agent/team` result. */
+export interface TeamListResult {
+  /** Every named agent, oldest first. */
+  members: TeamMember[];
+}
+
+/** A named agent, seen as part of the team. */
+export interface TeamMember {
+  /** Name. */
+  name: string;
+  /** Its session. */
+  session_id: SessionId;
+  /** State. */
+  state: AgentState;
+  /** What it is doing, in whichever process it runs. */
+  activity: Activity;
+  /** The call it is making or what it asks, shortened. */
+  detail: string;
+  /** Tasks it has claimed on the shared list. */
+  tasks: string[];
+  /** Subagents that have not finished. */
+  workers: TeamWorker[];
+  /** Tokens and cost so far. */
+  usage: Usage;
+  /** The part of it used today (UTC), subagents included. */
+  today: Usage;
+  /** Time of the last event in its log. */
+  last_event_at?: string | null;
+  /** Its leader. */
+  leader?: string | null;
+  /** When that began. */
+  since?: string | null;
+  /** Who it waits for: an agent, or `you`. */
+  waiting_for?: string | null;
+}
+
+/** A subagent that has not finished. */
+export interface TeamWorker {
+  /** Name. */
+  name: string;
+  /** Its session. */
+  session_id: SessionId;
+  /** Its task, shortened. */
+  task: string;
+  /** What it is doing. */
+  activity: Activity;
+  /** The call it is making or what it asks, shortened. */
+  detail: string;
+  /** Its own subagents. */
+  workers: TeamWorker[];
+  /** Who it waits for. */
+  waiting_for?: string | null;
+}
+
 /** `timer/cancel` parameters. */
 export interface TimerCancelParams {
   /** Session. */
@@ -1886,12 +1954,13 @@ export interface Methods {
   "agent/delete": { params: AgentRef; result: Empty };
   "agent/get": { params: AgentRef; result: AgentInfo };
   "agent/list": { params: Empty; result: AgentListResult };
-  "agent/pause": { params: AgentRef; result: AgentInfo };
+  "agent/pause": { params: AgentStateParams; result: AgentInfo };
   "agent/pause_all": { params: Empty; result: AgentListResult };
-  "agent/resume": { params: AgentRef; result: AgentInfo };
+  "agent/resume": { params: AgentStateParams; result: AgentInfo };
   "agent/set_leader": { params: AgentSetLeaderParams; result: AgentInfo };
   "agent/set_limits": { params: AgentSetLimitsParams; result: AgentInfo };
-  "agent/stop": { params: AgentRef; result: AgentInfo };
+  "agent/stop": { params: AgentStateParams; result: AgentInfo };
+  "agent/team": { params: Empty; result: TeamListResult };
   "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/respond": { params: ApprovalRespondParams; result: Empty };
   "board/add": { params: BoardAddParams; result: BoardTask };
@@ -1955,6 +2024,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/set_leader": "manage_config",
   "agent/set_limits": "manage_config",
   "agent/stop": "send_turns",
+  "agent/team": "read_events",
   "approval/list": "read_events",
   "approval/respond": "answer_approvals",
   "board/add": "send_turns",

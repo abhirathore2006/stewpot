@@ -78,7 +78,7 @@ struct H {
     root: PathBuf,
 }
 
-fn engine_cfg(root: &std::path::Path, model: Arc<Model>, service: bool) -> EngineConfig {
+fn engine_cfg(root: &std::path::Path, model: Arc<dyn ModelProvider>, service: bool) -> EngineConfig {
     let mut cfg = EngineConfig::from_home();
     cfg.data_dir = root.join("data");
     cfg.scratch_dir = root.join("scratch");
@@ -93,7 +93,7 @@ fn engine_cfg(root: &std::path::Path, model: Arc<Model>, service: bool) -> Engin
     cfg
 }
 
-fn harness_at(root: &std::path::Path, model: Arc<Model>, service: bool) -> H {
+fn harness_at(root: &std::path::Path, model: Arc<dyn ModelProvider>, service: bool) -> H {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -1703,4 +1703,107 @@ async fn subagents_have_no_agent_memory() {
     let a = h.agent("ann", free(), Value::Null).await.unwrap();
     let events = h.turn(&a, "go").await;
     assert!(finished_outputs(&events).last().unwrap().1.contains("only a named agent"), "{events:?}");
+}
+
+// ------------------------------------------------------------------ the whole team
+
+fn member<'a>(team: &'a Value, name: &str) -> &'a Value {
+    team["members"].as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()
+}
+
+#[tokio::test]
+async fn the_team_view_shows_who_waits_for_whom_from_any_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.agent("ben", json!({}), json!({"agent": "ann"})).await.unwrap();
+    h.call("board/add", json!({"workspace": h.ws.display().to_string(), "title": "ship it"})).await.unwrap();
+    // Ann asks Ben, whose edit needs an approval.
+    let ask = json!({"to": "ben", "text": format!("\ndo core__edit {}", edit()), "wait": true});
+    h.call("turn/send", json!({"session_id": a, "text": format!("do core__message {ask}")})).await.unwrap();
+    let elsewhere = harness_at(dir.path(), obedient("ok"), false);
+    let mut team = json!({});
+    for _ in 0..100 {
+        team = elsewhere.call("agent/team", json!({})).await.unwrap();
+        if member(&team, "ben")["activity"] == "waiting" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (ann, ben) = (member(&team, "ann"), member(&team, "ben"));
+    assert_eq!((&ann["activity"], &ann["waiting_for"]), (&json!("waiting"), &json!("ben")), "{team}");
+    assert_eq!((&ben["activity"], &ben["leader"]), (&json!("waiting"), &json!("ann")), "{team}");
+    assert!(ben["waiting_for"].as_str().unwrap().starts_with("you"), "{team}");
+    // Pausing the leader's team stops both.
+    h.call("agent/pause", json!({"name": "ann", "team": true})).await.unwrap();
+    h.until_idle(&a).await;
+    let team = h.call("agent/team", json!({})).await.unwrap();
+    for n in ["ann", "ben"] {
+        assert_eq!((&member(&team, n)["state"], &member(&team, n)["activity"]), (&json!("paused"), &json!("idle")));
+    }
+    h.call("agent/resume", json!({"name": "ann"})).await.unwrap();
+    let team = h.call("agent/team", json!({})).await.unwrap();
+    assert_eq!((&member(&team, "ann")["state"], &member(&team, "ben")["state"]), (&json!("active"), &json!("paused")));
+}
+
+#[tokio::test]
+async fn the_team_view_names_the_sender_of_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), Arc::new(SlowBen), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.agent("ben", free(), Value::Null).await.unwrap();
+    h.order(&a, "core__message", json!({"to": "ben", "text": "hello"})).await;
+    for _ in 0..40 {
+        let team = h.call("agent/team", json!({})).await.unwrap();
+        if member(&team, "ben")["detail"] == "a message from ann" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the sender was never shown");
+}
+
+/// Follows orders, and takes two seconds over a message.
+struct SlowBen;
+
+#[async_trait]
+impl ModelProvider for SlowBen {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        if last_text(req).contains("Message from") {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        obedient("ok").complete(req, deltas).await
+    }
+}
+
+#[tokio::test]
+async fn the_team_view_shows_working_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let first = format!("{:?}", req.messages[0].content);
+        match (answering_tool(req), first.contains("slow job")) {
+            (true, _) => Message::assistant_text("done"),
+            (false, true) => call("s1", "core__shell", json!({"command": "sleep 3"})),
+            (false, false) => call("a1", "core__agent", json!({"task": "slow job"})),
+        }
+    });
+    let h = harness_at(dir.path(), model, false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.call("turn/send", json!({"session_id": a, "text": "go"})).await.unwrap();
+    let mut seen = Value::Null;
+    for _ in 0..50 {
+        let team = h.call("agent/team", json!({})).await.unwrap();
+        seen = member(&team, "ann")["workers"][0].clone();
+        if seen["detail"].as_str().is_some_and(|d| d.contains("sleep")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((&seen["task"], &seen["activity"], &seen["detail"]), (&json!("slow job"), &json!("working"), &json!("shell sleep 3")));
+    h.until_idle(&a).await;
+    let team = h.call("agent/team", json!({})).await.unwrap();
+    assert!(member(&team, "ann")["workers"].as_array().unwrap().is_empty());
 }
