@@ -876,6 +876,7 @@ async fn nothing_runs_once_the_log_cannot_be_written() {
 
 /// Stopping the service lets the step in progress finish, and starting it again continues the
 /// turn without repeating that step.
+#[cfg(unix)] // runs a Unix shell command
 #[tokio::test]
 async fn a_stopped_service_continues_its_turns() {
     let dir = tempfile::tempdir().unwrap();
@@ -977,6 +978,7 @@ async fn moved_state_folders_are_still_off_limits() {
     let memory = dir.path().join("recall");
     let model = Model::scripted(vec![
         call("c1", "core__edit", json!({"path": state.join("schedules.json"), "new_string": "{}"})),
+        #[cfg(unix)] // shell paths on Windows are not covered yet
         call("c2", "core__shell", json!({"command": format!("cat {}/x", memory.display())})),
     ]);
     let mut h = harness_at(dir.path(), model.clone(), false);
@@ -988,13 +990,14 @@ async fn moved_state_folders_are_still_off_limits() {
     assert!(state.join("sessions").join(&id).join("events.jsonl").exists());
     let events = h.turn(&id, "go").await;
     let out = finished_outputs(&events);
-    assert!(out.len() == 2 && out.iter().all(|(o, t)| *o == ToolOutcome::Rejected && t.contains("default.state")), "{out:?}");
+    assert!(out.len() == if cfg!(unix) { 2 } else { 1 } && out.iter().all(|(o, t)| *o == ToolOutcome::Rejected && t.contains("default.state")), "{out:?}");
 
     cfg.scratch_dir = state.join("scratch");
     assert!(Engine::new(cfg).err().unwrap().to_string().contains("must not be inside one another"));
 }
 
 /// The service continues a turn it crashed in, but gives up when that keeps happening.
+#[cfg(unix)] // runs a Unix shell command
 #[tokio::test]
 async fn a_crashed_turn_is_continued_a_few_times() {
     let dir = tempfile::tempdir().unwrap();

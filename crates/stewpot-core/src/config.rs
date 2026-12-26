@@ -682,15 +682,16 @@ mod tests {
     fn storage_settings_layer_and_apply() {
         let t = tempfile::tempdir().unwrap();
         let system = t.path().join("system.toml");
-        std::fs::write(&system, "[storage]\nscratch = \"/srv/scratch\"\nmemory = \"/srv/memory\"\n").unwrap();
+        let memory = t.path().join("memory");
+        std::fs::write(&system, format!("[storage]\nscratch = \"/srv/scratch\"\nmemory = {memory:?}\n")).unwrap();
         std::fs::write(t.path().join("config.toml"), "[storage]\nsessions = \"~/pots\"\nscratch = \"temporary\"\nscratch_retention_days = 2\n").unwrap();
         let storage = StorageToml::load(t.path(), Some(&system)).unwrap();
         let mut cfg = crate::EngineConfig::from_home();
-        cfg.home = "/home/u".into();
+        cfg.home = t.path().join("home");
         storage.apply(&mut cfg).unwrap();
-        assert_eq!(cfg.store.unwrap().local_paths(), [PathBuf::from("/home/u/pots")]);
+        assert_eq!(cfg.store.unwrap().local_paths(), [t.path().join("home").join("pots")]);
         assert!(cfg.scratch_dir.starts_with(std::env::temp_dir()), "the user's setting wins over the system's");
-        assert_eq!(cfg.memory_dir, Some("/srv/memory".into()));
+        assert_eq!(cfg.memory_dir, Some(memory));
         assert_eq!(cfg.scratch_retention.as_secs(), 2 * 24 * 3600);
 
         let mut cfg = crate::EngineConfig::from_home();
