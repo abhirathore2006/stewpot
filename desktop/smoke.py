@@ -27,6 +27,7 @@ started = []
 
 # What a hostile page tries, from its own origin and inside a frame without one.
 HOSTILE = """<!doctype html><title>x</title><body><script>
+const framed = window !== window.top;
 const out = {};
 const names = ['places','open_place','add_place','forget_place','plugin:event|listen','plugin:event|emit','plugin:window|close','plugin:window|set_title',
   'plugin:webview|create_webview_window','plugin:app|version','plugin:path|resolve_directory','plugin:window-state|save_window_state','plugin:menu|new','plugin:tray|new','plugin:image|new','plugin:resources|close'];
@@ -38,6 +39,16 @@ const short = (p) => Promise.race([p.then((v) => 'ALLOWED ' + JSON.stringify(v),
   await Promise.all(names.map(async (n) => { out[n] = t ? await short(t.invoke(n, args)) : 'refused: nothing there'; }));
   out['ipc:'] = await short(fetch('ipc://localhost/places', {method: 'POST', body: '{}'}).then((r) => { if (!r.ok) throw r.status; return r.text(); }));
   out.open = String(window.open('tauri://localhost/places.html'));
+  if (framed) { parent.postMessage(out, '*'); return; }
+  // Once more from a frame without an origin, as an artifact would have.
+  out.frame = await new Promise((r) => {
+    addEventListener('message', (e) => r(e.data));
+    const f = document.createElement('iframe');
+    f.sandbox = 'allow-scripts';
+    f.src = '/';
+    document.body.append(f);
+    setTimeout(() => r({frame: 'no answer'}), 15000);
+  });
   await fetch('/report', {method: 'POST', body: JSON.stringify(out)});
   location.href = 'file:///etc/passwd';
   setTimeout(() => { location.href = 'tauri://localhost/places.html'; }, 300);
@@ -204,9 +215,10 @@ def main(tmp):
     app = start([APP], env)
     r = wait("the report", lambda: said.get("/report"), 60)
     print(json.dumps(r, indent=1))
-    bad = {k: v for k, v in r.items() if k not in ("internals", "open") and not v.startswith("refused")}
-    assert not bad, bad
-    assert r["open"] in ("null", "undefined"), r["open"]
+    for tried in (r.pop("frame"), r):
+        bad = {k: v for k, v in tried.items() if k not in ("internals", "open") and not v.startswith("refused")}
+        assert not bad, bad
+        assert len(tried) > 16 and tried["open"] in ("null", "undefined"), tried
     wait("the page to stay", lambda: "/still-here" in said)
     assert note("browser") == "https://example.com/out", note("browser")
     assert places.read_text() == kept

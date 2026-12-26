@@ -375,6 +375,13 @@ fn cookie<R: Runtime>(app: &AppHandle<R>, origin: &str) -> Option<String> {
     Some(format!("{name}={}", c.value()))
 }
 
+/// Whether the sign-in may be sent to `origin` without the user asking. After the service on this
+/// computer ended, another user's program can take its port, and it must not get the sign-in.
+fn still_there(state: &State, origin: &str) -> bool {
+    let own = lock(&state.saved).chosen.is_none();
+    !own || origin.starts_with("https://") || TokenIssuer::open(&state.data).is_ok_and(|i| local::is_ours(&i, origin))
+}
+
 /// Sign in to the user's own Stewpot, unless the window is signed in. Once after it was chosen, so
 /// that someone who signs the app out does not find it signed in again a moment later.
 fn sign_in<R: Runtime>(app: &AppHandle<R>) {
@@ -418,7 +425,7 @@ pub async fn watch<R: Runtime>(app: AppHandle<R>) {
         let origin = lock(&state.origin).clone();
         if let Some(origin) = origin {
             let (a, o) = (app.clone(), origin.clone());
-            let c = tauri::async_runtime::spawn_blocking(move || cookie(&a, &o)).await.ok().flatten();
+            let c = tauri::async_runtime::spawn_blocking(move || still_there(&a.state::<State>(), &o).then(|| cookie(&a, &o)).flatten()).await.ok().flatten();
             if c.is_none() {
                 note("link", "not signed in");
             }
@@ -499,6 +506,11 @@ fn tell<R: Runtime>(app: &AppHandle<R>, t: Tell) {
     std::thread::spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.summary("Stewpot").body(&t.text);
+        // Names in it come from elsewhere, and must not become links or pictures.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "body-markup")) {
+            n.body(&escaped(&t.text));
+        }
         #[cfg(not(target_os = "macos"))]
         n.appname("Stewpot").icon("stewpot").action("default", "Open");
         // Without a program that shows notices there is nothing to do: the window has it all.
@@ -507,6 +519,12 @@ fn tell<R: Runtime>(app: &AppHandle<R>, t: Tell) {
         }
         app.state::<State>().notices.fetch_sub(1, Ordering::SeqCst);
     });
+}
+
+/// Text for programs that take the text of a notice for markup.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(unix)]
@@ -665,6 +683,26 @@ mod tests {
         assert!(!at("tauri://localhost/places.html") && !at("file:///etc/passwd"));
         *lock(&app.state::<State>().origin) = Some("https://pot.example.com".into());
         assert!(at("https://pot.example.com/#/team") && !at("tauri://localhost/places.html") && !at("http://pot.example.com/"));
+    }
+
+    #[test]
+    fn the_sign_in_is_not_sent_to_whoever_took_the_port() {
+        let t = tempfile::tempdir().unwrap();
+        let state = State::new(t.path().join("app"), t.path().join("data"));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in l.incoming().map_while(Result::ok) {
+                let _ = std::io::Write::write_all(&mut &s, b"HTTP/1.1 200 OK\r\n\r\n{\"proof\":\"x\"}");
+            }
+        });
+        assert!(!still_there(&state, &taken));
+        assert!(still_there(&state, "https://pot.example.com"), "the certificate says who that is");
+    }
+
+    #[test]
+    fn a_notice_is_only_text() {
+        assert_eq!(escaped("<a href=\"x\">R&D</a>"), "&lt;a href=\"x\"&gt;R&amp;D&lt;/a&gt;");
     }
 
     #[test]
