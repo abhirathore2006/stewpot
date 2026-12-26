@@ -27,6 +27,10 @@ fn records(open: &dyn Fn() -> Arc<dyn Store>) {
     assert_eq!(b.get("conf/deep/y.bin").unwrap().as_deref(), Some(&b""[..]), "an empty record exists");
     assert_eq!(b.list("conf").unwrap(), ["deep", "x.json"]);
     assert_eq!(b.list("conf/x.json").unwrap(), Vec::<String>::new());
+    assert_eq!(b.get("conf/deep").unwrap(), None, "what only has records below it is none itself");
+    a.put("conf/deeper/y.bin", b"z").unwrap();
+    a.put("conf/deeper/more/y.bin", b"no").unwrap();
+    assert_eq!(b.get_below("conf", "y.bin").unwrap(), [("deep".to_string(), vec![]), ("deeper".to_string(), b"z".to_vec())]);
     assert!(b.delete("conf/x.json").unwrap());
     assert!(!a.delete("conf/x.json").unwrap());
     assert_eq!(a.get("conf/x.json").unwrap(), None);
@@ -58,7 +62,12 @@ fn logs(open: &dyn Fn() -> Arc<dyn Store>) {
     let (mut w, lines) = b.open_log(&id).unwrap().expect("the log opens again");
     assert_eq!(lines.len(), 2);
     w.append(3, "three").unwrap();
-    assert_eq!(a.read_log(&id).unwrap().len(), 3);
+    let more: Vec<String> = (4..=1000).map(|n| n.to_string()).collect();
+    w.append_all(4, &more).unwrap();
+    assert!(w.append_all(4, &more).is_err() && w.append_all(1002, &more).is_err());
+    w.append(1001, "last").unwrap();
+    let all = a.read_log(&id).unwrap();
+    assert!(all.len() == 1001 && all[2] == "three" && all[3..1000] == more && all[1000] == "last");
 }
 
 fn one_writer(open: &dyn Fn() -> Arc<dyn Store>) {
@@ -101,6 +110,28 @@ fn locks(open: &dyn Fn() -> Arc<dyn Store>) {
     assert!(b.try_lock("conf-other").unwrap().is_some());
     drop(held);
     assert!(b.try_lock("conf-lock").unwrap().is_some());
+}
+
+/// What a store that keeps large records elsewhere must do as well.
+pub fn check_large(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    let big = |n: u8| vec![n; 3 << 20];
+    let id = crate::ids::new_session_id();
+    let blob = format!("sessions/{}/checkpoints/cp/0.bin", id.0);
+    a.put("artifacts/large/v1", &big(1)).unwrap();
+    a.put("artifacts/large/v2", &big(2)).unwrap();
+    a.put(&blob, &big(3)).unwrap();
+    assert!(b.get("artifacts/large/v1").unwrap().unwrap() == big(1) && b.get(&blob).unwrap().unwrap() == big(3));
+    assert_eq!(b.list("artifacts/large").unwrap(), ["v1", "v2"]);
+    b.put("artifacts/large/v1", &big(4)).unwrap();
+    assert!(a.get("artifacts/large/v1").unwrap().unwrap() == big(4));
+    assert!(b.delete_session(&id).unwrap());
+    assert_eq!(a.get(&blob).unwrap(), None);
+    for v in ["artifacts/large/v1", "artifacts/large/v2"] {
+        assert!(a.delete(v).unwrap() && !b.delete(v).unwrap());
+        assert_eq!(b.get(v).unwrap(), None);
+    }
+    assert_eq!(a.inspect(false).unwrap(), Vec::<String>::new());
 }
 
 /// Writers of one record at once: the result is always one of the values, whole.

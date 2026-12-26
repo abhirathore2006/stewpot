@@ -68,7 +68,8 @@ impl Runtime {
             cfg.memory_dir = Some(crate::paths::normalize(d));
         }
         let store = cfg.open_store();
-        cfg.secrets = Arc::new(crate::secrets::Known { broker: cfg.secrets, providers: cfg.providers.clone() });
+        cfg.secrets = Arc::new(crate::secrets::Known { broker: cfg.secrets, providers: cfg.providers.clone(), store: store.clone() });
+        crate::store::moving::usable(&*store)?;
         // Tools may write to scratchpads but never touch Stewpot's own state, so neither can
         // contain the other.
         let state = [vec![cfg.data_dir.clone()], store.local_paths(), cfg.memory_dir.iter().cloned().collect()].concat();
@@ -128,11 +129,18 @@ impl Runtime {
 
     /// Every session's meta, newest first.
     pub fn all_meta(&self) -> Vec<SessionMeta> {
-        let ids = self.store.list("sessions").unwrap_or_else(|e| {
+        let saved = self.store.get_below("sessions", "meta.json").unwrap_or_else(|e| {
             tracing::error!("could not list sessions: {e}");
             vec![]
         });
-        let mut v: Vec<SessionMeta> = ids.into_iter().filter_map(|id| self.meta(&SessionId(id))).collect();
+        let read = |id: &str, b: &[u8]| {
+            serde_json::from_slice(b).map_err(|e| tracing::error!("could not read the description of session {id}: {e}")).ok()
+        };
+        let mut v: Vec<SessionMeta> = saved
+            .into_iter()
+            .filter(|(id, _)| SessionId(id.clone()).is_well_formed())
+            .filter_map(|(id, b)| self.live(&SessionId(id.clone())).map(|s| lock(&s.meta).clone()).or_else(|| read(&id, &b)))
+            .collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         v
     }
@@ -199,7 +207,7 @@ impl Runtime {
 
     /// Folders holding Stewpot's own state besides `data_dir`.
     pub fn state_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = self.store.local_paths();
+        let mut dirs = [self.store.local_paths(), self.store.private_files()].concat();
         dirs.extend(self.cfg.memory_dir.clone());
         dirs.iter().map(|d| crate::paths::normalize(d)).filter(|d| !d.starts_with(&self.cfg.data_dir)).collect()
     }

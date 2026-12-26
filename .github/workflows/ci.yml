@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install bubblewrap
@@ -44,7 +44,7 @@ jobs:
   container:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose -f docker/compose.yaml build
       - name: Without the AppArmor profile it refuses
         run: |
@@ -56,12 +56,71 @@ jobs:
           sudo apparmor_parser -r docker/apparmor-stewpot
           scripts/container-test.sh docker/compose.apparmor.yaml
 
+  # State in Postgres and in object storage, against real servers: also killed while they are
+  # written to, over bad lines, and moved there and back. Both ends of the versions that work.
+  storage:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres:
+          - postgres:14-alpine@sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
+          - postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    services:
+      postgres:
+        image: ${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: only-for-this-test
+        ports: ["5432:5432"]
+        options: --name stewpot-postgres --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+      s3:
+        image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+        env:
+          VGW_BACKEND: posix
+          VGW_BACKEND_ARG: /data
+          ROOT_ACCESS_KEY_ID: only-for-this-test
+          ROOT_SECRET_ACCESS_KEY: only-for-this-test-too
+        ports: ["7070:7070"]
+        volumes: ["stewpot-s3:/data"]
+        options: --name stewpot-s3
+    env:
+      STEWPOT_REQUIRE_STORAGE: 1
+      STEWPOT_TEST_POSTGRES: localhost:5432/postgres/postgres
+      STEWPOT_TEST_POSTGRES_CONTAINER: stewpot-postgres
+      STEWPOT_POSTGRES_PASSWORD: only-for-this-test
+      STEWPOT_TEST_S3: http://localhost:7070 stewpot
+      STEWPOT_TEST_S3_CONTAINER: stewpot-s3
+      STEWPOT_S3_ACCESS_KEY_ID: only-for-this-test
+      STEWPOT_S3_SECRET_ACCESS_KEY: only-for-this-test-too
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Give the database a certificate, and make the bucket
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Test authority" -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server.key -out server.csr
+          printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out server.crt
+          docker cp server.crt stewpot-postgres:/etc/server.crt
+          docker cp server.key stewpot-postgres:/etc/server.key
+          docker exec stewpot-postgres sh -c "chown postgres /etc/server.* && chmod 600 /etc/server.key"
+          docker exec stewpot-postgres psql -U postgres -c "ALTER SYSTEM SET ssl_cert_file = '/etc/server.crt'" -c "ALTER SYSTEM SET ssl_key_file = '/etc/server.key'" -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()"
+          echo "STEWPOT_TEST_POSTGRES_CA=$RUNNER_TEMP/ca.pem" >> "$GITHUB_ENV"
+          curl -fsS --retry 10 --retry-all-errors --aws-sigv4 aws:amz:us-east-1:s3 --user "$STEWPOT_S3_ACCESS_KEY_ID:$STEWPOT_S3_SECRET_ACCESS_KEY" -X PUT http://localhost:7070/stewpot
+      - run: cargo test -p stewpot-storage --locked -- --nocapture
+      - run: cargo test -p stewpot-cli --test storage --locked -- --nocapture
+      - name: What the servers said
+        if: failure()
+        run: docker logs --tail 100 stewpot-postgres; docker logs --tail 50 stewpot-s3
+
   # Windows is deferred: informational only until it gets a sandbox backend (SBX-7).
   windows:
     runs-on: windows-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --locked
@@ -70,7 +129,7 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --locked
@@ -78,7 +137,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -91,7 +150,7 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Scan the whole history
@@ -104,7 +163,7 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -114,11 +173,11 @@ jobs:
   sdk-typescript:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p stewpot-cli --locked
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - working-directory: sdk/typescript
@@ -131,11 +190,11 @@ jobs:
       matrix:
         python: ["3.10", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p stewpot-cli --locked
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: pip install websockets

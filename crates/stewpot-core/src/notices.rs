@@ -127,7 +127,13 @@ fn queue(rt: &Runtime) -> Vec<Queued> {
 /// Change the queue. Only the service does this, so a lock in this process is enough.
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Queued>) -> T) -> T {
     let _g = lock(&rt.longrun.notices.io);
-    let mut q = queue(rt);
+    let mut q = match store::read_json(&*rt.store, store::NOTICES_RECORD) {
+        Ok(q) => q,
+        Err(e) => {
+            tracing::error!("could not read the notices: {e}");
+            return f(&mut vec![]);
+        }
+    };
     let out = f(&mut q);
     q.truncate(KEPT);
     if let Err(e) = store::put_json(&*rt.store, store::NOTICES_RECORD, &q) {

@@ -82,6 +82,86 @@ pub struct StorageToml {
     /// Days to keep the scratchpad of a closed session.
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
+    /// What keeps session logs, records and locks: files, the default, or the database below.
+    #[serde(default)]
+    pub state: Option<StateIn>,
+    /// Where large things such as artifacts and checkpoints go: with the rest, the default, or into
+    /// the object storage below.
+    #[serde(default)]
+    pub large: Option<LargeIn>,
+    /// The database. It is used once `state` says so.
+    #[serde(default)]
+    pub postgres: Option<PostgresToml>,
+    /// The object storage. It is used once `large` says so.
+    #[serde(default)]
+    pub s3: Option<S3Toml>,
+}
+
+/// What keeps session logs, records and locks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StateIn {
+    /// Files on this computer.
+    Files,
+    /// A Postgres database.
+    Postgres,
+}
+
+/// Where large things go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LargeIn {
+    /// With everything else.
+    State,
+    /// An S3-compatible service.
+    S3,
+}
+
+/// A Postgres database. There is no field for the password, so that it is not written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostgresToml {
+    /// Host name or address, or the folder of a Unix socket.
+    pub host: String,
+    /// Port; 5432 by default.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// Database.
+    pub database: String,
+    /// User.
+    pub user: String,
+    /// Schema for Stewpot's tables; `stewpot` by default.
+    #[serde(default)]
+    pub schema: Option<String>,
+    /// File with the password, which only you can read. Without it, `STEWPOT_POSTGRES_PASSWORD`.
+    #[serde(default)]
+    pub password_file: Option<String>,
+    /// Certificate authority to trust, in PEM form, instead of the public ones.
+    #[serde(default)]
+    pub ca_file: Option<String>,
+}
+
+/// An S3-compatible service. There are no fields for the keys, so that they are not written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Toml {
+    /// Address of the service, such as `https://s3.eu-central-1.amazonaws.com`.
+    pub url: String,
+    /// Bucket. It must exist.
+    pub bucket: String,
+    /// Region; `us-east-1` by default.
+    #[serde(default)]
+    pub region: Option<String>,
+    /// Folder in the bucket; `stewpot` by default.
+    #[serde(default)]
+    pub prefix: Option<String>,
+    /// File with the key ID on its first line and the secret key on its second, which only you can
+    /// read. Without it, `STEWPOT_S3_ACCESS_KEY_ID` and `STEWPOT_S3_SECRET_ACCESS_KEY`.
+    #[serde(default)]
+    pub keys_file: Option<String>,
+    /// Certificate authority to trust, in PEM form, besides the public ones.
+    #[serde(default)]
+    pub ca_file: Option<String>,
 }
 
 /// A folder of this user's in the system's temporary folder, which other users may share.
@@ -112,6 +192,10 @@ impl StorageToml {
             scratch: user.scratch.or(system.scratch),
             memory: user.memory.or(system.memory),
             scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
+            state: user.state.or(system.state),
+            large: user.large.or(system.large),
+            postgres: user.postgres.or(system.postgres),
+            s3: user.s3.or(system.s3),
         })
     }
 
@@ -125,10 +209,28 @@ impl StorageToml {
             };
             if p.is_absolute() { Ok(p) } else { Err(format!("storage.{key}: {v:?} is not an absolute path (or ~/...)")) }
         };
-        match self.sessions.as_deref() {
-            None => {}
-            Some(TEMPORARY) => cfg.store = Some(std::sync::Arc::new(crate::store::MemStore::new())),
-            Some(v) => cfg.store = Some(std::sync::Arc::new(crate::store::FileStore::new(folder("sessions", v)?))),
+        let temporary = self.sessions.as_deref() == Some(TEMPORARY);
+        let (database, objects) = (self.state == Some(StateIn::Postgres), self.large == Some(LargeIn::S3));
+        if temporary && (database || objects) {
+            return Err("storage.sessions = \"temporary\" keeps everything in memory; it does not go with a database or object storage".into());
+        }
+        let backends = || cfg.backends.clone().ok_or("this program cannot use a database or object storage");
+        let path = |key: &str, v: &Option<String>| v.as_deref().map(|v| Ok::<_, String>(folder(key, v)?.display().to_string())).transpose();
+        if database {
+            let mut at = self.postgres.clone().ok_or("storage.state is \"postgres\", but there is no [storage.postgres] that says where")?;
+            (at.password_file, at.ca_file) = (path("postgres.password_file", &at.password_file)?, path("postgres.ca_file", &at.ca_file)?);
+            cfg.store = Some(backends()?.postgres(&at)?);
+        } else {
+            match self.sessions.as_deref() {
+                None => {}
+                Some(TEMPORARY) => cfg.store = Some(std::sync::Arc::new(crate::store::MemStore::new())),
+                Some(v) => cfg.store = Some(std::sync::Arc::new(crate::store::FileStore::new(folder("sessions", v)?))),
+            }
+        }
+        if objects {
+            let mut at = self.s3.clone().ok_or("storage.large is \"s3\", but there is no [storage.s3] that says where")?;
+            (at.keys_file, at.ca_file) = (path("s3.keys_file", &at.keys_file)?, path("s3.ca_file", &at.ca_file)?);
+            cfg.store = Some(std::sync::Arc::new(crate::store::SplitStore::new(cfg.open_store(), backends()?.s3(&at)?)));
         }
         match self.scratch.as_deref() {
             None => {}
@@ -142,6 +244,92 @@ impl StorageToml {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
         }
         Ok(())
+    }
+}
+
+/// Where a move leads, as `[storage]` says it.
+#[derive(Clone, Debug)]
+pub struct Destination {
+    /// What keeps logs, records and locks.
+    pub state: StateIn,
+    /// Where large things go.
+    pub large: LargeIn,
+    /// Another folder for files.
+    pub folder: Option<String>,
+    /// Another schema in the database.
+    pub schema: Option<String>,
+}
+
+impl Destination {
+    /// The settings `now` with this destination in them.
+    pub fn over(&self, now: &StorageToml) -> Result<StorageToml, String> {
+        let mut to = now.clone();
+        (to.state, to.large) = (Some(self.state), Some(self.large));
+        if let Some(f) = &self.folder {
+            if self.state != StateIn::Files {
+                return Err("--folder is for files".into());
+            }
+            to.sessions = Some(f.clone());
+        }
+        if let Some(s) = &self.schema {
+            match (&mut to.postgres, self.state) {
+                (Some(p), StateIn::Postgres) => p.schema = Some(s.clone()),
+                _ => return Err("--schema is for Postgres, which [storage.postgres] must describe".into()),
+            }
+        }
+        Ok(to)
+    }
+
+    /// Write it into the user's config, and leave everything else in there as it is, comments too.
+    /// `now` are the settings in use, of which the system's config may hold a part.
+    pub fn save(&self, data_dir: &Path, now: &StorageToml) -> std::io::Result<()> {
+        use toml_edit::{value, Item, Table};
+        let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+        let path = data_dir.join("config.toml");
+        // A link stays one.
+        let path = path.canonicalize().unwrap_or(path);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+        let storage = doc.entry("storage").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("storage in config.toml is not a table".into()))?;
+        storage.insert("state", value(if self.state == StateIn::Postgres { "postgres" } else { "files" }));
+        storage.insert("large", value(if self.large == LargeIn::S3 { "s3" } else { "state" }));
+        if let Some(f) = &self.folder {
+            storage.insert("sessions", value(f.as_str()));
+        }
+        if let Some(s) = &self.schema {
+            if storage.get("postgres").is_none() {
+                // It comes from the system's config. One of the two counts, as a whole.
+                let all = toml::to_string(now.postgres.as_ref().ok_or_else(|| bad("there is no [storage.postgres]".into()))?).map_err(|e| bad(e.to_string()))?;
+                let t: toml_edit::DocumentMut = all.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+                storage.insert("postgres", Item::Table(t.as_table().clone()));
+            }
+            storage.get_mut("postgres").and_then(Item::as_table_like_mut).ok_or_else(|| bad("storage.postgres in config.toml is not a table".into()))?.insert("schema", value(s.as_str()));
+        }
+        let text = doc.to_string();
+        parse_config(&text, "config.toml").map_err(bad)?;
+        let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
+        let write = || -> std::io::Result<()> {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            let mut f = o.open(&part)?;
+            std::io::Write::write_all(&mut f, text.as_bytes())?;
+            f.sync_all()?;
+            if let Ok(m) = std::fs::metadata(&path) {
+                f.set_permissions(m.permissions())?;
+            }
+            drop(f);
+            std::fs::rename(&part, &path)
+        };
+        write().inspect_err(|_| _ = std::fs::remove_file(&part))
     }
 }
 
@@ -263,7 +451,11 @@ pub struct AgentDef {
 
 /// Parse one config file with precise errors (STB-9).
 pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
-    let cfg: ConfigFile = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+    // Not the line itself, which the error would show: it can hold a password.
+    let cfg: ConfigFile = toml::from_str(text).map_err(|e| {
+        let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
+        format!("{origin}:{line} {}", e.message().trim())
+    })?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -751,5 +943,39 @@ mod tests {
         assert_eq!(cfg.store.unwrap().name(), "memory");
         std::fs::write(t.path().join("config.toml"), "[storage]\nscrtch = \"/x\"\n").unwrap();
         assert!(StorageToml::load(t.path(), None).is_err(), "a typo is reported, not ignored");
+    }
+
+    #[test]
+    fn a_destination_changes_only_what_it_says() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("config.toml");
+        let to = |state, large| Destination { state, large, folder: None, schema: None };
+        let save = |d: &Destination| {
+            let now = StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).unwrap();
+            let want = d.over(&now).unwrap();
+            d.save(t.path(), &now).unwrap();
+            assert_eq!(StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).unwrap(), want);
+        };
+        save(&to(StateIn::Postgres, LargeIn::State));
+        let text = "# mine\nmodel = \"x/y\" # yes\n\n[storage] # here\nmemory = \"/m\"\n\n[storage.postgres]\nhost = \"db\" # there\ndatabase = \"d\"\nuser = \"u\"\n";
+        std::fs::write(&path, text).unwrap();
+        save(&Destination { schema: Some("two".into()), ..to(StateIn::Postgres, LargeIn::S3) });
+        let after = std::fs::read_to_string(&path).unwrap();
+        for kept in ["# mine", "# yes", "# here", "# there", "memory = \"/m\""] {
+            assert!(after.contains(kept), "{kept}: {after}");
+        }
+        save(&Destination { folder: Some("/new".into()), ..to(StateIn::Files, LargeIn::State) });
+        // The database is described by the administrator, and the schema chosen by the user.
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(t.path().join("system.toml"), "[storage.postgres]\nhost = \"db\"\ndatabase = \"d\"\nuser = \"u\"\n").unwrap();
+        save(&Destination { schema: Some("three".into()), ..to(StateIn::Postgres, LargeIn::State) });
+
+        let mut cfg = crate::EngineConfig::from_home();
+        let s = StorageToml { state: Some(StateIn::Postgres), ..Default::default() };
+        assert!(s.apply(&mut cfg).unwrap_err().contains("[storage.postgres]"));
+        assert!(StorageToml { sessions: Some(TEMPORARY.into()), ..s }.apply(&mut cfg).unwrap_err().contains("memory"));
+        std::fs::write(&path, "[storage.postgres]\nhost = \"db\"\ndatabase = \"d\"\nuser = \"u\"\npassword = \"made-up\"\n").unwrap();
+        let e = StorageToml::load(t.path(), None).unwrap_err();
+        assert!(e.contains("line 5: ") && e.contains("password_file") && !e.contains("made-up"), "{e}");
     }
 }

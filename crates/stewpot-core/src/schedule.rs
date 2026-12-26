@@ -337,8 +337,8 @@ fn save(rt: &Runtime, f: &StoreFile) -> Result<(), RpcError> {
 }
 
 /// Held for a read-modify-write of the schedules, which the service and commands both do.
-fn changing(rt: &Runtime) -> Result<Box<dyn store::StoreLock>, RpcError> {
-    store::wait_lock(&*rt.store, "schedules").map_err(|e| {
+fn changing(rt: &Runtime) -> Result<(Box<dyn store::StoreLock>, StoreFile), RpcError> {
+    store::wait_lock(&*rt.store, "schedules").and_then(|g| Ok((g, store::read_json(&*rt.store, KEY)?))).map_err(|e| {
         tracing::error!("could not change the schedules: {e}");
         RpcError::internal(format!("could not change the schedules: {e}"))
     })
@@ -355,8 +355,7 @@ pub(crate) fn is_service(rt: &Runtime) -> bool {
 }
 
 fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
-    let Ok(_g) = changing(rt) else { return };
-    let mut f = load(rt);
+    let Ok((_g, mut f)) = changing(rt) else { return };
     if let Some(s) = f.schedules.iter_mut().find(|s| s.owner == owner && s.info.spec.name == name) {
         s.info.history.insert(0, run);
         s.info.history.truncate(HISTORY);
@@ -365,8 +364,7 @@ fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
 }
 
 fn set_outcome(rt: &Runtime, owner: &str, name: &str, session: &SessionId, outcome: &str) {
-    let Ok(_g) = changing(rt) else { return };
-    let mut f = load(rt);
+    let Ok((_g, mut f)) = changing(rt) else { return };
     if let Some(s) = f.schedules.iter_mut().find(|s| s.owner == owner && s.info.spec.name == name) {
         if let Some(r) = s.info.history.iter_mut().find(|r| r.session_id == *session) {
             r.outcome = outcome.into();
@@ -430,8 +428,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
         return Err(RpcError::invalid_params("this schedule would never fire"));
     }
 
-    let _g = changing(rt)?;
-    let mut f = load(rt);
+    let (_g, mut f) = changing(rt)?;
     let existing = f.schedules.iter().position(|s| s.owner == c.owner && s.info.spec.name == spec.name);
     let mut paused_at = None;
     let history = match (existing, create) {
@@ -465,8 +462,7 @@ fn shown(mut i: ScheduleInfo) -> ScheduleInfo {
 /// the next look at the schedule treats them by its rule for those, as after a time without the service.
 pub(crate) fn set_paused(rt: &Runtime, c: &ClientCtx, name: &str, pause: bool) -> Result<ScheduleInfo, RpcError> {
     may_start_work(c)?;
-    let _g = changing(rt)?;
-    let mut f = load(rt);
+    let (_g, mut f) = changing(rt)?;
     let s = f.schedules.iter_mut().find(|s| s.owner == c.owner && s.info.spec.name == name).ok_or_else(|| RpcError::not_found("no such schedule"))?;
     if pause == s.info.paused_at.is_some() {
         return Ok(shown(s.info.clone()));
@@ -498,8 +494,7 @@ pub(crate) fn list(rt: &Runtime, owner: &str) -> Vec<ScheduleInfo> {
 
 /// Delete a schedule.
 pub(crate) fn delete(rt: &Runtime, owner: &str, name: &str) -> Result<(), RpcError> {
-    let _g = changing(rt)?;
-    let mut f = load(rt);
+    let (_g, mut f) = changing(rt)?;
     let before = f.schedules.len();
     f.schedules.retain(|s| !(s.owner == owner && s.info.spec.name == name));
     if f.schedules.len() == before {
@@ -522,8 +517,7 @@ pub(crate) async fn run_now(rt: &Arc<Runtime>, client: &ClientCtx, name: &str) -
         return Err(crate::extras::no_service());
     }
     let set = |asked: bool| {
-        let _g = changing(rt)?;
-        let mut f = load(rt);
+        let (_g, mut f) = changing(rt)?;
         let s = f.schedules.iter_mut().find(|s| s.owner == client.owner && s.info.spec.name == name).ok_or_else(none)?;
         let was = std::mem::replace(&mut s.asked, asked);
         save(rt, &f)?;
@@ -687,8 +681,7 @@ async fn tick(rt: &Arc<Runtime>) {
     let now_t = OffsetDateTime::now_utc();
     let mut due: Vec<(Stored, usize, bool)> = vec![];
     {
-        let Ok(_g) = changing(rt) else { return };
-        let mut f = load(rt);
+        let Ok((_g, mut f)) = changing(rt) else { return };
         let mut changed = false;
         for s in f.schedules.iter_mut() {
             if std::mem::take(&mut s.asked) {

@@ -233,7 +233,7 @@ pub(crate) fn publish(rt: &Runtime, owner: &str, id: &str, version: Option<u32>,
     r.info.published = Some(ArtifactPublished { version, public, path: String::new(), url: None, at: at.clone() });
     // The record first: if this is cut short, the artifact says published but nobody can see it.
     store::put_json(&*rt.store, &meta_key(id), &r).map_err(internal)?;
-    let mut links: Links = store::get_json(&*rt.store, PUBLISHED).unwrap_or_default();
+    let mut links: Links = store::read_json(&*rt.store, PUBLISHED).map_err(internal)?;
     let (title, name, media_type) = (r.info.title.clone(), r.info.name.clone(), r.info.media_type.clone());
     links.insert(sha256_hex(link.as_bytes()), Shown { id: id.into(), version, public, title, name, media_type, link, at });
     store::put_json(&*rt.store, PUBLISHED, &links).map_err(internal)?;
@@ -245,7 +245,7 @@ pub(crate) fn unpublish(rt: &Runtime, owner: &str, id: &str) -> Result<ArtifactI
     let _g = store::wait_lock(&*rt.store, "artifacts").map_err(internal)?;
     let mut r = load(rt, owner, id)?;
     // The link first: if this is cut short, nobody can see it any more.
-    let mut links: Links = store::get_json(&*rt.store, PUBLISHED).unwrap_or_default();
+    let mut links: Links = store::read_json(&*rt.store, PUBLISHED).map_err(internal)?;
     links.retain(|_, s| s.id != id);
     store::put_json(&*rt.store, PUBLISHED, &links).map_err(internal)?;
     (r.link, r.info.published) = (None, None);

@@ -143,7 +143,10 @@ impl Store for FileStore {
     fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.path(key)?) {
             Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            // The second when a record is where a folder would be.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+            // A folder that records were in once. Systems disagree on the error for it.
+            Err(_) if self.path(key)?.is_dir() => Ok(None),
             Err(e) => Err(e),
         }
     }

@@ -15,6 +15,7 @@ mod remote;
 mod run;
 mod schedules;
 mod setup;
+mod storage;
 mod team;
 mod telemetry;
 mod tui;
@@ -218,6 +219,11 @@ enum Cmd {
         /// deleted.
         #[arg(long)]
         replace: bool,
+    },
+    /// See where sessions, artifacts and the rest are kept, check them, and move them.
+    Storage {
+        #[command(subcommand)]
+        cmd: storage::StorageCmd,
     },
     /// Export one session as Markdown, or as its original event log.
     Export {
@@ -724,6 +730,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Backup { file, with_secrets } => backup::backup(&common, &file, with_secrets).map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Storage { cmd } => storage::run(&common, cmd),
         Cmd::Restore { file, replace } => backup::restore(&common, &file, replace).map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Export { session, output, json } => {
             backup::export(&common, &session, output.as_deref(), json).map(|_| std::process::ExitCode::SUCCESS)
@@ -1203,7 +1210,9 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!("data dir   {}", cfg.data_dir.display());
     match &cfg.store {
         None => println!("sessions   {}", cfg.data_dir.join("sessions").display()),
-        Some(s) => println!("sessions   {}", s.local_paths().first().map_or("in memory only: gone when the process ends".into(), |p| p.join("sessions").display().to_string())),
+        Some(s) if s.name() == "memory" => println!("sessions   in memory only: gone when the process ends"),
+        Some(s) if s.name() == "file" => println!("sessions   {}", s.local_paths().first().map(|p| p.join("sessions")).unwrap_or_default().display()),
+        Some(s) => println!("sessions   {} (`stewpot storage show` says whether it answers)", s.place()),
     }
     println!("scratch    {}", cfg.scratch_dir.display());
     println!("memory     {}", cfg.memory_root().display());

@@ -267,16 +267,8 @@ fn internal(e: impl std::fmt::Display) -> RpcError {
     RpcError::internal(format!("could not read or save the webhooks: {e}"))
 }
 
-/// An unreadable file is an error: taking it for an empty one would forget webhooks or repeats.
-fn read<T: serde::de::DeserializeOwned + Default>(store: &dyn Store, key: &str) -> std::io::Result<T> {
-    match store.get(key)? {
-        Some(b) => serde_json::from_slice(&b).map_err(std::io::Error::from),
-        None => Ok(T::default()),
-    }
-}
-
 fn hooks(rt: &Runtime) -> std::io::Result<Vec<Hook>> {
-    read(&auth_store(rt), SETTINGS)
+    store::read_json(&auth_store(rt), SETTINGS)
 }
 
 /// Change the webhooks. The command line does this while a service runs, so other processes wait.
@@ -298,7 +290,7 @@ fn body_key(hook: &str, event: &str) -> String {
 }
 
 fn events(rt: &Runtime, hook: &str) -> std::io::Result<Events> {
-    read(&*rt.store, &events_key(hook))
+    store::read_json(&*rt.store, &events_key(hook))
 }
 
 /// Only the service writes events, so a lock in this process is enough.

@@ -58,6 +58,8 @@ pub struct EngineConfig {
     /// Where session logs, schedules, timers and checkpoints are kept. `None` keeps them as
     /// files in `data_dir`.
     pub store: Option<Arc<dyn crate::store::Store>>,
+    /// Opens the databases and object storage that `[storage]` in the config can name.
+    pub backends: Option<Arc<dyn crate::interfaces::Backends>>,
     /// Sends notices to the address the user set. `None`: only the web app can show them.
     pub webhooks: Option<Arc<dyn crate::interfaces::WebhookSender>>,
     /// How long an approval request waits before the user gets a notice.
@@ -113,6 +115,7 @@ impl EngineConfig {
             mcp: None,
             memory: None,
             store: None,
+            backends: None,
             webhooks: None,
             notice_delay: std::time::Duration::from_secs(6),
             telemetry: vec![],
@@ -221,9 +224,16 @@ impl Engine {
                 return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
             }
         }
-        match crate::repeat::key(method, &mut params)? {
+        let done = match crate::repeat::key(method, &mut params)? {
             Some(key) => crate::repeat::once(&self.inner, client, method, key, params).await,
             None => crate::dispatch::dispatch(&self.inner, client, method, params).await,
+        };
+        // Without its storage, Stewpot finds no sessions. That is not the same as having none.
+        match self.inner.store.fault() {
+            Some(why) if method == "session/list" || done.as_ref().is_err_and(|e| matches!(e.data.code, ErrorCode::NotFound | ErrorCode::Internal)) => {
+                Err(RpcError::new(ErrorCode::Unavailable, why))
+            }
+            _ => done,
         }
     }
 

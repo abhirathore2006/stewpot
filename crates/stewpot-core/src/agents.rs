@@ -47,7 +47,7 @@ fn load(rt: &Runtime) -> Vec<Record> {
 /// Change the records under the lock.
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Record>) -> Result<T, RpcError>) -> Result<T, RpcError> {
     let _g = store::wait_lock(&*rt.store, "agents").map_err(|e| RpcError::internal(e.to_string()))?;
-    let mut all = load(rt);
+    let mut all: Vec<Record> = store::read_json(&*rt.store, KEY).map_err(|e| RpcError::internal(format!("could not read the agents: {e}")))?;
     let out = f(&mut all)?;
     store::put_json(&*rt.store, KEY, &all).map_err(|e| RpcError::internal(format!("could not save agents: {e}")))?;
     Ok(out)
@@ -277,7 +277,7 @@ fn spent(rt: &Runtime, r: &Record) -> Usage {
 pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage) {
     let Some(r) = agent_of(rt, meta) else { return };
     let saved = store::wait_lock(&*rt.store, "spend").and_then(|_g| {
-        let mut l: Ledger = store::get_json(&*rt.store, SPEND).unwrap_or_default();
+        let mut l: Ledger = store::read_json(&*rt.store, SPEND)?;
         let day = today();
         l.retain(|_, s| s.day == day);
         let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false });

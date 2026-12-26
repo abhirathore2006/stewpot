@@ -207,6 +207,14 @@ pub enum WebhookError {
     Gone,
 }
 
+/// Opens stores outside this computer. Opening one connects to nothing yet.
+pub trait Backends: Send + Sync {
+    /// A store in a Postgres database.
+    fn postgres(&self, at: &crate::config::PostgresToml) -> Result<Arc<dyn crate::store::Store>, String>;
+    /// A place for large things in an S3-compatible service.
+    fn s3(&self, at: &crate::config::S3Toml) -> Result<Arc<dyn crate::store::Objects>, String>;
+}
+
 /// Sends webhooks. The transport checks where a connection really goes.
 #[async_trait]
 pub trait WebhookSender: Send + Sync {

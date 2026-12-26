@@ -63,6 +63,7 @@ impl SecretsBroker for EnvSecrets {
 pub(crate) struct Known {
     pub broker: Arc<dyn SecretsBroker>,
     pub providers: ProviderRegistry,
+    pub store: Arc<dyn crate::store::Store>,
 }
 
 /// Shorter model keys are place-holders such as `ollama`, not secrets.
@@ -76,6 +77,7 @@ impl SecretsBroker for Known {
     fn known_values(&self) -> Vec<String> {
         let mut v = self.broker.known_values();
         v.extend(self.providers.secrets().into_iter().filter(|k| k.len() >= MODEL_KEY));
+        v.extend(self.store.secrets());
         v
     }
 }

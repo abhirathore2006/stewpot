@@ -22,6 +22,7 @@ stewpot-mcp.workspace = true
 stewpot-net.workspace = true
 stewpot-sandbox.workspace = true
 stewpot-server.workspace = true
+stewpot-storage.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true

@@ -78,6 +78,9 @@ pub enum LogError {
     /// Another process or task holds the writer lock.
     #[error("session log is already open by another writer")]
     Locked,
+    /// It was moved to another store, or is being moved.
+    #[error("{0}")]
+    Moved(String),
     /// The store failed.
     #[error("event log I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -142,6 +145,8 @@ impl EventLog {
     /// Open (creating if needed) a session's log as its only writer.
     pub fn open(store: Arc<dyn Store>, session_id: SessionId) -> Result<Self, LogError> {
         let (writer, lines) = store.open_log(&session_id)?.ok_or(LogError::Locked)?;
+        // Looked at while holding the log: a move marks the store before it takes any log.
+        crate::store::moving::usable(&*store).map_err(|e| if e.kind() == std::io::ErrorKind::ResourceBusy { LogError::Moved(e.to_string()) } else { LogError::Io(e) })?;
         let existing = verify(&lines)?;
         let (next_seq, last_hash, epoch) = existing
             .last()

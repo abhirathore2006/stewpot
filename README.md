@@ -385,6 +385,9 @@ scratch_retention_days = 7   # after a session is closed; default 14
 `sessions = "temporary"` keeps sessions in memory only: they cannot be resumed. `--data-dir` and
 `--scratch-dir` override the defaults for one command, and `stewpot doctor` shows what is in use.
 
+Sessions and the rest can also live in a **Postgres** database, and large things such as artifacts in an **S3-compatible**
+service. `stewpot storage move` takes everything there and back; [docs/storage.md](docs/storage.md) says how.
+
 When something goes wrong:
 
 - **Crash or power cut:** the log is complete up to the last finished step. A call that was running
@@ -425,6 +428,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP, sign-in) and shared-instance broker |
 | `crates/stewpot-net` | Guard for requests to addresses that others can choose |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
+| `crates/stewpot-storage` | State in Postgres, large things in S3-compatible services |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
 | `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, and AG-UI (HTTP) adapters over the public engine API |
 | `crates/stewpot-cli` | The `stewpot` binary |
@@ -433,6 +437,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `docs/requirements.md` | The requirements this is built against |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
+| `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 

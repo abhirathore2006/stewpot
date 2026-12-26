@@ -88,7 +88,7 @@ pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &
         return Err(e.message);
     }
     let kept = store::wait_lock(&*rt.store, "mail").map_err(|e| e.to_string())?;
-    let mut all: Vec<Mail> = store::get_json(&*rt.store, MAIL).unwrap_or_default();
+    let mut all: Vec<Mail> = store::read_json(&*rt.store, MAIL).map_err(|e| e.to_string())?;
     if all.iter().filter(|m| m.to == to.session_id).count() >= MAX_KEPT {
         return Err(format!("{MAX_KEPT} messages are already waiting for it"));
     }
@@ -105,7 +105,7 @@ pub(crate) fn collect(rt: &Runtime, s: &Session) {
         return;
     }
     let Ok(_g) = store::wait_lock(&*rt.store, "mail") else { return };
-    let mut all: Vec<Mail> = store::get_json(&*rt.store, MAIL).unwrap_or_default();
+    let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return };
     // Into the log first: after a crash in between, the message ID stops a second delivery.
     for m in all.iter().filter(|m| mine(m)) {
         crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops);

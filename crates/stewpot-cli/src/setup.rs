@@ -12,14 +12,21 @@ use tokio::sync::mpsc;
 use crate::remote::Remote;
 use crate::Common;
 
-/// Engine configuration from the common options.
-pub fn engine_config(common: &Common) -> Result<EngineConfig> {
+/// The configuration without its storage, and the storage settings.
+pub fn storage_config(common: &Common) -> Result<(EngineConfig, stewpot_core::config::StorageToml)> {
     let mut cfg = EngineConfig::from_home();
     if let Some(d) = &common.data_dir {
         cfg.data_dir = std::path::absolute(d)?;
     }
+    cfg.backends = Some(Arc::new(stewpot_storage::Remote));
     let system = cfg!(unix).then(|| std::path::Path::new("/etc/stewpot/config.toml"));
     let storage = stewpot_core::config::StorageToml::load(&cfg.data_dir, system).map_err(anyhow::Error::msg)?;
+    Ok((cfg, storage))
+}
+
+/// Engine configuration from the common options.
+pub fn engine_config(common: &Common) -> Result<EngineConfig> {
+    let (mut cfg, storage) = storage_config(common)?;
     storage.apply(&mut cfg).map_err(anyhow::Error::msg)?;
     if let Some(d) = &common.scratch_dir {
         cfg.scratch_dir = std::path::absolute(d)?;
@@ -136,7 +143,7 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone(), credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
     cfg.credentials = Some(Arc::new(crate::credentials::Stored(cfg.data_dir.clone())));
     if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir) {
-        cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
+        cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), [keys(&cfg.data_dir), cfg.open_store().secrets()].concat()));
     }
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));

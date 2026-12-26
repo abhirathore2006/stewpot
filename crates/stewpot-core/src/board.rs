@@ -36,7 +36,7 @@ struct Stored {
 
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, RpcError> {
     let _g = store::wait_lock(&*rt.store, "board").map_err(|e| RpcError::internal(e.to_string()))?;
-    let mut file: File = store::get_json(&*rt.store, KEY).unwrap_or_default();
+    let mut file: File = store::read_json(&*rt.store, KEY).map_err(|e| RpcError::internal(format!("could not read the task list: {e}")))?;
     let out = f(&mut file).map_err(RpcError::conflict)?;
     store::put_json(&*rt.store, KEY, &file).map_err(|e| RpcError::internal(format!("could not save the task list: {e}")))?;
     Ok(out)

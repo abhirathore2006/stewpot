@@ -102,3 +102,17 @@ Without a container: `stewpot backup <file>`, `stewpot restore <file>`, `stewpot
 - Sessions belong to a user name. If the backup comes from a computer where you are `ann`, set `STEWPOT_USER=ann`; the
   restore tells you.
 - A session can only be resumed when its project folder exists at the same path.
+
+## State in a database
+
+The `data` volume is enough for one server. To keep sessions in Postgres, and artifacts in an S3-compatible service, see
+[storage.md](storage.md). In the container:
+
+```sh
+dc exec stewpot sh -c 'umask 077; cat > /data/auth/postgres-password'    # paste the password, then Ctrl-D
+# add [storage.postgres], with password_file = "/data/auth/postgres-password", to /data/config.toml
+dc stop && dc run --rm stewpot storage move --state postgres && dc up -d --wait
+```
+
+A database in another container is another host for Stewpot, so it needs a certificate; `ca_file` names a private authority.
+Keep the `data` volume: sign-ins, keys, memory and settings stay in it.

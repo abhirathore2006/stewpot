@@ -146,7 +146,7 @@ fn safe(name: &str) -> bool {
 }
 
 /// Every record below `key`, except logs and locks.
-fn records(store: &dyn Store, key: &str, out: &mut BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+pub(crate) fn records(store: &dyn Store, key: &str, out: &mut BTreeMap<String, Vec<u8>>) -> io::Result<()> {
     let names = store.list(key)?;
     if names.is_empty() {
         // Deleted meanwhile, or never there.
@@ -477,9 +477,7 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
             "state" => match key.strip_prefix("sessions/").and_then(|k| k.strip_suffix(&format!("/{LOG}"))) {
                 Some(id) => {
                     let Some((mut log, _)) = store.open_log(&SessionId(id.into()))? else { return fail(running) };
-                    for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-                        log.append(i as u64 + 1, line)?;
-                    }
+                    log.append_all(1, &String::from_utf8_lossy(&bytes).lines().map(String::from).collect::<Vec<_>>())?;
                     log.sync()?;
                     continue;
                 }

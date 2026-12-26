@@ -45,7 +45,8 @@ PAGES = [
         ("telemetry.md", "Telemetry", "docs/telemetry.md"),
     ]),
     ("Reference", [
-        ("storage.md", "Where things are kept", "# Where things are kept, and resuming"),
+        ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
+        ("storage.md", "Postgres and S3", "docs/storage.md"),
         ("standards.md", "Standards", "docs/standards.md"),
         ("threat-model.md", "Threat model", "docs/threat-model.md"),
         ("status.md", "What is built", "# Status"),
