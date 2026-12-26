@@ -16,12 +16,14 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+mod artifacts;
 mod conn;
 mod health;
 mod stdio;
 mod tls;
 mod ws;
 
+pub use artifacts::ArtifactServer;
 pub use conn::{
     new_client_id, run_connection, run_connection_with, run_lines, AuthMode, ConnConfig,
     FrameReader, FrameWriter, Identity, Inbound, LineReader, LineWriter,

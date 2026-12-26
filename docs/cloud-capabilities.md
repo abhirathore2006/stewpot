@@ -69,7 +69,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-37 | **Shared task list** | Built. `core.board` and `board/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too | A view in the terminal interface (CLD-39) |
 | CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or worker and reviewer; a lead with workers uses named agents and the task list | Starting a pattern from the SDKs without a model |
 | CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team` | A live view on the web (stage 3) |
-| CLD-40 | **Passing work by reference** | Missing | Agents share artifacts instead of pasting content. A message never grants permission |
+| CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
 
 | CLD-50 | **A leader that takes decisions** | Built. `agent/set_leader`: a leader answers its workers' approval requests, within the limits below | Answer workers' questions; work across processes; assign work through the shared task list (CLD-37) |
 
@@ -104,9 +104,9 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-41 | **Create and keep artifacts** | Missing | Pages, documents, images and files, with versions and a record of which session made them |
-| CLD-42 | **Publish** | Missing | Private by default; then a link or public. Publishing is an action the permission rules cover; unpublish at once |
-| CLD-43 | **Safe viewing** | Missing | A separate address from the API, so a page made by an agent can never act as the signed-in owner |
+| CLD-41 | **Create and keep artifacts** | Built. `core.artifact` and `artifact/*`: files of up to 8 MB with versions, each recording its session and agent. Kept through the store | Showing them in the web app (CLD-44) |
+| CLD-42 | **Publish** | Built. Private until the user publishes one version, for people with the link or listed for everyone; `unpublish` works at once. Agents have no way to publish | An agent asking the user to publish; rendering Markdown |
+| CLD-43 | **Safe viewing** | Built. `stewpot service --artifacts`: an address of its own with no sign-in or API, and every answer sandboxed by the browser | Stopping a page from sending its visitor elsewhere |
 
 ### Access and control
 

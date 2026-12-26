@@ -12,6 +12,7 @@ name = "stewpot"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 stewpot-adapters.workspace = true
 stewpot-auth.workspace = true
 stewpot-core.workspace = true

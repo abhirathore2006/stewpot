@@ -600,6 +600,9 @@ pub async fn open_session(
         builtins.push(Arc::new(crate::agents::DecideTool));
         builtins.push(Arc::new(crate::board::BoardTool));
     }
+    if stewpot_protocol::flags::is_on(&flags, "artifacts") {
+        builtins.push(Arc::new(crate::artifacts::ArtifactTool));
+    }
     let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();

@@ -383,6 +383,260 @@
       ],
       "type": "object"
     },
+    "ArtifactInfo": {
+      "description": "Work an agent kept: a page, document, image or other file.",
+      "properties": {
+        "id": {
+          "description": "ID.",
+          "type": "string"
+        },
+        "media_type": {
+          "description": "Media type of the latest version.",
+          "type": "string"
+        },
+        "name": {
+          "description": "File name of the latest version.",
+          "type": "string"
+        },
+        "published": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPublished"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it is published. Absent: private."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "When the latest version was saved, RFC 3339.",
+          "type": "string"
+        },
+        "versions": {
+          "description": "Versions kept, oldest first.",
+          "items": {
+            "$ref": "#/$defs/ArtifactVersion"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "Workspace of the sessions that can use it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "name",
+        "media_type",
+        "workspace",
+        "versions",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "ArtifactListParams": {
+      "description": "`artifact/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only this workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactListResult": {
+      "description": "`artifact/list` result.",
+      "properties": {
+        "artifacts": {
+          "description": "Artifacts, latest first.",
+          "items": {
+            "$ref": "#/$defs/ArtifactInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "artifacts"
+      ],
+      "type": "object"
+    },
+    "ArtifactPublishParams": {
+      "description": "`artifact/publish` parameters.",
+      "properties": {
+        "id": {
+          "description": "Artifact.",
+          "type": "string"
+        },
+        "public": {
+          "default": false,
+          "description": "List it for everyone, instead of only people with the link.",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "Version; the latest when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ArtifactPublished": {
+      "description": "How an artifact is published.",
+      "properties": {
+        "at": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path on the artifact address.",
+          "type": "string"
+        },
+        "public": {
+          "description": "Listed for everyone. Otherwise only people with the link can see it.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "Full link, once a service with an artifact address has run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The version visitors see. It changes only when the user publishes again.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "public",
+        "path",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ArtifactReadParams": {
+      "description": "`artifact/read` parameters.",
+      "properties": {
+        "id": {
+          "description": "Artifact.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version; the latest when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ArtifactReadResult": {
+      "description": "`artifact/read` result.",
+      "properties": {
+        "content": {
+          "description": "Its content, in base64.",
+          "type": "string"
+        },
+        "info": {
+          "$ref": "#/$defs/ArtifactInfo",
+          "description": "The artifact."
+        },
+        "version": {
+          "description": "The version read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "info",
+        "version",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "description": "Parameters naming one artifact.",
+      "properties": {
+        "id": {
+          "description": "Artifact ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ArtifactVersion": {
+      "description": "One version of an artifact. Versions never change.",
+      "properties": {
+        "agent": {
+          "description": "Agent that saved it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "When it was saved, RFC 3339.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session that saved it."
+        },
+        "sha256": {
+          "description": "SHA-256 of the content, in hex.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "Number, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "size",
+        "sha256",
+        "created_at",
+        "session_id"
+      ],
+      "type": "object"
+    },
     "BoardAddParams": {
       "description": "`board/add` parameters.",
       "properties": {
@@ -5153,6 +5407,14 @@
     },
     {
       "default": true,
+      "description": "Files agents keep with versions, that the user can publish",
+      "name": "artifacts",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
       "description": "Cross-session messaging",
       "name": "messaging",
       "owner": "core",
@@ -5333,6 +5595,51 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "answer_approvals"
+    },
+    "artifact/delete": {
+      "params": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "artifact/list": {
+      "params": {
+        "$ref": "#/$defs/ArtifactListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ArtifactListResult"
+      },
+      "scope": "read_events"
+    },
+    "artifact/publish": {
+      "params": {
+        "$ref": "#/$defs/ArtifactPublishParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ArtifactInfo"
+      },
+      "scope": "manage_config"
+    },
+    "artifact/read": {
+      "params": {
+        "$ref": "#/$defs/ArtifactReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ArtifactReadResult"
+      },
+      "scope": "read_events"
+    },
+    "artifact/unpublish": {
+      "params": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ArtifactInfo"
+      },
+      "scope": "manage_config"
     },
     "board/add": {
       "params": {

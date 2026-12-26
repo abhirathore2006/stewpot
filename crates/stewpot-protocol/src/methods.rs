@@ -1135,6 +1135,120 @@ pub struct BoardRef {
     pub id: String,
 }
 
+// ------------------------------------------------------------------ artifacts
+
+/// One version of an artifact. Versions never change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactVersion {
+    /// Number, from 1.
+    pub version: u32,
+    /// Size in bytes.
+    pub size: u64,
+    /// SHA-256 of the content, in hex.
+    pub sha256: String,
+    /// When it was saved, RFC 3339.
+    pub created_at: String,
+    /// Session that saved it.
+    pub session_id: SessionId,
+    /// Agent that saved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// How an artifact is published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactPublished {
+    /// The version visitors see. It changes only when the user publishes again.
+    pub version: u32,
+    /// Listed for everyone. Otherwise only people with the link can see it.
+    pub public: bool,
+    /// Path on the artifact address.
+    pub path: String,
+    /// Full link, once a service with an artifact address has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// When, RFC 3339.
+    pub at: String,
+}
+
+/// Work an agent kept: a page, document, image or other file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactInfo {
+    /// ID.
+    pub id: String,
+    /// Title.
+    pub title: String,
+    /// File name of the latest version.
+    pub name: String,
+    /// Media type of the latest version.
+    pub media_type: String,
+    /// Workspace of the sessions that can use it.
+    pub workspace: String,
+    /// Versions kept, oldest first.
+    pub versions: Vec<ArtifactVersion>,
+    /// How it is published. Absent: private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<ArtifactPublished>,
+    /// When the latest version was saved, RFC 3339.
+    pub updated_at: String,
+}
+
+/// `artifact/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactListParams {
+    /// Only this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// `artifact/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactListResult {
+    /// Artifacts, latest first.
+    pub artifacts: Vec<ArtifactInfo>,
+}
+
+/// `artifact/read` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactReadParams {
+    /// Artifact.
+    pub id: String,
+    /// Version; the latest when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+
+/// `artifact/read` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactReadResult {
+    /// The artifact.
+    pub info: ArtifactInfo,
+    /// The version read.
+    pub version: u32,
+    /// Its content, in base64.
+    pub content: String,
+}
+
+/// `artifact/publish` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactPublishParams {
+    /// Artifact.
+    pub id: String,
+    /// Version; the latest when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    /// List it for everyone, instead of only people with the link.
+    #[serde(default)]
+    pub public: bool,
+}
+
+/// Parameters naming one artifact.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactRef {
+    /// Artifact ID.
+    pub id: String,
+}
+
 // ------------------------------------------------------------------ memory
 
 /// Something the agents remember across sessions.
@@ -1254,6 +1368,11 @@ methods! {
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLeader = "agent/set_leader", Some(Scope::ManageConfig), AgentSetLeaderParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    ArtifactList = "artifact/list", Some(Scope::ReadEvents), ArtifactListParams => ArtifactListResult;
+    ArtifactRead = "artifact/read", Some(Scope::ReadEvents), ArtifactReadParams => ArtifactReadResult;
+    ArtifactPublish = "artifact/publish", Some(Scope::ManageConfig), ArtifactPublishParams => ArtifactInfo;
+    ArtifactUnpublish = "artifact/unpublish", Some(Scope::ManageConfig), ArtifactRef => ArtifactInfo;
+    ArtifactDelete = "artifact/delete", Some(Scope::ManageConfig), ArtifactRef => Empty;
     MemoryList = "memory/list", Some(Scope::ReadEvents), MemoryListParams => MemoryListResult;
     MemoryErase = "memory/erase", Some(Scope::ManageConfig), MemoryRef => Empty;
     MemoryUndo = "memory/undo", Some(Scope::ManageConfig), MemoryRef => Empty;

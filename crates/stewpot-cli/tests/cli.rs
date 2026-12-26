@@ -229,3 +229,51 @@ fn without_input_an_approval_waits_for_the_leader() {
     let _ = c.wait();
     assert!(seen.contains("waiting for boss") && !seen.contains("rejecting"), "{seen}");
 }
+
+/// A program that is stopped when the test ends, also when it fails.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn published_artifacts_are_served_sandboxed_until_taken_offline() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.artifact", "input": {"action": "save", "title": "A <b>page</b>", "content": "<h1>hi</h1>", "name": "p.html"}}]},
+        {"text": "saved"}
+    ]}));
+    assert!(f.cmd().args(["run", "--approve-all", "-C"]).arg(f.ws()).arg("make a page").output().unwrap().status.success());
+    let mut child = Running(f.cmd().args(["service", "--artifacts", "127.0.0.1:0"]).stderr(Stdio::piped()).spawn().unwrap());
+    let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
+    let addr = lines.find_map(|l| l.strip_prefix("published artifacts on http://").map(String::from)).unwrap();
+    lines.find(|l| l.contains("service running")).unwrap();
+    let get = |path: &str| http(&addr, &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+    let run = |args: &[&str]| {
+        let o = f.cmd().arg("artifacts").args(args).current_dir(f.ws()).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let list: Value = serde_json::from_str(&run(&["list", "--json"])).unwrap();
+    let id = list[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(get(&format!("/a/{id}")).0, 404, "the ID is not a link");
+    let shown = run(&["publish", &id, "--public"]);
+    let path = shown.trim().rsplit_once(&addr).unwrap().1.to_string();
+    assert_eq!(get(&path), (200, "<h1>hi</h1>".into()));
+    let index = get("/").1;
+    assert!(index.contains(&path) && index.contains("A &lt;b&gt;page&lt;/b&gt;"), "{index}");
+    let mut raw = String::new();
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    s.write_all(format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+    std::io::Read::read_to_string(&mut s, &mut raw).unwrap();
+    assert!(raw.contains("content-security-policy: sandbox allow-scripts;") && raw.contains("nosniff") && !raw.contains("<h1>"), "{raw}");
+    assert_eq!(http(&addr, &format!("POST {path} HTTP/1.1\r\n\r\n")).0, 405);
+    run(&["get", &id]);
+    assert_eq!(std::fs::read_to_string(f.ws().join("p.html")).unwrap(), "<h1>hi</h1>");
+    assert!(!f.cmd().args(["artifacts", "get", &id]).current_dir(f.ws()).output().unwrap().status.success(), "never replaces a file by itself");
+    run(&["unpublish", &id]);
+    assert_eq!(get(&path).0, 404);
+}

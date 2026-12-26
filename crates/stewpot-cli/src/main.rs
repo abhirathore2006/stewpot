@@ -3,6 +3,7 @@
 //! The CLI uses only the core's public API, the same API every SDK uses (P-1).
 
 mod agents;
+mod artifacts;
 mod memory;
 mod run;
 mod setup;
@@ -102,6 +103,11 @@ enum Cmd {
     Agents {
         #[command(subcommand)]
         cmd: agents::AgentCmd,
+    },
+    /// See, copy, publish and delete what the agents made.
+    Artifacts {
+        #[command(subcommand)]
+        cmd: artifacts::ArtifactCmd,
     },
     /// See and correct what the agents remember.
     Memory {
@@ -223,6 +229,13 @@ struct ServiceArgs {
     /// Answer health checks on this address: GET /healthz and /readyz. No token needed.
     #[arg(long)]
     health: Option<std::net::SocketAddr>,
+    /// Serve published artifacts on this address, to anyone with a link. Use another host name than
+    /// the API if you put both behind a proxy.
+    #[arg(long)]
+    artifacts: Option<std::net::SocketAddr>,
+    /// The address visitors use for artifacts, such as https://pages.example.com.
+    #[arg(long, requires = "artifacts")]
+    artifacts_url: Option<String>,
     /// Serve the A2A adapter (token required).
     #[arg(long)]
     a2a: bool,
@@ -455,6 +468,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             agents::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Artifacts { cmd } => {
+            artifacts::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Memory { cmd } => {
             memory::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
@@ -597,6 +614,13 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     if let Some(addr) = a.health {
         let server = stewpot_server::HealthServer::bind(engine.clone(), addr).await?;
         eprintln!("health checks on http://{}/healthz", server.local_addr());
+        tasks.spawn(server.run());
+    }
+    if let Some(addr) = a.artifacts {
+        let server = stewpot_server::ArtifactServer::bind(engine.clone(), addr).await?;
+        let url = a.artifacts_url.unwrap_or_else(|| format!("http://{}", server.local_addr()));
+        engine.set_artifact_host(&url)?;
+        eprintln!("published artifacts on {url}");
         tasks.spawn(server.run());
     }
     if a.a2a || a.ag_ui {

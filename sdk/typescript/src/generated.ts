@@ -145,6 +145,102 @@ export interface ApprovalRespondParams {
   decision: ApprovalDecision;
 }
 
+/** Work an agent kept: a page, document, image or other file. */
+export interface ArtifactInfo {
+  /** ID. */
+  id: string;
+  /** Title. */
+  title: string;
+  /** File name of the latest version. */
+  name: string;
+  /** Media type of the latest version. */
+  media_type: string;
+  /** Workspace of the sessions that can use it. */
+  workspace: string;
+  /** Versions kept, oldest first. */
+  versions: ArtifactVersion[];
+  /** When the latest version was saved, RFC 3339. */
+  updated_at: string;
+  /** How it is published. Absent: private. */
+  published?: ArtifactPublished | null;
+}
+
+/** `artifact/list` parameters. */
+export interface ArtifactListParams {
+  /** Only this workspace. */
+  workspace?: string | null;
+}
+
+/** `artifact/list` result. */
+export interface ArtifactListResult {
+  /** Artifacts, latest first. */
+  artifacts: ArtifactInfo[];
+}
+
+/** `artifact/publish` parameters. */
+export interface ArtifactPublishParams {
+  /** Artifact. */
+  id: string;
+  /** List it for everyone, instead of only people with the link. */
+  public?: boolean;
+  /** Version; the latest when absent. */
+  version?: number | null;
+}
+
+/** How an artifact is published. */
+export interface ArtifactPublished {
+  /** The version visitors see. It changes only when the user publishes again. */
+  version: number;
+  /** Listed for everyone. Otherwise only people with the link can see it. */
+  public: boolean;
+  /** Path on the artifact address. */
+  path: string;
+  /** When, RFC 3339. */
+  at: string;
+  /** Full link, once a service with an artifact address has run. */
+  url?: string | null;
+}
+
+/** `artifact/read` parameters. */
+export interface ArtifactReadParams {
+  /** Artifact. */
+  id: string;
+  /** Version; the latest when absent. */
+  version?: number | null;
+}
+
+/** `artifact/read` result. */
+export interface ArtifactReadResult {
+  /** The artifact. */
+  info: ArtifactInfo;
+  /** The version read. */
+  version: number;
+  /** Its content, in base64. */
+  content: string;
+}
+
+/** Parameters naming one artifact. */
+export interface ArtifactRef {
+  /** Artifact ID. */
+  id: string;
+}
+
+/** One version of an artifact. Versions never change. */
+export interface ArtifactVersion {
+  /** Number, from 1. */
+  version: number;
+  /** Size in bytes. */
+  size: number;
+  /** SHA-256 of the content, in hex. */
+  sha256: string;
+  /** When it was saved, RFC 3339. */
+  created_at: string;
+  /** Session that saved it. */
+  session_id: SessionId;
+  /** Agent that saved it. */
+  agent?: string | null;
+}
+
 /** `board/add` parameters. */
 export interface BoardAddParams {
   /** Workspace, absolute. */
@@ -1963,6 +2059,11 @@ export interface Methods {
   "agent/team": { params: Empty; result: TeamListResult };
   "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/respond": { params: ApprovalRespondParams; result: Empty };
+  "artifact/delete": { params: ArtifactRef; result: Empty };
+  "artifact/list": { params: ArtifactListParams; result: ArtifactListResult };
+  "artifact/publish": { params: ArtifactPublishParams; result: ArtifactInfo };
+  "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
+  "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
   "board/add": { params: BoardAddParams; result: BoardTask };
   "board/list": { params: BoardListParams; result: BoardListResult };
   "board/release": { params: BoardRef; result: BoardTask };
@@ -2027,6 +2128,11 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/team": "read_events",
   "approval/list": "read_events",
   "approval/respond": "answer_approvals",
+  "artifact/delete": "manage_config",
+  "artifact/list": "read_events",
+  "artifact/publish": "manage_config",
+  "artifact/read": "read_events",
+  "artifact/unpublish": "manage_config",
   "board/add": "send_turns",
   "board/list": "read_events",
   "board/release": "send_turns",

@@ -204,6 +204,142 @@ class ApprovalRespondParams(TypedDict):
     decision: ApprovalDecision
 
 
+class _ArtifactInfoOptional(TypedDict, total=False):
+    #: How it is published. Absent: private.
+    published: Optional[ArtifactPublished]
+
+
+class ArtifactInfo(_ArtifactInfoOptional):
+    """Work an agent kept: a page, document, image or other file."""
+
+    #: ID.
+    id: str
+
+    #: Title.
+    title: str
+
+    #: File name of the latest version.
+    name: str
+
+    #: Media type of the latest version.
+    media_type: str
+
+    #: Workspace of the sessions that can use it.
+    workspace: str
+
+    #: Versions kept, oldest first.
+    versions: List[ArtifactVersion]
+
+    #: When the latest version was saved, RFC 3339.
+    updated_at: str
+
+
+class ArtifactListParams(TypedDict, total=False):
+    """`artifact/list` parameters."""
+
+    #: Only this workspace.
+    workspace: Optional[str]
+
+
+class ArtifactListResult(TypedDict):
+    """`artifact/list` result."""
+
+    #: Artifacts, latest first.
+    artifacts: List[ArtifactInfo]
+
+
+class _ArtifactPublishParamsOptional(TypedDict, total=False):
+    #: List it for everyone, instead of only people with the link.
+    public: bool
+
+    #: Version; the latest when absent.
+    version: Optional[int]
+
+
+class ArtifactPublishParams(_ArtifactPublishParamsOptional):
+    """`artifact/publish` parameters."""
+
+    #: Artifact.
+    id: str
+
+
+class _ArtifactPublishedOptional(TypedDict, total=False):
+    #: Full link, once a service with an artifact address has run.
+    url: Optional[str]
+
+
+class ArtifactPublished(_ArtifactPublishedOptional):
+    """How an artifact is published."""
+
+    #: The version visitors see. It changes only when the user publishes again.
+    version: int
+
+    #: Listed for everyone. Otherwise only people with the link can see it.
+    public: bool
+
+    #: Path on the artifact address.
+    path: str
+
+    #: When, RFC 3339.
+    at: str
+
+
+class _ArtifactReadParamsOptional(TypedDict, total=False):
+    #: Version; the latest when absent.
+    version: Optional[int]
+
+
+class ArtifactReadParams(_ArtifactReadParamsOptional):
+    """`artifact/read` parameters."""
+
+    #: Artifact.
+    id: str
+
+
+class ArtifactReadResult(TypedDict):
+    """`artifact/read` result."""
+
+    #: The artifact.
+    info: ArtifactInfo
+
+    #: The version read.
+    version: int
+
+    #: Its content, in base64.
+    content: str
+
+
+class ArtifactRef(TypedDict):
+    """Parameters naming one artifact."""
+
+    #: Artifact ID.
+    id: str
+
+
+class _ArtifactVersionOptional(TypedDict, total=False):
+    #: Agent that saved it.
+    agent: Optional[str]
+
+
+class ArtifactVersion(_ArtifactVersionOptional):
+    """One version of an artifact. Versions never change."""
+
+    #: Number, from 1.
+    version: int
+
+    #: Size in bytes.
+    size: int
+
+    #: SHA-256 of the content, in hex.
+    sha256: str
+
+    #: When it was saved, RFC 3339.
+    created_at: str
+
+    #: Session that saved it.
+    session_id: SessionId
+
+
 class _BoardAddParamsOptional(TypedDict, total=False):
     #: Tasks that must be done first.
     after: List[str]
@@ -2694,6 +2830,11 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
+    "artifact/delete": MethodSpec("ArtifactRef", "Empty", "manage_config"),
+    "artifact/list": MethodSpec("ArtifactListParams", "ArtifactListResult", "read_events"),
+    "artifact/publish": MethodSpec("ArtifactPublishParams", "ArtifactInfo", "manage_config"),
+    "artifact/read": MethodSpec("ArtifactReadParams", "ArtifactReadResult", "read_events"),
+    "artifact/unpublish": MethodSpec("ArtifactRef", "ArtifactInfo", "manage_config"),
     "board/add": MethodSpec("BoardAddParams", "BoardTask", "send_turns"),
     "board/list": MethodSpec("BoardListParams", "BoardListResult", "read_events"),
     "board/release": MethodSpec("BoardRef", "BoardTask", "send_turns"),
@@ -2816,6 +2957,31 @@ class TypedRequests:
     async def request(
         self, method: Literal["approval/respond"], params: ApprovalRespondParams
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["artifact/delete"], params: ArtifactRef
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["artifact/list"], params: Optional[ArtifactListParams] = None
+    ) -> ArtifactListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["artifact/publish"], params: ArtifactPublishParams
+    ) -> ArtifactInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["artifact/read"], params: ArtifactReadParams
+    ) -> ArtifactReadResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["artifact/unpublish"], params: ArtifactRef
+    ) -> ArtifactInfo: ...
 
     @overload
     async def request(

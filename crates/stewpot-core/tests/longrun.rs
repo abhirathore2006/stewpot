@@ -1807,3 +1807,74 @@ async fn the_team_view_shows_working_subagents() {
     let team = h.call("agent/team", json!({})).await.unwrap();
     assert!(member(&team, "ann")["workers"].as_array().unwrap().is_empty());
 }
+
+// ------------------------------------------------------------------ artifacts
+
+fn link(info: &Value) -> String {
+    info["published"]["path"].as_str().unwrap().strip_prefix("/a/").unwrap().to_string()
+}
+
+#[tokio::test]
+async fn artifacts_are_shared_by_id_and_published_one_version_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    std::fs::write(h.ws.join("page.html"), "<h1>one</h1>").unwrap();
+    let out = h.order(&a, "core__artifact", json!({"action": "save", "title": "Plan", "path": "page.html"})).await;
+    let id = out.split_whitespace().nth(1).unwrap().to_string();
+    assert!(id.starts_with("art_"), "{out}");
+    // Another agent reads it by ID, and copies it.
+    assert_eq!(h.order(&b, "core__artifact", json!({"action": "read", "id": id})).await, "<h1>one</h1>");
+    h.order(&b, "core__artifact", json!({"action": "read", "id": id, "save_to": "copy.html"})).await;
+    assert_eq!(std::fs::read_to_string(h.ws.join("copy.html")).unwrap(), "<h1>one</h1>");
+
+    // Private until the user publishes; then exactly the version that was published.
+    assert!(h.engine.public_artifacts().is_empty());
+    let info = h.call("artifact/publish", json!({"id": id})).await.unwrap();
+    let first = link(&info);
+    assert_eq!(h.engine.published_artifact(&first).unwrap().bytes, b"<h1>one</h1>");
+    assert!(h.engine.public_artifacts().is_empty(), "a link is not a listing");
+    let save2 = json!({"action": "save", "id": id, "content": "<h1>two</h1>", "name": "page.html"});
+    assert!(h.order(&b, "core__artifact", save2).await.contains("version 2, version 1 published"));
+    assert_eq!(h.engine.published_artifact(&first).unwrap().bytes, b"<h1>one</h1>");
+    let info = h.call("artifact/publish", json!({"id": id, "public": true})).await.unwrap();
+    assert_eq!(link(&info), first, "publishing again keeps the link");
+    assert_eq!(h.engine.published_artifact(&first).unwrap().bytes, b"<h1>two</h1>");
+    assert_eq!(h.engine.public_artifacts().len(), 1);
+
+    // Offline at once, and the old link stays dead.
+    h.call("artifact/unpublish", json!({"id": id})).await.unwrap();
+    assert!(h.engine.published_artifact(&first).is_none() && h.engine.public_artifacts().is_empty());
+    let info = h.call("artifact/publish", json!({"id": id})).await.unwrap();
+    assert_ne!(link(&info), first);
+    assert!(h.engine.published_artifact(&first).is_none());
+    h.call("artifact/delete", json!({"id": id})).await.unwrap();
+    assert!(h.engine.published_artifact(&link(&info)).is_none());
+    assert!(h.call("artifact/read", json!({"id": id})).await.is_err());
+}
+
+#[tokio::test]
+async fn artifacts_stay_with_their_owner_and_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let here = h.create(json!({})).await;
+    let elsewhere = dir.path().join("other");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let there = h.create(json!({"workspace": elsewhere.display().to_string()})).await;
+    let out = h.order(&here, "core__artifact", json!({"action": "save", "title": "T", "content": "x", "name": "../../t.txt"})).await;
+    let id = out.split_whitespace().nth(1).unwrap().to_string();
+    assert!(out.contains("(t.txt,"), "{out}");
+    assert!(h.order(&there, "core__artifact", json!({"action": "read", "id": id})).await.contains("no artifact"));
+    assert!(h.order(&there, "core__artifact", json!({"action": "save", "id": id, "content": "y", "name": "t.txt"})).await.contains("no artifact"));
+    assert!(h.order(&there, "core__artifact", json!({"action": "list"})).await.contains("no artifacts"));
+    assert!(h.order(&here, "core__artifact", json!({"action": "read", "id": "../agents"})).await.contains("no artifact"));
+    // The tool has no way to publish.
+    assert!(h.order(&here, "core__artifact", json!({"action": "publish", "id": id})).await.contains("publish"));
+    let mut other = h.client.clone();
+    other.owner = "someone".into();
+    assert!(h.engine.handle(&other, "artifact/read", json!({"id": id})).await.is_err());
+    assert!(h.engine.handle(&other, "artifact/publish", json!({"id": id})).await.is_err());
+    let listed = h.call("artifact/list", json!({})).await.unwrap();
+    assert!(listed["artifacts"][0]["published"].is_null());
+}

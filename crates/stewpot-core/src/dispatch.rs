@@ -251,6 +251,26 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "board/list" | "board/add" | "board/release" | "board/remove" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
+        m if m.starts_with("artifact/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "artifact/list" => {
+            let r: ArtifactListParams = params(p)?;
+            ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.as_deref())? })
+        }
+        "artifact/read" => {
+            use base64::Engine as _;
+            let r: ArtifactReadParams = params(p)?;
+            let (info, version, bytes) = crate::artifacts::read(rt, &client.owner, &r.id, r.version)?;
+            ok(ArtifactReadResult { info, version, content: base64::engine::general_purpose::STANDARD.encode(bytes) })
+        }
+        "artifact/publish" => {
+            let r: ArtifactPublishParams = params(p)?;
+            ok(crate::artifacts::publish(rt, &client.owner, &r.id, r.version, r.public)?)
+        }
+        "artifact/unpublish" => ok(crate::artifacts::unpublish(rt, &client.owner, &params::<ArtifactRef>(p)?.id)?),
+        "artifact/delete" => {
+            crate::artifacts::delete(rt, &client.owner, &params::<ArtifactRef>(p)?.id)?;
+            ok(Empty {})
+        }
         "memory/list" | "memory/erase" | "memory/undo" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
