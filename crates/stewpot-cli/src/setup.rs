@@ -71,13 +71,16 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
 
 /// A fully wired engine. Each session chooses its own reviewer model for auto mode.
 pub fn engine(common: &Common) -> Result<Engine> {
-    engine_ext(common, false)
+    engine_ext(common, false, None)
 }
 
 /// [`engine`], optionally as the long-lived service that runs schedules and timers.
-pub fn engine_ext(common: &Common, service: bool) -> Result<Engine> {
+pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::time::Duration>) -> Result<Engine> {
     let mut cfg = engine_config(common)?;
     cfg.service = service;
+    if let Some(t) = approval_wait {
+        cfg.approval_timeout = t;
+    }
     if service {
         // Under the 30 s most process managers wait before killing a process.
         cfg.shutdown_grace = std::time::Duration::from_secs(20);

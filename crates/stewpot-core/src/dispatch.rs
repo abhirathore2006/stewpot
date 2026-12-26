@@ -74,6 +74,30 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let _ = tx.answer.send(crate::session::ApprovalAnswer { decision: r.decision, by: None, reason: None });
             ok(Empty {})
         }
+        "approval/list" => {
+            let live: Vec<_> = lock(&rt.sessions).values().cloned().collect();
+            let mut approvals = vec![];
+            for s in live {
+                let meta = lock(&s.meta).clone();
+                if lock(&s.approvals).is_empty() || !client.may_see(&meta.owner, &s.id) {
+                    continue;
+                }
+                let events = s.log.read_from(1).map_err(|e| RpcError::internal(e.to_string()))?;
+                let open = lock(&s.approvals);
+                // Asked again after a restart, a request is in the log twice: the last one counts.
+                let mut seen = std::collections::HashSet::new();
+                for e in events.into_iter().rev() {
+                    let EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, leader } = e.kind else { continue };
+                    if open.contains_key(&request_id) && seen.insert(request_id.clone()) {
+                        approvals.push(ApprovalInfo {
+                            session_id: s.id.clone(), agent: meta.agent.clone(), request_id, tool, summary, input, reason, requested_at: e.ts, timeout_ms, leader,
+                        });
+                    }
+                }
+            }
+            approvals.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
+            ok(ApprovalListResult { approvals })
+        }
         "question/respond" => {
             let r: QuestionRespondParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;

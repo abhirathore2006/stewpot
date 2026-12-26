@@ -621,6 +621,10 @@ impl App {
     }
 
     fn ask(&mut self, e: &Event, who: Option<String>) {
+        // Asked again after a restart.
+        if let EventKind::ApprovalRequested { request_id, .. } = &e.kind {
+            self.asks.retain(|a| a.request != *request_id);
+        }
         let session = e.session_id.0.clone();
         let base = |request: &str, tool: &str, input: &Value, reason: &str, options: Vec<String>| Ask {
             session,

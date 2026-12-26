@@ -56,7 +56,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; in the web app |
 | CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
-| CLD-9 | **Approvals that wait for days** | Partial. Expire to "reject" after 5 minutes by default; held in memory | Saved, survive a restart, answerable from any client |
+| CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; answering from the CLI (needs CLD-45) |
 | CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
 | CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session. `agent/pause_all` stops everything, subagents included | Daily limits per agent, shared by an agent and its workers |
 | CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row | Idempotency keys that survive a restart |

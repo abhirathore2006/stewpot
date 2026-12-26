@@ -207,6 +207,9 @@ struct ServeArgs {
 
 #[derive(Args)]
 struct ServiceArgs {
+    /// How long an approval request waits for an answer before it is refused, such as 12h or 7d.
+    #[arg(long, default_value = "7d", value_parser = wait_time)]
+    approval_wait: std::time::Duration,
     /// Also serve WebSocket clients on this address (token required).
     #[arg(long)]
     ws: Option<std::net::SocketAddr>,
@@ -560,8 +563,12 @@ async fn stop_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+fn wait_time(s: &str) -> Result<std::time::Duration, String> {
+    stewpot_core::parse_duration(s)?.try_into().map_err(|_| "too long".to_string())
+}
+
 async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
-    let engine = setup::engine_ext(common, true)?;
+    let engine = setup::engine_ext(common, true, Some(a.approval_wait))?;
     let cfg = setup::engine_config(common)?;
     std::fs::create_dir_all(&cfg.data_dir)?;
     let issuer = std::sync::Arc::new(stewpot_auth::TokenIssuer::open(&cfg.data_dir)?);

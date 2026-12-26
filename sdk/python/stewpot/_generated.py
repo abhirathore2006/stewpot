@@ -104,6 +104,49 @@ ApprovalDecision = Literal[
 ]
 
 
+class _ApprovalInfoOptional(TypedDict, total=False):
+    #: Its agent, if it has one.
+    agent: Optional[str]
+
+    #: The leading agent that was asked too.
+    leader: Optional[str]
+
+
+class ApprovalInfo(_ApprovalInfoOptional):
+    """An approval request nobody has answered yet."""
+
+    #: Session to answer in.
+    session_id: SessionId
+
+    #: Request ID to answer with approval/respond.
+    request_id: str
+
+    #: Tool name.
+    tool: str
+
+    #: One-line summary of the call.
+    summary: str
+
+    #: Tool input.
+    input: Any
+
+    #: Why approval is needed.
+    reason: str
+
+    #: When it was asked, RFC 3339. After a restart, when it was asked again.
+    requested_at: str
+
+    #: Time it had left then. Unanswered requests are rejected.
+    timeout_ms: int
+
+
+class ApprovalListResult(TypedDict):
+    """`approval/list` result."""
+
+    #: Open requests of every session the client may see, oldest first.
+    approvals: List[ApprovalInfo]
+
+
 class ApprovalRespondParams(TypedDict):
     """`approval/respond` parameters (CSEC-8)."""
 
@@ -2366,6 +2409,7 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/resume": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
     "agent/set_leader": MethodSpec("AgentSetLeaderParams", "AgentInfo", "manage_config"),
     "agent/stop": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
+    "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
@@ -2462,6 +2506,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["agent/stop"], params: AgentRef
     ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["approval/list"], params: Optional[Empty] = None
+    ) -> ApprovalListResult: ...
 
     @overload
     async def request(

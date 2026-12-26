@@ -75,6 +75,36 @@ export type ApprovalDecision =
   | "allow_session" // Allow matching calls for the rest of the session.
   | "reject"; // Reject.
 
+/** An approval request nobody has answered yet. */
+export interface ApprovalInfo {
+  /** Session to answer in. */
+  session_id: SessionId;
+  /** Request ID to answer with approval/respond. */
+  request_id: string;
+  /** Tool name. */
+  tool: string;
+  /** One-line summary of the call. */
+  summary: string;
+  /** Tool input. */
+  input: unknown;
+  /** Why approval is needed. */
+  reason: string;
+  /** When it was asked, RFC 3339. After a restart, when it was asked again. */
+  requested_at: string;
+  /** Time it had left then. Unanswered requests are rejected. */
+  timeout_ms: number;
+  /** Its agent, if it has one. */
+  agent?: string | null;
+  /** The leading agent that was asked too. */
+  leader?: string | null;
+}
+
+/** `approval/list` result. */
+export interface ApprovalListResult {
+  /** Open requests of every session the client may see, oldest first. */
+  approvals: ApprovalInfo[];
+}
+
 /** `approval/respond` parameters (CSEC-8). */
 export interface ApprovalRespondParams {
   /** Session. */
@@ -1731,6 +1761,7 @@ export interface Methods {
   "agent/resume": { params: AgentRef; result: AgentInfo };
   "agent/set_leader": { params: AgentSetLeaderParams; result: AgentInfo };
   "agent/stop": { params: AgentRef; result: AgentInfo };
+  "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/respond": { params: ApprovalRespondParams; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
@@ -1785,6 +1816,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/resume": "send_turns",
   "agent/set_leader": "manage_config",
   "agent/stop": "send_turns",
+  "approval/list": "read_events",
   "approval/respond": "answer_approvals",
   "config/explain": "manage_config",
   "config/get": "manage_config",

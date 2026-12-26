@@ -15,7 +15,7 @@ use stewpot_protocol::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{assemble, by_user, estimate_tokens, user_requests};
+use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_calls, WAITED};
 use crate::eventlog::EventMeta;
 use crate::hooks::{matching, run_hook};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
@@ -72,6 +72,8 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
 pub fn recover(s: &Session) {
     let Ok(events) = s.log.read_from(1) else { return };
     let mut open: Vec<(String, String, Option<String>)> = vec![];
+    // Calls that only waited for approval have not run. They stay open for the turn that goes on.
+    let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
     let mut turn_open: Option<String> = None;
     let mut live = lock(&s.live);
     for e in &events {
@@ -84,7 +86,7 @@ pub fn recover(s: &Session) {
             EventKind::TurnFinished { .. } => turn_open = None,
             EventKind::ToolRequested { tool, .. } => {
                 live.loaded.insert(tool.clone());
-                if let Some(c) = &e.call_id {
+                if let Some(c) = e.call_id.as_ref().filter(|c| !waiting.contains(c) && open.iter().all(|(id, _, _)| id != *c)) {
                     open.push((c.clone(), tool.clone(), e.turn_id.clone()));
                 }
             }
@@ -214,6 +216,8 @@ pub(crate) struct CallDone {
     pub(crate) output: String,
     /// Where the tool runs, when it is known.
     pub(crate) kind: Option<ToolKind>,
+    /// The service stopped while the call waited for approval. It is asked again after the restart.
+    postponed: bool,
 }
 
 /// Who or what started a turn.
@@ -250,6 +254,13 @@ pub async fn run_turn(
     cancel: CancellationToken,
 ) {
     let tmeta = EventMeta::turn(&turn_id).with_client(from.client.clone()).with_cause(from.cause);
+    if tmeta.cause.as_deref() != Some(WAITED) {
+        // Something else is said first, so calls left waiting by a restart are over.
+        for c in waiting_calls(&s.log.read_from(1).unwrap_or_default()).into_iter().filter(|c| c.waiting) {
+            let meta = EventMeta { call_id: Some(c.id), ..tmeta.clone() };
+            finished(&s, &meta, &c.name, ToolOutcome::Cancelled, "Not run: the harness stopped while this call was waiting for approval.".into(), Instant::now());
+        }
+    }
 
     // user_prompt hooks may reject the turn.
     for h in matching(&s.cfg.hooks, "user_prompt", None) {
@@ -273,6 +284,7 @@ pub async fn run_turn(
         live.state = SessionState::Running;
         live.turns += 1;
         live.rejection_count = 0;
+        live.waited = Default::default();
     }
     let budgets = lock(&s.meta).params.budgets.clone();
     let model_spec = lock(&s.meta).model.clone();
@@ -282,8 +294,13 @@ pub async fn run_turn(
     let mut schema_retries = 0u32;
     let mut recent: VecDeque<String> = VecDeque::new();
 
+    let mut postponed = false;
+    if tmeta.cause.as_deref() == Some(WAITED) {
+        postponed = continue_waiting(&rt, &s, &tmeta, &cancel).await;
+    }
+
     let (reason, result, structured): (&str, Option<String>, Option<Value>) = 'turn: loop {
-        if cancel.is_cancelled() || rt.stopping.is_cancelled() {
+        if postponed || cancel.is_cancelled() || rt.stopping.is_cancelled() {
             break 'turn ("interrupted", None, None);
         }
         // Paused, perhaps from another process.
@@ -438,6 +455,7 @@ pub async fn run_turn(
                 (done, pause)
             });
             for (done, pause) in futures::future::join_all(calls).await {
+                postponed |= done.postponed;
                 recent.push_back(done.signature);
                 if recent.len() > STUCK_REPEATS {
                     recent.pop_front();
@@ -446,6 +464,10 @@ pub async fn run_turn(
                     stuck = true;
                 }
                 paused |= pause;
+            }
+            if postponed {
+                // The calls after it have not started; they stay open too.
+                break 'turn ("interrupted", None, None);
             }
         }
         if paused {
@@ -463,6 +485,23 @@ pub async fn run_turn(
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
     finish(&s, &tmeta, reason, result, structured);
+}
+
+/// Go on with the calls a stopped service left waiting. Each goes through the whole pipeline again, so rules and files that changed meanwhile count. Returns whether the
+/// service is stopping again.
+async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta, cancel: &CancellationToken) -> bool {
+    let open = waiting_calls(&s.log.read_from(1).unwrap_or_default());
+    let calls: Vec<_> = open.into_iter().filter(|c| c.waiting).map(|c| (c.id, c.name, c.input)).collect();
+    let mut i = 0;
+    while i < calls.len() {
+        let batch = &calls[i..i + batch_len(s, &calls[i..])];
+        i += batch.len();
+        let running = batch.iter().map(|(id, name, input)| handle_call(rt, s, tmeta, id, name, input.clone(), cancel));
+        if futures::future::join_all(running).await.iter().any(|d| d.postponed) {
+            return true;
+        }
+    }
+    false
 }
 
 fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>) {
@@ -509,7 +548,8 @@ fn check_budgets(
         }
     }
     if let Some(m) = b.max_wall_secs {
-        let el = started.elapsed().as_secs();
+        // Time spent waiting for a person does not count.
+        let el = started.elapsed().saturating_sub(live.waited).as_secs();
         if el >= m {
             return Some(("wall time", m as f64, el as f64));
         }
@@ -655,7 +695,7 @@ async fn handle_call(
     let Some(tool) = resolve_tool(s, name) else {
         s.emit(EventKind::ToolRequested { tool: name.into(), input: input.clone(), client_side: false }, meta.clone());
         let output = finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
-        return CallDone { signature: signature(name, &input), ok: false, output, kind: None };
+        return CallDone { signature: signature(name, &input), ok: false, output, kind: None, postponed: false };
     };
     let spec = tool.spec();
     let sig = signature(&spec.name, &input);
@@ -669,13 +709,13 @@ async fn handle_call(
             s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
         }
         let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-        return CallDone { signature: sig, ok: false, output, kind: None };
+        return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
     }
     let plan = match tool.plan(&input, &s.env) {
         Ok(p) => p,
         Err(e) => {
             let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-            return CallDone { signature: sig, ok: false, output, kind: None };
+            return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
         }
     };
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
@@ -745,7 +785,13 @@ async fn handle_call(
                         None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
                         None => "no allow rule matches this call".to_string(),
                     };
-                    match ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, &reason, cancel).await {
+                    // Only a service comes back to the call, and only to one the model made itself.
+                    let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
+                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, &reason, cancel, keep).await;
+                    let Ok(asked) = asked else {
+                        return CallDone { signature: sig, ok: false, output: String::new(), kind: None, postponed: true };
+                    };
+                    match asked {
                         Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
                         Some(ApprovalDecision::AllowSession) => {
                             lock(&s.live).session_approved.insert(sig.clone());
@@ -788,13 +834,13 @@ async fn handle_call(
                 s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
             }
             let output = finished(s, &meta, &spec.name, ToolOutcome::Rejected, format!("Rejected by policy ({by}): {}", r.reason), started);
-            return CallDone { signature: sig, ok: false, output, kind: None };
+            return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
         }
         _ => unreachable!("loop exits only on a final decision"),
     };
     if !token.authorizes(&action) {
         let output = finished(s, &meta, &spec.name, ToolOutcome::Error, "internal error: approval does not match the call".into(), started);
-        return CallDone { signature: sig, ok: false, output, kind: None };
+        return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
     }
 
     // Checkpoint before edits (STB-3).
@@ -825,8 +871,11 @@ async fn handle_call(
             lock(&s.inbox).push_back((c, Provenance::Hook));
         }
     }
-    CallDone { signature: sig, ok, output, kind: Some(spec.kind) }
+    CallDone { signature: sig, ok, output, kind: Some(spec.kind), postponed: false }
 }
+
+/// The service stopped before anyone answered.
+struct Postponed;
 
 #[allow(clippy::too_many_arguments)]
 async fn ask_user(
@@ -839,13 +888,27 @@ async fn ask_user(
     input: &Value,
     reason: &str,
     cancel: &CancellationToken,
-) -> Option<ApprovalDecision> {
-    let request_id = crate::ids::new_id("req");
+    keep: bool,
+) -> Result<Option<ApprovalDecision>, Postponed> {
+    // Asked before a restart: the same request goes on, with what is left of its time.
+    let timeout = rt.cfg.approval_timeout;
+    let before = if keep { waiting_calls(&s.log.read_from(1).unwrap_or_default()) } else { vec![] };
+    let before = before.into_iter().find(|c| Some(&c.id) == meta.call_id.as_ref()).and_then(|c| c.request);
+    let (request_id, left) = match before {
+        Some((id, since, limit)) => {
+            let gone = crate::ids::parse_time(&since).map_or(Duration::ZERO, |t| (time::OffsetDateTime::now_utc() - t).try_into().unwrap_or(Duration::ZERO));
+            (id, Duration::from_millis(limit).saturating_sub(gone))
+        }
+        None => (crate::ids::new_id("req"), timeout),
+    };
     let (tx, rx) = oneshot::channel();
     let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone() };
     lock(&s.approvals).insert(request_id.clone(), open);
-    let timeout = rt.cfg.approval_timeout;
-    lock(&s.live).state = SessionState::Waiting;
+    {
+        let mut live = lock(&s.live);
+        live.state = SessionState::Waiting;
+        live.waiting_since.get_or_insert_with(Instant::now);
+    }
     let leader = crate::agents::ask_leader(rt, s, &request_id, input, reason);
     s.emit(
         EventKind::ApprovalRequested {
@@ -854,15 +917,19 @@ async fn ask_user(
             summary: summary.into(),
             input: input.clone(),
             reason: reason.into(),
-            timeout_ms: timeout.as_millis() as u64,
+            timeout_ms: left.as_millis() as u64,
             leader,
         },
         meta.clone(),
     );
+    // The log holds the question, so it must be on disk before a wait that can take days.
+    let _ = s.log.sync();
     let answer = tokio::select! {
-        r = rx => r.ok(),
-        _ = tokio::time::sleep(timeout) => None,
-        _ = cancel.cancelled() => None,
+        biased;
+        r = rx => Ok(r.ok()),
+        _ = rt.stopping.cancelled(), if keep => Err(Postponed),
+        _ = cancel.cancelled() => Ok(None),
+        _ = tokio::time::sleep(left) => Ok(None),
     };
     // Another call in the same batch may still be waiting for its own answer.
     let others = {
@@ -871,8 +938,13 @@ async fn ask_user(
         !open.is_empty()
     };
     if !others {
-        lock(&s.live).state = SessionState::Running;
+        let mut live = lock(&s.live);
+        live.state = SessionState::Running;
+        if let Some(t) = live.waiting_since.take() {
+            live.waited += t.elapsed();
+        }
     }
+    let answer = answer?;
     s.emit(
         EventKind::ApprovalResolved {
             request_id,
@@ -883,7 +955,7 @@ async fn ask_user(
         },
         meta.clone(),
     );
-    answer.map(|a| a.decision)
+    Ok(answer.map(|a| a.decision))
 }
 
 async fn client_call(

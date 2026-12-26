@@ -174,7 +174,8 @@ impl Cron {
     }
 }
 
-fn parse_duration(s: &str) -> Result<time::Duration, String> {
+/// Parse `90`, `90s`, `15m`, `2h` or `7d`.
+pub fn parse_duration(s: &str) -> Result<time::Duration, String> {
     let s = s.trim();
     let (num, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
         Some(i) => (&s[..i], &s[i..]),
@@ -604,6 +605,10 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             let message = format!("The service stopped {crashes} times in a row during this turn, so it will not be continued. Send a message to go on.");
             tracing::error!(session = %s.id, "{message}");
             s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
+            continue;
+        }
+        if crate::context::waiting_calls(&s.log.read_from(1).unwrap_or_default()).iter().any(|c| c.waiting) {
+            crate::extras::wake(rt, &s, crate::context::WAITED.into(), String::new());
             continue;
         }
         crate::extras::wake(

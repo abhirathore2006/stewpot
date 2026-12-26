@@ -183,6 +183,85 @@
         }
       ]
     },
+    "ApprovalInfo": {
+      "description": "An approval request nobody has answered yet.",
+      "properties": {
+        "agent": {
+          "description": "Its agent, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "description": "Tool input."
+        },
+        "leader": {
+          "description": "The leading agent that was asked too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why approval is needed.",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Request ID to answer with approval/respond.",
+          "type": "string"
+        },
+        "requested_at": {
+          "description": "When it was asked, RFC 3339. After a restart, when it was asked again.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session to answer in."
+        },
+        "summary": {
+          "description": "One-line summary of the call.",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Time it had left then. Unanswered requests are rejected.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool": {
+          "description": "Tool name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "tool",
+        "summary",
+        "input",
+        "reason",
+        "requested_at",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "ApprovalListResult": {
+      "description": "`approval/list` result.",
+      "properties": {
+        "approvals": {
+          "description": "Open requests of every session the client may see, oldest first.",
+          "items": {
+            "$ref": "#/$defs/ApprovalInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "approvals"
+      ],
+      "type": "object"
+    },
     "ApprovalRespondParams": {
       "description": "`approval/respond` parameters (CSEC-8).",
       "properties": {
@@ -4668,6 +4747,15 @@
         "$ref": "#/$defs/AgentInfo"
       },
       "scope": "send_turns"
+    },
+    "approval/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ApprovalListResult"
+      },
+      "scope": "read_events"
     },
     "approval/respond": {
       "params": {

@@ -1569,9 +1569,13 @@ name = "stewpot-providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "rand 0.8.8",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
  "stewpot-core",
  "stewpot-protocol",
  "thiserror 2.0.24",

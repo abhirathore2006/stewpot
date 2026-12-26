@@ -815,6 +815,42 @@ pub struct ScheduleListResult {
     pub schedules: Vec<ScheduleInfo>,
 }
 
+// ------------------------------------------------------------------ open approvals
+
+/// An approval request nobody has answered yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalInfo {
+    /// Session to answer in.
+    pub session_id: SessionId,
+    /// Its agent, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Request ID to answer with approval/respond.
+    pub request_id: String,
+    /// Tool name.
+    pub tool: String,
+    /// One-line summary of the call.
+    pub summary: String,
+    /// Tool input.
+    pub input: serde_json::Value,
+    /// Why approval is needed.
+    pub reason: String,
+    /// When it was asked, RFC 3339. After a restart, when it was asked again.
+    pub requested_at: String,
+    /// Time it had left then. Unanswered requests are rejected.
+    pub timeout_ms: u64,
+    /// The leading agent that was asked too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<String>,
+}
+
+/// `approval/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalListResult {
+    /// Open requests of every session the client may see, oldest first.
+    pub approvals: Vec<ApprovalInfo>,
+}
+
 // ------------------------------------------------------------------ named agents
 
 /// A long-running agent with a name.
@@ -935,6 +971,7 @@ methods! {
     EventsSubscribe = "events/subscribe", Some(Scope::ReadEvents), EventsSubscribeParams => EventsSubscribeResult;
     EventsRead = "events/read", Some(Scope::ReadEvents), EventsReadParams => EventsReadResult;
     ApprovalRespond = "approval/respond", Some(Scope::AnswerApprovals), ApprovalRespondParams => Empty;
+    ApprovalList = "approval/list", Some(Scope::ReadEvents), Empty => ApprovalListResult;
     QuestionRespond = "question/respond", Some(Scope::AnswerApprovals), QuestionRespondParams => Empty;
     ToolRegister = "tool/register", Some(Scope::ManageConfig), ToolRegisterParams => Empty;
     ToolList = "tool/list", Some(Scope::ReadEvents), SessionRef => ToolListResult;

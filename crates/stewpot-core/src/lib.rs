@@ -40,6 +40,7 @@ mod extras;
 mod messaging;
 mod runtime;
 mod schedule;
+pub use schedule::parse_duration;
 mod subagent;
 mod tasks;
 mod timers;

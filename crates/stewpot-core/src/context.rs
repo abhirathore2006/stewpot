@@ -52,6 +52,8 @@ pub fn assemble(events: &[Event]) -> Assembled {
                     out.system = system_prompt.clone();
                 }
             }
+            // It goes on with the calls themselves, so it says nothing to the model.
+            EventKind::TurnStarted { .. } if e.cause.as_deref() == Some(WAITED) => {}
             EventKind::TurnStarted { text, .. } => {
                 close_open(&mut msgs, &mut open_calls);
                 push_user(&mut msgs, ContentBlock::text(text.clone()));
@@ -115,6 +117,57 @@ pub fn assemble(events: &[Event]) -> Assembled {
     }
     out.messages = msgs;
     out
+}
+
+/// Cause of a turn that goes on with calls a stopped service left waiting for approval.
+pub const WAITED: &str = "restart:approval";
+
+/// A call of the model's last message that has no result yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenCall {
+    /// Call ID.
+    pub id: String,
+    /// Tool name.
+    pub name: String,
+    /// Input.
+    pub input: serde_json::Value,
+    /// It certainly has not run: it was never started, or its approval was never answered.
+    pub waiting: bool,
+    /// The unanswered approval request: its ID, when it was first made, and its time limit.
+    pub request: Option<(String, String, u64)>,
+}
+
+/// The calls of the last model message that have no result, if nothing was said since.
+pub fn waiting_calls(events: &[Event]) -> Vec<OpenCall> {
+    let mut open: Vec<OpenCall> = vec![];
+    for e in events {
+        let call = e.call_id.as_deref().and_then(|id| open.iter().position(|c| c.id == id));
+        match (&e.kind, call) {
+            (EventKind::ModelMessage { message, .. }, _) => {
+                let new = |(id, name, input): (&str, &str, &serde_json::Value)| OpenCall { id: id.into(), name: name.into(), input: input.clone(), waiting: true, request: None };
+                open = message.tool_uses().into_iter().map(new).collect();
+            }
+            (EventKind::TurnStarted { .. }, _) if e.cause.as_deref() == Some(WAITED) => {}
+            (EventKind::TurnStarted { .. } | EventKind::InputAdded { .. } | EventKind::ContextCompacted { .. } | EventKind::CheckpointRestored { .. }, _) => open.clear(),
+            (EventKind::ToolFinished { .. }, Some(i)) => {
+                open.remove(i);
+            }
+            (EventKind::ToolRequested { .. }, Some(i)) => open[i].waiting = false,
+            (EventKind::ApprovalRequested { request_id, timeout_ms, .. }, Some(i)) => {
+                open[i].waiting = true;
+                // Asked again after a restart: the first time still counts.
+                if open[i].request.as_ref().is_none_or(|r| r.0 != *request_id) {
+                    open[i].request = Some((request_id.clone(), e.ts.clone(), *timeout_ms));
+                }
+            }
+            (EventKind::ApprovalResolved { .. }, Some(i)) => {
+                open[i].waiting = false;
+                open[i].request = None;
+            }
+            _ => {}
+        }
+    }
+    open
 }
 
 /// Messages written by the user themselves, for the reviewer (POL-12). Leaves out turns that a

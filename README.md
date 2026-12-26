@@ -122,6 +122,10 @@ When a worker needs approval, you and its leader are both asked, and the first a
 its reason. A leader cannot approve what its own rules refuse. Destructive commands and publishing, such as `git push`, go
 to you alone unless you add `--leader-destructive`. The leader has to run in the same Stewpot process as the worker.
 
+Under `stewpot service`, an approval request waits up to 7 days (`--approval-wait`). It survives a restart: the call is
+checked against the current rules again, and the model is not asked twice. Clients list every open request with
+`approval/list`. A request made by a subagent is not kept across a restart.
+
 ## The terminal interface
 
 `stewpot` on its own opens a session in the current folder; `stewpot run "<task>"` does one task and
@@ -233,7 +237,7 @@ Not built yet:
 - **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
   MCP Apps, file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** approvals that wait for days, webhooks, named time zones in schedules.
+- **Always-on:** webhooks, notifications, named time zones in schedules.
 - **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

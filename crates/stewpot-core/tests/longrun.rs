@@ -1305,3 +1305,82 @@ async fn publishing_and_destruction_go_past_the_leader_unless_delegated() {
         assert_eq!(model.saw("request_id: "), delegated, "{command}");
     }
 }
+
+// ------------------------------------------------------------------ approvals that wait
+
+/// A service with a request open, stopped after it was asked. Returns the session and request.
+async fn stopped_while_waiting(dir: &std::path::Path, model: Arc<Model>, wait: Duration) -> (EngineConfig, String, String) {
+    let mut h = harness_at(dir, model.clone(), false);
+    let mut cfg = engine_cfg(dir, model, true);
+    cfg.approval_timeout = wait;
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    let id = h.create(json!({"mode": "manual"})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "write it"})).await.unwrap();
+    let ev = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    let Some(EventKind::ApprovalRequested { request_id, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    (cfg, id, request_id)
+}
+
+#[tokio::test]
+async fn an_open_approval_survives_a_restart_and_runs_once_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("written")]);
+    let (cfg, id, request) = stopped_while_waiting(dir.path(), model.clone(), Duration::from_secs(60)).await;
+    // Twice, as restarts can come in a row.
+    for last in [false, true] {
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        h.engine = Engine::new(cfg.clone()).unwrap();
+        let mut open = json!([]);
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            open = h.call("approval/list", json!({})).await.unwrap()["approvals"].clone();
+            if open != json!([]) {
+                break;
+            }
+        }
+        assert_eq!((open[0]["request_id"].as_str(), open[0]["session_id"].as_str()), (Some(request.as_str()), Some(id.as_str())));
+        assert!(open[0]["timeout_ms"].as_u64().unwrap() < 60_000, "the time already spent counts");
+        assert!(!h.ws.join("new.txt").exists());
+        assert_eq!(model.seen.lock().unwrap().len(), 1, "the model is not asked again while the call waits");
+        if last {
+            h.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+            h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once"})).await.unwrap();
+            let events = h.until(10, |e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")).await;
+            assert_eq!(turn_result(&events).as_deref(), Some("written"));
+            assert!(h.ws.join("new.txt").exists());
+            assert!(!model.saw("Outcome unknown") && !model.saw("Not run"));
+            assert_eq!(h.call("approval/list", json!({})).await.unwrap()["approvals"], json!([]));
+        }
+        h.engine.shutdown().await;
+        drop(h);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[tokio::test]
+async fn time_the_service_was_down_counts_and_a_new_message_drops_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("gave up")]);
+    let (cfg, id, _) = stopped_while_waiting(dir.path(), model.clone(), Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    let events = h.until(10, |e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")).await;
+    assert!(resolved(&events).1, "timed out");
+    assert!(!h.ws.join("new.txt").exists());
+    h.engine.shutdown().await;
+
+    // Resumed by hand instead: the model hears that the call did not run.
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("ok")]);
+    let (_, id, _) = stopped_while_waiting(dir.path(), model.clone(), Duration::from_secs(60)).await;
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    h.call("turn/send", json!({"session_id": id, "text": "never mind"})).await.unwrap();
+    h.until(10, |e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")).await;
+    assert!(model.saw("Not run: the harness stopped while this call was waiting") && !h.ws.join("new.txt").exists());
+}

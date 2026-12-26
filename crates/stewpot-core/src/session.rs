@@ -122,6 +122,10 @@ pub struct Live {
     pub session_approved: HashSet<String>,
     /// Consecutive rejections in the current turn (POL-14).
     pub rejection_count: u32,
+    /// When the first of the open approvals was asked, and time spent waiting this turn.
+    pub waiting_since: Option<std::time::Instant>,
+    /// See `waiting_since`.
+    pub waited: std::time::Duration,
     /// Outside tools found by a search or already used, shown to the model (TOOL-12).
     pub loaded: std::collections::BTreeSet<String>,
 }
@@ -615,6 +619,8 @@ pub async fn open_session(
             turns: 0,
             session_approved: meta.session_approved.iter().cloned().collect(),
             rejection_count: 0,
+            waiting_since: None,
+            waited: Default::default(),
             loaded: Default::default(),
         }),
         cfg,
