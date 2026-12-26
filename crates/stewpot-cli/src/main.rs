@@ -3,6 +3,7 @@
 //! The CLI uses only the core's public API, the same API every SDK uses (P-1).
 
 mod agents;
+mod approvals;
 mod artifacts;
 mod backup;
 mod connect;
@@ -11,6 +12,7 @@ mod memory;
 mod notices;
 mod remote;
 mod run;
+mod schedules;
 mod setup;
 mod team;
 mod telemetry;
@@ -143,6 +145,16 @@ enum Cmd {
     Agents {
         #[command(subcommand)]
         cmd: agents::AgentCmd,
+    },
+    /// Work that the service starts at set times.
+    Schedules {
+        #[command(subcommand)]
+        cmd: schedules::ScheduleCmd,
+    },
+    /// See what the service's agents ask permission for, and decide on one request at a time.
+    Approvals {
+        #[command(subcommand)]
+        cmd: Option<approvals::ApprovalCmd>,
     },
     /// Be told when an agent needs you, a scheduled run fails or a limit is reached. Off until you turn it on.
     Notices {
@@ -546,7 +558,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -663,6 +675,14 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Agents { cmd } => {
             agents::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Schedules { cmd } => {
+            schedules::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Approvals { cmd } => {
+            approvals::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Web { cmd } => {

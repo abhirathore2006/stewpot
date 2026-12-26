@@ -29,6 +29,7 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 futures.workspace = true
+jiff = { workspace = true, features = ["tz-system"] }
 uuid.workspace = true
 webpki-roots = "1"
 tracing.workspace = true

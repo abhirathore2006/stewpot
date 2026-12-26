@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod agent_plugins;
 pub mod agents;
+mod approvals;
 pub mod artifacts;
 pub mod backup;
 pub mod board;

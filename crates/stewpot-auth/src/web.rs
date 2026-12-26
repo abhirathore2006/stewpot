@@ -117,7 +117,7 @@ impl TokenIssuer {
         })?;
         // What the app needs, and no more: a browser cannot administer the service.
         let mut scopes = crate::presets::interactive();
-        scopes.push(Scope::ManageConfig);
+        scopes.extend([Scope::ManageConfig, Scope::ManageSchedules]);
         let (token, info) = self.issue(&owner, &scopes, Some(DEVICE_TTL), None, None)?;
         let device = Device {
             id: info.id,

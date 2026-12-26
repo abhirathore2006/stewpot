@@ -146,8 +146,9 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert!(call(&mut ws, "agent/team", json!({})).await["error"].is_object(), "initialize comes first here too");
     assert!(call(&mut ws, "initialize", common::init_params()).await["result"].is_object());
     assert_eq!(call(&mut ws, "agent/team", json!({})).await["result"]["members"], json!([]));
-    let schedule = call(&mut ws, "schedule/run", json!({"id": "x"})).await;
-    assert_eq!(common::err_code(&schedule).as_deref(), Some("forbidden"), "only the scopes the app needs: {schedule}");
+    let scopes = call(&mut w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap(), "initialize", common::init_params()).await["result"]["scopes"].clone();
+    assert_eq!(scopes, json!(["read_events", "send_turns", "answer_approvals", "change_mode", "manage_config", "manage_schedules"]), "only the scopes the app needs");
+    assert_eq!(call(&mut ws, "schedule/list", json!({})).await["result"]["schedules"], json!([]));
     // The app shows notices, but where they go is set on the computer itself.
     assert_eq!(call(&mut ws, "notice/list", json!({})).await["result"], json!({"web": false, "notices": []}));
     let set = call(&mut ws, "notice/set", json!({"webhook": {"url": "https://example.com/"}})).await;

@@ -33,6 +33,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
+| `stewpot schedules` / `stewpot approvals` | Start work at set times; see what agents ask permission for, and decide. |
 | `stewpot webhook add\|list\|secret\|remove` | Let GitHub or another service start an agent's work with signed events. |
 | `stewpot service [--ws addr] [--webhooks [addr]] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
@@ -144,8 +145,32 @@ its reason. A leader cannot approve what its own rules refuse. Destructive comma
 to you alone unless you add `--leader-destructive`. The leader has to run in the same Stewpot process as the worker.
 
 Under `stewpot service`, an approval request waits up to 7 days (`--approval-wait`). It survives a restart: the call is
-checked against the current rules again, and the model is not asked twice. Clients list every open request with
-`approval/list`. A request made by a subagent is not kept across a restart.
+checked against the current rules again, and the model is not asked twice. A request made by a subagent is not kept across a
+restart.
+
+```sh
+stewpot approvals                             # who asks, all that would run, and until when it waits
+stewpot approvals answer req_…                # look at one, then allow or reject it
+```
+
+This works next to the running service, or with `--remote`. Answers are given one at a time, by you at a terminal: not from a
+pipe, and not by a command that Stewpot started. Requests of a session you run in another terminal are asked there.
+
+### Schedules
+
+```sh
+stewpot schedules add nightly "Check the build and tell me what broke." --cron "0 3 * * *"
+stewpot schedules add tidy "Sort the inbox." --every 6h --resume builder    # go on in an agent's session
+stewpot schedules list
+stewpot schedules show nightly                # with its latest runs
+stewpot schedules change nightly --cron "30 6 * * 1-5" --zone Europe/Berlin
+stewpot schedules run nightly
+stewpot schedules remove nightly
+```
+
+`stewpot service` has to run, and does the work. Without `--zone`, times are those of the computer you type on. A run keeps to
+your deny rules, but does not load your allow rules or MCP servers. In the default mode it asks before it changes anything, and
+waits for you. There is no way to pause a schedule yet. [Times and clock changes](docs/notices.md#times-in-schedules).
 
 ### Working together
 

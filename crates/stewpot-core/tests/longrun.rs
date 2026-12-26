@@ -2479,3 +2479,105 @@ async fn a_scheduled_run_keeps_to_the_users_deny_rules() {
     let policy = h.call("policy/get", json!({"session_id": run["session_id"]})).await.unwrap();
     assert!(policy["deny"].to_string().contains("mine"), "{policy}");
 }
+
+// ------------------------------------------------------------------ commands next to a running service
+
+async fn asked(h: &H) -> Vec<Value> {
+    for _ in 0..100 {
+        let v = h.call("approval/list", json!({})).await.unwrap()["approvals"].as_array().unwrap().clone();
+        if !v.is_empty() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    vec![]
+}
+
+#[tokio::test]
+async fn another_process_lists_and_answers_the_requests_of_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let edit = |id: &str, f: &str| call(id, "core__edit", json!({"path": f, "new_string": "x\n"}));
+    let model = Model::scripted(vec![edit("c1", "a.txt"), edit("c2", "b.txt"), edit("c3", "c.txt"), Message::assistant_text("done")]);
+    let mut svc = harness_at(dir.path(), model, true);
+    let other = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let id = svc.create(json!({"name": "builder", "mode": "manual"})).await;
+    svc.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+
+    let first = asked(&other).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!((&first[0]["session_id"], &first[0]["input"]["path"]), (&json!(id), &json!("a.txt")));
+    let answer = |r: &Value, d: &str| json!({"session_id": id, "request_id": r["request_id"], "decision": d});
+    // Someone else's, or made up.
+    let mut stranger = other.client.clone();
+    stranger.owner = "stranger".into();
+    assert_eq!(other.engine.handle(&stranger, "approval/list", json!({})).await.unwrap()["approvals"], json!([]));
+    assert!(other.engine.handle(&stranger, "approval/respond", answer(&first[0], "allow_once")).await.is_err());
+    let mut weak = other.client.clone();
+    weak.scopes = vec![Scope::ReadEvents, Scope::SendTurns];
+    assert_eq!(other.engine.handle(&weak, "approval/respond", answer(&first[0], "allow_once")).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    assert!(!svc.ws.join("a.txt").exists());
+
+    other.call("approval/respond", answer(&first[0], "allow_once")).await.unwrap();
+    assert!(other.call("approval/respond", answer(&first[0], "allow_once")).await.is_err(), "works once");
+    let next = |old: Value| { let other = &other; async move { loop { let v = asked(other).await; if v[0]["request_id"] != old["request_id"] { return v[0].clone(); } } } };
+    let second = next(first[0].clone()).await;
+    assert!(svc.ws.join("a.txt").exists() && !svc.ws.join("b.txt").exists(), "one answer is for one call");
+    other.call("approval/respond", answer(&second, "reject")).await.unwrap();
+    let third = next(second.clone()).await;
+    assert!(!svc.ws.join("b.txt").exists());
+
+    // Two answers at once: one counts, and the other hears of it.
+    let (a, b) = tokio::join!(other.call("approval/respond", answer(&third, "allow_once")), svc.call("approval/respond", answer(&third, "reject")));
+    let sid = id.clone();
+    svc.until(20, move |e| e.session_id.0 == sid && matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+    assert_eq!(a.is_ok(), svc.ws.join("c.txt").exists());
+    assert_eq!(other.call("approval/list", json!({})).await.unwrap()["approvals"], json!([]));
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("data/sessions").join(&id)).unwrap().map(|f| f.unwrap().file_name()).filter(|f| f.to_string_lossy().starts_with("answer-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_run_asked_for_by_a_command_happens_in_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("report written")), true);
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
+    let run = h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+    let id = stewpot_protocol::SessionId(run["session_id"].as_str().unwrap().into());
+    let there = svc.call("session/list", json!({})).await.unwrap();
+    assert_eq!(there["sessions"][0]["session_id"], json!(id));
+    let mut ended = false;
+    for _ in 0..100 {
+        ended |= h.events(&id.0).await.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "report written"));
+        if ended { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ended, "the service did the work");
+    let list = h.call("schedule/list", json!({})).await.unwrap();
+    assert_eq!(list["schedules"][0]["history"].as_array().unwrap().len(), 1, "once: {list}");
+}
+
+#[tokio::test]
+async fn schedules_need_what_starting_a_session_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("ok")), true);
+    h.call("schedule/create", spec(&h, "mine", "every:1h")).await.unwrap();
+    let forbidden = |r: Result<Value, RpcError>| assert_eq!(r.unwrap_err().kind(), ErrorCode::Forbidden);
+    // Only managing schedules is not enough to start work with them.
+    h.client.scopes = vec![Scope::ReadEvents, Scope::ManageSchedules];
+    forbidden(h.call("schedule/create", spec(&h, "new", "every:1h")).await);
+    forbidden(h.call("schedule/update", spec(&h, "mine", "every:2h")).await);
+    forbidden(h.call("schedule/run", json!({"name": "mine"})).await);
+    // Nor may a run be looser than a session its maker could start.
+    h.client.scopes.push(Scope::SendTurns);
+    let mut auto = spec(&h, "mine", "every:1h");
+    auto["mode"] = json!("auto");
+    forbidden(h.call("schedule/update", auto).await);
+    // A client limited to some sessions gets no others this way.
+    h.client.scopes = Scope::ALL.to_vec();
+    h.client.sessions = Some(vec![]);
+    for (m, p) in [("schedule/list", json!({})), ("schedule/create", spec(&h, "new", "every:1h")), ("schedule/run", json!({"name": "mine"})), ("schedule/delete", json!({"name": "mine"}))] {
+        forbidden(h.call(m, p).await);
+    }
+}

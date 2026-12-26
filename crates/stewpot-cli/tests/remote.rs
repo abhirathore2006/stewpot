@@ -74,7 +74,8 @@ impl Drop for Running {
 struct Pot {
     dir: tempfile::TempDir,
     relay: Relay,
-    port: u16,
+    /// Empty until the service has started once. It keeps its address: sign-ins belong to it.
+    addr: String,
     service: Option<Running>,
 }
 
@@ -100,7 +101,7 @@ impl Pot {
     fn new(script: Value) -> Pot {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
-        let mut p = Pot { dir, relay: Relay::start(), port: 0, service: None };
+        let mut p = Pot { dir, relay: Relay::start(), addr: String::new(), service: None };
         p.serve(script);
         p
     }
@@ -119,18 +120,23 @@ impl Pot {
         let file = self.dir.path().join("script.json");
         std::fs::write(&file, script.to_string()).unwrap();
         // It prints the address people use, which is the relay's, so the real one is picked here.
-        if self.port == 0 {
-            self.port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        }
-        let addr = format!("127.0.0.1:{}", self.port);
-        let mut c = self.there();
-        c.arg("--fake-model").arg(file).args(["service", "--web", &addr, "--web-url", &self.url()]);
-        let mut child = Running(c.stderr(Stdio::piped()).spawn().unwrap());
-        let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
-        let mut said = vec![];
-        let up = lines.by_ref().inspect(|l| said.push(l.clone())).any(|l| l.contains("service running"));
-        assert!(up, "the service did not start: {said:?}");
+        // Another test can take a free port before the service does; then the next one will do.
+        let (addr, child, lines) = (0..10)
+            .find_map(|_| {
+                let first = self.addr.is_empty();
+                let addr = if first { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string() } else { self.addr.clone() };
+                let mut c = self.there();
+                c.arg("--fake-model").arg(&file).args(["service", "--web", &addr, "--web-url", &self.url()]);
+                let mut child = Running(c.stderr(Stdio::piped()).spawn().unwrap());
+                let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
+                let mut said = vec![];
+                let up = lines.by_ref().inspect(|l| said.push(l.clone())).any(|l| l.contains("service running"));
+                assert!(up || first && said.iter().any(|l| l.contains("Address already in use")), "the service did not start: {said:?}");
+                up.then_some((addr, child, lines))
+            })
+            .expect("a free port");
         std::thread::spawn(move || lines.for_each(drop));
+        self.addr.clone_from(&addr);
         *self.relay.target.lock().unwrap() = addr;
         self.service = Some(child);
     }
@@ -428,4 +434,24 @@ fn certificates_are_checked() {
     assert!(bin(&there).args(["token", "revoke", &id]).output().unwrap().status.success());
     let o = bin(&here).args(["--remote", "sessions"]).output().unwrap();
     assert!(!o.status.success() && text(&o).contains("not signed in"), "{}", text(&o));
+}
+
+#[test]
+fn schedules_and_requests_of_the_other_computer() {
+    let p = Pot::new(json!({"steps": [edit(), {"text": "all done"}]}));
+    p.connect();
+    let go = |args: &[&str]| { let o = p.here().arg("--remote").args(args).output().unwrap(); (o.status.success(), text(&o)) };
+    let (ok, t) = go(&["schedules", "add", "nightly", "make it", "--every", "9h"]);
+    assert!(ok && t.contains(p.ws().to_str().unwrap()), "{t}");
+    let (ok, t) = go(&["schedules", "run", "nightly"]);
+    assert!(ok, "{t}");
+    let asked = (0..100).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        Some(go(&["approvals"]).1).filter(|t| t.contains("schedule:nightly wants to use core.edit"))
+    });
+    let asked = asked.expect("a request");
+    let id = asked.split_whitespace().next().unwrap();
+    let (ok, t) = go(&["approvals", "answer", id]);
+    assert!(!ok && t.contains("needs you at a terminal"), "{t}");
+    assert!(go(&["schedules", "remove", "nightly"]).0 && go(&["schedules", "list"]).1.contains("no schedules"));
 }

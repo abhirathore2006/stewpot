@@ -1332,9 +1332,16 @@ async fn ask_user(
     crate::notices::approval_asked(rt, s, &request_id, led);
     // The log holds the question, so it must be on disk before a wait that can take days.
     let _ = s.log.sync();
+    let elsewhere = async {
+        match rt.cfg.service {
+            true => crate::approvals::left(rt, &s.id, &request_id).await,
+            false => std::future::pending().await,
+        }
+    };
     let answer = tokio::select! {
         biased;
         r = rx => Ok(r.ok()),
+        a = elsewhere => Ok(Some(a)),
         _ = rt.stopping.cancelled(), if keep => Err(Postponed),
         _ = cancel.cancelled() => Ok(None),
         _ = tokio::time::sleep(left) => Ok(None),

@@ -254,7 +254,7 @@ pub fn cancel_timer(rt: &Arc<Runtime>, id: &SessionId, timer: &str) -> Result<()
 }
 
 pub(crate) fn no_service() -> RpcError {
-    RpcError::new(ErrorCode::Unavailable, "schedules need the service: start it with `stewpot service run` (SCH-8)")
+    RpcError::new(ErrorCode::Unavailable, "schedules need the service: start it with `stewpot service` (SCH-8)")
 }
 
 /// Create or update a schedule.
@@ -274,7 +274,7 @@ pub fn schedule_delete(rt: &Arc<Runtime>, c: &ClientCtx, name: &str) -> Result<(
 
 /// Run a schedule now.
 pub async fn schedule_run_now(rt: &Arc<Runtime>, c: &ClientCtx, name: &str) -> Result<SessionInfo, RpcError> {
-    crate::schedule::run_now(rt, &c.owner, name).await
+    crate::schedule::run_now(rt, c, name).await
 }
 
 /// Called when a session has been opened (created or resumed): restores its timers (TMR-6).

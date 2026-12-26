@@ -430,3 +430,147 @@ fn nobody_at_the_terminal_closes_a_question() {
     assert!(o.status.success() && said.contains("nobody is here to answer") && said.contains("all done"), "{said}");
     assert_eq!(sent(&log), json!({"action": "cancel"}));
 }
+
+struct Service {
+    child: Child,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Service {
+    fn start(dir: &std::path::Path, script: Value) -> Service {
+        use std::io::BufRead;
+        std::fs::create_dir_all(dir.join("ws")).unwrap();
+        std::fs::write(dir.join("service.json"), script.to_string()).unwrap();
+        let mut c = Self::command(dir);
+        c.arg("--fake-model").arg(dir.join("service.json")).arg("service").stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+        assert!(lines.any(|l| l.contains("service running")));
+        std::thread::spawn(move || lines.for_each(drop));
+        Service { child, dir: dir.into() }
+    }
+    fn command(dir: &std::path::Path) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+        c.arg("--data-dir").arg(dir.join("data")).arg("--scratch-dir").arg(dir.join("scratch")).current_dir(dir.join("ws")).env_remove("STEWPOT_REMOTE").stdin(std::process::Stdio::null());
+        c
+    }
+    fn say(&self, args: &[&str]) -> (bool, String) {
+        let o = Self::command(&self.dir).args(args).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+    fn request(&self, not: &str) -> Value {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (_, all) = self.say(&["approvals", "list", "--json"]);
+            let v: Value = serde_json::from_str(&all).unwrap_or_default();
+            if v[0]["request_id"].as_str().is_some_and(|id| id != not) {
+                return v[0].clone();
+            }
+            assert!(Instant::now() < until, "no request: {all}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn a_schedule_is_managed_and_its_requests_answered_from_the_command_line() {
+    let edit = |f: &str, s: &str| json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": f, "new_string": s}}]});
+    let dir = tempfile::tempdir().unwrap();
+    let s = Service::start(dir.path(), json!({"steps": [edit("a.txt", "one\u{202e}two\n"), edit("b.txt", "x\n"), {"text": "all done"}]}));
+    let ok = |args: &[&str]| { let (ok, t) = s.say(args); assert!(ok, "{t}"); t };
+    let no = |args: &[&str]| { let (ok, t) = s.say(args); assert!(!ok, "{t}"); t };
+
+    let t = ok(&["schedules", "add", "nightly", "Tidy up.", "--cron", "0 3 * * *", "--zone", "Asia/Kolkata"]);
+    assert!(t.contains("\"0 3 * * *\", Asia/Kolkata time") && t.contains("does     Tidy up.") && t.contains("has not run yet"), "{t}");
+    assert!(no(&["schedules", "add", "nightly", "x", "--every", "1h"]).contains("already exists"));
+    assert!(no(&["schedules", "add", "never", "x"]).contains("say when"));
+    assert!(no(&["schedules", "add", "x", "x", "--at", "2027-03-28 02:30", "--zone", "Europe/Berlin"]).contains("skip"));
+    // Changing one thing leaves the others.
+    let t = ok(&["schedules", "change", "nightly", "--overlap", "queue", "--mode", "plan"]);
+    assert!(t.contains("0 3 * * *") && t.contains("Tidy up.") && t.contains("wait for the last run") && t.contains("mode     plan"), "{t}");
+    ok(&["schedules", "change", "nightly", "--mode", "manual", "--at", "2099-01-31 18:00", "--zone", "UTC"]);
+    let l: Value = serde_json::from_str(&ok(&["schedules", "list", "--json"])).unwrap();
+    assert_eq!((&l[0]["spec"]["when"], &l[0]["spec"]["overlap"]), (&json!("once:2099-01-31T18:00:00Z"), &json!("queue")));
+
+    let t = ok(&["schedules", "run", "nightly"]);
+    assert!(t.contains("runs it in session"), "{t}");
+    let first = s.request("");
+    let id = first["request_id"].as_str().unwrap();
+    let t = ok(&["approvals"]);
+    assert!(t.contains("schedule:nightly wants to use core.edit") && t.contains("one<202e>two") && t.contains("waits:   until") && t.contains(id), "{t}");
+
+    // Only a person at a terminal answers.
+    let mut c = Service::command(dir.path());
+    let mut c = c.args(["approvals", "answer", id]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let _ = c.stdin.take().unwrap().write_all(b"y\n");
+    let o = c.wait_with_output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("needs you at a terminal"));
+    let dir2 = dir.path().to_path_buf();
+    let term = |id: &str| {
+        // `start_in` keeps its folder, so give it a link to the shared one.
+        let d = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(dir2.join("data"), d.path().join("data")).unwrap();
+        start_in(d, json!({"steps": []}), &["approvals", "answer", id])
+    };
+    let mut t = term(id);
+    let asked = t.wait("decide later");
+    assert!(asked.contains("one<202e>two") && asked.contains("a.txt"), "{asked}");
+    t.press("maybe\r");
+    std::thread::sleep(Duration::from_millis(200));
+    t.press("\r");
+    t.wait("Left open.");
+    assert_eq!(t.exit(), 0);
+    assert!(!dir.path().join("ws/a.txt").exists());
+    let mut t = term(id);
+    t.wait("decide later");
+    t.press("y\r");
+    t.wait("Allowed once.");
+    let second = s.request(id);
+    assert!(dir.path().join("ws/a.txt").exists() && !dir.path().join("ws/b.txt").exists());
+    let mut t = term(id);
+    t.wait("no open request has the ID");
+    assert_eq!(t.exit(), 1);
+    let mut t = term(second["request_id"].as_str().unwrap());
+    t.wait("decide later");
+    t.press("n\r");
+    t.wait("Rejected.");
+    assert!(!dir.path().join("ws/b.txt").exists());
+
+    assert!(ok(&["schedules", "show", "nightly"]).contains("started"));
+    ok(&["schedules", "remove", "nightly"]);
+    assert!(ok(&["schedules", "list"]).contains("no schedules"));
+}
+
+/// A program that Stewpot starts can make its own terminal, and still not answer.
+#[test]
+fn what_stewpot_started_cannot_answer_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    std::fs::create_dir_all(p.join("data")).unwrap();
+    let edit = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.txt", "new_string": "x\n"}}]});
+    let s = Service::start(p, json!({"steps": [edit]}));
+    s.say(&["schedules", "add", "one", "go", "--every", "9h"]);
+    s.say(&["schedules", "run", "one"]);
+    let id = s.request("")["request_id"].as_str().unwrap().to_string();
+    let exe = env!("CARGO_BIN_EXE_stewpot");
+    let py = format!("import pty\ndef read(fd):\n    import os\n    d = os.read(fd, 1024)\n    open({:?}, 'ab').write(d)\n    return d\npty.spawn([{exe:?}, '--data-dir', {:?}, 'approvals', 'answer', {id:?}], read)\n", p.join("said"), p.join("data"));
+    std::fs::write(p.join("try.py"), py).unwrap();
+    std::fs::create_dir_all(p.join("other")).unwrap();
+    std::fs::write(p.join("other/config.toml"), format!("[[hooks]]\nevent = \"stop\"\ncommand = \"python3 {} < /dev/null\"\n", p.join("try.py").display())).unwrap();
+    std::fs::write(p.join("run.json"), json!({"steps": [{"text": "hi"}]}).to_string()).unwrap();
+    let o = Command::new(exe).arg("--data-dir").arg(p.join("other")).arg("--scratch-dir").arg(p.join("scratch2")).arg("--fake-model").arg(p.join("run.json"))
+        .args(["run", "hello"]).current_dir(p.join("ws")).stdin(std::process::Stdio::null()).output().unwrap();
+    let said = std::fs::read_to_string(p.join("said")).unwrap_or_default();
+    assert!(said.contains("a command that Stewpot started cannot answer"), "{said}\n{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(s.request("")["request_id"], id.as_str());
+}

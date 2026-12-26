@@ -305,6 +305,9 @@ struct Stored {
     anchor: String,
     /// Scopes of the client that created it: runs never get more (SCH-7).
     scopes: Vec<Scope>,
+    /// Another process asked for a run now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asked: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -316,8 +319,6 @@ struct StoreFile {
 /// Scheduler state kept on the runtime.
 #[derive(Default)]
 pub struct SchedulerState {
-    /// Serialises read-modify-write of the schedules file.
-    io: Mutex<()>,
     /// The scheduler lock, held while this process runs the scheduler.
     lock: Mutex<Option<Box<dyn store::StoreLock>>>,
     /// Session of each schedule's latest run, for the overlap policy.
@@ -335,6 +336,14 @@ fn save(rt: &Runtime, f: &StoreFile) -> Result<(), RpcError> {
     store::put_json(&*rt.store, KEY, f).map_err(|e| RpcError::internal(format!("could not save schedules: {e}")))
 }
 
+/// Held for a read-modify-write of the schedules, which the service and commands both do.
+fn changing(rt: &Runtime) -> Result<Box<dyn store::StoreLock>, RpcError> {
+    store::wait_lock(&*rt.store, "schedules").map_err(|e| {
+        tracing::error!("could not change the schedules: {e}");
+        RpcError::internal(format!("could not change the schedules: {e}"))
+    })
+}
+
 /// True when some process runs the scheduler for this store (SCH-8).
 fn service_running(rt: &Runtime) -> bool {
     lock(&rt.longrun.scheduler.lock).is_some() || matches!(rt.store.try_lock(LOCK), Ok(None))
@@ -346,7 +355,7 @@ pub(crate) fn is_service(rt: &Runtime) -> bool {
 }
 
 fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
-    let _g = lock(&rt.longrun.scheduler.io);
+    let Ok(_g) = changing(rt) else { return };
     let mut f = load(rt);
     if let Some(s) = f.schedules.iter_mut().find(|s| s.owner == owner && s.info.spec.name == name) {
         s.info.history.insert(0, run);
@@ -356,7 +365,7 @@ fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
 }
 
 fn set_outcome(rt: &Runtime, owner: &str, name: &str, session: &SessionId, outcome: &str) {
-    let _g = lock(&rt.longrun.scheduler.io);
+    let Ok(_g) = changing(rt) else { return };
     let mut f = load(rt);
     if let Some(s) = f.schedules.iter_mut().find(|s| s.owner == owner && s.info.spec.name == name) {
         if let Some(r) = s.info.history.iter_mut().find(|r| r.session_id == *session) {
@@ -370,6 +379,14 @@ fn set_outcome(rt: &Runtime, owner: &str, name: &str, session: &SessionId, outco
 
 fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A run is a session with a prompt, so it takes the scope those take.
+fn may_start_work(c: &ClientCtx) -> Result<(), RpcError> {
+    match c.has(Scope::SendTurns) {
+        true => Ok(()),
+        false => Err(RpcError::forbidden("starting work on a schedule needs the send_turns scope too")),
+    }
 }
 
 /// Create or update a schedule (SCH-5, SCH-7, SCH-8).
@@ -399,6 +416,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
     if !ws.is_absolute() || !ws.is_dir() {
         return Err(RpcError::invalid_params("workspace must be an existing absolute directory"));
     }
+    may_start_work(c)?;
     // A run is never looser than its creator could make a session (SCH-7, POL-16).
     if spec.mode.strictness() < Mode::Manual.strictness() && !c.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
@@ -412,7 +430,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
         return Err(RpcError::invalid_params("this schedule would never fire"));
     }
 
-    let _g = lock(&rt.longrun.scheduler.io);
+    let _g = changing(rt)?;
     let mut f = load(rt);
     let existing = f.schedules.iter().position(|s| s.owner == c.owner && s.info.spec.name == spec.name);
     let history = match (existing, create) {
@@ -422,20 +440,19 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
         (None, true) => vec![],
     };
     let info = ScheduleInfo { spec, next_fire: next.map(fmt_time), history, created_by: format!("{} (client {})", c.owner, c.client_id) };
-    f.schedules.push(Stored { owner: c.owner.clone(), info: info.clone(), anchor: fmt_time(now_t), scopes: c.scopes.clone() });
+    f.schedules.push(Stored { owner: c.owner.clone(), info: info.clone(), anchor: fmt_time(now_t), scopes: c.scopes.clone(), asked: false });
     save(rt, &f)?;
     Ok(info)
 }
 
 /// Schedules of an owner.
 pub(crate) fn list(rt: &Runtime, owner: &str) -> Vec<ScheduleInfo> {
-    let _g = lock(&rt.longrun.scheduler.io);
     load(rt).schedules.into_iter().filter(|s| s.owner == owner).map(|s| s.info).collect()
 }
 
 /// Delete a schedule.
 pub(crate) fn delete(rt: &Runtime, owner: &str, name: &str) -> Result<(), RpcError> {
-    let _g = lock(&rt.longrun.scheduler.io);
+    let _g = changing(rt)?;
     let mut f = load(rt);
     let before = f.schedules.len();
     f.schedules.retain(|s| !(s.owner == owner && s.info.spec.name == name));
@@ -445,14 +462,45 @@ pub(crate) fn delete(rt: &Runtime, owner: &str, name: &str) -> Result<(), RpcErr
     save(rt, &f)
 }
 
-/// Run a schedule now (SCH-5).
-pub(crate) async fn run_now(rt: &Arc<Runtime>, owner: &str, name: &str) -> Result<SessionInfo, RpcError> {
-    let stored = {
-        let _g = lock(&rt.longrun.scheduler.io);
-        load(rt).schedules.into_iter().find(|s| s.owner == owner && s.info.spec.name == name)
+/// Run a schedule now (SCH-5). The service does it, also when another process asks: a command that
+/// ends would take the run with it.
+pub(crate) async fn run_now(rt: &Arc<Runtime>, client: &ClientCtx, name: &str) -> Result<SessionInfo, RpcError> {
+    may_start_work(client)?;
+    let none = || RpcError::not_found("no such schedule");
+    let find = || load(rt).schedules.into_iter().find(|s| s.owner == client.owner && s.info.spec.name == name);
+    let stored = find().ok_or_else(none)?;
+    if is_service(rt) {
+        return fire_and_record(rt, &stored).await;
     }
-    .ok_or_else(|| RpcError::not_found("no such schedule"))?;
-    fire_and_record(rt, &stored).await
+    if !service_running(rt) {
+        return Err(crate::extras::no_service());
+    }
+    let set = |asked: bool| {
+        let _g = changing(rt)?;
+        let mut f = load(rt);
+        let s = f.schedules.iter_mut().find(|s| s.owner == client.owner && s.info.spec.name == name).ok_or_else(none)?;
+        let was = std::mem::replace(&mut s.asked, asked);
+        save(rt, &f)?;
+        Ok::<_, RpcError>(was)
+    };
+    if set(true)? {
+        return Err(RpcError::conflict("the service was already asked to run it"));
+    }
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = find().ok_or_else(none)?;
+        let new = |r: &&ScheduleRun| !stored.info.history.iter().any(|old| old.at == r.at && old.session_id == r.session_id);
+        let Some(run) = now.info.history.iter().find(new).filter(|_| !now.asked) else { continue };
+        return match run.outcome.as_str() {
+            "skipped" => Err(RpcError::conflict("skipped: the previous run is still going")),
+            _ if run.session_id.0.is_empty() => Err(RpcError::internal("the run could not start; the service's log says why")),
+            _ => crate::dispatch::info(rt, client, &run.session_id),
+        };
+    }
+    Err(match set(false)? {
+        true => RpcError::new(ErrorCode::Unavailable, "the service did not take it on. Check whether it is still running"),
+        false => RpcError::conflict("the service took it on, and it waits for the previous run to end"),
+    })
 }
 
 // ------------------------------------------------------------------ firing
@@ -584,10 +632,14 @@ async fn tick(rt: &Arc<Runtime>) {
     let now_t = OffsetDateTime::now_utc();
     let mut due: Vec<(Stored, usize)> = vec![];
     {
-        let _g = lock(&rt.longrun.scheduler.io);
+        let Ok(_g) = changing(rt) else { return };
         let mut f = load(rt);
         let mut changed = false;
         for s in f.schedules.iter_mut() {
+            if std::mem::take(&mut s.asked) {
+                changed = true;
+                due.push((s.clone(), 1));
+            }
             let Some(next) = s.info.next_fire.as_deref().and_then(parse_time) else { continue };
             if next > now_t {
                 continue;

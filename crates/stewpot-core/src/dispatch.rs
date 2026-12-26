@@ -100,37 +100,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(EventsReadResult { events: events.take(limit).collect() })
         }
         "approval/respond" => {
-            let r: ApprovalRespondParams = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            // Single-use, and must match an open request (CSEC-8).
-            let tx = lock(&s.approvals).remove(&r.request_id).ok_or_else(|| RpcError::not_found("no open approval request with that ID"))?;
-            let _ = tx.answer.send(crate::session::ApprovalAnswer { decision: r.decision, by: None, reason: None });
+            crate::approvals::respond(rt, client, params(p)?).await?;
             ok(Empty {})
         }
-        "approval/list" => {
-            let live: Vec<_> = lock(&rt.sessions).values().cloned().collect();
-            let mut approvals = vec![];
-            for s in live {
-                let meta = lock(&s.meta).clone();
-                if lock(&s.approvals).is_empty() || !client.may_see(&meta.owner, &s.id) {
-                    continue;
-                }
-                let events = s.log.read_from(1).map_err(|e| RpcError::internal(e.to_string()))?;
-                let open = lock(&s.approvals);
-                // Asked again after a restart, a request is in the log twice: the last one counts.
-                let mut seen = std::collections::HashSet::new();
-                for e in events.into_iter().rev() {
-                    let EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, leader } = e.kind else { continue };
-                    if open.contains_key(&request_id) && seen.insert(request_id.clone()) {
-                        approvals.push(ApprovalInfo {
-                            session_id: s.id.clone(), agent: meta.agent.clone(), request_id, tool, summary, input, reason, requested_at: e.ts, timeout_ms, leader,
-                        });
-                    }
-                }
-            }
-            approvals.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
-            ok(ApprovalListResult { approvals })
-        }
+        "approval/list" => ok(ApprovalListResult { approvals: crate::approvals::list(rt, client)? }),
         "question/respond" => {
             let r: QuestionRespondParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -264,6 +237,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::extras::cancel_timer(rt, &r.session_id, &r.timer_id)?;
             ok(Empty {})
         }
+        m if m.starts_with("schedule/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "schedule/create" | "schedule/update" => ok(crate::extras::schedule_put(rt, client, params(p)?, method == "schedule/create")?),
         "schedule/list" => ok(crate::extras::schedule_list(rt, client)),
         "schedule/delete" => {
@@ -387,7 +361,7 @@ pub fn check_visible(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result
     Ok(m)
 }
 
-fn info(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<SessionInfo, RpcError> {
+pub(crate) fn info(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<SessionInfo, RpcError> {
     let m = check_visible(rt, client, id)?;
     Ok(match rt.live(id) {
         Some(s) => s.info(),
