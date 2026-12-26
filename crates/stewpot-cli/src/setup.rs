@@ -99,6 +99,7 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     if sandbox_required() && !cfg.sandbox.is_enforcing() {
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
     }
+    cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
     Engine::new(cfg)

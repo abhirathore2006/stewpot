@@ -54,10 +54,10 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; creating them in the web app |
-| CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
+| CLD-10 | **Schedules** | Built. Cron with named time zones that stay right when clocks change, missed-run and overlap rules, and a notice when a run fails. See [notices.md](notices.md) | Creating them from the command line and the web app; today only the protocol and SDKs can |
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
 | CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; a CLI command that lists and answers them without opening the session |
-| CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
+| CLD-12 | **Notifications** | Mostly built. `stewpot notices`: approval needed, scheduled run failed and limit reached, by signed webhook (Standard Webhooks) and in the open web app; a `Notification` hook. Off by default. See [notices.md](notices.md) | Finished work; Web Push; formats of chat services; questions, once something asks them |
 | CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`). `agent/pause_all` stops everything, subagents included | One budget for a leader and the agents it leads |
 | CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row. Keys of messages and new sessions survive a restart | Keys for other calls that change something, such as `turn/steer` |
 

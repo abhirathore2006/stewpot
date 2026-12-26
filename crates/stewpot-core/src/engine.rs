@@ -55,6 +55,10 @@ pub struct EngineConfig {
     /// Where session logs, schedules, timers and checkpoints are kept. `None` keeps them as
     /// files in `data_dir`.
     pub store: Option<Arc<dyn crate::store::Store>>,
+    /// Sends notices to the address the user set. `None`: only the web app can show them.
+    pub webhooks: Option<Arc<dyn crate::interfaces::WebhookSender>>,
+    /// How long an approval request waits before the user gets a notice.
+    pub notice_delay: std::time::Duration,
     /// Telemetry sinks.
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
     /// Extra tools every session may enable by name.
@@ -105,6 +109,8 @@ impl EngineConfig {
             mcp: None,
             memory: None,
             store: None,
+            webhooks: None,
+            notice_delay: std::time::Duration::from_secs(6),
             telemetry: vec![],
             extra_tools: vec![],
             admin_deny: vec![],

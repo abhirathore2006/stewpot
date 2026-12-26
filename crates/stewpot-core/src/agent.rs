@@ -335,7 +335,10 @@ pub async fn run_turn(
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
         // Budgets (CTX-5).
-        if let Some(b) = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::agents::over_today(&rt, &meta)) {
+        let own = check_budgets(&s, &budgets, steps, max_steps, started);
+        let daily = own.is_none();
+        if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
+            crate::notices::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);
             s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
             break 'turn ("budget", Some(format!("Stopped: the {} budget was reached.", b.0)), None);
         }
@@ -957,6 +960,7 @@ async fn ask_user(
         live.waiting_since.get_or_insert_with(Instant::now);
     }
     let leader = crate::agents::ask_leader(rt, s, &request_id, input, reason);
+    let led = leader.is_some();
     s.emit(
         EventKind::ApprovalRequested {
             request_id: request_id.clone(),
@@ -969,6 +973,7 @@ async fn ask_user(
         },
         meta.clone(),
     );
+    crate::notices::approval_asked(rt, s, &request_id, led);
     // The log holds the question, so it must be on disk before a wait that can take days.
     let _ = s.log.sync();
     let answer = tokio::select! {

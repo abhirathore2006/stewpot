@@ -715,6 +715,14 @@ DecisionSource = Literal[
 ]
 
 
+# How far a webhook is.
+DeliveryState = Literal[
+    "pending",  # Not sent yet, or to be tried again.
+    "delivered",  # The receiver took it.
+    "failed",  # Given up.
+]
+
+
 # What a tool call does to the world.
 Effect = Literal[
     "read_only",  # Reads only.
@@ -1807,6 +1815,101 @@ class ModeSetParams(TypedDict):
     mode: Mode
 
 
+class _NoticeOptional(TypedDict, total=False):
+    #: Agent, or `schedule:<name>`.
+    agent: Optional[str]
+
+    #: How the webhook went; absent when none was to be sent.
+    delivery: Optional[NoticeDelivery]
+
+    #: Session.
+    session_id: Optional[SessionId]
+
+
+class Notice(_NoticeOptional):
+    """Something the user should know. It says who and what kind, never what an agent did."""
+
+    #: ID, also sent as `webhook-id`.
+    id: str
+
+    #: Kind.
+    notification_type: NoticeType
+
+    #: One sentence.
+    message: str
+
+    #: When, RFC 3339.
+    created_at: str
+
+
+class _NoticeDeliveryOptional(TypedDict, total=False):
+    #: What went wrong last.
+    error: Optional[str]
+
+
+class NoticeDelivery(_NoticeDeliveryOptional):
+    """The delivery of one notice."""
+
+    #: State.
+    state: DeliveryState
+
+    #: Times tried.
+    tries: int
+
+
+class _NoticeListResultOptional(TypedDict, total=False):
+    #: Where webhooks go, if anywhere.
+    webhook: Optional[WebhookInfo]
+
+
+class NoticeListResult(_NoticeListResultOptional):
+    """`notice/list` result."""
+
+    #: The web app shows notices.
+    web: bool
+
+    #: The latest notices, newest first.
+    notices: List[Notice]
+
+
+class NoticeSetParams(TypedDict, total=False):
+    """`notice/set` parameters. What is absent stays as it is."""
+
+    #: Show notices in the web app.
+    web: Optional[bool]
+
+    #: Send them to this address too, signed with a new secret.
+    webhook: Optional[WebhookSpec]
+
+    #: Forget the address.
+    webhook_off: bool
+
+
+class _NoticeSetResultOptional(TypedDict, total=False):
+    #: The new signing secret (`whsec_…`), shown only now.
+    secret: Optional[str]
+
+    #: Where webhooks go, if anywhere.
+    webhook: Optional[WebhookInfo]
+
+
+class NoticeSetResult(_NoticeSetResultOptional):
+    """`notice/set` result."""
+
+    #: The web app shows notices.
+    web: bool
+
+
+# What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+# are Stewpot's own.
+NoticeType = Literal[
+    "permission_prompt",  # An approval request has waited for some seconds.
+    "scheduled_run_failed",  # A scheduled run could not start or did not end well.
+    "budget_exceeded",  # A budget or daily limit stopped an agent.
+    "test",  # Sent by `notice/test`.
+]
+
+
 # Who asked for a change.
 Origin = Literal[
     "user",  # The human user.
@@ -2134,7 +2237,9 @@ class _ScheduleSpecOptional(TypedDict, total=False):
     #: Resume this named session instead of starting a fresh one.
     resume: Optional[str]
 
-    #: IANA time zone for cron expressions.
+    #: Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset
+    #: such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,
+    #: unless the hour field starts with `*`.
     time_zone: str
 
 
@@ -2736,6 +2841,31 @@ class Usage(_UsageOptional):
     output_tokens: int
 
 
+class WebhookInfo(TypedDict):
+    """The webhook address that is set, without the parts that may be secret."""
+
+    #: Host and port.
+    host: str
+
+    #: It may be inside the network.
+    allow_internal: bool
+
+    #: Turned off because the receiver answered 410 Gone.
+    disabled: bool
+
+
+class _WebhookSpecOptional(TypedDict, total=False):
+    #: Allow an address inside the network or on this computer.
+    allow_internal: bool
+
+
+class WebhookSpec(_WebhookSpecOptional):
+    """A webhook address to set."""
+
+    #: `https` address, or `http` for one inside the network.
+    url: str
+
+
 #: Every event type this protocol version defines. Unknown types must be skipped (PROTO-4).
 EVENT_TYPES: Tuple[str, ...] = (
     "session.started",
@@ -2859,6 +2989,9 @@ METHODS: Dict[str, MethodSpec] = {
     "memory/undo": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "message/send": MethodSpec("MessageSendParams", "MessageSendResult", "send_turns"),
     "mode/set": MethodSpec("ModeSetParams", "SessionInfo", "send_turns"),
+    "notice/list": MethodSpec("Empty", "NoticeListResult", "read_events"),
+    "notice/set": MethodSpec("NoticeSetParams", "NoticeSetResult", "administer"),
+    "notice/test": MethodSpec("Empty", "Empty", "administer"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
@@ -3070,6 +3203,21 @@ class TypedRequests:
     async def request(
         self, method: Literal["mode/set"], params: ModeSetParams
     ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["notice/list"], params: Optional[Empty] = None
+    ) -> NoticeListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["notice/set"], params: Optional[NoticeSetParams] = None
+    ) -> NoticeSetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["notice/test"], params: Optional[Empty] = None
+    ) -> Empty: ...
 
     @overload
     async def request(

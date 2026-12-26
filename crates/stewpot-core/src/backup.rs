@@ -21,7 +21,7 @@ use stewpot_protocol::{ApprovalDecision, ContentBlock, Event, EventKind, Session
 
 use crate::engine::EngineConfig;
 use crate::ids::{now, sha256_hex};
-use crate::store::{Store, HOST_RECORD, RECORDS, TREES};
+use crate::store::{Store, HOST_RECORD, NOTICES_RECORD, RECORDS, TREES};
 
 const FORMAT: u32 = 1;
 const MANIFEST: &str = "manifest.json";
@@ -200,7 +200,7 @@ pub fn backup(cfg: &EngineConfig, owner: &str, secrets: bool, out: impl Write) -
     // anything refers to it.
     let top = settled(|| {
         let mut all = BTreeMap::new();
-        RECORDS.iter().filter(|k| **k != HOST_RECORD).try_for_each(|k| records(&*store, k, &mut all))?;
+        RECORDS.iter().filter(|k| ![HOST_RECORD, NOTICES_RECORD].contains(k)).try_for_each(|k| records(&*store, k, &mut all))?;
         Ok(all)
     })?;
     for (k, bytes) in &top {

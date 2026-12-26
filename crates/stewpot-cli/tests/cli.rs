@@ -450,3 +450,72 @@ fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
     let first = BufReader::new(c.0.stderr.take().unwrap()).lines().next().unwrap().unwrap();
     assert!(first.starts_with("WARNING"), "{first}");
 }
+
+/// Answers each connection with the next reply, and returns what was asked.
+fn receiver(replies: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::Read;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let (mut c, _) = l.accept().unwrap();
+            let (mut got, mut buf) = (String::new(), [0u8; 4096]);
+            while !got.ends_with('}') {
+                let n = c.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            c.write_all(format!("HTTP/1.1 {reply}content-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).unwrap();
+            tx.send(got).unwrap();
+        }
+    });
+    (addr, rx)
+}
+
+#[test]
+fn notices_go_where_the_user_says_and_nowhere_else() {
+    let f = Fixture::new(json!({"steps": []}));
+    let run = |args: &[&str]| {
+        let o = f.cmd().arg("notices").args(args).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (elsewhere, never) = receiver(vec!["200 OK\r\n".into()]);
+    let (addr, got) = receiver(vec!["204 No Content\r\n".into(), format!("307 Temporary Redirect\r\nlocation: http://{elsewhere}/\r\n"), "410 Gone\r\n".into()]);
+    assert!(run(&["show"]).1.contains("Notices are off."));
+    assert!(!run(&["test"]).0);
+    let url = format!("http://{addr}/hush");
+    for refused in [vec!["send-to", &url], vec!["send-to", "https://127.0.0.1/hush"], vec!["send-to", "https://localhost/hush"], vec!["send-to", "http://169.254.169.254/", "--allow-internal"]] {
+        assert!(!run(&refused).0, "{refused:?}");
+    }
+    assert!(run(&["show"]).1.contains("Notices are off."));
+
+    let (ok, said) = run(&["send-to", &url, "--allow-internal"]);
+    assert!(ok && said.contains("whsec_") && said.contains(&addr) && !said.contains("hush"), "{said}");
+    let (ok, said) = run(&["test"]);
+    assert!(ok, "{said}");
+    let asked = got.recv().unwrap();
+    let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /hush HTTP/1.1\r\n"));
+    for h in ["content-type: application/json", "webhook-id: msg_", "webhook-timestamp: ", "webhook-signature: v1,"] {
+        assert!(head.contains(h), "{h} in {head}");
+    }
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!((&body["type"], &body["data"]["notification_type"]), (&json!("notification.test"), &json!("test")));
+
+    let (ok, said) = run(&["test"]);
+    assert!(!ok && said.contains("307"), "{said}");
+    assert!(never.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "a redirect is not followed");
+    assert!(run(&["test"]).1.contains("410"));
+    let kept = f.dir.path().join("data/auth/notices.json");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&kept).unwrap().permissions()) & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&kept).unwrap().contains("whsec_"));
+    assert!(run(&["app", "on"]).1.contains("the web app while it is open"));
+    assert!(run(&["off"]).1.contains("Notices are off."));
+    assert!(!std::fs::read_to_string(&kept).unwrap().contains("whsec_"), "the address and the secret are forgotten");
+    let o = f.cmd().args(["--remote", "home", "notices", "show"]).output().unwrap();
+    assert!(!o.status.success());
+}

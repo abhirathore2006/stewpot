@@ -43,6 +43,7 @@ mod code;
 mod dispatch;
 mod extras;
 mod messaging;
+mod notices;
 mod runtime;
 mod schedule;
 pub use schedule::parse_duration;

@@ -750,10 +750,59 @@ const devices = {
   },
 };
 
-const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, ['artifacts', 'memory', 'devices'].map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
+// ------------------------------------------------------------------ notices
+// Whether this browser shows notices outside the page. Each browser decides for itself.
+const outside = () => 'Notification' in window && Notification.permission === 'granted' && localStorage.getItem('notices') === 'on';
+const noticeLink = (n) => (n.session_id ? `#/session/${encodeURIComponent(n.session_id)}` : '#/notices');
+const notices = {
+  title: 'Notices',
+  load: () => call('notice/list'),
+  draw: (d) => {
+    const turn = (on) => async () => {
+      if (on && (await Notification.requestPermission()) !== 'granted') throw new Error('The browser does not allow it. You can change that in its settings for this site.');
+      localStorage.setItem('notices', on ? 'on' : 'off');
+      toast(on ? 'This browser shows notices while Stewpot is open in it' : 'This browser shows no more notices outside the page');
+      refresh(true);
+    };
+    const to = d.webhook && (d.webhook.disabled ? `Sending to ${d.webhook.host} stopped, because the receiver wants no more.` : `Notices are ${d.web ? 'also ' : ''}sent to ${d.webhook.host}.`);
+    const sent = (n) => n.delivery && { pending: n.delivery.tries ? `Not sent yet, tried ${n.delivery.tries} times: ${n.delivery.error}` : 'Being sent', failed: `Could not be sent: ${n.delivery.error}`, delivered: 'Sent' }[n.delivery.state];
+    return [
+      head('Notices'),
+      el('p', null, d.web ? 'This app tells you when an agent needs you, a scheduled run fails or a limit is reached.' : 'Notices in this app are off. To turn them on, run this on the computer that runs Stewpot:', to && ` ${to}`),
+      el('br'),
+      !d.web && el('pre', null, 'stewpot notices app on'),
+      d.web && 'Notification' in window && [outside() ? button('Stop showing them outside this page', turn(false), '', 'outside') : button('Also show them outside this page', turn(true), 'main', 'outside'), el('br')],
+      el('br'),
+      d.notices.length ? el('ul', { class: 'list' }, d.notices.map((n) => el('li', null, el('a', { class: 'open', href: noticeLink(n) },
+        el('h3', null, n.message), el('p', { class: 'small quiet' }, [ago(n.created_at), sent(n)].filter(Boolean).join('. ')))))) : el('p', { class: 'quiet' }, 'Nothing yet.'),
+    ];
+  },
+};
+
+/** Notices that were there when the page opened are not news. */
+let known = null;
+async function news() {
+  const d = await call('notice/list').catch(() => null);
+  if (!d) return;
+  const fresh = known && d.web ? d.notices.filter((n) => !known.has(n.id)).reverse() : [];
+  known = new Set(d.notices.map((n) => n.id));
+  const here = !document.hidden && document.hasFocus();
+  for (const n of fresh) {
+    if (here && location.hash === noticeLink(n)) continue;
+    toast(n.message);
+    if (here || !outside()) continue;
+    // The same tag in every tab, so that the system shows it once. Chrome on Android refuses this.
+    try {
+      const shown = new Notification('Stewpot', { body: clean(n.message), tag: n.id, icon: '/mark.svg' });
+      shown.onclick = () => { window.focus(); location.hash = noticeLink(n); shown.close(); };
+    } catch { /* the toast is there */ }
+  }
+}
+
+const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, ['artifacts', 'memory', 'notices', 'devices'].map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
 
 // ------------------------------------------------------------------ screens
-const SCREENS = { team, requests, sessions, tasks, artifacts, memory, devices, more };
+const SCREENS = { team, requests, sessions, tasks, artifacts, memory, notices, devices, more };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 
 function drawNav() {
@@ -761,7 +810,7 @@ function drawNav() {
   const current = { session: 'sessions', artifact: 'artifacts' }[now] || now || 'team';
   const link = (k, cls) => el('a', { href: `#/${k}`, class: cls, 'aria-current': current === k ? 'page' : null }, SCREENS[k].title,
     k === 'requests' && waitingCount > 0 && el('span', { class: 'count', 'aria-label': `${waitingCount} waiting` }, waitingCount));
-  const extra = ['artifacts', 'memory', 'devices'];
+  const extra = ['artifacts', 'memory', 'notices', 'devices'];
   const last = link('more', 'more');
   if (extra.includes(current)) last.setAttribute('aria-current', 'page');
   $('nav').replaceChildren(el('div', { class: 'brand' }, el('img', { src: '/mark.svg', alt: '', width: 36, height: 36 }), 'Stewpot'),
@@ -823,5 +872,9 @@ window.addEventListener('hashchange', () => { go(); $('screen').focus({ preventS
 document.addEventListener('visibilitychange', () => { if (!document.hidden && socket?.readyState === WebSocket.OPEN) { refresh(); badge(); } });
 connect();
 go();
-ready.then(badge);
-setInterval(() => { if (!document.hidden && socket.readyState === WebSocket.OPEN) { refresh(); badge(); } }, 3000);
+ready.then(() => { badge(); news(); });
+setInterval(() => {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  news();
+  if (!document.hidden) { refresh(); badge(); }
+}, 3000);

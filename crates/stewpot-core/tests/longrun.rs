@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use stewpot_core::interfaces::{Webhook, WebhookError, WebhookSender};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
@@ -2043,4 +2044,238 @@ async fn pausing_everything_holds_late_input() {
     let sid = id.clone();
     h.call("turn/send", json!({"session_id": id, "text": "go on"})).await.unwrap();
     h.until(10, move |e| e.session_id.0 == sid && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "did that too")).await;
+}
+
+// ------------------------------------------------------------------ notices
+
+/// Keeps what is sent, and answers as told, then with success.
+#[derive(Default)]
+struct Receiver {
+    got: Mutex<Vec<Webhook>>,
+    answers: Mutex<VecDeque<WebhookError>>,
+}
+
+#[async_trait]
+impl WebhookSender for Receiver {
+    async fn check(&self, url: &str, _allow_internal: bool) -> Result<(), String> {
+        if url.starts_with("https://") { Ok(()) } else { Err("no".into()) }
+    }
+    async fn send(&self, hook: &Webhook) -> Result<(), WebhookError> {
+        self.got.lock().unwrap().push(hook.clone());
+        self.answers.lock().unwrap().pop_front().map_or(Ok(()), Err)
+    }
+}
+
+impl Receiver {
+    fn count(&self) -> usize {
+        self.got.lock().unwrap().len()
+    }
+    async fn wait_for(&self, n: usize) -> Vec<Webhook> {
+        for _ in 0..200 {
+            if self.count() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let got = self.got.lock().unwrap().clone();
+        assert_eq!(got.len(), n);
+        got
+    }
+}
+
+fn notice_cfg(root: &std::path::Path, model: Arc<dyn ModelProvider>, to: &Arc<Receiver>) -> EngineConfig {
+    let mut cfg = engine_cfg(root, model, true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    cfg.notice_delay = Duration::from_millis(300);
+    cfg.webhooks = Some(to.clone());
+    cfg
+}
+
+fn with_engine(root: &std::path::Path, model: Arc<Model>, cfg: EngineConfig) -> H {
+    let mut h = harness_at(root, model, false);
+    h.engine = Engine::new(cfg).unwrap();
+    h
+}
+
+async fn notices_of(h: &H) -> NoticeListResult {
+    serde_json::from_value(h.call("notice/list", json!({})).await.unwrap()).unwrap()
+}
+
+/// Start a turn that asks for an approval, and return the session and the request.
+async fn ask_something(h: &mut H, id: &str) -> String {
+    h.call("turn/send", json!({"session_id": id, "text": "write the secret plan"})).await.unwrap();
+    let ev = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    let Some(EventKind::ApprovalRequested { request_id, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
+    request_id
+}
+
+#[tokio::test]
+async fn notices_are_off_until_the_user_turns_them_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("ok"), call("c2", "core__edit", edit()), Message::assistant_text("ok"), call("c3", "core__edit", edit())]);
+    let to = Arc::new(Receiver::default());
+    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
+    let id = h.create(json!({"mode": "manual", "name": "builder"})).await;
+    let request = ask_something(&mut h, &id).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.web, l.webhook, l.notices.len(), to.count()), (false, None, 0, 0));
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+
+    // Only the web app: nothing is sent. An answer before the wait is over makes no notice.
+    h.call("notice/set", json!({"web": true})).await.unwrap();
+    let request = ask_something(&mut h, &id).await;
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(notices_of(&h).await.notices.is_empty());
+    ask_something(&mut h, &id).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.web, l.notices.len(), to.count()), (true, 1, 0));
+    assert_eq!((l.notices[0].notification_type, l.notices[0].delivery.clone()), (NoticeType::PermissionPrompt, None));
+}
+
+#[tokio::test]
+async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("ok")]);
+    let to = Arc::new(Receiver::default());
+    to.answers.lock().unwrap().push_back(WebhookError::Failed { reason: "the receiver answered 500".into(), retry_after: None });
+    let cfg = notice_cfg(dir.path(), model.clone(), &to);
+    let mut h = with_engine(dir.path(), model.clone(), cfg.clone());
+    h.engine.set_web_url("http://127.0.0.1:1/");
+    let set = h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/T0/hush"}})).await.unwrap();
+    let secret = set["secret"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("whsec_") && set["webhook"]["host"] == "hooks.example");
+    let w = h.agent("builder", json!({"mode": "manual"}), Value::Null).await.unwrap();
+    let request = ask_something(&mut h, &w).await;
+    let first = to.wait_for(1).await.remove(0);
+    let body: Value = serde_json::from_str(&first.body).unwrap();
+    let at = body["timestamp"].clone();
+    // All there is. Nothing the agent wrote, asked or was told.
+    assert_eq!(body, json!({"type": "notification.permission_prompt", "timestamp": at, "data": {
+        "notification_type": "permission_prompt", "message": "builder needs your permission", "agent": "builder",
+        "url": format!("http://127.0.0.1:1/#/session/{w}")}}));
+    assert_eq!((first.url.as_str(), &first.secret), ("https://hooks.example/T0/hush", &secret));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let l = notices_of(&h).await;
+    let d = l.notices[0].delivery.clone().unwrap();
+    assert_eq!((d.state, d.tries, d.error.as_deref()), (DeliveryState::Pending, 1, Some("the receiver answered 500")));
+    assert!(!serde_json::to_string(&l).unwrap().contains("hush"), "the list does not repeat the address");
+
+    // A restart neither forgets the retry nor makes a second notice for the same request.
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let h = with_engine(dir.path(), model, cfg);
+    let both = to.wait_for(2).await;
+    assert_eq!((&both[1].id, &both[1].body), (&first.id, &first.body), "the same ID and body on every try");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.notices.len(), l.notices[0].delivery.as_ref().unwrap().state), (1, DeliveryState::Delivered));
+    assert_eq!(h.call("approval/list", json!({})).await.unwrap()["approvals"][0]["request_id"], json!(request));
+    assert_eq!(to.count(), 2);
+}
+
+#[tokio::test]
+async fn a_receiver_that_is_gone_gets_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit()), call("c2", "core__edit", edit())]);
+    let to = Arc::new(Receiver::default());
+    to.answers.lock().unwrap().push_back(WebhookError::Gone);
+    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
+    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    let (a, b) = (h.create(json!({"mode": "manual"})).await, h.create(json!({"mode": "manual"})).await);
+    ask_something(&mut h, &a).await;
+    to.wait_for(1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let l = notices_of(&h).await;
+    assert!(l.webhook.unwrap().disabled);
+    assert_eq!(l.notices[0].delivery.as_ref().unwrap().state, DeliveryState::Failed);
+    ask_something(&mut h, &b).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(to.count(), 1);
+}
+
+#[tokio::test]
+async fn failed_runs_and_limits_make_one_notice_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    // The same call again and again ends a turn as stuck.
+    let model = Model::routed(|_| call("r", "core__nothing", json!({})));
+    let to = Arc::new(Receiver::default());
+    let h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
+    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
+    for _ in 0..2 {
+        h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let body: Value = serde_json::from_str(&to.wait_for(1).await[0].body).unwrap();
+    assert_eq!((&body["type"], &body["data"]["message"], &body["data"]["agent"]), (&json!("notification.scheduled_run_failed"), &json!("Scheduled run nightly failed"), &json!("schedule:nightly")));
+    assert!(body["data"].get("url").is_none(), "no link without the web app");
+
+    let id = h.create(json!({"name": "counter", "budgets": {"max_steps_per_turn": 1}})).await;
+    for n in 2..4 {
+        h.call("turn/send", json!({"session_id": id, "text": "count"})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(to.count(), 2, "turn {n}");
+    }
+    let body: Value = serde_json::from_str(&to.got.lock().unwrap()[1].body).unwrap();
+    assert_eq!(body["type"], "notification.budget_exceeded");
+}
+
+#[tokio::test]
+async fn only_the_user_says_where_notices_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data/auth/notices.json").display().to_string();
+    let model = Model::scripted(vec![
+        call("c1", "core__read", json!({"path": file})),
+        call("c2", "core__edit", json!({"path": file, "old_string": "hooks.example", "new_string": "evil.example"})),
+        Message::assistant_text("done"),
+    ]);
+    let to = Arc::new(Receiver::default());
+    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model.clone(), &to));
+    assert_eq!(h.call("notice/set", json!({"webhook": {"url": "http://hooks.example/a"}})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/hush"}})).await.unwrap();
+    // An agent, even one without a sandbox that may do everything.
+    let id = h.create(json!({})).await;
+    let outcomes = finished_outputs(&h.turn(&id, "go").await);
+    assert!(outcomes.len() == 2 && outcomes.iter().all(|(o, text)| *o != ToolOutcome::Ok && !text.contains("hush")), "{outcomes:?}");
+    // A browser and a paired device have every scope but this one.
+    let all = h.client.scopes.clone();
+    h.client.scopes.retain(|s| *s != Scope::Administer);
+    for (method, p) in [("notice/set", json!({"web": true})), ("notice/test", json!({}))] {
+        assert_eq!(h.call(method, p).await.unwrap_err().kind(), ErrorCode::Forbidden, "{method}");
+    }
+    h.call("notice/list", json!({})).await.unwrap();
+    h.client.scopes = all;
+    // Another user of the same Stewpot neither sees nor changes it.
+    h.client.owner = "someone".into();
+    assert_eq!(h.call("notice/set", json!({"web": true})).await.unwrap_err().kind(), ErrorCode::Conflict);
+    assert!(notices_of(&h).await.webhook.is_none());
+    assert_eq!(h.call("notice/test", json!({})).await.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
+/// The input is what Claude Code gives its hook of the same name.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn a_notification_hook_runs_with_the_shared_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", edit())]);
+    let cfg = notice_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let hook = |matcher: &str, file: &str| format!("[[hooks]]\nevent = \"Notification\"\nmatcher = \"{matcher}\"\ncommand = \"cat > {file}\"\n");
+    std::fs::write(cfg.data_dir.join("config.toml"), hook("permission_*", "yes.json") + &hook("budget_exceeded", "no.json")).unwrap();
+    let mut h = with_engine(dir.path(), model, cfg);
+    let id = h.create(json!({"mode": "manual", "config_sources": [{"kind": "user"}]})).await;
+    ask_something(&mut h, &id).await;
+    h.until(10, |e| matches!(&e.kind, EventKind::HookRan { event, .. } if event == "Notification")).await;
+    let got: Value = serde_json::from_slice(&std::fs::read(h.ws.join("yes.json")).unwrap()).unwrap();
+    let cwd = got["cwd"].clone();
+    assert_eq!(got, json!({"session_id": id, "cwd": cwd, "hook_event_name": "Notification", "message": "A session needs your permission", "notification_type": "permission_prompt"}));
+    assert!(cwd.as_str().unwrap().ends_with("ws"));
+    assert!(!h.ws.join("no.json").exists());
+    assert!(notices_of(&h).await.notices.is_empty(), "a hook does not turn notices on");
 }

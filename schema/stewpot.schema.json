@@ -1382,6 +1382,26 @@
         }
       ]
     },
+    "DeliveryState": {
+      "description": "How far a webhook is.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not sent yet, or to be tried again.",
+          "type": "string"
+        },
+        {
+          "const": "delivered",
+          "description": "The receiver took it.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Given up.",
+          "type": "string"
+        }
+      ]
+    },
     "Effect": {
       "description": "What a tool call does to the world.",
       "oneOf": [
@@ -3403,6 +3423,207 @@
       ],
       "type": "object"
     },
+    "Notice": {
+      "description": "Something the user should know. It says who and what kind, never what an agent did.",
+      "properties": {
+        "agent": {
+          "description": "Agent, or `schedule:<name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoticeDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the webhook went; absent when none was to be sent."
+        },
+        "id": {
+          "description": "ID, also sent as `webhook-id`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "One sentence.",
+          "type": "string"
+        },
+        "notification_type": {
+          "$ref": "#/$defs/NoticeType",
+          "description": "Kind."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Session."
+        }
+      },
+      "required": [
+        "id",
+        "notification_type",
+        "message",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "NoticeDelivery": {
+      "description": "The delivery of one notice.",
+      "properties": {
+        "error": {
+          "description": "What went wrong last.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/DeliveryState",
+          "description": "State."
+        },
+        "tries": {
+          "description": "Times tried.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "tries"
+      ],
+      "type": "object"
+    },
+    "NoticeListResult": {
+      "description": "`notice/list` result.",
+      "properties": {
+        "notices": {
+          "description": "The latest notices, newest first.",
+          "items": {
+            "$ref": "#/$defs/Notice"
+          },
+          "type": "array"
+        },
+        "web": {
+          "description": "The web app shows notices.",
+          "type": "boolean"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where webhooks go, if anywhere."
+        }
+      },
+      "required": [
+        "web",
+        "notices"
+      ],
+      "type": "object"
+    },
+    "NoticeSetParams": {
+      "description": "`notice/set` parameters. What is absent stays as it is.",
+      "properties": {
+        "web": {
+          "description": "Show notices in the web app.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Send them to this address too, signed with a new secret."
+        },
+        "webhook_off": {
+          "default": false,
+          "description": "Forget the address.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NoticeSetResult": {
+      "description": "`notice/set` result.",
+      "properties": {
+        "secret": {
+          "description": "The new signing secret (`whsec_…`), shown only now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "web": {
+          "description": "The web app shows notices.",
+          "type": "boolean"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where webhooks go, if anywhere."
+        }
+      },
+      "required": [
+        "web"
+      ],
+      "type": "object"
+    },
+    "NoticeType": {
+      "description": "What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others\nare Stewpot's own.",
+      "oneOf": [
+        {
+          "const": "permission_prompt",
+          "description": "An approval request has waited for some seconds.",
+          "type": "string"
+        },
+        {
+          "const": "scheduled_run_failed",
+          "description": "A scheduled run could not start or did not end well.",
+          "type": "string"
+        },
+        {
+          "const": "budget_exceeded",
+          "description": "A budget or daily limit stopped an agent.",
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "Sent by `notice/test`.",
+          "type": "string"
+        }
+      ]
+    },
     "Origin": {
       "description": "Who asked for a change.",
       "oneOf": [
@@ -4069,7 +4290,7 @@
         },
         "time_zone": {
           "default": "UTC",
-          "description": "IANA time zone for cron expressions.",
+          "description": "Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset\nsuch as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,\nunless the hour field starts with `*`.",
           "type": "string"
         },
         "when": {
@@ -5291,6 +5512,47 @@
         "output_tokens"
       ],
       "type": "object"
+    },
+    "WebhookInfo": {
+      "description": "The webhook address that is set, without the parts that may be secret.",
+      "properties": {
+        "allow_internal": {
+          "description": "It may be inside the network.",
+          "type": "boolean"
+        },
+        "disabled": {
+          "description": "Turned off because the receiver answered 410 Gone.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Host and port.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "allow_internal",
+        "disabled"
+      ],
+      "type": "object"
+    },
+    "WebhookSpec": {
+      "description": "A webhook address to set.",
+      "properties": {
+        "allow_internal": {
+          "default": false,
+          "description": "Allow an address inside the network or on this computer.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "`https` address, or `http` for one inside the network.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://stewpot.dev/schema/stewpot.schema.json",
@@ -5798,6 +6060,33 @@
         "$ref": "#/$defs/SessionInfo"
       },
       "scope": "send_turns"
+    },
+    "notice/list": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/NoticeListResult"
+      },
+      "scope": "read_events"
+    },
+    "notice/set": {
+      "params": {
+        "$ref": "#/$defs/NoticeSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NoticeSetResult"
+      },
+      "scope": "administer"
+    },
+    "notice/test": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "administer"
     },
     "policy/explain": {
       "params": {

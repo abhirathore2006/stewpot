@@ -285,7 +285,7 @@ The core exposes twelve interfaces; hooks, plugins and skills are the three pack
 
 ### Hooks
 |ID |Requirement |
-|HOOK-1 |Hooks MUST fire on: session start and end, user prompt submitted, before and after a model call, before and after a tool call, before compaction, subagent start and stop, task update, message received, and turn stop. |
+|HOOK-1 |Hooks MUST fire on: session start and end, user prompt submitted, before and after a model call, before and after a tool call, before compaction, subagent start and stop, task update, message received, notification, and turn stop. |
 |HOOK-2 |A hook MAY observe, reject, narrow a call’s input, or add context. Added context is labelled as hook-provided. A hook MUST NOT grant a permission. |
 |HOOK-3 |Hooks MUST be definable as a command (JSON on stdin and stdout), an HTTP or JSON-RPC endpoint, an SDK callback, a WASM component or a Rust function. |
 |HOOK-4 |Every hook MUST have a timeout. A failing or timed-out pre-tool hook rejects the call by default. |

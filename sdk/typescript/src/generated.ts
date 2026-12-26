@@ -520,6 +520,12 @@ export type DecisionSource =
   | "user" // The user.
   | "dangerous_mode"; // Dangerous mode.
 
+/** How far a webhook is. */
+export type DeliveryState =
+  | "pending" // Not sent yet, or to be tried again.
+  | "delivered" // The receiver took it.
+  | "failed"; // Given up.
+
 /** What a tool call does to the world. */
 export type Effect =
   | "read_only" // Reads only.
@@ -1314,6 +1320,74 @@ export interface ModeSetParams {
   mode: Mode;
 }
 
+/** Something the user should know. It says who and what kind, never what an agent did. */
+export interface Notice {
+  /** ID, also sent as `webhook-id`. */
+  id: string;
+  /** Kind. */
+  notification_type: NoticeType;
+  /** One sentence. */
+  message: string;
+  /** When, RFC 3339. */
+  created_at: string;
+  /** Agent, or `schedule:<name>`. */
+  agent?: string | null;
+  /** How the webhook went; absent when none was to be sent. */
+  delivery?: NoticeDelivery | null;
+  /** Session. */
+  session_id?: SessionId | null;
+}
+
+/** The delivery of one notice. */
+export interface NoticeDelivery {
+  /** State. */
+  state: DeliveryState;
+  /** Times tried. */
+  tries: number;
+  /** What went wrong last. */
+  error?: string | null;
+}
+
+/** `notice/list` result. */
+export interface NoticeListResult {
+  /** The web app shows notices. */
+  web: boolean;
+  /** The latest notices, newest first. */
+  notices: Notice[];
+  /** Where webhooks go, if anywhere. */
+  webhook?: WebhookInfo | null;
+}
+
+/** `notice/set` parameters. What is absent stays as it is. */
+export interface NoticeSetParams {
+  /** Show notices in the web app. */
+  web?: boolean | null;
+  /** Send them to this address too, signed with a new secret. */
+  webhook?: WebhookSpec | null;
+  /** Forget the address. */
+  webhook_off?: boolean;
+}
+
+/** `notice/set` result. */
+export interface NoticeSetResult {
+  /** The web app shows notices. */
+  web: boolean;
+  /** The new signing secret (`whsec_…`), shown only now. */
+  secret?: string | null;
+  /** Where webhooks go, if anywhere. */
+  webhook?: WebhookInfo | null;
+}
+
+/**
+ * What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+ * are Stewpot's own.
+ */
+export type NoticeType =
+  | "permission_prompt" // An approval request has waited for some seconds.
+  | "scheduled_run_failed" // A scheduled run could not start or did not end well.
+  | "budget_exceeded" // A budget or daily limit stopped an agent.
+  | "test"; // Sent by `notice/test`.
+
 /** Who asked for a change. */
 export type Origin =
   | "user" // The human user.
@@ -1565,7 +1639,11 @@ export interface ScheduleSpec {
   overlap?: string;
   /** Resume this named session instead of starting a fresh one. */
   resume?: string | null;
-  /** IANA time zone for cron expressions. */
+  /**
+   * Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset
+   * such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,
+   * unless the hour field starts with `*`.
+   */
   time_zone?: string;
 }
 
@@ -2012,6 +2090,24 @@ export interface Usage {
   cost_usd?: number | null;
 }
 
+/** The webhook address that is set, without the parts that may be secret. */
+export interface WebhookInfo {
+  /** Host and port. */
+  host: string;
+  /** It may be inside the network. */
+  allow_internal: boolean;
+  /** Turned off because the receiver answered 410 Gone. */
+  disabled: boolean;
+}
+
+/** A webhook address to set. */
+export interface WebhookSpec {
+  /** `https` address, or `http` for one inside the network. */
+  url: string;
+  /** Allow an address inside the network or on this computer. */
+  allow_internal?: boolean;
+}
+
 /** Every event type this protocol version defines. Unknown types must be skipped (PROTO-4). */
 export const EVENT_TYPES = [
   "session.started",
@@ -2090,6 +2186,9 @@ export interface Methods {
   "memory/undo": { params: MemoryRef; result: Empty };
   "message/send": { params: MessageSendParams; result: MessageSendResult };
   "mode/set": { params: ModeSetParams; result: SessionInfo };
+  "notice/list": { params: Empty; result: NoticeListResult };
+  "notice/set": { params: NoticeSetParams; result: NoticeSetResult };
+  "notice/test": { params: Empty; result: Empty };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams; result: Empty };
@@ -2159,6 +2258,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "memory/undo": "manage_config",
   "message/send": "send_turns",
   "mode/set": "send_turns",
+  "notice/list": "read_events",
+  "notice/set": "administer",
+  "notice/test": "administer",
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",

@@ -32,11 +32,13 @@ pub struct HookDef {
     pub name: String,
     /// Event: `session_start`, `session_end`, `user_prompt`, `pre_model`, `post_model`,
     /// `pre_tool`, `post_tool`, `pre_compact`, `subagent_start`, `subagent_stop`,
-    /// `task_update`, `message_received`, `stop`.
+    /// `task_update`, `message_received`, `stop`, or `Notification` (the name and input of Claude
+    /// Code's hook).
     pub event: String,
     /// Shell command; receives JSON on stdin, may print JSON on stdout.
     pub command: String,
-    /// Tool-name glob for tool events.
+    /// Glob for the tool name of tool events, and for the `notification_type` of `Notification`:
+    /// `permission_prompt`, `scheduled_run_failed` or `budget_exceeded`.
     #[serde(default)]
     pub matcher: Option<String>,
     /// Timeout in milliseconds (HOOK-4). Default 10 s.

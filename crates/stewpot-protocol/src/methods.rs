@@ -742,7 +742,9 @@ pub struct ScheduleSpec {
     pub name: String,
     /// `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
     pub when: String,
-    /// IANA time zone for cron expressions.
+    /// Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset
+    /// such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,
+    /// unless the hour field starts with `*`.
     #[serde(default = "utc")]
     pub time_zone: String,
     /// Complete instruction sent as the turn (SCH-4).
@@ -817,6 +819,151 @@ pub struct ScheduleRef {
 pub struct ScheduleListResult {
     /// Schedules.
     pub schedules: Vec<ScheduleInfo>,
+}
+
+// ------------------------------------------------------------------ notices
+
+/// What a notice is about. `permission_prompt` is Claude Code's name for the same thing; the others
+/// are Stewpot's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeType {
+    /// An approval request has waited for some seconds.
+    PermissionPrompt,
+    /// A scheduled run could not start or did not end well.
+    ScheduledRunFailed,
+    /// A budget or daily limit stopped an agent.
+    BudgetExceeded,
+    /// Sent by `notice/test`.
+    Test,
+}
+
+impl NoticeType {
+    /// Name in the protocol and in hooks.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeType::PermissionPrompt => "permission_prompt",
+            NoticeType::ScheduledRunFailed => "scheduled_run_failed",
+            NoticeType::BudgetExceeded => "budget_exceeded",
+            NoticeType::Test => "test",
+        }
+    }
+
+    /// `type` of the webhook: parts with dots between them, as Standard Webhooks recommends.
+    pub fn webhook_type(self) -> &'static str {
+        match self {
+            NoticeType::PermissionPrompt => "notification.permission_prompt",
+            NoticeType::ScheduledRunFailed => "notification.scheduled_run_failed",
+            NoticeType::BudgetExceeded => "notification.budget_exceeded",
+            NoticeType::Test => "notification.test",
+        }
+    }
+}
+
+/// Something the user should know. It says who and what kind, never what an agent did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Notice {
+    /// ID, also sent as `webhook-id`.
+    pub id: String,
+    /// Kind.
+    pub notification_type: NoticeType,
+    /// One sentence.
+    pub message: String,
+    /// Agent, or `schedule:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// When, RFC 3339.
+    pub created_at: String,
+    /// How the webhook went; absent when none was to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<NoticeDelivery>,
+}
+
+/// How far a webhook is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    /// Not sent yet, or to be tried again.
+    Pending,
+    /// The receiver took it.
+    Delivered,
+    /// Given up.
+    Failed,
+}
+
+/// The delivery of one notice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeDelivery {
+    /// State.
+    pub state: DeliveryState,
+    /// Times tried.
+    pub tries: u32,
+    /// What went wrong last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The webhook address that is set, without the parts that may be secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebhookInfo {
+    /// Host and port.
+    pub host: String,
+    /// It may be inside the network.
+    pub allow_internal: bool,
+    /// Turned off because the receiver answered 410 Gone.
+    pub disabled: bool,
+}
+
+/// `notice/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeListResult {
+    /// The web app shows notices.
+    pub web: bool,
+    /// Where webhooks go, if anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<WebhookInfo>,
+    /// The latest notices, newest first.
+    pub notices: Vec<Notice>,
+}
+
+/// A webhook address to set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebhookSpec {
+    /// `https` address, or `http` for one inside the network.
+    pub url: String,
+    /// Allow an address inside the network or on this computer.
+    #[serde(default)]
+    pub allow_internal: bool,
+}
+
+/// `notice/set` parameters. What is absent stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeSetParams {
+    /// Show notices in the web app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
+    /// Send them to this address too, signed with a new secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<WebhookSpec>,
+    /// Forget the address.
+    #[serde(default)]
+    pub webhook_off: bool,
+}
+
+/// `notice/set` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeSetResult {
+    /// The web app shows notices.
+    pub web: bool,
+    /// Where webhooks go, if anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<WebhookInfo>,
+    /// The new signing secret (`whsec_…`), shown only now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 // ------------------------------------------------------------------ open approvals
@@ -1367,6 +1514,9 @@ methods! {
     ScheduleUpdate = "schedule/update", Some(Scope::ManageSchedules), ScheduleSpec => ScheduleInfo;
     ScheduleDelete = "schedule/delete", Some(Scope::ManageSchedules), ScheduleRef => Empty;
     ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
+    NoticeList = "notice/list", Some(Scope::ReadEvents), Empty => NoticeListResult;
+    NoticeSet = "notice/set", Some(Scope::Administer), NoticeSetParams => NoticeSetResult;
+    NoticeTest = "notice/test", Some(Scope::Administer), Empty => Empty;
     AgentCreate = "agent/create", Some(Scope::ManageConfig), AgentSpec => AgentInfo;
     AgentList = "agent/list", Some(Scope::ReadEvents), Empty => AgentListResult;
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;

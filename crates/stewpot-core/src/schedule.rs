@@ -8,19 +8,21 @@
 //! Creating a schedule with no service anywhere fails (SCH-8).
 //!
 //! `when` takes `once:<RFC 3339>`, `every:<duration>` (`90`, `90s`, `15m`, `2h`,
-//! `1d`) or `cron:<5-field expression>`. Time zones are `UTC` or a fixed offset such
-//! as `+05:30`; IANA names other than UTC are refused rather than guessed.
+//! `1d`) or `cron:<5-field expression>`. Cron times are read in the schedule's time zone:
+//! an IANA name such as `Europe/Berlin`, `UTC`, or a fixed offset such as `+05:30`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
+use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_protocol::{
     ErrorCode, EventKind, Mode, ParentKind, RpcError, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId, SessionInfo,
 };
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 use crate::engine::ClientCtx;
 use crate::eventlog::EventMeta;
@@ -62,6 +64,8 @@ pub struct Cron {
     dow: u64,
     dom_any: bool,
     dow_any: bool,
+    /// The hour field starts with `*`.
+    hour_any: bool,
 }
 
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -130,15 +134,16 @@ impl Cron {
             dow,
             dom_any: f[2] == "*",
             dow_any: f[4] == "*",
+            hour_any: f[1].starts_with('*'),
         })
     }
 
-    fn day_matches(&self, d: time::Date) -> bool {
-        if self.month & (1 << d.month() as u8) == 0 {
+    fn day_matches(&self, d: jiff::civil::Date) -> bool {
+        if self.month & (1 << d.month()) == 0 {
             return false;
         }
         let dom = self.dom & (1 << d.day()) != 0;
-        let dow = self.dow & (1 << d.weekday().number_days_from_sunday()) != 0;
+        let dow = self.dow & (1 << d.weekday().to_sunday_zero_offset()) != 0;
         // Standard cron: when both day fields are restricted, either may match.
         if self.dom_any || self.dow_any {
             dom && dow
@@ -147,31 +152,58 @@ impl Cron {
         }
     }
 
-    /// The first matching minute strictly after `t`, in the offset `tz`.
-    pub fn next_after(&self, t: OffsetDateTime, tz: UtcOffset) -> Option<OffsetDateTime> {
-        let local = t.to_offset(tz);
-        let start = local.replace_second(0).ok()?.replace_nanosecond(0).ok()? + time::Duration::minutes(1);
-        let mut date = start.date();
-        let (mut h0, mut m0) = (start.hour(), start.minute());
+    /// The first fire time strictly after `t`, by the clocks of `tz`.
+    ///
+    /// Where clocks change, this does what cron on Linux and BSD does. A schedule for certain hours
+    /// fires once: at the first pass through an hour that comes twice, and as much later as the
+    /// clock jumped when its time is skipped (02:30 becomes 03:30). One whose hour field starts
+    /// with `*` follows real time: it also fires in the repeated hour, and not for skipped times.
+    pub fn next_after(&self, t: OffsetDateTime, tz: &TimeZone) -> Option<OffsetDateTime> {
+        let after = Timestamp::from_nanosecond(t.unix_timestamp_nanos()).ok()?;
+        let local = tz.to_datetime(after);
+        // No clock change is larger than this, except when a place moves across the date line.
+        let slack = 3.hours();
+        let from = local.checked_sub(slack).ok()?;
+        let mut date = from.date();
+        let mut best: Option<Timestamp> = None;
         for _ in 0..(366 * 8) {
             if self.day_matches(date) {
-                for h in h0..24 {
-                    if self.hour & (1 << h) == 0 {
+                for (h, m) in (0..24).filter(|h| self.hour & (1 << h) != 0).flat_map(|h| (0..60).map(move |m| (h, m))) {
+                    if self.minute & (1 << m) == 0 {
                         continue;
                     }
-                    let from = if h == h0 { m0 } else { 0 };
-                    for m in from..60 {
-                        if self.minute & (1 << m) != 0 {
-                            return Some(date.with_hms(h, m, 0).ok()?.assume_offset(tz));
+                    let at = date.at(h, m, 0, 0);
+                    if at < from {
+                        continue;
+                    }
+                    if let Some(b) = best {
+                        if at > tz.to_datetime(b).checked_add(slack).ok()? {
+                            return to_time(b);
                         }
+                    }
+                    let found = tz.to_ambiguous_timestamp(at);
+                    let (first, second) = match found.offset() {
+                        AmbiguousOffset::Unambiguous { .. } => (found.compatible().ok(), None),
+                        AmbiguousOffset::Gap { .. } if self.hour_any => (None, None),
+                        AmbiguousOffset::Fold { .. } if self.hour_any => (found.earlier().ok(), found.later().ok()),
+                        _ => (found.compatible().ok(), None),
+                    };
+                    for x in [first, second].into_iter().flatten().filter(|x| *x > after) {
+                        best = Some(best.map_or(x, |b| b.min(x)));
                     }
                 }
             }
-            date = date.next_day()?;
-            (h0, m0) = (0, 0);
+            if best.is_some_and(|b| date > tz.to_datetime(b).date()) {
+                break;
+            }
+            date = date.tomorrow().ok()?;
         }
-        None
+        best.and_then(to_time)
     }
+}
+
+fn to_time(t: Timestamp) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp(t.as_second()).ok()
 }
 
 /// Parse `90`, `90s`, `15m`, `2h` or `7d`.
@@ -208,26 +240,32 @@ pub fn parse_when(s: &str) -> Result<When, String> {
     }
 }
 
-/// Parse a time zone: `UTC` or a fixed offset such as `+05:30`.
-pub fn parse_tz(s: &str) -> Result<UtcOffset, String> {
+/// Parse a time zone: an IANA name such as `Europe/Berlin`, `UTC`, or a fixed offset such as `+05:30`.
+pub fn parse_tz(s: &str) -> Result<TimeZone, String> {
     let t = s.trim();
-    if matches!(t, "" | "UTC" | "Etc/UTC" | "Z" | "GMT" | "Etc/GMT") {
-        return Ok(UtcOffset::UTC);
+    if matches!(t, "" | "UTC" | "Z") {
+        return Ok(TimeZone::UTC);
     }
     let off = t.strip_prefix("UTC").unwrap_or(t);
-    let (sign, rest) = match off.chars().next() {
-        Some('+') => (1, &off[1..]),
-        Some('-') => (-1, &off[1..]),
-        _ => return Err(format!("time zone {t:?} is not supported; use UTC or a fixed offset such as +05:30")),
+    let Some(sign) = off.chars().next().filter(|c| matches!(c, '+' | '-')) else {
+        // The name is looked up in a folder, so it must not lead out of it.
+        let ok = t.len() <= 64 && t.split('/').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+')));
+        let found = if ok { TimeZone::get(t).ok() } else { None };
+        return found.ok_or_else(|| format!("no time zone is called {t:?}; use a name such as Europe/Berlin, UTC, or an offset such as +05:30"));
     };
-    let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
-    let (h, m): (i8, i8) = (h.parse().map_err(|_| format!("bad offset {t:?}"))?, m.parse().map_err(|_| format!("bad offset {t:?}"))?);
-    UtcOffset::from_hms(sign * h, sign * m, 0).map_err(|_| format!("bad offset {t:?}"))
+    let bad = || format!("bad offset {t:?}");
+    let (h, m) = off[1..].split_once(':').unwrap_or((&off[1..], "0"));
+    let (h, m): (u8, u8) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if h > 23 || m > 59 {
+        return Err(bad());
+    }
+    let secs = (i32::from(h) * 60 + i32::from(m)) * 60;
+    Offset::from_seconds(if sign == '-' { -secs } else { secs }).map(TimeZone::fixed).map_err(|_| bad())
 }
 
 impl When {
     /// The first fire time strictly after `t`.
-    pub fn next_after(&self, t: OffsetDateTime, tz: UtcOffset, anchor: OffsetDateTime) -> Option<OffsetDateTime> {
+    pub fn next_after(&self, t: OffsetDateTime, tz: &TimeZone, anchor: OffsetDateTime) -> Option<OffsetDateTime> {
         match self {
             When::Once(at) => (*at > t).then_some(*at),
             When::Every(d) => {
@@ -302,6 +340,11 @@ fn service_running(rt: &Runtime) -> bool {
     lock(&rt.longrun.scheduler.lock).is_some() || matches!(rt.store.try_lock(LOCK), Ok(None))
 }
 
+/// True when this process is the one that runs schedules and sends notices.
+pub(crate) fn is_service(rt: &Runtime) -> bool {
+    lock(&rt.longrun.scheduler.lock).is_some()
+}
+
 fn record_run(rt: &Runtime, owner: &str, name: &str, run: ScheduleRun) {
     let _g = lock(&rt.longrun.scheduler.io);
     let mut f = load(rt);
@@ -364,7 +407,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
         return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox (AON-6)"));
     }
     let now_t = OffsetDateTime::now_utc();
-    let next = when.next_after(now_t, tz, now_t);
+    let next = when.next_after(now_t, &tz, now_t);
     if next.is_none() {
         return Err(RpcError::invalid_params("this schedule would never fire"));
     }
@@ -498,28 +541,37 @@ async fn fire_and_record(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, 
                 tracing::warn!(schedule = %name, owner = %st.owner, "scheduled run failed: {}", e.message);
             }
             record_run(rt, &st.owner, &name, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: outcome.into() });
+            if outcome == "failed" {
+                crate::notices::run_failed(rt, &st.owner, &name, None).await;
+            }
             Err(e)
         }
     }
 }
 
-/// Mark the run failed if its turn does not end well.
+/// Mark the run failed if its turn does not end well, and tell the user.
 fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: SessionId) {
     let weak = Arc::downgrade(rt);
     tokio::spawn(async move {
         // Let the turn register before watching it.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let Some(s) = weak.upgrade().and_then(|rt| rt.live(&session)) else { return };
-        wait_idle(&s, Duration::from_secs(24 * 3600)).await;
+        wait_idle(&s, Duration::from_secs(30 * 24 * 3600)).await;
         let reason = s.log.read_from(1).unwrap_or_default().into_iter().rev().find_map(|e| match e.kind {
             EventKind::TurnFinished { reason, .. } => Some(reason),
             _ => None,
         });
         drop(s);
-        if reason.as_deref().is_some_and(|r| r != "end_turn") {
-            if let Some(rt) = weak.upgrade() {
-                tracing::warn!(schedule = %name, owner = %owner, "scheduled run ended with {}", reason.unwrap_or_default());
-                set_outcome(&rt, &owner, &name, &session, "failed");
+        // After `shutdown` the next service goes on with the turn, and watches it again.
+        let Some(reason) = reason.filter(|r| !matches!(r.as_str(), "end_turn" | "shutdown")) else { return };
+        if let Some(rt) = weak.upgrade() {
+            tracing::warn!(schedule = %name, owner = %owner, "scheduled run ended with {reason}");
+            set_outcome(&rt, &owner, &name, &session, "failed");
+            // The user stopped or paused it, or a budget did, which has its own notice. A run also
+            // ends as `paused` after three rejected calls: when nobody was there to approve them.
+            let by_user = reason == "interrupted" || reason == "paused" && rt.meta(&session).is_some_and(|m| crate::agents::held(&rt, &m));
+            if !by_user && reason != "budget" {
+                crate::notices::run_failed(&rt, &owner, &name, Some(session)).await;
             }
         }
     });
@@ -543,7 +595,7 @@ async fn tick(rt: &Arc<Runtime>) {
             let anchor = parse_time(&s.anchor).unwrap_or(next);
             let mut times = vec![next];
             let mut t = next;
-            while let Some(n) = when.next_after(t, tz, anchor) {
+            while let Some(n) = when.next_after(t, &tz, anchor) {
                 if n > now_t || times.len() >= 1000 {
                     break;
                 }
@@ -555,7 +607,7 @@ async fn tick(rt: &Arc<Runtime>) {
                 s.info.history.insert(0, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: "skipped".into() });
                 s.info.history.truncate(HISTORY);
             }
-            s.info.next_fire = when.next_after(now_t, tz, anchor).map(fmt_time);
+            s.info.next_fire = when.next_after(now_t, &tz, anchor).map(fmt_time);
             changed = true;
             if runs > 0 {
                 due.push((s.clone(), runs));
@@ -573,6 +625,14 @@ async fn tick(rt: &Arc<Runtime>) {
             }
         });
     }
+}
+
+/// Runs whose turn was cut short when the service stopped.
+fn unfinished_runs(rt: &Runtime) -> Vec<(String, String, SessionId)> {
+    let all = load(rt).schedules;
+    let runs = all.iter().flat_map(|s| s.info.history.iter().map(move |r| (s.owner.clone(), s.info.spec.name.clone(), r.session_id.clone())));
+    let mut seen = std::collections::HashSet::new();
+    runs.filter(|(_, _, id)| seen.insert(id.clone()) && rt.meta(id).is_some_and(|m| m.unfinished)).collect()
 }
 
 /// Crashes in a row after which a turn is given up on.
@@ -660,6 +720,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
         }
     }
     let weak = Arc::downgrade(rt);
+    handle.spawn(crate::notices::run(weak.clone()));
     handle.spawn(async move {
         if let Some(rt) = weak.upgrade() {
             for m in crate::timers::sessions_with_timers(&rt) {
@@ -671,7 +732,11 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
         }
         if let Some(rt) = weak.upgrade() {
             answer_late_input(&rt).await;
+            let runs = unfinished_runs(&rt);
             continue_turns(&rt).await;
+            for (owner, name, session) in runs {
+                watch_outcome(&rt, owner, name, session);
+            }
         }
         loop {
             match weak.upgrade() {
@@ -696,22 +761,22 @@ mod tests {
     fn cron_basics() {
         let c = Cron::parse("*/15 9-17 * * mon-fri").unwrap();
         // Saturday 2026-12-26 → next is Monday 09:00.
-        assert_eq!(c.next_after(t("2026-12-26T10:07:00Z"), UtcOffset::UTC), Some(t("2026-12-28T09:00:00Z")));
+        assert_eq!(c.next_after(t("2026-12-26T10:07:00Z"), &TimeZone::UTC), Some(t("2026-12-28T09:00:00Z")));
         // Thursday 10:07 → 10:15.
-        assert_eq!(c.next_after(t("2026-12-24T10:07:00Z"), UtcOffset::UTC), Some(t("2026-12-24T10:15:00Z")));
+        assert_eq!(c.next_after(t("2026-12-24T10:07:00Z"), &TimeZone::UTC), Some(t("2026-12-24T10:15:00Z")));
         // Strictly after.
-        assert_eq!(c.next_after(t("2026-12-24T10:15:00Z"), UtcOffset::UTC), Some(t("2026-12-24T10:30:00Z")));
+        assert_eq!(c.next_after(t("2026-12-24T10:15:00Z"), &TimeZone::UTC), Some(t("2026-12-24T10:30:00Z")));
         let daily = Cron::parse("@daily").unwrap();
-        assert_eq!(daily.next_after(t("2026-12-24T10:07:00Z"), UtcOffset::UTC), Some(t("2026-12-25T00:00:00Z")));
+        assert_eq!(daily.next_after(t("2026-12-24T10:07:00Z"), &TimeZone::UTC), Some(t("2026-12-25T00:00:00Z")));
         // Both day fields restricted: either matches (1st of month or a Sunday).
         let either = Cron::parse("0 0 1 * 0").unwrap();
-        assert_eq!(either.next_after(t("2026-12-24T10:00:00Z"), UtcOffset::UTC), Some(t("2026-12-27T00:00:00Z")));
+        assert_eq!(either.next_after(t("2026-12-24T10:00:00Z"), &TimeZone::UTC), Some(t("2026-12-27T00:00:00Z")));
         // Time zone offset: 09:00 at +05:30 is 03:30 UTC.
         let tz = parse_tz("+05:30").unwrap();
         let nine = Cron::parse("0 9 * * *").unwrap();
-        assert_eq!(nine.next_after(t("2026-12-24T00:00:00Z"), tz), Some(t("2026-12-24T03:30:00Z")));
+        assert_eq!(nine.next_after(t("2026-12-24T00:00:00Z"), &tz), Some(t("2026-12-24T03:30:00Z")));
         // Feb 30 never happens.
-        assert_eq!(Cron::parse("0 0 30 feb *").unwrap().next_after(t("2026-01-01T00:00:00Z"), UtcOffset::UTC), None);
+        assert_eq!(Cron::parse("0 0 30 feb *").unwrap().next_after(t("2026-01-01T00:00:00Z"), &TimeZone::UTC), None);
         assert!(Cron::parse("60 * * * *").is_err());
         assert!(Cron::parse("* * *").is_err());
     }
@@ -720,16 +785,54 @@ mod tests {
     fn when_and_intervals() {
         let anchor = t("2026-12-24T00:00:00Z");
         let w = parse_when("every:15m").unwrap();
-        assert_eq!(w.next_after(t("2026-12-24T00:20:00Z"), UtcOffset::UTC, anchor), Some(t("2026-12-24T00:30:00Z")));
-        assert_eq!(w.next_after(t("2026-12-24T00:30:00Z"), UtcOffset::UTC, anchor), Some(t("2026-12-24T00:45:00Z")));
+        assert_eq!(w.next_after(t("2026-12-24T00:20:00Z"), &TimeZone::UTC, anchor), Some(t("2026-12-24T00:30:00Z")));
+        assert_eq!(w.next_after(t("2026-12-24T00:30:00Z"), &TimeZone::UTC, anchor), Some(t("2026-12-24T00:45:00Z")));
         assert_eq!(parse_when("every:90").unwrap(), When::Every(time::Duration::seconds(90)));
         let once = parse_when("once:2026-12-25T08:00:00Z").unwrap();
-        assert_eq!(once.next_after(anchor, UtcOffset::UTC, anchor), Some(t("2026-12-25T08:00:00Z")));
-        assert_eq!(once.next_after(t("2026-12-26T00:00:00Z"), UtcOffset::UTC, anchor), None);
+        assert_eq!(once.next_after(anchor, &TimeZone::UTC, anchor), Some(t("2026-12-25T08:00:00Z")));
+        assert_eq!(once.next_after(t("2026-12-26T00:00:00Z"), &TimeZone::UTC, anchor), None);
         assert!(parse_when("weekly").is_err());
         assert!(parse_when("every:5x").is_err());
-        assert!(parse_tz("Europe/Paris").is_err());
-        assert_eq!(parse_tz("UTC-03:00").unwrap(), UtcOffset::from_hms(-3, 0, 0).unwrap());
+        assert_eq!(parse_tz("UTC-03:00").unwrap(), TimeZone::fixed(jiff::tz::offset(-3)));
+        for bad in ["Europe/Atlantis", "../../etc/passwd", "/etc/localtime", "Europe/", "+24:00", "+1:99", "+x"] {
+            assert!(parse_tz(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn fires(cron: &str, zone: &str, from: &str, n: usize) -> Vec<String> {
+        let (c, tz) = (Cron::parse(cron).unwrap(), parse_tz(zone).unwrap());
+        let mut at = t(from);
+        (0..n).map(|_| { at = c.next_after(at, &tz).unwrap(); fmt_time(at) }).collect()
+    }
+
+    #[test]
+    fn named_zones_keep_the_local_time_when_clocks_change() {
+        // Berlin is at +1 until 29 March 2026 02:00, then at +2 until 25 October 03:00.
+        assert_eq!(fires("0 9 * * *", "Europe/Berlin", "2026-03-27T12:00:00Z", 3), ["2026-03-28T08:00:00Z", "2026-03-29T07:00:00Z", "2026-03-30T07:00:00Z"]);
+        assert_eq!(fires("0 9 * * *", "Europe/Berlin", "2026-10-24T00:00:00Z", 2), ["2026-10-24T07:00:00Z", "2026-10-25T08:00:00Z"]);
+        // On the other side of the world, and in a zone with an offset of half an hour.
+        assert_eq!(fires("0 9 * * *", "Australia/Sydney", "2026-10-02T23:30:00Z", 2), ["2026-10-03T22:00:00Z", "2026-10-04T22:00:00Z"]);
+        assert_eq!(fires("0 9 * * *", "Asia/Kolkata", "2026-03-27T12:00:00Z", 1), ["2026-03-28T03:30:00Z"]);
+    }
+
+    #[test]
+    fn a_skipped_time_runs_once_right_after() {
+        // 02:30 does not exist on 29 March: it runs at 03:30, one real hour after 01:30.
+        assert_eq!(fires("30 2 * * *", "Europe/Berlin", "2026-03-28T12:00:00Z", 2), ["2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]);
+        // Two times that fall together run once, and the order stays right.
+        assert_eq!(fires("30 2,3 * * *", "Europe/Berlin", "2026-03-28T12:00:00Z", 2), ["2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]);
+        assert_eq!(fires("0,45 2,3 29 3 *", "Europe/Berlin", "2026-03-28T12:00:00Z", 2), ["2026-03-29T01:00:00Z", "2026-03-29T01:45:00Z"]);
+    }
+
+    #[test]
+    fn a_repeated_hour_runs_certain_times_once_and_every_hour_twice() {
+        // On 25 October 02:30 comes at 00:30 and again at 01:30 UTC.
+        assert_eq!(fires("30 2 * * *", "Europe/Berlin", "2026-10-24T12:00:00Z", 2), ["2026-10-25T00:30:00Z", "2026-10-26T01:30:00Z"]);
+        // Asked in the middle of the second pass.
+        assert_eq!(fires("45 2 * * *", "Europe/Berlin", "2026-10-25T01:15:00Z", 1), ["2026-10-26T01:45:00Z"]);
+        assert_eq!(fires("30 * * * *", "Europe/Berlin", "2026-10-24T23:45:00Z", 3), ["2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z", "2026-10-25T02:30:00Z"]);
+        assert_eq!(fires("30 * * * *", "Europe/Berlin", "2026-03-29T00:15:00Z", 2), ["2026-03-29T00:30:00Z", "2026-03-29T01:30:00Z"]);
+        assert_eq!(fires("*/30 * * * *", "Australia/Lord_Howe", "2026-04-04T14:15:00Z", 4), ["2026-04-04T14:30:00Z", "2026-04-04T15:00:00Z", "2026-04-04T15:30:00Z", "2026-04-04T16:00:00Z"]);
     }
 
     #[test]

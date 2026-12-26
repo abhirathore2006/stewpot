@@ -67,6 +67,8 @@ pub struct LongRun {
     pub(crate) asking: Mutex<HashMap<SessionId, SessionId>>,
     /// Scheduler state.
     pub(crate) scheduler: crate::schedule::SchedulerState,
+    /// Notices for the user.
+    pub(crate) notices: crate::notices::NoticeState,
 }
 
 /// Harness tools enabled by the session's flags.

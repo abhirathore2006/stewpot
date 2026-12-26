@@ -205,7 +205,20 @@ To use it from other devices, put it behind a proxy with HTTPS and name the addr
 Host header and WebSockets. Without a proxy, use `--tls-cert` and `--tls-key` with `--web-url`. Published artifacts need an address of their own.
 
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
-shown as source until you publish them. There are no passkeys and no notifications yet.
+shown as source until you publish them. There are no passkeys yet.
+
+### Notices
+
+Stewpot can tell you when an agent needs you, a scheduled run fails or a limit is reached, in the web app or with a signed
+webhook. It is off until you turn it on, and says who and what kind, never what an agent did.
+
+```sh
+stewpot notices app on                       # in the web app while it is open
+stewpot notices send-to                      # asks for a web address and prints the secret for the signatures
+stewpot notices test
+```
+
+[docs/notices.md](docs/notices.md) has the format, the hook for your own programs, and time zones in schedules.
 
 ## From another computer
 
@@ -384,7 +397,7 @@ Not built yet:
 - **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
   MCP Apps, file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** webhooks, notifications, named time zones in schedules.
+- **Always-on:** incoming webhooks, and notices while the web app is closed (Web Push).
 - **Other:** telemetry export, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

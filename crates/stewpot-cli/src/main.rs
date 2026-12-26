@@ -7,6 +7,7 @@ mod artifacts;
 mod backup;
 mod connect;
 mod memory;
+mod notices;
 mod remote;
 mod run;
 mod setup;
@@ -131,6 +132,11 @@ enum Cmd {
     Agents {
         #[command(subcommand)]
         cmd: agents::AgentCmd,
+    },
+    /// Be told when an agent needs you, a scheduled run fails or a limit is reached. Off until you turn it on.
+    Notices {
+        #[command(subcommand)]
+        cmd: notices::NoticeCmd,
     },
     /// See, copy, publish and delete what the agents made.
     Artifacts {
@@ -593,6 +599,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             memory::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Notices { cmd } => {
+            notices::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Backup { file, with_secrets } => backup::backup(&common, &file, with_secrets).map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Restore { file, replace } => backup::restore(&common, &file, replace).map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Export { session, output, json } => {
@@ -763,6 +773,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     }
     if let Some(server) = web {
         stewpot_auth::set_web_url(&cfg.data_dir, server.url())?;
+        engine.set_web_url(server.url());
         eprintln!("web app on {}; sign a browser in with: stewpot web login", server.url());
         tasks.spawn(server.run());
     }

@@ -146,6 +146,10 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(call(&mut ws, "agent/team", json!({})).await["result"]["members"], json!([]));
     let schedule = call(&mut ws, "schedule/run", json!({"id": "x"})).await;
     assert_eq!(common::err_code(&schedule).as_deref(), Some("forbidden"), "only the scopes the app needs: {schedule}");
+    // The app shows notices, but where they go is set on the computer itself.
+    assert_eq!(call(&mut ws, "notice/list", json!({})).await["result"], json!({"web": false, "notices": []}));
+    let set = call(&mut ws, "notice/set", json!({"webhook": {"url": "https://example.com/"}})).await;
+    assert_eq!(common::err_code(&set).as_deref(), Some("forbidden"), "{set}");
 }
 
 #[tokio::test]

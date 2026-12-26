@@ -245,6 +245,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: ScheduleRef = params(p)?;
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
         }
+        m if m.starts_with("notice/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "notice/list" => ok(crate::notices::list(rt, &client.owner)),
+        "notice/set" => ok(crate::notices::set(rt, &client.owner, params(p)?).await?),
+        "notice/test" => {
+            crate::notices::test(rt, &client.owner).await?;
+            ok(Empty {})
+        }
         "agent/create" => ok(crate::agents::create(rt, client, params(p)?).await?),
         "agent/list" => ok(crate::agents::list(rt, client)),
         "agent/get" => ok(crate::agents::get(rt, client, &params::<AgentRef>(p)?.name)?),

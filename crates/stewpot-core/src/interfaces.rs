@@ -105,3 +105,43 @@ pub trait PermissionPolicy: Send + Sync {
     /// Return a reason to reject, or `None`.
     fn check(&self, action: &stewpot_policy::Action) -> Option<String>;
 }
+
+/// A webhook to send, as described by Standard Webhooks.
+#[derive(Clone, Debug)]
+pub struct Webhook {
+    /// Where to.
+    pub url: String,
+    /// `whsec_` and the signing key in base64.
+    pub secret: String,
+    /// The user allowed an address inside the network.
+    pub allow_internal: bool,
+    /// `webhook-id`: the same on every try.
+    pub id: String,
+    /// The JSON body, signed as it is.
+    pub body: String,
+}
+
+/// Why a webhook did not arrive.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum WebhookError {
+    /// Try again later.
+    #[error("{reason}")]
+    Failed {
+        /// Why, for the user.
+        reason: String,
+        /// How long the receiver asked to wait.
+        retry_after: Option<std::time::Duration>,
+    },
+    /// 410: the receiver wants no more.
+    #[error("the receiver answered 410 Gone, so nothing more is sent there")]
+    Gone,
+}
+
+/// Sends webhooks. The transport checks where a connection really goes.
+#[async_trait]
+pub trait WebhookSender: Send + Sync {
+    /// Whether an address may be used. The error is for the user.
+    async fn check(&self, url: &str, allow_internal: bool) -> Result<(), String>;
+    /// Send once.
+    async fn send(&self, hook: &Webhook) -> Result<(), WebhookError>;
+}

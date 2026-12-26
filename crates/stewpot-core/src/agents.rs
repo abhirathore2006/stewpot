@@ -57,6 +57,11 @@ fn position(all: &[Record], owner: &str, name: &str) -> Result<usize, RpcError> 
     all.iter().position(|r| r.owner == owner && r.spec.name == name).ok_or_else(|| RpcError::not_found(format!("no agent named {name}")))
 }
 
+/// Name of the saved agent a session works for.
+pub(crate) fn saved_name(rt: &Runtime, meta: &SessionMeta) -> Option<String> {
+    agent_of(rt, meta).map(|r| r.spec.name)
+}
+
 /// The agent a session works for: its own, or that of the session that started it.
 fn agent_of(rt: &Runtime, meta: &SessionMeta) -> Option<Record> {
     let all = load(rt);
