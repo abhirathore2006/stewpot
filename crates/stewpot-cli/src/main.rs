@@ -9,6 +9,7 @@ mod run;
 mod setup;
 mod team;
 mod tui;
+mod web;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -159,6 +160,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PluginCmd,
     },
+    /// Sign browsers in to the web app, and out again.
+    Web {
+        #[command(subcommand)]
+        cmd: web::WebCmd,
+    },
     /// Check the installation: sandbox, providers, config.
     Doctor,
     /// Measure how well a model reviews commands for auto mode.
@@ -229,6 +235,13 @@ struct ServiceArgs {
     /// Answer health checks on this address: GET /healthz and /readyz. No token needed.
     #[arg(long)]
     health: Option<std::net::SocketAddr>,
+    /// Serve the web app on this address. Sign a browser in with `stewpot web login`.
+    #[arg(long)]
+    web: Option<std::net::SocketAddr>,
+    /// The address people open for the web app, such as https://pot.example.com, when it is behind
+    /// a proxy or reachable from other machines.
+    #[arg(long, requires = "web")]
+    web_url: Option<String>,
     /// Serve published artifacts on this address, to anyone with a link. Use another host name than
     /// the API if you put both behind a proxy.
     #[arg(long)]
@@ -468,6 +481,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             agents::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Web { cmd } => {
+            web::main(&common, cmd)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Artifacts { cmd } => {
             artifacts::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
@@ -616,11 +633,26 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         eprintln!("health checks on http://{}/healthz", server.local_addr());
         tasks.spawn(server.run());
     }
+    let web = match a.web {
+        Some(addr) => {
+            let c = stewpot_server::WebConfig { url: a.web_url, tls: tls.clone(), ..Default::default() };
+            Some(stewpot_server::WebServer::bind(engine.clone(), issuer.clone(), addr, c).await?)
+        }
+        None => None,
+    };
     if let Some(addr) = a.artifacts {
         let server = stewpot_server::ArtifactServer::bind(engine.clone(), addr).await?;
         let url = a.artifacts_url.unwrap_or_else(|| format!("http://{}", server.local_addr()));
+        if web.as_ref().is_some_and(|w| w.has_origin(&url)) {
+            bail!("published artifacts need another address than the web app: pages written by agents could act as you there");
+        }
         engine.set_artifact_host(&url)?;
         eprintln!("published artifacts on {url}");
+        tasks.spawn(server.run());
+    }
+    if let Some(server) = web {
+        stewpot_auth::set_web_url(&cfg.data_dir, server.url())?;
+        eprintln!("web app on {}; sign a browser in with: stewpot web login", server.url());
         tasks.spawn(server.run());
     }
     if a.a2a || a.ag_ui {

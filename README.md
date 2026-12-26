@@ -169,6 +169,26 @@ Only you can publish. Visitors see the version you published until you publish a
 Pages are shown in the browser's sandbox: scripts run, but without cookies, storage or network, so a page has to contain
 everything it needs. Put the address behind a proxy with HTTPS, on another host name than the API.
 
+## The web app
+
+```sh
+stewpot service --web 127.0.0.1:7343 --artifacts 127.0.0.1:7400
+stewpot web login                            # prints a link that signs one browser in; it works once, for 10 minutes
+stewpot web devices                          # who is signed in
+stewpot web revoke tok_…                     # or --all; open pages stop within seconds
+```
+
+See what your agents do and what they cost, pause and resume them, answer their requests, follow and write to a session,
+and manage tasks, artifacts and memory, on a computer or a phone. The app is part of the binary and loads nothing from
+elsewhere. A browser stays signed in for 30 days.
+
+To use it from other devices, put it behind a proxy with HTTPS and name the address people open, such as
+`--web 127.0.0.1:7343 --web-url https://pot.example.com`. Then it answers under that name only. The proxy has to pass on the
+Host header and WebSockets. Without a proxy, use `--tls-cert` and `--tls-key` with `--web-url`. Published artifacts need an address of their own.
+
+The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
+shown as source until you publish them. There are no passkeys and no notifications yet.
+
 ## What it remembers
 
 | Layer | Lasts | Seen by |

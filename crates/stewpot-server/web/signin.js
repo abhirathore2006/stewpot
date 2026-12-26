@@ -1,0 +1,58 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+let code = null;
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  const pick = (list) => (list.find(([re]) => re.test(ua)) || [])[1];
+  const browser = pick([[/Edg\//, 'Edge'], [/Firefox\//, 'Firefox'], [/Chrome\/|CriOS\//, 'Chrome'], [/Safari\//, 'Safari']]) || 'Browser';
+  const system = pick([[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Mac OS X/, 'Mac'], [/Windows/, 'Windows'], [/Linux/, 'Linux']]);
+  return system ? `${browser} on ${system}` : browser;
+}
+
+function help(problem) {
+  $('form').hidden = true;
+  $('help').hidden = false;
+  $('problem').textContent = problem || '';
+}
+
+async function start() {
+  code = new URLSearchParams(location.hash.slice(1)).get('code');
+  // Out of the address bar and the history before anything else.
+  if (location.hash) history.replaceState(null, '', '/');
+  if (code) {
+    $('help').hidden = true;
+    $('problem').textContent = '';
+    $('device').value = deviceName();
+    $('form').hidden = false;
+    $('device').focus();
+    return;
+  }
+  // Links from other sites arrive without the cookie, so a signed-in browser can land here.
+  const r = await fetch('/auth/devices').catch(() => null);
+  if (r && r.ok) location.replace('/');
+  else help();
+}
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  try {
+    const r = await fetch('/auth/sign-in', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, device: $('device').value }),
+    });
+    if (r.ok) location.replace('/');
+    else if (r.status === 401) help('This link has expired or was already used. Make a new one.');
+    else throw new Error();
+  } catch {
+    $('problem').textContent = 'Stewpot did not answer. Check that the service is running, then try again.';
+    button.disabled = false;
+  }
+});
+
+// Pasting a link into a tab that is already here does not load the page again.
+window.addEventListener('hashchange', start);
+start();

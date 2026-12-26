@@ -19,6 +19,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 |---|---|---|
 | The user at the terminal | Full | Owns the session and answers approvals. |
 | A client process that spawned the core over stdio | Full for that process only | CSEC-2: stdio trust does not extend to anyone else. |
+| A browser signed in to the web app | Reads, turns, approvals, modes and configuration; never administration | Signed in with a one-time link from the terminal. Listed and revocable one by one. |
 | A remote client holding a token | Its token's scopes, owner and sessions only | Tokens are signed, expiring and revocable. |
 | The model | **Untrusted** | It proposes tool calls; it never authorises them. |
 | Tool output, files, web pages | **Untrusted data** | May contain prompt injection. |
@@ -62,6 +63,11 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 |---|---|---|
 | Unauthenticated network access | No unauthenticated listener exists. WebSocket needs a signed token, and a non-loopback bind is refused without TLS. | CSEC-2, CSEC-3, CSEC-4 |
 | Browser drive-by / DNS rebinding against the local WebSocket | Host and Origin headers are checked before upgrade; unknown origins get 403. | CSEC-5 |
+| Another website uses the owner's web app sign-in | The cookie is `HttpOnly` and `SameSite=Strict` (`__Host-` and `Secure` with HTTPS). Every request needs one of the app's own Host names; the WebSocket and every POST also need the matching Origin, and a missing one is refused. | CLD-46 |
+| Someone else uses a sign-in link | A link holds 256 random bits, works once and for ten minutes, and only its hash is stored. The code is after the `#`, so it reaches no server log or referrer, and the page removes it from the address. | CLD-46 |
+| Lost or stolen device | Each browser has its own token, valid for 30 days. Revoking it closes its open connection within seconds, also when it only listens. | CLD-46 |
+| Text from a model, tool or agent runs as code in the web app | The app adds all text as text nodes. Its content policy allows no inline script, no other origin and no framing, and trusted types refuse HTML from strings. Control and direction characters are made visible. Pages made by agents never run there, and the service refuses to publish them on the app's address. | CLD-44 |
+| Someone who is not signed in explores the web app | They get the sign-in page. The app's script, the device list and the WebSocket need the cookie. | CLD-46 |
 | Stolen automation token loosens policy | Automation tokens lack `change_mode`. Loosening a mode needs that scope, and auto or dangerous without a sandbox also needs `acknowledge_no_sandbox`. | CSEC-7, CSEC-9, SBX-7 |
 | Forged or replayed approval | An approval must match an open request ID, comes only from a client with `answer_approvals`, and is removed on first use. | CSEC-8 |
 | Oversized or deeply nested JSON | Rejected before full parsing (4 MiB, depth 64), with per-client rate limits. | CSEC-10 |

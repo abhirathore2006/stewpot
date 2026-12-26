@@ -174,8 +174,12 @@ impl TokenIssuer {
         })
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         (self.clock)()
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn tokens_path(&self) -> PathBuf {
@@ -381,7 +385,7 @@ impl TokenIssuer {
 
     /// Run `f` holding both the in-process lock and an advisory file lock on
     /// `auth/.lock`, so concurrent processes do not lose each other's updates.
-    fn with_state_lock<T>(&self, f: impl FnOnce() -> Result<T, AuthError>) -> Result<T, AuthError> {
+    pub(crate) fn with_state_lock<T>(&self, f: impl FnOnce() -> Result<T, AuthError>) -> Result<T, AuthError> {
         let _guard = self
             .write_lock
             .lock()

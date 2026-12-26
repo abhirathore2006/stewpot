@@ -5,6 +5,8 @@
 //!   the token metadata live under `<data_dir>/auth/`, owner-only.
 //! - [`check_host`] and [`check_origin`] block DNS-rebinding and cross-site
 //!   requests from browsers at the WebSocket upgrade (CSEC-5).
+//! - [`TokenIssuer::create_login_code`] and [`TokenIssuer::sign_in`] sign a browser in
+//!   with a one-time link; each [`Device`] can be revoked.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
 //!
 //! Nothing in this crate logs or returns a token string or the signing key, except
@@ -19,6 +21,7 @@ mod headers;
 pub mod presets;
 mod ratelimit;
 mod token;
+mod web;
 
 pub use error::AuthError;
 pub use headers::{check_host, check_host_with, check_origin};
@@ -27,5 +30,6 @@ pub use token::{
     Clock, IssuedToken, TokenInfo, TokenIssuer, DEFAULT_TTL, MAX_TOKEN_LEN, MAX_TTL, TOKEN_PREFIX,
     TOKEN_VERSION,
 };
+pub use web::{set_web_url, web_url, Device, DEVICE_TTL, LOGIN_CODE_TTL};
 
 pub use stewpot_protocol::Scope;

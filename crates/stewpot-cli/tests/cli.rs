@@ -276,3 +276,41 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     run(&["unpublish", &id]);
     assert_eq!(get(&path).0, 404);
 }
+
+#[test]
+fn a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked() {
+    let f = Fixture::new(json!({"steps": []}));
+    let web = |args: &[&str]| {
+        let o = f.cmd().arg("web").args(args).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    assert!(!web(&["login"]).0, "there is no address to link to yet");
+    let mut child = Running(f.cmd().args(["service", "--web", "127.0.0.1:0"]).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
+    let addr = lines.find_map(|l| Some(l.strip_prefix("web app on http://")?.split(';').next()?.to_string())).unwrap();
+    lines.find(|l| l.contains("service running")).unwrap();
+    let link = web(&["login"]).1;
+    let code = link.trim().strip_prefix(&format!("http://{addr}/#code=")).unwrap().to_string();
+    let body = json!({"code": code, "device": "Test browser"}).to_string();
+    let sign_in = format!(
+        "POST /auth/sign-in HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, answer) = http(&addr, &sign_in);
+    assert_eq!(status, 200, "{answer}");
+    let id = serde_json::from_str::<Value>(&answer).unwrap()["device"].as_str().unwrap().to_string();
+    let list = web(&["devices"]).1;
+    assert!(list.contains(&id) && list.contains("Test browser"), "{list}");
+    assert!(web(&["revoke", &id]).0);
+    assert!(!web(&["revoke", &id]).0);
+    assert!(web(&["devices"]).1.contains("no browser is signed in"));
+}
+
+#[test]
+fn published_pages_never_share_the_web_apps_address() {
+    let f = Fixture::new(json!({"steps": []}));
+    let args = ["service", "--web", "127.0.0.1:0", "--web-url", "https://pot.example.com", "--artifacts", "127.0.0.1:0", "--artifacts-url", "https://POT.example.com:443/"];
+    let o = f.cmd().args(args).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("another address"), "{}", String::from_utf8_lossy(&o.stderr));
+}

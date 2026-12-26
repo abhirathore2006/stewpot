@@ -4,6 +4,7 @@
 //!   process.
 //! - [`serve_ws`] / [`WsServer`]: WebSocket on loopback (or TLS elsewhere), with
 //!   bearer tokens from `stewpot-auth` and Host/Origin checks.
+//! - [`WebServer`]: the web app, its sign-in and a WebSocket for it, on one address.
 //! - [`run_connection`]: the transport-independent loop both use; tests and the
 //!   CLI can drive it over any [`FrameReader`]/[`FrameWriter`] pair, or over a byte
 //!   stream with [`run_lines`].
@@ -21,6 +22,7 @@ mod conn;
 mod health;
 mod stdio;
 mod tls;
+mod web;
 mod ws;
 
 pub use artifacts::ArtifactServer;
@@ -31,6 +33,7 @@ pub use conn::{
 pub use health::HealthServer;
 pub use stdio::{current_user, serve_stdio, serve_stdio_with};
 pub use tls::{load_tls_config, tls_config};
+pub use web::{web_origin, WebConfig, WebServer};
 pub use ws::{
     serve_ws, ServeError, WsConfig, WsReader, WsServer, WsWriter, BEARER_SUBPROTOCOL_PREFIX,
     DEFAULT_WS_PORT, SUBPROTOCOL,

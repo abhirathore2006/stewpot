@@ -1,0 +1,486 @@
+//! The web app (CLD-44) and its sign-in (CLD-46), on one address of its own.
+//!
+//! The files are part of the binary. Everything the app does goes through `/ws`, which runs
+//! the same connection loop, scopes and limits as [`crate::WsServer`]; the only other requests
+//! are the ones that handle the sign-in cookie. Every request is checked for its Host, and the
+//! WebSocket and every POST also for its Origin, because browsers send cookies along with
+//! requests made by other sites. Someone who is not signed in gets the sign-in page and no more.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
+use stewpot_core::Engine;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::TlsAcceptor;
+
+use crate::conn::{AuthMode, ConnConfig};
+use crate::ws::{serve_accepted, socket_limits, ServeError};
+
+const MAX_HEAD: usize = 16 * 1024;
+const MAX_BODY: usize = 4 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CONNECTIONS: usize = 128;
+
+const HTML: &str = "text/html; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+
+/// Settings of the web app's address.
+#[derive(Clone, Default)]
+pub struct WebConfig {
+    /// The address people open, such as `https://pot.example.com`, when it is not the bound one.
+    pub url: Option<String>,
+    /// TLS. Needed for an address other machines can reach.
+    pub tls: Option<Arc<ServerConfig>>,
+    /// Limits per connection.
+    pub conn: ConnConfig,
+}
+
+/// A bound listener for the web app.
+pub struct WebServer {
+    listener: TcpListener,
+    addr: SocketAddr,
+    tls: Option<TlsAcceptor>,
+    app: Arc<App>,
+}
+
+struct App {
+    engine: Engine,
+    issuer: Arc<TokenIssuer>,
+    conn: ConnConfig,
+    /// The first one is the address to show.
+    origins: Vec<String>,
+    cookie: String,
+    secure: bool,
+}
+
+/// `scheme://host[:port]` in one spelling: lower case, without a default port or a final `/`.
+/// `None` when `url` is anything but an http(s) origin.
+pub fn web_origin(url: &str) -> Option<String> {
+    let url = url.trim().to_ascii_lowercase();
+    let (scheme, rest) = url.split_once("://")?;
+    let default = match scheme {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    let host = host.strip_suffix(default).unwrap_or(host);
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']');
+    (!host.is_empty() && !host.starts_with(':') && host.chars().all(known)).then(|| format!("{scheme}://{host}"))
+}
+
+fn is_loopback(origin: &str) -> bool {
+    let host = origin.split_once("://").map_or("", |(_, h)| h);
+    let host = match host.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+impl WebServer {
+    /// Bind. Refuses an address other machines can reach without TLS, and a plain `http` address
+    /// for them, because the sign-in cookie would travel in the clear.
+    pub async fn bind(engine: Engine, issuer: Arc<TokenIssuer>, addr: SocketAddr, cfg: WebConfig) -> Result<Self, ServeError> {
+        if !addr.ip().is_loopback() && cfg.tls.is_none() {
+            return Err(ServeError::NonLoopbackWithoutTls(addr));
+        }
+        let given = match &cfg.url {
+            Some(u) => {
+                let o = web_origin(u).ok_or_else(|| ServeError::WebUrl(format!("{u} is not an address like https://pot.example.com, without a path")))?;
+                if o.starts_with("http://") && !is_loopback(&o) {
+                    return Err(ServeError::WebUrl(format!("{u} must start with https://, or anyone on the way could take over your sign-in")));
+                }
+                Some(o)
+            }
+            None if !addr.ip().is_loopback() => {
+                return Err(ServeError::WebUrl("an address other machines can reach also needs the web address people will open".into()));
+            }
+            None => None,
+        };
+        let listener = TcpListener::bind(addr).await?;
+        let addr = listener.local_addr()?;
+        let port = addr.port();
+        let scheme = if cfg.tls.is_some() { "https" } else { "http" };
+        let local = |h: &str| web_origin(&format!("{scheme}://{h}:{port}")).unwrap_or_default();
+        let origins = match given {
+            Some(o) => vec![o],
+            None => vec![local("127.0.0.1"), local("localhost"), local("[::1]")],
+        };
+        let secure = origins[0].starts_with("https://");
+        // Browsers share cookies between ports, so two services on one computer need two names.
+        let cookie = if secure { "__Host-stewpot".to_string() } else { format!("stewpot-{port}") };
+        let app = App { engine, issuer, conn: cfg.conn, origins, cookie, secure };
+        Ok(WebServer { listener, addr, tls: cfg.tls.map(TlsAcceptor::from), app: Arc::new(app) })
+    }
+
+    /// The bound address.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The address to open.
+    pub fn url(&self) -> &str {
+        &self.app.origins[0]
+    }
+
+    /// True when `url` is this app's own address. Published pages must never be served there.
+    pub fn has_origin(&self, url: &str) -> bool {
+        let end = url.find("://").and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j));
+        web_origin(&url[..end.unwrap_or(url.len())]).is_some_and(|o| self.app.origins.contains(&o))
+    }
+
+    /// Serve forever.
+    pub async fn run(self) {
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        loop {
+            let Ok((stream, peer)) = self.listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                tracing::warn!(%peer, "connection limit reached; dropping connection");
+                continue;
+            };
+            let (app, tls) = (self.app.clone(), self.tls.clone());
+            tokio::spawn(async move {
+                let _ = accept(app, stream, tls).await;
+                drop(slot);
+            });
+        }
+    }
+}
+
+async fn accept(app: Arc<App>, stream: TcpStream, tls: Option<TlsAcceptor>) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    match tls {
+        Some(t) => match tokio::time::timeout(READ_TIMEOUT, t.accept(stream)).await {
+            Ok(Ok(s)) => handle(app, s).await,
+            _ => Ok(()),
+        },
+        None => handle(app, stream).await,
+    }
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Request {
+    /// Strict on purpose: what this reads and what the WebSocket library reads must agree.
+    fn parse(head: &[u8]) -> Option<Request> {
+        let text = std::str::from_utf8(head).ok()?.strip_suffix("\r\n\r\n")?;
+        let mut lines = text.split("\r\n");
+        let mut words = lines.next()?.split(' ');
+        let (method, target, version) = (words.next()?, words.next()?, words.next()?);
+        if version != "HTTP/1.1" || words.next().is_some() || !target.starts_with('/') {
+            return None;
+        }
+        let mut headers: Vec<(String, String)> = vec![];
+        for l in lines {
+            let (name, value) = l.split_once(':')?;
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) || value.contains(['\r', '\n', '\0']) {
+                return None;
+            }
+            let name = name.to_ascii_lowercase();
+            let once = matches!(name.as_str(), "host" | "origin" | "cookie" | "content-length" | "content-type");
+            if name == "transfer-encoding" || (once && headers.iter().any(|(n, _)| *n == name)) {
+                return None;
+            }
+            headers.push((name, value.trim().to_string()));
+        }
+        let path = target.split('?').next()?.to_string();
+        Some(Request { method: method.to_string(), path, headers })
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+struct Reply {
+    status: &'static str,
+    media_type: &'static str,
+    cookie: Option<String>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn file(media_type: &'static str, body: &'static [u8]) -> Reply {
+        Reply { status: "200 OK", media_type, cookie: None, body: body.into() }
+    }
+
+    fn json(status: &'static str, body: Value) -> Reply {
+        Reply { status, media_type: "application/json", cookie: None, body: body.to_string().into() }
+    }
+
+    fn error(status: &'static str, message: &str) -> Reply {
+        Reply::json(status, json!({ "error": message }))
+    }
+
+    fn failed(e: &AuthError) -> Reply {
+        if e.is_credential_error() {
+            return Reply::error("401 Unauthorized", &e.to_string());
+        }
+        tracing::error!(error = %e, "sign-in state unavailable");
+        Reply::error("500 Internal Server Error", "the sign-in records cannot be read")
+    }
+}
+
+impl App {
+    /// The origin this request was sent to, when it is one of ours.
+    fn origin(&self, r: &Request) -> Option<&String> {
+        let scheme = if self.secure { "https" } else { "http" };
+        let asked = web_origin(&format!("{scheme}://{}", r.header("host")?))?;
+        self.origins.iter().find(|o| **o == asked)
+    }
+
+    /// True when the request comes from a page of this app. A missing Origin does not count:
+    /// browsers always send it with a POST and a WebSocket.
+    fn own_page(&self, r: &Request) -> bool {
+        let from = r.header("origin").and_then(web_origin);
+        from.is_some() && from.as_ref() == self.origin(r)
+    }
+
+    fn device(&self, r: &Request) -> Result<(TokenInfo, Device), AuthError> {
+        let token = r
+            .header("cookie")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|c| c.trim().split_once('='))
+            .find(|(n, _)| *n == self.cookie)
+            .map(|(_, v)| v)
+            .ok_or(AuthError::Malformed)?;
+        self.issuer.verify_device(token)
+    }
+
+    fn set_cookie(&self, value: &str, max_age: u64) -> String {
+        let secure = if self.secure { "; Secure" } else { "" };
+        format!("{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}", self.cookie)
+    }
+
+    fn reply(&self, r: &Request, body: &[u8]) -> Reply {
+        match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/") => match self.device(r) {
+                Ok(_) => Reply::file(HTML, include_bytes!("../web/app.html")),
+                Err(e) if e.is_credential_error() => Reply::file(HTML, include_bytes!("../web/signin.html")),
+                Err(e) => Reply::failed(&e),
+            },
+            ("GET", "/style.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/style.css")),
+            ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
+            ("GET", "/mark.svg") => Reply::file("image/svg+xml", include_bytes!("../web/mark.svg")),
+            ("GET", "/app.js") => match self.device(r) {
+                Ok(_) => Reply::file(JS, include_bytes!("../web/app.js")),
+                Err(e) => Reply::failed(&e),
+            },
+            ("GET", "/auth/devices") => match self.device(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {
+                Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
+                Err(e) => Reply::failed(&e),
+            },
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke") => {
+                if !self.own_page(r) {
+                    return Reply::error("403 Forbidden", "forbidden");
+                }
+                if r.header("content-type") != Some("application/json") {
+                    return Reply::error("415 Unsupported Media Type", "send JSON");
+                }
+                let Ok(body) = serde_json::from_slice::<Value>(body) else {
+                    return Reply::error("400 Bad Request", "send JSON");
+                };
+                self.post(r, &body)
+            }
+            ("GET" | "POST", _) => Reply::error("404 Not Found", "not found"),
+            _ => Reply::error("405 Method Not Allowed", "use GET or POST"),
+        }
+    }
+
+    fn post(&self, r: &Request, body: &Value) -> Reply {
+        let text = |k: &str| body[k].as_str().unwrap_or_default();
+        if r.path == "/auth/sign-in" {
+            return match self.issuer.sign_in(text("code"), text("device")) {
+                Ok((token, d)) => {
+                    tracing::info!(device = %d.id, "browser signed in");
+                    let cookie = Some(self.set_cookie(&token, DEVICE_TTL.as_secs()));
+                    Reply { cookie, ..Reply::json("200 OK", json!({ "device": d.id })) }
+                }
+                Err(e) => Reply::failed(&e),
+            };
+        }
+        let me = match self.device(r) {
+            Ok((_, d)) => d.id,
+            Err(e) => return Reply::failed(&e),
+        };
+        let id = if r.path == "/auth/sign-out" { me.as_str() } else { text("id") };
+        match self.issuer.revoke_device(id) {
+            Ok(true) => {
+                tracing::info!(device = %id, "browser signed out");
+                let cookie = (id == me).then(|| self.set_cookie("", 0));
+                Reply { cookie, ..Reply::json("200 OK", json!({})) }
+            }
+            Ok(false) => Reply::error("404 Not Found", "that device is not signed in"),
+            Err(e) => Reply::failed(&e),
+        }
+    }
+
+    /// No inline script or style, nothing from elsewhere, no framing, and no way to turn text
+    /// into HTML in browsers that know trusted types.
+    fn policy(&self) -> String {
+        // Policies cannot name IPv6 addresses; current browsers count the socket as 'self' anyway.
+        let named = self.origins.iter().filter(|o| !o.contains('['));
+        let sockets: Vec<String> = named.map(|o| o.replacen("http", "ws", 1)).collect();
+        format!(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' {}; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+            sockets.join(" ")
+        )
+    }
+}
+
+async fn handle<S>(app: Arc<App>, mut stream: S) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Ok(Ok(Some((head, mut rest)))) = tokio::time::timeout(READ_TIMEOUT, read_head(&mut stream)).await else { return Ok(()) };
+    let Some(r) = Request::parse(&head) else {
+        return send(&app, &mut stream, Reply::error("400 Bad Request", "bad request")).await;
+    };
+    // First of all, so that a name pointed at this address by someone else gets nothing.
+    if app.origin(&r).is_none() {
+        return send(&app, &mut stream, Reply::error("403 Forbidden", "this is not the address of this service")).await;
+    }
+    if r.path == "/ws" {
+        if !app.own_page(&r) {
+            return send(&app, &mut stream, Reply::error("403 Forbidden", "forbidden")).await;
+        }
+        let checker = app.clone();
+        let (r, device) = tokio::task::spawn_blocking(move || {
+            let d = checker.device(&r);
+            (r, d)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        let info = match device {
+            Ok((info, _)) => info,
+            Err(e) => return send(&app, &mut stream, Reply::failed(&e)).await,
+        };
+        if r.method != "GET" || r.header("upgrade").is_none_or(|u| !u.eq_ignore_ascii_case("websocket")) {
+            return send(&app, &mut stream, Reply::error("426 Upgrade Required", "open a WebSocket")).await;
+        }
+        // The library reads the request again.
+        open_socket(app, [head, rest].concat(), stream, info).await;
+        return Ok(());
+    }
+    let length = r.header("content-length").map_or(Some(0), |l| l.parse::<usize>().ok());
+    let Some(length) = length.filter(|l| *l <= MAX_BODY) else {
+        return send(&app, &mut stream, Reply::error("413 Content Too Large", "too large")).await;
+    };
+    let body = async {
+        while rest.len() < length {
+            let mut chunk = [0; 1024];
+            match stream.read(&mut chunk).await? {
+                0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                n => rest.extend_from_slice(&chunk[..n]),
+            }
+        }
+        rest.truncate(length);
+        Ok::<_, std::io::Error>(rest)
+    };
+    let Ok(body) = tokio::time::timeout(READ_TIMEOUT, body).await else { return Ok(()) };
+    let body = body?;
+    let worker = app.clone();
+    let reply = tokio::task::spawn_blocking(move || worker.reply(&r, &body)).await.map_err(std::io::Error::other)?;
+    send(&app, &mut stream, reply).await
+}
+
+async fn open_socket<S>(app: Arc<App>, seen: Vec<u8>, stream: S, info: TokenInfo)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
+    let whole = tokio::io::join(std::io::Cursor::new(seen).chain(read), write);
+    let accepted = tokio_tungstenite::accept_async_with_config(whole, Some(socket_limits(&app.conn)));
+    if let Ok(Ok(ws)) = tokio::time::timeout(READ_TIMEOUT, accepted).await {
+        let auth = AuthMode::Token { issuer: app.issuer.clone(), preauth: Some(info) };
+        serve_accepted(app.engine.clone(), ws, auth, app.conn.clone()).await;
+    }
+}
+
+/// The request head, and what arrived after it.
+async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let mut buf = Vec::new();
+    loop {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let rest = buf.split_off(end + 4);
+            return Ok(Some((buf, rest)));
+        }
+        let mut chunk = [0; 2048];
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 || buf.len() + n > MAX_HEAD {
+            return Ok(None);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+async fn send<S: AsyncWrite + Unpin>(app: &App, stream: &mut S, r: Reply) -> std::io::Result<()> {
+    let cookie = r.cookie.map(|c| format!("set-cookie: {c}\r\n")).unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{cookie}content-security-policy: {}\r\n\
+         x-content-type-options: nosniff\r\nx-frame-options: DENY\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\
+         cross-origin-opener-policy: same-origin\r\ncross-origin-resource-policy: same-origin\r\n\
+         permissions-policy: camera=(), microphone=(), geolocation=()\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+        r.status,
+        r.media_type,
+        r.body.len(),
+        app.policy(),
+    );
+    let write = async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&r.body).await?;
+        stream.shutdown().await
+    };
+    tokio::time::timeout(WRITE_TIMEOUT, write).await.unwrap_or(Ok(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins_have_one_spelling() {
+        assert_eq!(web_origin("HTTPS://Pot.example.com:443/").as_deref(), Some("https://pot.example.com"));
+        assert_eq!(web_origin("http://[::1]:80").as_deref(), Some("http://[::1]"));
+        assert_eq!(web_origin("http://127.0.0.1:7400").as_deref(), Some("http://127.0.0.1:7400"));
+        for bad in ["", "null", "pot.example.com", "ftp://x", "https://", "https://a/b", "https://a@b", "https://a?b", "http://:80", "https://a b"] {
+            assert_eq!(web_origin(bad), None, "{bad}");
+        }
+        assert!(is_loopback("http://localhost:1") && is_loopback("http://[::1]") && is_loopback("http://127.0.0.1"));
+        assert!(!is_loopback("http://localhost.evil.com:1") && !is_loopback("http://127.0.0.1.evil.com"));
+    }
+
+    #[test]
+    fn unclear_requests_are_refused() {
+        let ok = "GET /a?b HTTP/1.1\r\nHost: x\r\nCookie: a=b\r\n\r\n";
+        assert_eq!(Request::parse(ok.as_bytes()).unwrap().path, "/a");
+        for bad in [
+            "GET / HTTP/1.0\r\nHost: x\r\n\r\n",
+            "GET http://evil/ HTTP/1.1\r\nHost: x\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: x\r\nhost: y\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: x\r\nOrigin: a\r\nOrigin: b\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: x\r\nHost : y\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: x\nOrigin: y\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert!(Request::parse(bad.as_bytes()).is_none(), "{bad}");
+        }
+    }
+}

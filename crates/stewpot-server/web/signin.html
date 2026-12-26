@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sign in to Stewpot</title>
+<link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/signin.js" defer></script>
+</head>
+<body class="signin">
+<main>
+  <img src="/mark.svg" alt="" width="72" height="72">
+  <h1>Stewpot</h1>
+  <form id="form" hidden>
+    <p>This link signs in the browser you are using now. It works once.</p>
+    <label for="device">Name of this device</label>
+    <input id="device" maxlength="60" autocomplete="off">
+    <button class="main" type="submit">Sign in</button>
+  </form>
+  <div id="help" hidden>
+    <p>This browser is not signed in. On the computer that runs Stewpot, type:</p>
+    <pre>stewpot web login</pre>
+    <p>Then open the link it prints here, in this browser.</p>
+  </div>
+  <p id="problem" class="problem" role="alert"></p>
+  <noscript><p>Stewpot needs JavaScript. Allow it for this address and reload.</p></noscript>
+</main>
+</body>
+</html>

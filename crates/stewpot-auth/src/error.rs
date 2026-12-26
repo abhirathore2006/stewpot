@@ -54,6 +54,9 @@ pub enum AuthError {
     /// The Origin header is `null` or not in the allowlist (CSEC-5).
     #[error("origin not allowed")]
     OriginRejected,
+    /// A sign-in code is unknown, used or expired.
+    #[error("this sign-in link has expired or was already used")]
+    BadCode,
     /// An I/O error on the auth state directory.
     #[error("auth state I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -69,6 +72,7 @@ impl AuthError {
                 | AuthError::Expired
                 | AuthError::NotYetValid
                 | AuthError::Revoked
+                | AuthError::BadCode
                 | AuthError::UnsupportedVersion(_)
         )
     }

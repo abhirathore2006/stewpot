@@ -1,0 +1,272 @@
+//! Browser sign-in for the owner (CLD-46): one-time codes and signed-in devices.
+//!
+//! A code is made on the computer that runs Stewpot, works once and only for a few
+//! minutes, and only its hash is stored. A browser exchanges it for a device token: an
+//! ordinary signed token, so expiry and revocation work the same way everywhere.
+
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use stewpot_protocol::Scope;
+
+use crate::files::{read_json_or_default, write_json_atomic};
+use crate::{AuthError, TokenInfo, TokenIssuer};
+
+/// How long a sign-in link works.
+pub const LOGIN_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long a browser stays signed in.
+pub const DEVICE_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
+
+const MAX_CODES: usize = 16;
+const MAX_LABEL_CHARS: usize = 60;
+/// "Last used" is written at most this often.
+const SEEN_EVERY_SECS: u64 = 60;
+
+#[derive(Serialize, Deserialize)]
+struct Code {
+    sha256: String,
+    owner: String,
+    exp: u64,
+}
+
+/// A browser that is signed in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    /// ID; also the ID of its token.
+    pub id: String,
+    /// The name its user gave it.
+    pub label: String,
+    /// Who it acts as.
+    pub owner: String,
+    /// When it signed in, in Unix seconds.
+    pub signed_in: u64,
+    /// When it was last used, in Unix seconds.
+    pub last_used: u64,
+    /// When it has to sign in again, in Unix seconds.
+    pub expires: u64,
+}
+
+fn hash(code: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(code.as_bytes()))
+}
+
+/// Names come from the browser and are printed in terminals: one line, no control or
+/// direction characters.
+fn clean_label(label: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let kept: String = label
+        .chars()
+        .filter(|c| !c.is_control() && !hidden(*c))
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    match kept.trim() {
+        "" => "Browser".to_string(),
+        s => s.to_string(),
+    }
+}
+
+impl TokenIssuer {
+    /// Make a one-time sign-in code for `owner`. It is returned once and stored hashed.
+    pub fn create_login_code(&self, owner: &str) -> Result<String, AuthError> {
+        let mut raw = [0u8; 32];
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut raw)
+            .map_err(|e| AuthError::Io(io::Error::other(e)))?;
+        let code = URL_SAFE_NO_PAD.encode(raw);
+        let now = self.now();
+        self.with_state_lock(|| {
+            let path = self.dir().join("web-codes.json");
+            let mut codes: Vec<Code> = read_json_or_default(&path)?;
+            codes.retain(|c| c.exp > now);
+            if codes.len() >= MAX_CODES {
+                codes.remove(0);
+            }
+            codes.push(Code {
+                sha256: hash(&code),
+                owner: owner.to_string(),
+                exp: now + LOGIN_CODE_TTL.as_secs(),
+            });
+            write_json_atomic(&path, &codes)
+        })?;
+        Ok(code)
+    }
+
+    /// Exchange a sign-in code for a device token. A code works once: it is gone before
+    /// the token is made.
+    pub fn sign_in(&self, code: &str, label: &str) -> Result<(String, Device), AuthError> {
+        let now = self.now();
+        let wanted = hash(code);
+        let owner = self.with_state_lock(|| {
+            let path = self.dir().join("web-codes.json");
+            let mut codes: Vec<Code> = read_json_or_default(&path)?;
+            let Some(i) = codes.iter().position(|c| c.sha256 == wanted) else {
+                return Err(AuthError::BadCode);
+            };
+            let code = codes.remove(i);
+            write_json_atomic(&path, &codes)?;
+            if code.exp <= now {
+                return Err(AuthError::BadCode);
+            }
+            Ok(code.owner)
+        })?;
+        // What the app needs, and no more: a browser cannot administer the service.
+        let mut scopes = crate::presets::interactive();
+        scopes.push(Scope::ManageConfig);
+        let (token, info) = self.issue(&owner, &scopes, Some(DEVICE_TTL), None, None)?;
+        let device = Device {
+            id: info.id,
+            label: clean_label(label),
+            owner,
+            signed_in: now,
+            last_used: now,
+            expires: info.exp,
+        };
+        self.change_devices(|all| all.push(device.clone()))?;
+        Ok((token, device))
+    }
+
+    fn change_devices(&self, change: impl FnOnce(&mut Vec<Device>)) -> Result<(), AuthError> {
+        let now = self.now();
+        self.with_state_lock(|| {
+            let path = self.dir().join("web-devices.json");
+            let mut all: Vec<Device> = read_json_or_default(&path)?;
+            all.retain(|d| d.expires > now);
+            change(&mut all);
+            write_json_atomic(&path, &all)
+        })
+    }
+
+    /// Browsers that are signed in, the most recently used first.
+    pub fn devices(&self) -> Result<Vec<Device>, AuthError> {
+        let now = self.now();
+        let mut all: Vec<Device> = read_json_or_default(&self.dir().join("web-devices.json"))?;
+        let mut live = vec![];
+        for d in all.drain(..) {
+            if d.expires > now && !self.is_revoked(&d.id)? {
+                live.push(d);
+            }
+        }
+        live.sort_by_key(|d| std::cmp::Reverse(d.last_used));
+        Ok(live)
+    }
+
+    /// Check a device token. Other valid tokens are refused: they were not made for a browser.
+    pub fn verify_device(&self, token: &str) -> Result<(TokenInfo, Device), AuthError> {
+        let info = self.verify(token)?;
+        let device = self
+            .devices()?
+            .into_iter()
+            .find(|d| d.id == info.id)
+            .ok_or(AuthError::Revoked)?;
+        let now = self.now();
+        if now >= device.last_used + SEEN_EVERY_SECS {
+            self.change_devices(|all| {
+                if let Some(d) = all.iter_mut().find(|d| d.id == device.id) {
+                    d.last_used = now;
+                }
+            })?;
+        }
+        Ok((info, device))
+    }
+
+    /// Sign a device out. False when there is no such device.
+    pub fn revoke_device(&self, id: &str) -> Result<bool, AuthError> {
+        if !self.devices()?.iter().any(|d| d.id == id) {
+            return Ok(false);
+        }
+        self.revoke(id)?;
+        self.change_devices(|all| all.retain(|d| d.id != id))?;
+        Ok(true)
+    }
+}
+
+/// Where the web app is, written by the service for `stewpot web login`.
+const HOST: &str = "web-host.json";
+
+/// Remember the web app's address for `stewpot web login`.
+pub fn set_web_url(data_dir: &Path, url: &str) -> Result<(), AuthError> {
+    write_json_atomic(&data_dir.join("auth").join(HOST), &Some(url))
+}
+
+/// The address the web app was last served on.
+pub fn web_url(data_dir: &Path) -> Result<Option<String>, AuthError> {
+    read_json_or_default(&data_dir.join("auth").join(HOST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    fn issuer() -> (tempfile::TempDir, Arc<AtomicU64>, TokenIssuer) {
+        let dir = tempfile::tempdir().unwrap();
+        let time = Arc::new(AtomicU64::new(1_000_000));
+        let t = time.clone();
+        let i = TokenIssuer::open_with_clock(
+            dir.path(),
+            Arc::new(move || t.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+        (dir, time, i)
+    }
+
+    #[test]
+    fn a_code_works_once_and_is_not_stored() {
+        let (dir, _, i) = issuer();
+        let code = i.create_login_code("me").unwrap();
+        let stored = std::fs::read_to_string(dir.path().join("auth/web-codes.json")).unwrap();
+        assert!(!stored.contains(&code));
+        let (token, d) = i.sign_in(&code, " My\x1b[31m\u{202e} phone\n").unwrap();
+        assert_eq!(d.label, "My[31m phone");
+        assert!(matches!(i.sign_in(&code, "again"), Err(AuthError::BadCode)));
+        assert!(matches!(i.sign_in("guess", "x"), Err(AuthError::BadCode)));
+        let (info, _) = i.verify_device(&token).unwrap();
+        assert_eq!(info.owner, "me");
+        assert!(!stewpot_protocol::grants(&info.scopes, Scope::Administer));
+        let devices = std::fs::read_to_string(dir.path().join("auth/web-devices.json")).unwrap();
+        assert!(!devices.contains(&token));
+    }
+
+    #[test]
+    fn codes_and_devices_expire() {
+        let (_dir, time, i) = issuer();
+        let code = i.create_login_code("me").unwrap();
+        time.fetch_add(LOGIN_CODE_TTL.as_secs(), Ordering::SeqCst);
+        assert!(matches!(i.sign_in(&code, "x"), Err(AuthError::BadCode)));
+        let code = i.create_login_code("me").unwrap();
+        let (token, _) = i.sign_in(&code, "x").unwrap();
+        time.fetch_add(3600, Ordering::SeqCst);
+        i.verify_device(&token).unwrap();
+        assert_eq!(i.devices().unwrap()[0].last_used, time.load(Ordering::SeqCst));
+        time.fetch_add(DEVICE_TTL.as_secs(), Ordering::SeqCst);
+        assert!(i.verify_device(&token).is_err());
+        assert!(i.devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoked_devices_and_other_tokens_are_refused() {
+        let (_dir, _, i) = issuer();
+        let sign_in = |name| i.sign_in(&i.create_login_code("me").unwrap(), name).unwrap();
+        let (a, da) = sign_in("a");
+        let (b, db) = sign_in("b");
+        assert!(i.revoke_device(&da.id).unwrap());
+        assert!(!i.revoke_device(&da.id).unwrap());
+        assert!(i.verify_device(&a).is_err());
+        assert!(i.verify_device(&b).is_ok());
+        // `stewpot token revoke` counts too.
+        i.revoke(&db.id).unwrap();
+        assert!(i.verify_device(&b).is_err());
+        assert!(i.devices().unwrap().is_empty());
+        let (plain, info) = i.issue("me", &[Scope::ReadEvents], None, None, None).unwrap();
+        assert!(i.verify(&plain).is_ok());
+        assert!(i.verify_device(&plain).is_err(), "not a browser's token");
+        assert!(!i.revoke_device(&info.id).unwrap(), "revoking devices cannot touch other tokens");
+    }
+}

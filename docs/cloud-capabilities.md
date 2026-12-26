@@ -53,7 +53,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; in the web app |
+| CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; creating them in the web app |
 | CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
 | CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; answering from the CLI (needs CLD-45) |
@@ -66,9 +66,9 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-36 | **Agents that message each other** | Mostly built. By name or session, with hop and message limits and a list of allowed peers. An agent can wait for the answer; two that would wait for each other are refused. Messages for a stopped or paused agent, or one open in another process, are kept | Waiting for an answer across processes; an idle agent in a process that is not the service sees kept messages at its next turn |
-| CLD-37 | **Shared task list** | Built. `core.board` and `board/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too | A view in the terminal interface (CLD-39) |
+| CLD-37 | **Shared task list** | Built. `core.board` and `board/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too. In the web app | A view in the terminal interface (CLD-39) |
 | CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or worker and reviewer; a lead with workers uses named agents and the task list | Starting a pattern from the SDKs without a model |
-| CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team` | A live view on the web (stage 3) |
+| CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team`. The web app shows it live | |
 | CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
 
 | CLD-50 | **A leader that takes decisions** | Built. `agent/set_leader`: a leader answers its workers' approval requests, within the limits below | Answer workers' questions; work across processes; assign work through the shared task list (CLD-37) |
@@ -104,7 +104,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-41 | **Create and keep artifacts** | Built. `core.artifact` and `artifact/*`: files of up to 8 MB with versions, each recording its session and agent. Kept through the store | Showing them in the web app (CLD-44) |
+| CLD-41 | **Create and keep artifacts** | Built. `core.artifact` and `artifact/*`: files of up to 8 MB with versions, each recording its session and agent. Kept through the store. In the web app | |
 | CLD-42 | **Publish** | Built. Private until the user publishes one version, for people with the link or listed for everyone; `unpublish` works at once. Agents have no way to publish | An agent asking the user to publish; rendering Markdown |
 | CLD-43 | **Safe viewing** | Built. `stewpot service --artifacts`: an address of its own with no sign-in or API, and every answer sandboxed by the browser | Stopping a page from sending its visitor elsewhere |
 
@@ -112,9 +112,9 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-44 | **Web app** | Missing | Sessions, agents, tasks, approvals, artifacts, schedules, budgets and settings; usable on a phone |
+| CLD-44 | **Web app** | Mostly built. `stewpot service --web`: team, approvals, live sessions, tasks, artifacts, memory and devices, on a computer or phone, over the existing protocol | Schedules, budgets and settings; creating agents; showing a private page as it will look; questions are drawn, but nothing in the core asks them yet |
 | CLD-45 | **CLI for a remote Stewpot** | Missing. The CLI runs locally | `stewpot connect`, then the same commands against the server |
-| CLD-46 | **Sign-in for one owner** | Partial. Scoped, expiring, revocable tokens | Browser sign-in with a passkey, a list of signed-in devices, revoke each |
+| CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
 | CLD-8, 19 | **Leave and come back** | Partial. SDKs can connect and read events from a position | Automatic reconnect; no duplicate sessions on retry; the same SDK calls locally and remotely |
 | CLD-20 | **Sign-in to remote MCP servers** | Missing | OAuth and stored tokens |
 | CLD-7 | **Secrets stay out of the sandbox** | Partial. Host allowlist proxy, no credential insertion | The proxy adds the real credential for approved hosts only |
