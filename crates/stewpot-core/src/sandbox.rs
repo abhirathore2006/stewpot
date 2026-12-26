@@ -121,9 +121,18 @@ pub const DEFAULT_ENV_ALLOWLIST: &[&str] = &[
 
 /// Build an environment from the current process, keeping only allowlisted names.
 pub fn allowlisted_env(extra_allowed: &[String]) -> BTreeMap<String, String> {
-    std::env::vars()
-        .filter(|(k, _)| DEFAULT_ENV_ALLOWLIST.contains(&k.as_str()) || extra_allowed.iter().any(|a| a == k))
-        .collect()
+    keep_allowed(std::env::vars(), extra_allowed, cfg!(windows))
+}
+
+/// Windows does not tell `Path` from `PATH`, and uses the first. There a kept variable gets the
+/// name on the list, so that the rest of the code finds it.
+fn keep_allowed(vars: impl Iterator<Item = (String, String)>, extra: &[String], any_case: bool) -> BTreeMap<String, String> {
+    let same = |a: &str, k: &str| if any_case { a.eq_ignore_ascii_case(k) } else { a == k };
+    vars.filter_map(|(k, v)| {
+        let listed = DEFAULT_ENV_ALLOWLIST.iter().copied().chain(extra.iter().map(String::as_str)).find(|a| same(a, &k))?;
+        Some((listed.to_string(), v))
+    })
+    .collect()
 }
 
 /// What a command produced.
@@ -357,6 +366,16 @@ pub(crate) async fn run_streams(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_names_are_found_in_any_case() {
+        let vars = || [("Path", "p"), ("SystemRoot", "r"), ("My_Tool", "t"), ("OPENAI_API_KEY", "k")].map(|(k, v)| (k.to_string(), v.to_string())).into_iter();
+        let extra = ["MY_TOOL".to_string()];
+        let got: Vec<_> = keep_allowed(vars(), &extra, true).into_iter().collect();
+        assert_eq!(got, [("MY_TOOL", "t"), ("PATH", "p"), ("SYSTEMROOT", "r")].map(|(k, v)| (k.to_string(), v.to_string())));
+        assert!(keep_allowed(vars(), &extra, false).is_empty(), "elsewhere the case counts");
+    }
+
 
     fn sh(script: &str) -> CommandSpec {
         CommandSpec {
