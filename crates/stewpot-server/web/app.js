@@ -977,18 +977,24 @@ const schedules = {
       const f = await ask({ title: `Remove ${name}?`, body: el('p', null, 'It does not run again. Sessions it started stay.'), action: 'Remove', danger: true, work: () => call('schedule/delete', { name }) });
       if (f) { toast(`Removed ${name}`); refresh(true); }
     };
+    const pause = (name) => async () => { await call('schedule/pause', { name }); toast(`Paused ${name}. A run that is going on goes on.`); refresh(true); };
+    const resume = (name) => async () => {
+      const s = await call('schedule/resume', { name });
+      const now = s.next_fire && new Date(s.next_fire) <= new Date();
+      toast(now ? `Resumed ${name}. It runs now, for times that passed.` : `Resumed ${name}`); refresh(true);
+    };
     const outcome = (r) => ({ ok: 'Started', failed: 'Failed', skipped: 'Left out' }[r.outcome] || r.outcome);
-    const one = ({ spec, next_fire: next, history }) => el('li', { class: 'stack' },
+    const one = ({ spec, next_fire: next, paused_at: paused, history }) => el('li', { class: 'stack' },
       el('div', { class: 'wrap' },
         el('h2', null, spec.name),
         el('p', null, sayWhen(spec)),
-        el('p', { class: 'quiet' }, next ? `Next: ${moment(next)}` : 'Does not run again')),
+        el('p', { class: 'quiet' }, paused ? `Paused since ${moment(paused)}` : next ? `Next: ${moment(next)}` : 'Does not run again')),
       el('p', { class: 'text' }, spec.prompt),
       el('p', { class: 'small quiet wrap' }, `In ${short(spec.workspace)}${spec.resume ? `, in the session of ${spec.resume}` : ''}. ${{ manual: 'It asks before it changes anything.', plan: 'It only reads and plans.', auto: 'It decides by itself, checked by a second model.' }[spec.mode] || 'It does anything without asking.'}`),
       history.length > 0 ? el('details', { 'data-key': `h${spec.name}` },
         el('summary', null, 'Last run ', ago(history[0].at), history[0].outcome !== 'ok' && el('span', { class: history[0].outcome === 'failed' ? 'bad' : 'quiet' }, `, ${outcome(history[0]).toLowerCase()}`)),
         el('ul', { class: 'runs' }, history.map((r) => el('li', { class: r.outcome === 'failed' ? 'bad' : null }, `${outcome(r)} ${moment(r.at)}`, r.session_id && [' ', el('a', { href: `#/session/${r.session_id}`, 'aria-label': `Session of the run at ${moment(r.at)}` }, 'Open session')])))) : el('p', { class: 'small quiet' }, 'Has not run yet'),
-      may && el('div', { class: 'row' }, button('Run now', run(spec.name), '', `r${spec.name}`), button('Change', () => editSchedule(spec.name), '', `c${spec.name}`), button('Remove', remove(spec.name), 'danger', `x${spec.name}`)));
+      may && el('div', { class: 'row' }, button('Run now', run(spec.name), '', `r${spec.name}`), (paused || next) && (paused ? button('Resume', resume(spec.name), '', `p${spec.name}`) : button('Pause', pause(spec.name), '', `p${spec.name}`)), button('Change', () => editSchedule(spec.name), '', `c${spec.name}`), button('Remove', remove(spec.name), 'danger', `x${spec.name}`)));
     return [
       head('Schedules', may && all.length > 0 && button('New schedule', () => editSchedule(), 'main')),
       !may && [el('p', null, 'This browser was signed in before schedules could be changed here. To change them, sign it out under ', el('a', { href: '#/devices' }, 'Devices'), ' and sign in with a new link.'), el('br')],

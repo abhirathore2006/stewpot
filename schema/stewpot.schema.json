@@ -4426,7 +4426,14 @@
           "type": "array"
         },
         "next_fire": {
-          "description": "Next fire time.",
+          "description": "Next fire time. None while it is paused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paused_at": {
+          "description": "Since when it is paused. Then it runs only when asked to with `schedule/run`.",
           "type": [
             "string",
             "null"
@@ -6457,6 +6464,26 @@
         "$ref": "#/$defs/ScheduleListResult"
       },
       "scope": "read_events"
+    },
+    "schedule/pause": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/ScheduleRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ScheduleInfo"
+      },
+      "scope": "manage_schedules"
+    },
+    "schedule/resume": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/ScheduleRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ScheduleInfo"
+      },
+      "scope": "manage_schedules"
     },
     "schedule/run": {
       "keyed": true,

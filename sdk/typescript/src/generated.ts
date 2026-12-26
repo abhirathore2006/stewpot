@@ -1690,8 +1690,10 @@ export interface ScheduleInfo {
   created_by: string;
   /** Recent runs, newest first. */
   history?: ScheduleRun[];
-  /** Next fire time. */
+  /** Next fire time. None while it is paused. */
   next_fire?: string | null;
+  /** Since when it is paused. Then it runs only when asked to with `schedule/run`. */
+  paused_at?: string | null;
 }
 
 /** `schedule/list` result. */
@@ -2314,6 +2316,8 @@ export interface Methods {
   "schedule/create": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "schedule/delete": { params: ScheduleRef & IdempotencyKey; result: Empty };
   "schedule/list": { params: Empty; result: ScheduleListResult };
+  "schedule/pause": { params: ScheduleRef & IdempotencyKey; result: ScheduleInfo };
+  "schedule/resume": { params: ScheduleRef & IdempotencyKey; result: ScheduleInfo };
   "schedule/run": { params: ScheduleRef & IdempotencyKey; result: SessionInfo };
   "schedule/update": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "scratch/list": { params: SessionRef; result: ScratchListResult };
@@ -2388,6 +2392,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "schedule/create": "manage_schedules",
   "schedule/delete": "manage_schedules",
   "schedule/list": "read_events",
+  "schedule/pause": "manage_schedules",
+  "schedule/resume": "manage_schedules",
   "schedule/run": "manage_schedules",
   "schedule/update": "manage_schedules",
   "scratch/list": "read_events",

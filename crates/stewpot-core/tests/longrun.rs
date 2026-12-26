@@ -736,6 +736,81 @@ async fn missed_runs_fire_once_after_a_restart() {
     assert!(next > time::OffsetDateTime::now_utc());
 }
 
+/// Move the next time of the only schedule into the past.
+fn back(dir: &std::path::Path, ago: time::Duration) {
+    let file = dir.join("data/schedules.json");
+    let mut store: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let fmt = |t: time::OffsetDateTime| json!(t.format(&time::format_description::well_known::Rfc3339).unwrap());
+    let next = time::OffsetDateTime::now_utc() - ago;
+    store["schedules"][0]["anchor"] = fmt(next - time::Duration::hours(1));
+    store["schedules"][0]["info"]["next_fire"] = fmt(next);
+    let new = file.with_extension("new");
+    std::fs::write(&new, store.to_string()).unwrap();
+    std::fs::rename(new, file).unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_schedule_waits_and_then_keeps_to_its_rule_for_missed_times() {
+    for (missed, ago, runs) in [("skip", 185, 0), ("skip", 0, 0), ("run_once", 185, 1), ("run_all", 185, 4)] {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("done")), true);
+        let mut s = spec(&h, "nightly", "every:1h");
+        s["missed"] = json!(missed);
+        s["overlap"] = json!("queue");
+        h.call("schedule/create", s.clone()).await.unwrap();
+        let name = json!({"name": "nightly"});
+        let paused = h.call("schedule/pause", name.clone()).await.unwrap();
+        assert!(paused["paused_at"].is_string() && paused["next_fire"].is_null(), "{paused}");
+        // Again changes nothing, and neither a change nor a restart sets it going.
+        assert_eq!(h.call("schedule/pause", name.clone()).await.unwrap(), paused);
+        assert_eq!(h.call("schedule/update", s).await.unwrap()["paused_at"], paused["paused_at"]);
+        h.engine.shutdown().await;
+        drop(h);
+        back(dir.path(), time::Duration::minutes(ago));
+        let h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("done")), true);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(h.sessions_of_agent("schedule:nightly").await.len(), 0, "{missed}");
+        assert_eq!(h.call("schedule/list", json!({})).await.unwrap()["schedules"][0]["paused_at"], paused["paused_at"]);
+        let on = h.call("schedule/resume", name.clone()).await.unwrap();
+        assert!(on["paused_at"].is_null() && on["next_fire"].is_string(), "{on}");
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if runs > 0 && h.sessions_of_agent("schedule:nightly").await.len() >= runs {
+                break;
+            }
+            if runs == 0 && on["next_fire"].as_str() > Some(paused["paused_at"].as_str().unwrap()) {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                break;
+            }
+        }
+        assert_eq!(h.sessions_of_agent("schedule:nightly").await.len(), runs, "{missed}, {ago} minutes");
+        let list = h.call("schedule/list", json!({})).await.unwrap();
+        assert!(list["schedules"][0]["next_fire"].as_str() > paused["paused_at"].as_str(), "{list}");
+    }
+}
+
+#[tokio::test]
+async fn pausing_needs_what_changing_needs_and_holds_back_no_run_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("done")), true);
+    h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap();
+    let name = json!({"name": "nightly"});
+    let without = |scopes: Vec<Scope>, owner: &str| ClientCtx { scopes, owner: owner.into(), ..h.client.clone() };
+    for method in ["schedule/pause", "schedule/resume"] {
+        for scopes in [vec![Scope::ReadEvents], vec![Scope::ManageSchedules], vec![Scope::SendTurns]] {
+            let c = without(scopes, &h.client.owner);
+            assert_eq!(h.engine.handle(&c, method, name.clone()).await.unwrap_err().kind(), ErrorCode::Forbidden, "{method}");
+        }
+        let limited = ClientCtx { sessions: Some(vec![]), ..h.client.clone() };
+        assert_eq!(h.engine.handle(&limited, method, name.clone()).await.unwrap_err().kind(), ErrorCode::Forbidden);
+        let other = without(Scope::ALL.to_vec(), "someone");
+        assert_eq!(h.engine.handle(&other, method, name.clone()).await.unwrap_err().kind(), ErrorCode::NotFound);
+    }
+    h.engine.handle(&without(vec![Scope::ManageSchedules, Scope::SendTurns], &h.client.owner), "schedule/pause", name.clone()).await.unwrap();
+    h.call("schedule/run", name).await.unwrap();
+    assert_eq!(h.sessions_of_agent("schedule:nightly").await.len(), 1);
+}
+
 // ------------------------------------------------------------------ storage
 
 /// Every backend must be enough on its own: with another store, sessions, timers, schedules and

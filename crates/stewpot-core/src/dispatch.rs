@@ -245,6 +245,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::extras::schedule_delete(rt, client, &r.name)?;
             ok(Empty {})
         }
+        "schedule/pause" | "schedule/resume" => {
+            let r: ScheduleRef = params(p)?;
+            ok(crate::schedule::set_paused(rt, client, &r.name, method == "schedule/pause")?)
+        }
         "schedule/run" => {
             let r: ScheduleRef = params(p)?;
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)

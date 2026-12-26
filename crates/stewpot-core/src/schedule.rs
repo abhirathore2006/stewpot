@@ -433,21 +433,67 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
     let _g = changing(rt)?;
     let mut f = load(rt);
     let existing = f.schedules.iter().position(|s| s.owner == c.owner && s.info.spec.name == spec.name);
+    let mut paused_at = None;
     let history = match (existing, create) {
         (Some(_), true) => return Err(RpcError::conflict(format!("a schedule named {} already exists", spec.name))),
         (None, false) => return Err(RpcError::not_found("no such schedule")),
-        (Some(i), false) => f.schedules.remove(i).info.history,
+        (Some(i), false) => {
+            let old = f.schedules.remove(i).info;
+            // Changing it does not set it going again.
+            paused_at = old.paused_at;
+            old.history
+        }
         (None, true) => vec![],
     };
-    let info = ScheduleInfo { spec, next_fire: next.map(fmt_time), history, created_by: format!("{} (client {})", c.owner, c.client_id) };
+    let info = ScheduleInfo { spec, next_fire: next.map(fmt_time), paused_at, history, created_by: format!("{} (client {})", c.owner, c.client_id) };
     f.schedules.push(Stored { owner: c.owner.clone(), info: info.clone(), anchor: fmt_time(now_t), scopes: c.scopes.clone(), asked: false });
     save(rt, &f)?;
-    Ok(info)
+    Ok(shown(info))
+}
+
+/// As clients see it. The time a paused schedule stopped at is only for resuming it.
+fn shown(mut i: ScheduleInfo) -> ScheduleInfo {
+    if i.paused_at.is_some() {
+        i.next_fire = None;
+    }
+    i
+}
+
+/// Pause or resume a schedule. Doing it twice changes nothing.
+///
+/// The next time stays where it was, so times that pass meanwhile are missed ones: after resuming,
+/// the next look at the schedule treats them by its rule for those, as after a time without the service.
+pub(crate) fn set_paused(rt: &Runtime, c: &ClientCtx, name: &str, pause: bool) -> Result<ScheduleInfo, RpcError> {
+    may_start_work(c)?;
+    let _g = changing(rt)?;
+    let mut f = load(rt);
+    let s = f.schedules.iter_mut().find(|s| s.owner == c.owner && s.info.spec.name == name).ok_or_else(|| RpcError::not_found("no such schedule"))?;
+    if pause == s.info.paused_at.is_some() {
+        return Ok(shown(s.info.clone()));
+    }
+    if !pause && s.info.spec.mode.strictness() < Mode::Manual.strictness() && !c.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
+    }
+    s.info.paused_at = pause.then(now);
+    let now_t = OffsetDateTime::now_utc();
+    let late = s.info.next_fire.as_deref().and_then(parse_time).filter(|t| *t <= now_t);
+    if let (false, Some(late), "skip") = (pause, late, s.info.spec.missed.as_str()) {
+        // Even one that passed just now, which would count as on time without the pause.
+        if let (Ok(when), Ok(tz)) = (parse_when(&s.info.spec.when), parse_tz(&s.info.spec.time_zone)) {
+            let anchor = parse_time(&s.anchor).unwrap_or(late);
+            s.info.next_fire = when.next_after(now_t, &tz, anchor).map(fmt_time);
+            s.info.history.insert(0, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: "skipped".into() });
+            s.info.history.truncate(HISTORY);
+        }
+    }
+    let info = s.info.clone();
+    save(rt, &f)?;
+    Ok(shown(info))
 }
 
 /// Schedules of an owner.
 pub(crate) fn list(rt: &Runtime, owner: &str) -> Vec<ScheduleInfo> {
-    load(rt).schedules.into_iter().filter(|s| s.owner == owner).map(|s| s.info).collect()
+    load(rt).schedules.into_iter().filter(|s| s.owner == owner).map(|s| shown(s.info)).collect()
 }
 
 /// Delete a schedule.
@@ -470,7 +516,7 @@ pub(crate) async fn run_now(rt: &Arc<Runtime>, client: &ClientCtx, name: &str) -
     let find = || load(rt).schedules.into_iter().find(|s| s.owner == client.owner && s.info.spec.name == name);
     let stored = find().ok_or_else(none)?;
     if is_service(rt) {
-        return fire_and_record(rt, &stored).await;
+        return fire_and_record(rt, &stored, true).await;
     }
     if !service_running(rt) {
         return Err(crate::extras::no_service());
@@ -518,9 +564,16 @@ async fn wait_idle(s: &crate::session::Session, max: Duration) -> bool {
 
 /// Start one run: a fresh session, or the named one resumed (SCH-4), applying the
 /// overlap policy when the previous run is still going (SCH-3).
-async fn fire(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, RpcError> {
+///
+/// `asked` is a run the user wants now, which a pause does not hold back. Others may have waited
+/// for hours, and the schedule may be paused since.
+async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo, RpcError> {
     let spec = &st.info.spec;
     let key = (st.owner.clone(), spec.name.clone());
+    let still = || {
+        let paused = !asked && load(rt).schedules.iter().any(|s| s.owner == st.owner && s.info.spec.name == spec.name && s.info.paused_at.is_some());
+        if paused { Err(RpcError::conflict("skipped: the schedule was paused")) } else { Ok(()) }
+    };
     let client = crate::extras::system_client(&st.owner, &format!("schedule:{}", spec.name), st.scopes.clone());
     let previous = lock(&rt.longrun.scheduler.running).get(&key).cloned().and_then(|id| rt.live(&id));
     if let Some(prev) = previous.filter(|p| lock(&p.turn).is_some()) {
@@ -539,6 +592,7 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, RpcError> {
             _ => return Err(RpcError::conflict("skipped: the previous run is still going")),
         }
     }
+    still()?;
     let info: SessionInfo = match &spec.resume {
         Some(name) => {
             let exists = rt.all_meta().iter().any(|m| m.owner == st.owner && m.name.as_deref() == Some(name.as_str()));
@@ -554,6 +608,7 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, RpcError> {
     if let Some(s) = rt.live(&info.session_id) {
         wait_idle(&s, Duration::from_secs(6 * 3600)).await;
     }
+    still()?;
     crate::extras::call(rt, &client, "turn/send", json!({"session_id": info.session_id, "text": spec.prompt})).await?;
     lock(&rt.longrun.scheduler.running).insert(key, info.session_id.clone());
     Ok(info)
@@ -576,9 +631,9 @@ async fn create_session(rt: &Arc<Runtime>, client: &ClientCtx, spec: &ScheduleSp
 }
 
 /// Fire and record the run in history; a failed run is logged for the owner (SCH-9).
-async fn fire_and_record(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, RpcError> {
+async fn fire_and_record(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo, RpcError> {
     let name = st.info.spec.name.clone();
-    match fire(rt, st).await {
+    match fire(rt, st, asked).await {
         Ok(info) => {
             record_run(rt, &st.owner, &name, ScheduleRun { at: now(), session_id: info.session_id.clone(), outcome: "ok".into() });
             watch_outcome(rt, st.owner.clone(), name, info.session_id.clone());
@@ -630,7 +685,7 @@ fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: Sessio
 async fn tick(rt: &Arc<Runtime>) {
     crate::messaging::hand_out(rt).await;
     let now_t = OffsetDateTime::now_utc();
-    let mut due: Vec<(Stored, usize)> = vec![];
+    let mut due: Vec<(Stored, usize, bool)> = vec![];
     {
         let Ok(_g) = changing(rt) else { return };
         let mut f = load(rt);
@@ -638,7 +693,10 @@ async fn tick(rt: &Arc<Runtime>) {
         for s in f.schedules.iter_mut() {
             if std::mem::take(&mut s.asked) {
                 changed = true;
-                due.push((s.clone(), 1));
+                due.push((s.clone(), 1, true));
+            }
+            if s.info.paused_at.is_some() {
+                continue;
             }
             let Some(next) = s.info.next_fire.as_deref().and_then(parse_time) else { continue };
             if next > now_t {
@@ -663,18 +721,18 @@ async fn tick(rt: &Arc<Runtime>) {
             s.info.next_fire = when.next_after(now_t, &tz, anchor).map(fmt_time);
             changed = true;
             if runs > 0 {
-                due.push((s.clone(), runs));
+                due.push((s.clone(), runs, false));
             }
         }
         if changed {
             let _ = save(rt, &f);
         }
     }
-    for (s, runs) in due {
+    for (s, runs, asked) in due {
         let rt = rt.clone();
         tokio::spawn(async move {
             for _ in 0..runs {
-                let _ = fire_and_record(&rt, &s).await;
+                let _ = fire_and_record(&rt, &s, asked).await;
             }
         });
     }

@@ -103,3 +103,25 @@ When clocks change, schedules do what Vixie cron does:
 | Hour field starts with `*`, such as `*/30 * * * *` | Nothing for the skipped times | Runs in both |
 
 Names and rules come from the system's time zone data, or from a copy in the binary where there is none.
+
+### Pausing one
+
+`stewpot schedules pause NAME`, or **Pause** in the web app, stops a schedule from running at its times until you resume it.
+
+- A run that is going on goes on. One that waits for it to end is left out.
+- `stewpot schedules run` and **Run now** still work: you asked for that run.
+- It stays paused after a restart, after a change to it, and in a restored backup. Pausing twice changes nothing.
+- Times that pass meanwhile are missed times, treated on resuming like those without the service, by the schedule's `--missed`:
+
+| `--missed` | When you resume it |
+|---|---|
+| `once` (default) | Runs once at once, if any time passed |
+| `all` | Runs at once for each time that passed, at most 10 |
+| `skip` | Waits for its next time |
+
+To resume without a run, first `stewpot schedules change NAME --missed skip`. Any change to a schedule also forgets the times
+that passed before it. A one-time schedule whose time passed runs on resuming, or with `skip` never.
+
+It needs what changing a schedule needs: the scopes `manage_schedules` and `send_turns`, a token that is not limited to some
+sessions, and to resume one in auto or dangerous mode also `change_mode`. In the protocol these are `schedule/pause` and
+`schedule/resume`; `paused_at` says since when, and `next_fire` is missing meanwhile.

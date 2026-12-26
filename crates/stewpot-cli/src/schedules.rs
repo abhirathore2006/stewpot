@@ -36,6 +36,16 @@ pub enum ScheduleCmd {
         /// The schedule.
         name: String,
     },
+    /// Pause one. It does not run at its times until you resume it; `run` still works.
+    Pause {
+        /// The schedule.
+        name: String,
+    },
+    /// Resume a paused one. For times that passed meanwhile it does what its --missed says.
+    Resume {
+        /// The schedule.
+        name: String,
+    },
     /// Remove one. Sessions it started stay.
     Remove {
         /// The schedule.
@@ -74,7 +84,7 @@ struct How {
     /// Go on in the session or agent of this name, instead of a new session each time.
     #[arg(long, value_name = "NAME")]
     resume: Option<String>,
-    /// What to do about times that passed while the service was not running.
+    /// What to do about times that passed while the service was not running or the schedule was paused.
     #[arg(long, value_enum)]
     missed: Option<Missed>,
     /// What to do when the last run is still going.
@@ -217,7 +227,11 @@ fn when(s: &ScheduleSpec) -> String {
 }
 
 fn next(i: &ScheduleInfo) -> String {
+    if let Some(t) = &i.paused_at {
+        return t.parse::<Timestamp>().map_or_else(|_| "paused".into(), |t| format!("paused since {}", local(t)));
+    }
     match i.next_fire.as_deref().map(str::parse::<Timestamp>) {
+        Some(Ok(t)) if t <= Timestamp::now() => "runs now, for times that passed".into(),
         Some(Ok(t)) => format!("next {}, in {}", local(t), span(t)),
         Some(Err(_)) => i.next_fire.clone().unwrap_or_default(),
         None => "does not run again".into(),
@@ -311,6 +325,14 @@ pub async fn main(common: &Common, cmd: ScheduleCmd) -> Result<()> {
         ScheduleCmd::Run { name } => {
             let r = call("schedule/run", json!({"name": name})).await?;
             println!("The service runs it in session {}", r["session_id"].as_str().unwrap_or_default());
+        }
+        ScheduleCmd::Pause { name } => {
+            let i: ScheduleInfo = serde_json::from_value(call("schedule/pause", json!({"name": name})).await?)?;
+            println!("{}: {}. A run that is going on goes on.", clean(&i.spec.name), next(&i));
+        }
+        ScheduleCmd::Resume { name } => {
+            let i: ScheduleInfo = serde_json::from_value(call("schedule/resume", json!({"name": name})).await?)?;
+            println!("{}: {}", clean(&i.spec.name), next(&i));
         }
         ScheduleCmd::Remove { name } => {
             call("schedule/delete", json!({"name": name})).await?;

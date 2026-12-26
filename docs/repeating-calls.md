@@ -37,7 +37,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `session/rewind`, `memory/undo` | Yes: it could go back twice | Unknown |
 | `approval/respond`, `question/respond`, `tool/result` | Yes. A request is answered only once in any case, but a repeat would say "not found" although the first one counted | Done again. A restarted service that still waits for the answer gets it |
 | `schedule/create`, `agent/create` | Yes: a repeat would say that the name is taken | Done again; it may say that the name is taken |
-| `schedule/update` | Yes: a late repeat could undo a newer change | Done again |
+| `schedule/update`, `schedule/pause`, `schedule/resume` | Yes: a late repeat could undo a newer change | Done again |
 | `schedule/delete`, `agent/delete`, `session/delete`, `artifact/delete`, `memory/erase`, `board/remove`, `board/release`, `timer/cancel`, `task/cancel` | Yes: a repeat would fail although it worked, or remove a new one of the same name | Done again; it may say that there is nothing |
 | `artifact/publish` | Yes: a late repeat could publish what was taken offline since | Done again, with the same link |
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |

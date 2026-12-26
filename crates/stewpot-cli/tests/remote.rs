@@ -473,6 +473,11 @@ fn schedules_and_requests_of_the_other_computer() {
     let go = |args: &[&str]| { let o = p.here().arg("--remote").args(args).output().unwrap(); (o.status.success(), text(&o)) };
     let (ok, t) = go(&["schedules", "add", "nightly", "make it", "--every", "9h"]);
     assert!(ok && t.contains(p.ws().to_str().unwrap()), "{t}");
+    let (ok, t) = go(&["schedules", "pause", "nightly"]);
+    assert!(ok && t.contains("nightly: paused since"), "{t}");
+    assert!(go(&["schedules", "list"]).1.contains("every 9h; paused since"));
+    let (ok, t) = go(&["schedules", "resume", "nightly"]);
+    assert!(ok && t.contains("nightly: next "), "{t}");
     let (ok, t) = go(&["schedules", "run", "nightly"]);
     assert!(ok, "{t}");
     let asked = (0..100).find_map(|_| {

@@ -168,12 +168,13 @@ stewpot schedules list
 stewpot schedules show nightly                # with its latest runs
 stewpot schedules change nightly --cron "30 6 * * 1-5" --zone Europe/Berlin
 stewpot schedules run nightly
+stewpot schedules pause nightly               # until: stewpot schedules resume nightly
 stewpot schedules remove nightly
 ```
 
 `stewpot service` has to run, and does the work. Without `--zone`, times are those of the computer you type on. A run keeps to
 your deny rules, but does not load your allow rules or MCP servers. In the default mode it asks before it changes anything, and
-waits for you. There is no way to pause a schedule yet. [Times and clock changes](docs/notices.md#times-in-schedules).
+waits for you. [Times, clock changes and pausing](docs/notices.md#times-in-schedules).
 
 ### Working together
 

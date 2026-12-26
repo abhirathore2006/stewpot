@@ -2307,8 +2307,11 @@ class _ScheduleInfoOptional(TypedDict, total=False):
     #: Recent runs, newest first.
     history: List[ScheduleRun]
 
-    #: Next fire time.
+    #: Next fire time. None while it is paused.
     next_fire: Optional[str]
+
+    #: Since when it is paused. Then it runs only when asked to with `schedule/run`.
+    paused_at: Optional[str]
 
 
 class ScheduleInfo(_ScheduleInfoOptional):
@@ -3142,6 +3145,8 @@ METHODS: Dict[str, MethodSpec] = {
     "schedule/create": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
     "schedule/delete": MethodSpec("ScheduleRef", "Empty", "manage_schedules"),
     "schedule/list": MethodSpec("Empty", "ScheduleListResult", "read_events"),
+    "schedule/pause": MethodSpec("ScheduleRef", "ScheduleInfo", "manage_schedules"),
+    "schedule/resume": MethodSpec("ScheduleRef", "ScheduleInfo", "manage_schedules"),
     "schedule/run": MethodSpec("ScheduleRef", "SessionInfo", "manage_schedules"),
     "schedule/update": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
     "scratch/list": MethodSpec("SessionRef", "ScratchListResult", "read_events"),
@@ -3394,6 +3399,16 @@ class TypedRequests:
     async def request(
         self, method: Literal["schedule/list"], params: Optional[Empty] = None
     ) -> ScheduleListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["schedule/pause"], params: ScheduleRef
+    ) -> ScheduleInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["schedule/resume"], params: ScheduleRef
+    ) -> ScheduleInfo: ...
 
     @overload
     async def request(

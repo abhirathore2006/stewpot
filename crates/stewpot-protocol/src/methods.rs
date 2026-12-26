@@ -81,7 +81,7 @@ macro_rules! methods {
 /// key happens once (PROTO-12). `turn/send` and `session/create` have it among their parameters.
 pub const KEYED: &[&str] = &[
     "session/fork", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
-    "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/run", "agent/create", "agent/delete",
+    "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
 ];
 
@@ -898,9 +898,12 @@ fn skip() -> String {
 pub struct ScheduleInfo {
     /// Definition.
     pub spec: ScheduleSpec,
-    /// Next fire time.
+    /// Next fire time. None while it is paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_fire: Option<String>,
+    /// Since when it is paused. Then it runs only when asked to with `schedule/run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<String>,
     /// Recent runs, newest first.
     #[serde(default)]
     pub history: Vec<ScheduleRun>,
@@ -1631,6 +1634,8 @@ methods! {
     ScheduleList = "schedule/list", Some(Scope::ReadEvents), Empty => ScheduleListResult;
     ScheduleUpdate = "schedule/update", Some(Scope::ManageSchedules), ScheduleSpec => ScheduleInfo;
     ScheduleDelete = "schedule/delete", Some(Scope::ManageSchedules), ScheduleRef => Empty;
+    SchedulePause = "schedule/pause", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
+    ScheduleResume = "schedule/resume", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
     ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
     NoticeList = "notice/list", Some(Scope::ReadEvents), Empty => NoticeListResult;
     NoticeSet = "notice/set", Some(Scope::Administer), NoticeSetParams => NoticeSetResult;
