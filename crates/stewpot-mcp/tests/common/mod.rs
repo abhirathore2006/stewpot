@@ -68,6 +68,7 @@ pub fn ctx() -> ToolContext {
         secrets: Arc::new(EnvSecrets::new()),
         declared_secrets: vec![],
         env_allow: vec![],
+        traceparent: None,
     }
 }
 

@@ -171,7 +171,7 @@ async fn try_discover(client: &McpClient, timeout: Duration) -> Result<Negotiate
     client.transport().set_protocol_version(Some(STATELESS_REVISION));
     let params = json!({ "_meta": request_meta(client.options()) });
     // Never cancel discovery: a legacy server has not been initialised yet.
-    let opts = CallOptions { timeout: Some(timeout), cancel: None };
+    let opts = CallOptions { timeout: Some(timeout), ..Default::default() };
     let result = client.raw_request(DISCOVER_METHOD, Some(params), &opts, false).await?;
     parse_discover(&result)
 }
@@ -184,7 +184,7 @@ async fn handshake(client: &McpClient, opts: &ClientOptions) -> Result<Negotiate
         "clientInfo": { "name": opts.client_name, "version": opts.client_version },
     });
     // `initialize` must not be cancelled.
-    let call = CallOptions { timeout: Some(opts.request_timeout), cancel: None };
+    let call = CallOptions { timeout: Some(opts.request_timeout), ..Default::default() };
     let result = client.raw_request("initialize", Some(params), &call, false).await?;
     let neg = parse_initialize(&result)?;
     client.transport().set_protocol_version(Some(&neg.protocol_version));

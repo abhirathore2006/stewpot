@@ -484,7 +484,7 @@ impl CallTarget for SessionHandle {
         if remaining.is_zero() {
             return Err(McpError::Timeout);
         }
-        client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel) }).await
+        client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent }).await
     }
 }
 

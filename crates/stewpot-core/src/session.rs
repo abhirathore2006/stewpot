@@ -216,6 +216,8 @@ pub struct Session {
     pub store: Arc<dyn Store>,
     /// Event log.
     pub log: EventLog,
+    /// Where telemetry goes.
+    pub telemetry: Vec<Arc<dyn crate::interfaces::TelemetrySink>>,
     /// Planning environment.
     pub env: PlanEnv,
     /// Persisted meta.
@@ -413,6 +415,9 @@ impl Session {
     pub fn emit(&self, kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
         match self.log.append(kind, meta) {
             Ok(e) => {
+                if !e.ephemeral {
+                    self.telemetry.iter().for_each(|t| t.record(&e));
+                }
                 Some(e)
             }
             Err(err) => {
@@ -728,6 +733,7 @@ pub async fn open_session(
     let session = Arc::new(Session {
         id: meta.session_id.clone(),
         store: rt.store.clone(),
+        telemetry: rt.cfg.telemetry.clone(),
         env,
         live: Mutex::new(Live {
             policy: pol,

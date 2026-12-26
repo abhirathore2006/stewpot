@@ -461,7 +461,12 @@ fn receiver(replies: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>)
         for reply in replies {
             let (mut c, _) = l.accept().unwrap();
             let (mut got, mut buf) = (String::new(), [0u8; 4096]);
-            while !got.ends_with('}') {
+            let whole = |got: &str| {
+                let Some((head, body)) = got.split_once("\r\n\r\n") else { return false };
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                body.len() >= length
+            };
+            while !whole(&got) {
                 let n = c.read(&mut buf).unwrap();
                 if n == 0 {
                     break;
@@ -572,4 +577,56 @@ fn plugin_install_shows_what_it_does_and_asks() {
     assert!(list().contains("no plugins"));
     assert!(run(&["plugin", "install", "--yes"]).0);
     assert!(list().contains("acme.kit"));
+}
+
+/// Off until the user names a collector; then a run reports its turn, model calls and tools.
+#[test]
+fn telemetry_goes_where_the_user_says_and_without_content() {
+    let answer = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.read", "input": {"path": "README.md"}}]},
+        {"text": "It says marzipan."}
+    ]});
+    let f = Fixture::new(answer);
+    let say = |args: &[&str], input: &str| {
+        let mut c = f.cmd().arg("telemetry").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let run = |to: &str| {
+        // The usual variable for other programs turns nothing on.
+        let o = f.cmd().env("OTEL_EXPORTER_OTLP_ENDPOINT", to).args(["run", "--approve-all", "-C"]).arg(f.ws()).arg("read the nougat").output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    let (addr, got) = receiver(vec!["200 OK\r\n".into(); 3]);
+    let url = format!("http://{addr}");
+    assert!(say(&["show"], "").1.contains("Telemetry is off."));
+    run(&url);
+    assert!(got.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+
+    assert!(!say(&["send-to", &url], "").0, "this computer only with --allow-internal");
+    assert!(!say(&["send-to", "http://127.0.0.1:1", "--allow-internal"], "").0, "nobody there");
+    assert!(say(&["show"], "").1.contains("Telemetry is off."));
+    let (ok, said) = say(&["send-to", &url, "--allow-internal", "--with-header", "authorization"], "Bearer praline\n");
+    assert!(ok && said.contains("without prompts") && said.contains(&addr) && !said.contains("praline"), "{said}");
+    assert!(got.recv().unwrap().starts_with("POST /v1/traces "));
+
+    run(&url);
+    let wait = std::time::Duration::from_secs(10);
+    let (spans, metrics) = (got.recv_timeout(wait).unwrap(), got.recv_timeout(wait).unwrap());
+    assert!(spans.starts_with("POST /v1/traces ") && spans.contains("authorization: Bearer praline"), "{spans}");
+    for name in ["\"invoke_agent\"", "\"chat fake-model\"", "\"execute_tool core.read\"", "\"stewpot.policy\""] {
+        assert!(spans.contains(name), "{name} in {spans}");
+    }
+    assert!(metrics.starts_with("POST /v1/metrics ") && metrics.contains("gen_ai.execute_tool.duration"), "{metrics}");
+    for content in ["nougat", "marzipan", "README", "hello from the pot"] {
+        assert!(!spans.contains(content) && !metrics.contains(content), "{content}");
+    }
+
+    // The collector is gone now. The run still works.
+    let at = std::time::Instant::now();
+    run(&url);
+    assert!(at.elapsed() < std::time::Duration::from_secs(15));
+    assert!(say(&["off"], "").1.contains("Telemetry is off."));
+    assert!(!f.dir.path().join("data/auth/telemetry.json").exists());
 }

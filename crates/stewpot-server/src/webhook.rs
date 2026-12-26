@@ -97,7 +97,7 @@ impl Rule {
             Place::Internal if self.internal => Ok(()),
             Place::Public => Err("http:// is only for an address inside your network; use https://".into()),
             Place::Internal => Err("that address is on this computer or inside your network; allow it with --allow-internal if you mean it".into()),
-            Place::Never => Err("nothing can receive notices at that address".into()),
+            Place::Never => Err("nothing can be sent to that address".into()),
         }
     }
 }
@@ -137,7 +137,7 @@ fn sign(secret: &str, id: &str, at: i64, body: &str) -> Option<String> {
 }
 
 /// `retry-after`: seconds, or a date.
-fn retry_after(v: &str, now: OffsetDateTime) -> Option<Duration> {
+pub(crate) fn retry_after(v: &str, now: OffsetDateTime) -> Option<Duration> {
     let v = v.trim();
     if let Ok(s) = v.parse() {
         return Some(Duration::from_secs(s));
@@ -147,12 +147,27 @@ fn retry_after(v: &str, now: OffsetDateTime) -> Option<Duration> {
 }
 
 /// The innermost cause. The outer ones only say that sending failed.
-fn cause(e: &dyn std::error::Error) -> String {
+pub(crate) fn cause(e: &dyn std::error::Error) -> String {
     let mut at = e;
     while let Some(next) = at.source() {
         at = next;
     }
     at.to_string()
+}
+
+/// The address, and a client that connects only where the rule allows. It is for one request: a
+/// kept connection would skip the check. No proxy, which would look the name up itself.
+pub(crate) fn guarded(url: &str, allow_internal: bool, timeout: Duration) -> Result<(Url, reqwest::Client), String> {
+    let (url, rule) = Rule::of(url, allow_internal)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(Guard(rule)))
+        .timeout(timeout)
+        .user_agent("Stewpot")
+        .build()
+        .map_err(|e| cause(&e))?;
+    Ok((url, client))
 }
 
 /// Sends webhooks over HTTP.
@@ -171,17 +186,7 @@ impl WebhookSender for HttpWebhooks {
 
     async fn send(&self, hook: &Webhook) -> Result<(), WebhookError> {
         let failed = |reason: String| WebhookError::Failed { reason, retry_after: None };
-        let (url, rule) = Rule::of(&hook.url, hook.allow_internal).map_err(failed)?;
-        // A client of its own: a kept connection would skip the check. No proxy, which would look
-        // the name up itself.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .dns_resolver(Arc::new(Guard(rule)))
-            .timeout(TIMEOUT)
-            .user_agent("Stewpot")
-            .build()
-            .map_err(|e| failed(cause(&e)))?;
+        let (url, client) = guarded(&hook.url, hook.allow_internal, TIMEOUT).map_err(failed)?;
         let at = OffsetDateTime::now_utc();
         let mut post = client.post(url);
         match &hook.format {

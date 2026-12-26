@@ -187,6 +187,9 @@ impl Runtime {
                 mcp.detach(&id).await;
             }
         }
+        for t in &self.cfg.telemetry {
+            t.flush().await;
+        }
     }
 
     /// Folders holding Stewpot's own state besides `data_dir`.

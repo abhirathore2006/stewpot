@@ -84,6 +84,8 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A notice tells its receiver, or whoever runs it, about the work | It holds a name, the kind, a fixed sentence and a link that needs a sign-in. Names are cut to 64 characters, and other than letters, digits and simple punctuation is replaced, so they cannot carry markup. | CLD-12 |
 | A notice address reaches a service inside the network (SSRF) | Addresses of this computer and private networks need `--allow-internal`; link-local, multicast and reserved ones are always refused, also inside IPv6 forms. The filter is in the resolver the connection uses, so a DNS answer that changes later is filtered too. Redirects are not followed and no proxy is used. | CLD-12 |
 | Someone sends forged notices to the receiver, or repeats one | Each is signed with HMAC-SHA256 over ID, time and body, as Standard Webhooks describes. | CLD-12 |
+| Telemetry leaks what agents read, or is turned on by a project | Off until the user names a collector with `stewpot telemetry`; neither project configuration nor `OTEL_*` variables can. The address and headers are in `auth/telemetry.json` (0600), which tools cannot read or write. Prompts, answers, tool input and output, error messages and reasons are left out, and a tool name the model made up is sent as `_OTHER`. With `--include-content` known secrets are taken out first. Addresses are guarded like those of notices. | TEL-3 |
+| A slow or hostile collector holds agents up or fills memory | Agents only add to a bounded list; one task sends it, with a 10-second limit and few retries. | TEL-3 |
 
 ### The model and untrusted content
 
@@ -157,7 +159,8 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Plugin hooks and MCP servers run unsandboxed**, like all hooks and MCP servers; the program allowlist and hash pin are the only gate. Programs found by name, such as `node` or `npx`, are not pinned, nor is what they download.
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met).
-- **Without a sandbox, an agent can change where notices go.** Its commands then run as you, and can run `stewpot notices` as you do. The receiver also learns the names of your agents and when they need you.
+- **Without a sandbox, an agent can change where notices and telemetry go.** Its commands then run as you, and can run `stewpot notices` and `stewpot telemetry` as you do. The receiver also learns the names of your agents and when they need you.
+- **Redaction in telemetry is by value too.** With `--include-content`, a secret Stewpot does not know, such as one in a file an agent reads, reaches the collector.
 - **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported.
 - **Release signing and pinned SBOMs (CSEC-16)** are not in place yet.
 - **Fuzzing (CSEC-17) is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.

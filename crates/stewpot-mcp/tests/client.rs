@@ -144,7 +144,7 @@ async fn timeout_and_cancellation_send_cancelled() {
     let client = connect(&[]).await;
     let slow = json!({"text": "slow", "delay_ms": 3000});
     let e = client
-        .call_tool("echo", slow.clone(), &CallOptions { timeout: Some(Duration::from_millis(200)), cancel: None })
+        .call_tool("echo", slow.clone(), &CallOptions { timeout: Some(Duration::from_millis(200)), ..Default::default() })
         .await
         .unwrap_err();
     assert!(matches!(e, McpError::Timeout));
@@ -155,7 +155,7 @@ async fn timeout_and_cancellation_send_cancelled() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         t2.cancel();
     });
-    let e = client.call_tool("echo", slow, &CallOptions { timeout: None, cancel: Some(token) }).await.unwrap_err();
+    let e = client.call_tool("echo", slow, &CallOptions { cancel: Some(token), ..Default::default() }).await.unwrap_err();
     assert!(matches!(e, McpError::Cancelled));
 
     let stats: Value =
@@ -293,11 +293,16 @@ async fn http_stateless_revision() {
     // The server compares headers and body. A value that is not ASCII is encoded.
     let r = client.call_tool("echo", json!({"text": "é"}), &CallOptions::default()).await.unwrap();
     assert_eq!(map_call_result(&r).output, "http:é");
+    // The caller's trace goes along, under the name W3C gives it.
+    let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    client.call_tool("echo", json!({"text": "t"}), &CallOptions { traceparent: Some(trace.into()), ..Default::default() }).await.unwrap();
+    let calls = mock.rpc("tools/call");
+    assert_eq!((&calls[0].body["params"]["_meta"]["traceparent"], &calls[1].body["params"]["_meta"]["traceparent"]), (&Value::Null, &json!(trace)));
     // Coming back with the server's state, unchanged, under a new ID each time.
     let r = client.call_tool("echo", json!({"kind": "later"}), &CallOptions::default()).await.unwrap();
     assert_eq!(map_call_result(&r).output, "at last");
     let ids: std::collections::BTreeSet<String> = mock.rpc("tools/call").iter().map(|r| r.body["id"].to_string()).collect();
-    assert_eq!(ids.len(), 4);
+    assert_eq!(ids.len(), 5);
     // Tasks are not declared, so this kind of result is no answer.
     let e = client.call_tool("echo", json!({"kind": "task"}), &CallOptions::default()).await.unwrap_err();
     assert!(matches!(&e, McpError::Protocol(m) if m.contains("resultType")), "{e:?}");
@@ -355,7 +360,7 @@ async fn http_stateless_cancels_by_closing() {
     // The tools were not listed yet, so a header is missing; the client looks and tries again.
     let r = client.call_tool("echo", json!({"text": "x"}), &CallOptions::default()).await.unwrap();
     assert_eq!((map_call_result(&r).output.as_str(), mock.rpc("tools/list").len(), mock.rpc("tools/call").len()), ("http:x", 1, 2));
-    let e = client.call_tool("echo", json!({"kind": "slow"}), &CallOptions { timeout: Some(Duration::from_millis(100)), cancel: None }).await.unwrap_err();
+    let e = client.call_tool("echo", json!({"kind": "slow"}), &CallOptions { timeout: Some(Duration::from_millis(100)), ..Default::default() }).await.unwrap_err();
     assert!(matches!(e, McpError::Timeout), "{e:?}");
     assert!(mock.rpc("notifications/cancelled").is_empty());
 }

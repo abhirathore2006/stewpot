@@ -12,6 +12,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | Agent Client Protocol | v1 (schema 1.39.1) | Agent side, on stdio | [ACP](#agent-client-protocol) |
 | Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
 | Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
+| OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
 | AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
 | Standard Webhooks | 1.0.0 | Sending, `v1` signatures | [Others](#others) |
 | Claude Code and Codex hooks | as of December 2026 | Command hooks | [Others](#others) |
@@ -78,7 +79,7 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-6 | Extensions as separate modules | Missing | No extension is declared. A result of an extension is refused (`http_stateless_revision`) |
 | MCP-7 | The policy sees every call | Built | `wrapped_tools_map_annotations_by_trust`; in `stewpot-policy`: `rules_match_mcp_servers_and_tools` |
 | MCP-8 | Authorization | **Missing** | No OAuth. A fixed header can be configured, but it is in the configuration, not in the secrets broker |
-| MCP-9 | Trace context in `_meta` | Missing | |
+| MCP-9 | Trace context in `_meta` | Built for `traceparent`, when telemetry is on | `http_stateless_revision`; in `stewpot-core`: `tools_get_the_trace_of_their_call`. `tracestate` and `baggage` are not sent |
 | MCP-10 | Entries have transport, tool filter and trust | Built | `wrapped_tools_map_annotations_by_trust`, `validates_specs` |
 | MCP-11 to 13 | Tasks extension: handles in the event log, polling, input and cancellation | **Missing** | Not declared, so servers answer without a task |
 | MCP-14 | One task abstraction | Partial | Background commands and subagents share it (`stewpot-core`: `background_subagent_reports_later`, `background_shell_task_reports_at_next_turn`). MCP tasks have a place in it but do not exist |
@@ -92,6 +93,27 @@ Also:
 - Tool schemas are JSON Schema 2020-12 unless `$schema` names draft 4, 6, 7 or 2019-09. References to other addresses are never
   fetched. A tool whose schema cannot be used is left out. (`stewpot-core`: `schemas_are_2020_12_unless_they_say_otherwise`)
 - A server that uses `x-mcp-header` wrongly loses only that tool (`http_stateless_revision`).
+
+## OpenTelemetry
+
+`stewpot telemetry`. What is sent: [telemetry.md](telemetry.md). The tests are in `stewpot-server` unless noted.
+
+| ID | Requirement | State | Test, or what is missing |
+| --- | --- | --- | --- |
+| TEL-1 | Traces, metrics and logs in OpenTelemetry form | Partial | `spans_and_metrics_follow_the_conventions_and_hold_no_content`. **No logs signal**; the event log stays on the computer |
+| TEL-2 | Spans for turns, model calls, tools, hooks and policy decisions | Built | The same |
+| TEL-3 | Off by default; content only by opt-in, redacted | Built | `content_goes_only_when_asked_for_and_without_secrets`; in `stewpot-cli`: `telemetry_goes_where_the_user_says_and_without_content` |
+| TEL-4 | Metrics for tokens, cache, cost, latency, tools, approvals, verdicts and compactions | Built | `spans_and_metrics_follow_the_conventions_and_hold_no_content`. |
+| TEL-6 | Trace context to MCP servers, subagents and A2A peers | Partial | MCP and subagents: see MCP-9 and the first test. Stewpot calls no A2A peers yet, and does not take over the trace of its callers |
+
+Where Stewpot differs or the standard leaves a choice:
+
+- JSON only, not Protobuf or gRPC, and not compressed. A collector's usual HTTP port takes JSON.
+- The `OTEL_*` variables are ignored, on purpose.
+- An MCP call is one `execute_tool` span with `mcp.method.name`, not two spans.
+- A slow or dead collector never holds an agent up: `a_collector_that_never_answers_holds_nobody_up`. Retries follow OTLP:
+  `only_some_answers_are_worth_another_try`.
+- There is no published JSON schema for OTLP, so its shape is checked by hand-written tests. No real collector has been tried.
 
 ## Others
 

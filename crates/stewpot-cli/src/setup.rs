@@ -78,6 +78,15 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
     Ok(reg)
 }
 
+/// Keys that must not leave with telemetry: stored model keys, and variables that look like they
+/// hold one.
+fn keys(data_dir: &std::path::Path) -> Vec<String> {
+    let stored = ["anthropic", "openai"].into_iter().filter_map(|p| stewpot_auth::model_key(data_dir, p).ok().flatten()).map(|k| k.key);
+    let named = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?.to_uppercase(), v.into_string().ok()?)));
+    let secret = named.filter(|(k, v)| v.len() >= 8 && ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| k.contains(w))).map(|(_, v)| v);
+    stored.chain(secret).collect()
+}
+
 /// A fully wired engine. Each session chooses its own reviewer model for auto mode.
 pub fn engine(common: &Common) -> Result<Engine> {
     engine_ext(common, false, None)
@@ -98,6 +107,9 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     cfg.sandbox = stewpot_sandbox::detect();
     if sandbox_required() && !cfg.sandbox.is_enforcing() {
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
+    }
+    if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir) {
+        cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
     }
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));

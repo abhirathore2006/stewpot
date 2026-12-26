@@ -87,6 +87,50 @@ impl Tool for Meet {
     }
 }
 
+/// Names a trace after the calls it has seen start.
+#[derive(Default)]
+struct Traces(Mutex<Vec<String>>);
+
+#[async_trait]
+impl stewpot_core::interfaces::TelemetrySink for Traces {
+    fn record(&self, e: &Event) {
+        assert!(!e.ephemeral);
+        if let (EventKind::ToolStarted { .. }, Some(c)) = (&e.kind, &e.call_id) {
+            self.0.lock().unwrap().push(c.clone());
+        }
+    }
+    fn traceparent(&self, _: &SessionId, call: &str) -> Option<String> {
+        self.0.lock().unwrap().contains(&call.to_string()).then(|| format!("trace of {call}"))
+    }
+}
+
+/// Answers with the trace it was given.
+struct ShowTrace;
+
+#[async_trait]
+impl Tool for ShowTrace {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "test.trace".into(), ..Meet { kind: ToolKind::Builtin, name: "", parallel: false, running: Arc::default() }.spec() }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan::default())
+    }
+    async fn run(&self, _: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::ok(ctx.traceparent.unwrap_or_default()))
+    }
+}
+
+/// A tool gets the trace of its own call, to hand on (TEL-6).
+#[tokio::test]
+async fn tools_get_the_trace_of_their_call() {
+    let model = Scripted::new(vec![call("c1", "test__trace", json!({}))]);
+    let mut h = harness_tools(tempfile::tempdir().unwrap(), model, Scope::ALL.to_vec(), vec![Arc::new(ShowTrace)]);
+    let id = h.create(json!({"extra_tools": ["test.trace"]})).await;
+    let events = h.turn(&id, "go", Some("allow_once")).await;
+    let out: Vec<_> = finished_outputs(&events).into_iter().map(|(_, o)| o).collect();
+    assert_eq!(out, ["trace of c1"]);
+}
+
 /// Echoes the instance mode it was asked for as an error, which `config/loaded` reports.
 struct EchoMcp;
 
@@ -130,6 +174,7 @@ fn harness_tools(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(5);
     cfg.mcp = Some(Arc::new(EchoMcp));
+    cfg.telemetry = vec![Arc::new(Traces::default())];
     let running = Arc::new(AtomicUsize::new(0));
     cfg.extra_tools = vec![
         Arc::new(Meet { kind: ToolKind::Builtin, name: "test.meet", parallel: true, running: running.clone() }),

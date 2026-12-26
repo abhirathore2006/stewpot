@@ -127,7 +127,9 @@ impl Pot {
         c.arg("--fake-model").arg(file).args(["service", "--web", &addr, "--web-url", &self.url()]);
         let mut child = Running(c.stderr(Stdio::piped()).spawn().unwrap());
         let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
-        lines.find(|l| l.contains("service running")).unwrap();
+        let mut said = vec![];
+        let up = lines.by_ref().inspect(|l| said.push(l.clone())).any(|l| l.contains("service running"));
+        assert!(up, "the service did not start: {said:?}");
         std::thread::spawn(move || lines.for_each(drop));
         *self.relay.target.lock().unwrap() = addr;
         self.service = Some(child);

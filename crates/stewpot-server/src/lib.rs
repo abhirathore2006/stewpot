@@ -23,6 +23,7 @@ mod health;
 mod stdio;
 mod tls;
 mod web;
+mod otlp;
 mod webhook;
 mod ws;
 
@@ -35,6 +36,7 @@ pub use health::HealthServer;
 pub use stdio::{current_user, serve_stdio, serve_stdio_with};
 pub use tls::{load_tls_config, tls_config};
 pub use web::{web_origin, WebConfig, WebServer};
+pub use otlp::{Otlp, OtlpSettings};
 pub use webhook::HttpWebhooks;
 pub use ws::{
     serve_ws, ServeError, WsConfig, WsReader, WsServer, WsWriter, BEARER_SUBPROTOCOL_PREFIX,

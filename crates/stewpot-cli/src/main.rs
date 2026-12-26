@@ -12,6 +12,7 @@ mod remote;
 mod run;
 mod setup;
 mod team;
+mod telemetry;
 mod tui;
 mod web;
 
@@ -145,6 +146,11 @@ enum Cmd {
     Notices {
         #[command(subcommand)]
         cmd: notices::NoticeCmd,
+    },
+    /// Send traces and metrics to an OpenTelemetry collector of yours. Off until you turn it on.
+    Telemetry {
+        #[command(subcommand)]
+        cmd: telemetry::TelemetryCmd,
     },
     /// See, copy, publish and delete what the agents made.
     Artifacts {
@@ -654,6 +660,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Notices { cmd } => {
             notices::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Telemetry { cmd } => {
+            telemetry::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Backup { file, with_secrets } => backup::backup(&common, &file, with_secrets).map(|_| std::process::ExitCode::SUCCESS),

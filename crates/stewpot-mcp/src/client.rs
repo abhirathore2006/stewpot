@@ -66,6 +66,8 @@ pub struct CallOptions {
     pub timeout: Option<Duration>,
     /// Cancels the request and sends `notifications/cancelled`.
     pub cancel: Option<CancellationToken>,
+    /// W3C `traceparent` of the caller, sent in `_meta` of a tool call (MCP-9).
+    pub traceparent: Option<String>,
 }
 
 /// A connected, negotiated MCP client.
@@ -258,6 +260,9 @@ impl McpClient {
     pub async fn call_tool(&self, name: &str, arguments: Value, opts: &CallOptions) -> Result<Value, McpError> {
         let until = tokio::time::Instant::now() + opts.timeout.unwrap_or(self.opts.request_timeout);
         let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(t) = &opts.traceparent {
+            params["_meta"] = json!({ "traceparent": t });
+        }
         for round in 0.. {
             let left = until.saturating_duration_since(tokio::time::Instant::now());
             let opts = CallOptions { timeout: Some(left), ..opts.clone() };

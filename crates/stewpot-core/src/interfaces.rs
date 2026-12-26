@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use stewpot_protocol::{Event, McpServerInfo, McpServerSpec, Message, SessionId};
+use stewpot_protocol::{Event, McpServerInfo, McpServerSpec, Message, SessionId, StopReason, Usage};
 
 use crate::tool::Tool;
 
@@ -56,9 +56,62 @@ pub trait ContextStrategy: Send + Sync {
 }
 
 /// Where traces, metrics and logs go (TEL-1).
+///
+/// Agents call these and wait for them, so they must return at once: a sink keeps what it gets and
+/// sends it later.
+#[async_trait]
 pub trait TelemetrySink: Send + Sync {
-    /// Record an event. Sinks derive spans and metrics from the log (P-4).
+    /// Record an event of the log. Sinks derive spans and metrics from the log (P-4). Streamed
+    /// fragments are not given.
     fn record(&self, event: &Event);
+    /// A model call ended. The log has its answer, but not when it started or who was asked.
+    fn model_call(&self, _call: &ModelCall<'_>) {}
+    /// The W3C `traceparent` of a running tool call, to hand on to what it calls.
+    fn traceparent(&self, _session: &SessionId, _call_id: &str) -> Option<String> {
+        None
+    }
+    /// Send what is waiting, before the process ends. Must give up soon when nobody takes it.
+    async fn flush(&self) {}
+}
+
+/// What a model call was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallPurpose {
+    /// The next step of a turn.
+    Turn,
+    /// Summarising the conversation.
+    Compaction,
+    /// Judging a tool call in auto mode.
+    Review,
+}
+
+/// A finished model call, including its retries.
+#[derive(Clone, Debug)]
+pub struct ModelCall<'a> {
+    /// Session.
+    pub session_id: &'a SessionId,
+    /// Turn it was made in.
+    pub turn_id: Option<&'a str>,
+    /// Why it was made.
+    pub purpose: CallPurpose,
+    /// Provider that was asked last.
+    pub provider: &'a str,
+    /// Model that was asked last.
+    pub model: &'a str,
+    /// When it started.
+    pub started: std::time::SystemTime,
+    /// How long it took.
+    pub took: std::time::Duration,
+    /// Time to the first streamed fragment.
+    pub first_chunk: Option<std::time::Duration>,
+    /// Tokens, also of calls that failed when the provider says so.
+    pub usage: Option<Usage>,
+    /// Why the model stopped.
+    pub stop_reason: Option<StopReason>,
+    /// The model that answered, as it calls itself.
+    pub answered_by: Option<&'a str>,
+    /// A short name for what went wrong. Never the provider's message.
+    pub error: Option<&'static str>,
 }
 
 /// A discovered skill (SKL-1).

@@ -155,6 +155,8 @@ pub struct ToolContext {
     pub declared_secrets: Vec<String>,
     /// Environment variables subprocesses may inherit.
     pub env_allow: Vec<String>,
+    /// W3C `traceparent` to hand on, when telemetry is on (TEL-6).
+    pub traceparent: Option<String>,
 }
 
 impl ToolContext {

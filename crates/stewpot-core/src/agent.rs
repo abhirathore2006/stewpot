@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_calls, WAITED};
 use crate::eventlog::EventMeta;
 use crate::hooks::{self, Moment};
+use crate::interfaces::{CallPurpose, ModelCall};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
@@ -182,6 +183,58 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
             },
         ),
         Decision::NeedsReview(_) => (DecisionKind::NeedsReview, DecisionSource::Reviewer, None, "no allow rule matched; the reviewer decides".into()),
+    }
+}
+
+/// When a model call started, for telemetry.
+struct CallClock {
+    started: std::time::SystemTime,
+    at: Instant,
+}
+
+impl CallClock {
+    fn start() -> Self {
+        CallClock { started: std::time::SystemTime::now(), at: Instant::now() }
+    }
+
+    fn tell<'a>(&self, s: &'a Session, meta: &'a EventMeta, fill: impl FnOnce(ModelCall<'a>) -> ModelCall<'a>) {
+        if s.telemetry.is_empty() {
+            return;
+        }
+        let call = fill(ModelCall {
+            session_id: &s.id,
+            turn_id: meta.turn_id.as_deref(),
+            purpose: CallPurpose::Turn,
+            provider: "",
+            model: "",
+            started: self.started,
+            took: self.at.elapsed(),
+            first_chunk: None,
+            usage: None,
+            stop_reason: None,
+            answered_by: None,
+            error: None,
+        });
+        s.telemetry.iter().for_each(|t| t.model_call(&call));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report<'a>(
+        &self,
+        s: &'a Session,
+        meta: &'a EventMeta,
+        purpose: CallPurpose,
+        (provider, model): (&'a str, &'a str),
+        took: Duration,
+        first: Option<Instant>,
+        answer: &'a Result<crate::provider::ModelResponse, crate::provider::ProviderError>,
+        cancelled: bool,
+    ) {
+        let first_chunk = first.map(|f| f.duration_since(self.at));
+        self.tell(s, meta, |c| match answer {
+            Ok(r) => ModelCall { purpose, provider, model, took, first_chunk, usage: Some(r.usage), stop_reason: Some(r.stop_reason), answered_by: Some(&r.model), ..c },
+            Err(e) => ModelCall { purpose, provider, model, took, first_chunk, error: Some(if cancelled { "interrupted" } else { e.kind.name() }), ..c },
+        });
     }
 }
 
@@ -399,18 +452,24 @@ pub async fn run_turn(
         let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
         let s2 = s.clone();
         let m2 = tmeta.clone();
+        let clock = CallClock::start();
         let fwd = tokio::spawn(async move {
+            let mut first = None;
             while let Some(d) = drx.recv().await {
+                first.get_or_insert_with(Instant::now);
                 let (text, thinking) = match d {
                     StreamDelta::Text(t) => (t, false),
                     StreamDelta::Thinking(t) => (t, true),
                 };
                 s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
             }
+            first
         });
         let resp = chain.complete(&req, &dtx, &cancel).await;
         drop(dtx);
-        let _ = fwd.await;
+        let took = clock.at.elapsed();
+        let first = fwd.await.ok().flatten();
+        clock.report(&s, &tmeta, CallPurpose::Turn, chain.asked(), took, first, &resp, cancel.is_cancelled());
         let resp = match resp {
             Ok(r) => r,
             Err(e) => {
@@ -823,7 +882,10 @@ async fn compact(
     )));
     let req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
     let (tx, _rx) = mpsc::unbounded_channel();
-    let Ok(resp) = chain.complete(&req, &tx, cancel).await else { return false };
+    let clock = CallClock::start();
+    let resp = chain.complete(&req, &tx, cancel).await;
+    clock.report(s, meta, CallPurpose::Compaction, chain.asked(), clock.at.elapsed(), None, &resp, cancel.is_cancelled());
+    let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
     crate::agents::charge(rt, &session, &resp.usage);
     let mut summary = resp.message.text();
@@ -1041,12 +1103,16 @@ async fn handle_call(
                             workspace: s.env.workspace.display().to_string(),
                             guidance: s.cfg.reviewer_guidance.clone(),
                         };
+                        let clock = CallClock::start();
                         let review = tokio::select! {
                             v = r.review(&req) => v,
                             _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
                         };
                         // The reviewer's tokens count toward the session's budgets like any other call.
                         if let Some(call) = review.usage {
+                            if let Some((p, model)) = rt.cfg.providers.resolve(&req.model) {
+                                clock.tell(s, &meta, |c| ModelCall { purpose: CallPurpose::Review, provider: p.id(), model: &model, usage: Some(call), ..c });
+                            }
                             let total = {
                                 let mut live = lock(&s.live);
                                 live.usage.add(&call);
@@ -1340,7 +1406,7 @@ async fn execute(
         }
     });
     let call_cancel = cancel.child_token();
-    let ctx = ToolContext {
+    let mut ctx = ToolContext {
         call_id: meta.call_id.clone().unwrap_or_default(),
         env: s.env.clone(),
         approved: token.into_action(),
@@ -1351,8 +1417,10 @@ async fn execute(
         secrets: rt.cfg.secrets.clone(),
         declared_secrets: spec.capabilities.secrets.clone(),
         env_allow: vec![],
+        traceparent: None,
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
+    ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));
     let res = tokio::select! {
         // Cancelled first, always: a turn stopped because its log cannot be written must not
         // start another step.

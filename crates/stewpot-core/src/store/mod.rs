@@ -104,7 +104,7 @@ pub fn check_key(key: &str) -> io::Result<()> {
 }
 
 /// Read a JSON record. A missing or unreadable one is `None`; the latter is logged.
-pub(crate) fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) -> Option<T> {
+pub fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) -> Option<T> {
     let read = store.get(key).and_then(|b| b.map(|b| serde_json::from_slice(&b).map_err(io::Error::from)).transpose());
     read.unwrap_or_else(|e| {
         tracing::error!("could not read {key}: {e}");

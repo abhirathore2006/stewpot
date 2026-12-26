@@ -90,6 +90,20 @@ pub enum ProviderErrorKind {
     Other,
 }
 
+impl ProviderErrorKind {
+    /// A short name, for telemetry.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::RateLimited => "rate_limited",
+            Self::Auth => "auth",
+            Self::InvalidRequest => "invalid_request",
+            Self::ContextTooLong => "context_too_long",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// A provider error.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{kind:?}: {message}")]
@@ -186,12 +200,14 @@ pub struct RetryingProvider {
     chain: Vec<(Arc<dyn ModelProvider>, String)>,
     max_retries: u32,
     base_delay: Duration,
+    /// Position in the chain of the one asked last.
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 impl RetryingProvider {
     /// A chain: the primary first, then fallbacks.
     pub fn new(chain: Vec<(Arc<dyn ModelProvider>, String)>) -> Self {
-        RetryingProvider { chain, max_retries: 3, base_delay: Duration::from_millis(500) }
+        RetryingProvider { chain, max_retries: 3, base_delay: Duration::from_millis(500), asked: Default::default() }
     }
 
     /// Set retry count and base delay.
@@ -199,6 +215,12 @@ impl RetryingProvider {
         self.max_retries = max_retries;
         self.base_delay = base_delay;
         self
+    }
+
+    /// Provider and model asked last.
+    pub fn asked(&self) -> (&str, &str) {
+        let at = self.asked.load(std::sync::atomic::Ordering::Relaxed);
+        self.chain.get(at).map_or(("none", ""), |(p, m)| (p.id(), m))
     }
 
     /// Run the request through the chain.
@@ -209,7 +231,8 @@ impl RetryingProvider {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<ModelResponse, ProviderError> {
         let mut last = ProviderError::new(ProviderErrorKind::Other, "no provider configured");
-        for (provider, model) in &self.chain {
+        for (i, (provider, model)) in self.chain.iter().enumerate() {
+            self.asked.store(i, std::sync::atomic::Ordering::Relaxed);
             let mut r = req.clone();
             r.model = model.clone();
             for attempt in 0..=self.max_retries {
