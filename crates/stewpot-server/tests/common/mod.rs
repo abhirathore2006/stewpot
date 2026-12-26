@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
 use stewpot_core::{Engine, EngineConfig};
 use stewpot_server::{run_lines, AuthMode, ConnConfig};
 use tokio::io::{
@@ -14,7 +15,25 @@ use tokio::io::{
 use tokio::task::JoinHandle;
 
 pub fn engine(dir: &Path) -> Engine {
+    engine_with(dir, Default::default())
+}
+
+/// A model that only has to exist: sessions can be made, and no turn runs.
+pub struct Idle;
+
+#[async_trait::async_trait]
+impl ModelProvider for Idle {
+    fn id(&self) -> &str {
+        "idle"
+    }
+    async fn complete(&self, _: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        unreachable!("no turn runs")
+    }
+}
+
+pub fn engine_with(dir: &Path, providers: ProviderRegistry) -> Engine {
     let mut cfg = EngineConfig::from_home();
+    cfg.providers = providers;
     cfg.data_dir = dir.join("data");
     cfg.scratch_dir = dir.join("scratch");
     cfg.home = dir.join("home");

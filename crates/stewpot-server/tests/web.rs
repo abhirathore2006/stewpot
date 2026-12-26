@@ -30,9 +30,11 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 async fn start(url: Option<&str>) -> Web {
     let dir = tempfile::tempdir().unwrap();
     let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let mut models = stewpot_core::provider::ProviderRegistry::new();
+    models.add(Arc::new(common::Idle));
     let cfg = WebConfig { url: url.map(String::from), ..Default::default() };
     let any = "127.0.0.1:0".parse().unwrap();
-    let server = WebServer::bind(common::engine(dir.path()), issuer.clone(), any, cfg).await.unwrap();
+    let server = WebServer::bind(common::engine_with(dir.path(), models), issuer.clone(), any, cfg).await.unwrap();
     let addr = server.local_addr();
     let origin = server.url().to_string();
     let host = origin.split_once("://").unwrap().1.to_string();
@@ -238,4 +240,31 @@ async fn unsafe_addresses_are_refused() {
     assert!(w.has_origin("http://127.0.0.1:7343") && !w.has_origin("http://127.0.0.1:7344"));
     let w = bind("127.0.0.1:0", Some("https://pot.example.com")).await.unwrap();
     assert!(w.has_origin("https://pot.example.com:443/pages") && !w.has_origin("https://pages.example.com"));
+}
+
+#[tokio::test]
+async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs() {
+    let w = start(None).await;
+    std::fs::write(w._dir.path().join("data/config.toml"), "[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.shell\"\n").unwrap();
+    let ws = w._dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (cookie, _) = w.sign_in("laptop").await;
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
+
+    // What the app itself asks for.
+    let app = include_str!("../web/app.js");
+    let sources = "config_sources: [{ kind: 'user' }, { kind: 'project' }]";
+    let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'")).collect();
+    assert!(!creates.is_empty() && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
+
+    let base = json!({"workspace": ws, "model": "idle/x", "mode": "manual", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
+    let r = call(&mut s, "session/create", base.clone()).await;
+    let policy = call(&mut s, "policy/get", json!({"session_id": r["result"]["session_id"]})).await;
+    assert!(policy["result"]["deny"].to_string().contains("mine"), "{r} {policy}");
+
+    let mut bad = base;
+    bad["mcp_servers"] = json!([{"name": "x", "command": "/usr/bin/true"}]);
+    let r = call(&mut s, "session/create", bad).await;
+    assert_eq!(r["error"]["data"]["code"], "forbidden", "{r}");
 }

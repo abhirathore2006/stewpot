@@ -409,11 +409,11 @@ const sessions = {
         fields: [
           el('label', null, 'Folder on the computer that runs Stewpot', el('input', { name: 'workspace', required: true, value: workspaces[0] || '', list: 'folders' })), list,
           el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
-          el('p', { class: 'small quiet' }, 'It asks you before it changes anything.'),
+          el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
         ],
       });
       if (!f) return;
-      const s = await call('session/create', { workspace: f.workspace, mode: 'manual' });
+      const s = await call('session/create', { workspace: f.workspace, mode: 'manual', config_sources: [{ kind: 'user' }, { kind: 'project' }] });
       await call('turn/send', { session_id: s.session_id, text: f.text });
       location.hash = `#/session/${s.session_id}`;
     };
