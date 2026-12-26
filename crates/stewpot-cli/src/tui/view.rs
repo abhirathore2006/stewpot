@@ -1,0 +1,1390 @@
+//! What is on the screen: session events go in, lines come out. No terminal or engine here, so
+//! all of it can be tested.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use stewpot_protocol::{ContentBlock, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
+
+use super::input::Input;
+use super::text::*;
+
+/// Keys that decide something are ignored for this long after a question appears or a key is
+/// pressed, so typing that was meant for the message box cannot approve anything.
+const GUARD: Duration = Duration::from_millis(600);
+/// Output lines shown per step; ctrl+o prints the rest.
+const OUTPUT_LINES: usize = 5;
+const DIFF_LINES: usize = 24;
+
+/// Commands typed as `/name`.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("help", "Keys and commands"),
+    ("mode", "Choose how much Stewpot may do without asking"),
+    ("sessions", "Switch to another session in this folder"),
+    ("status", "Session, model, sandbox and spending"),
+    ("tasks", "Work running in the background"),
+    ("output", "Show the last step's output in full (ctrl+o)"),
+    ("quit", "Leave; you can resume the session later"),
+];
+
+/// What the program must do after a key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Send(String),
+    Steer(String),
+    Interrupt,
+    Quit,
+    SetMode(Mode),
+    Resume(String),
+    Approve { session: String, request: String, decision: &'static str },
+    Answer { session: String, request: String, answer: String },
+    /// A command that needs the engine: `sessions`, `status` or `tasks`.
+    Command(&'static str),
+}
+
+/// A key press, without the terminal library's types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Ctrl(char),
+    Enter,
+    Newline,
+    Esc,
+    Tab,
+    BackTab,
+    Backspace,
+    Delete,
+    DeleteWord,
+    Up,
+    Down,
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+}
+
+struct Step {
+    call: String,
+    tool: String,
+    input: Value,
+    started: Instant,
+    /// It is running, not waiting for a decision.
+    began: bool,
+    /// Who allowed it.
+    by: Option<Span>,
+    /// Live output, then the final output.
+    output: String,
+    outcome: Option<ToolOutcome>,
+    ms: u64,
+    diffs: Vec<(String, String)>,
+    child: Option<Child>,
+}
+
+struct Child {
+    name: String,
+    steps: usize,
+    doing: String,
+}
+
+enum Block {
+    User(String),
+    Text(String),
+    Step(Box<Step>),
+    Lines(Vec<Line>),
+}
+
+struct Ask {
+    session: String,
+    call: String,
+    request: String,
+    tool: String,
+    input: Value,
+    reason: String,
+    /// The subagent asking.
+    who: Option<String>,
+    options: Vec<String>,
+    /// The whole call was too tall for the panel and was printed above it.
+    printed: bool,
+    since: Instant,
+    sel: usize,
+}
+
+struct Pick {
+    title: &'static str,
+    items: Vec<(String, String, Action)>,
+    sel: usize,
+}
+
+/// Facts shown in the header and status line.
+#[derive(Clone, Debug, Default)]
+pub struct Info {
+    pub session: String,
+    pub name: Option<String>,
+    pub model: String,
+    pub workspace: String,
+    pub sandbox: String,
+    pub home: String,
+}
+
+pub struct App {
+    pub info: Info,
+    pub mode: Mode,
+    pub input: Input,
+    pub running: bool,
+    /// Show the message box. Off when running a single prompt.
+    pub chat: bool,
+    /// Answer approval requests with yes.
+    pub approve_all: bool,
+    blocks: VecDeque<Block>,
+    /// Answer text that is still arriving, and how much of the message was already printed.
+    stream: String,
+    streamed: String,
+    thinking: bool,
+    asks: VecDeque<Ask>,
+    questions: VecDeque<Ask>,
+    pick: Option<Pick>,
+    palette: usize,
+    children: HashMap<String, String>,
+    queued: Vec<String>,
+    turn_started: Instant,
+    turn_usage: Usage,
+    total: Usage,
+    last_output: Option<(String, String)>,
+    quit_asked: Option<Instant>,
+    /// Whether the last block printed was a one-line step, which stay together.
+    tight: bool,
+    printed_any: bool,
+    /// Ring the bell on the next draw.
+    pub bell: bool,
+}
+
+pub fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Plan => "plan",
+        Mode::Manual => "manual",
+        Mode::Auto => "auto",
+        Mode::Dangerous => "dangerous",
+    }
+}
+
+fn mode_help(m: Mode) -> &'static str {
+    match m {
+        Mode::Plan => "Look but do not change anything",
+        Mode::Manual => "Ask you before anything that is not already allowed",
+        Mode::Auto => "Let a reviewer model check what is not already allowed",
+        Mode::Dangerous => "Run everything the deny rules do not forbid",
+    }
+}
+
+fn mode_color(m: Mode) -> Color {
+    match m {
+        Mode::Plan => Color::Blue,
+        Mode::Manual => Color::Herb,
+        Mode::Auto => Color::Ember,
+        Mode::Dangerous => Color::Red,
+    }
+}
+
+fn count(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1000..=999_999 => format!("{:.1}k", n as f64 / 1000.0),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+fn duration(ms: u64) -> String {
+    match ms {
+        0..=99 => String::new(),
+        100..=9_999 => format!("{:.1}s", ms as f64 / 1000.0),
+        10_000..=59_999 => format!("{}s", ms / 1000),
+        _ => format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60),
+    }
+}
+
+fn tokens_in(u: &Usage) -> u64 {
+    u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
+}
+
+fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Line numbers and changes of a unified diff.
+fn diff_lines(diff: &str, width: usize, max: usize) -> Vec<Line> {
+    let mut out = vec![];
+    let (mut old, mut new) = (0usize, 0usize);
+    let digits = diff.lines().count().max(100).to_string().len().max(4);
+    for l in diff.lines() {
+        if l.starts_with("---") && old == 0 || l.starts_with("+++") && old == 0 && new == 0 {
+            continue;
+        }
+        if let Some(h) = l.strip_prefix("@@ -") {
+            let start = |s: &str| s.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            old = start(h);
+            new = h.split_once('+').map_or(1, |(_, s)| start(s));
+            if !out.is_empty() {
+                out.push(vec![dim(format!("{:>digits$}", "⋮"))]);
+            }
+            continue;
+        }
+        let (n, sign, bg, body) = match l.chars().next() {
+            Some('+') => (new, '+', Some(Color::AddBg), &l[1..]),
+            Some('-') => (old, '-', Some(Color::DelBg), &l[1..]),
+            Some(' ') => (new, ' ', None, &l[1..]),
+            _ => continue,
+        };
+        if sign != '+' {
+            old += 1;
+        }
+        if sign != '-' {
+            new += 1;
+        }
+        let room = width.saturating_sub(digits + 3);
+        let body = fit(&clean(body), room);
+        let pad = " ".repeat(room.saturating_sub(unicode_width::UnicodeWidthStr::width(body.as_str())));
+        let st = Style { bg, ..Style::default() };
+        let num = Style { bg, dim: bg.is_none(), ..Style::default() };
+        out.push(vec![span(format!("{n:>digits$} {sign} "), num), span(if bg.is_some() { body + &pad } else { body }, st)]);
+    }
+    if out.len() > max {
+        let more = out.len() - max;
+        out.truncate(max);
+        out.push(vec![dim(format!("{:>digits$} {more} more lines", "…"))]);
+    }
+    out
+}
+
+fn diff_stat(diff: &str) -> (usize, usize) {
+    let body = || diff.lines().skip_while(|l| !l.starts_with("@@"));
+    (body().filter(|l| l.starts_with('+')).count(), body().filter(|l| l.starts_with('-')).count())
+}
+
+impl App {
+    pub fn new(info: Info, mode: Mode) -> Self {
+        App {
+            info,
+            mode,
+            input: Input::default(),
+            running: false,
+            chat: true,
+            approve_all: false,
+            blocks: VecDeque::new(),
+            stream: String::new(),
+            streamed: String::new(),
+            thinking: false,
+            asks: VecDeque::new(),
+            questions: VecDeque::new(),
+            pick: None,
+            palette: 0,
+            children: HashMap::new(),
+            queued: vec![],
+            turn_started: Instant::now(),
+            turn_usage: Usage::default(),
+            total: Usage::default(),
+            last_output: None,
+            quit_asked: None,
+            tight: false,
+            printed_any: false,
+            bell: false,
+        }
+    }
+
+    fn short_path(&self, p: &str) -> String {
+        let p = clean(p);
+        if let Some(r) = p.strip_prefix(&self.info.workspace) {
+            if let Some(r) = r.strip_prefix('/') {
+                return r.into();
+            }
+            if r.is_empty() {
+                return ".".into();
+            }
+        }
+        self.home_path(&p)
+    }
+
+    fn home_path(&self, p: &str) -> String {
+        match p.strip_prefix(&self.info.home) {
+            Some(r) if !self.info.home.is_empty() && r.starts_with('/') => format!("~{r}"),
+            _ => p.into(),
+        }
+    }
+
+    fn model_name(&self) -> &str {
+        self.info.model.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// The pot, and what this session is.
+    pub fn header(&mut self) {
+        // Drawn with backgrounds where it can be: many terminals leave gaps between block characters.
+        let e = |s: &str| colored(s, Color::Ember);
+        let body = |s: &str| span(s, Style { fg: Some(Color::Ink), bg: Some(Color::Ember), bold: true, ..Style::default() });
+        let mut title = vec![bold("stewpot"), dim(concat!(" ", env!("CARGO_PKG_VERSION")))];
+        if let Some(n) = &self.info.name {
+            title.push(dim(format!("  {}", clean(n))));
+        }
+        let mut lines = vec![
+            vec![e("     ▄▄       ")],
+            vec![e(" ▄▄▄▄▄▄▄▄▄▄   ")],
+            vec![e("▄"), body("   ❯_     "), e("▄  ")],
+            vec![plain(" "), body("          "), plain("   ")],
+        ];
+        lines[0].extend(title);
+        lines[1].push(plain(self.model_name().to_string()));
+        lines[2].push(plain(self.home_path(&clean(&self.info.workspace))));
+        lines[3].push(if self.info.sandbox == "none" {
+            colored("No sandbox: commands run with all your permissions", Color::Red)
+        } else {
+            dim(format!("{} mode, commands sandboxed by {}", mode_name(self.mode), self.info.sandbox))
+        });
+        self.blocks.push_back(Block::Lines(lines));
+    }
+
+    /// Whether a list of choices is open, which needs no cursor.
+    pub fn choosing(&self) -> bool {
+        !self.asks.is_empty() || self.pick.is_some() || !self.chat
+    }
+
+    pub fn note(&mut self, text: &str) {
+        self.say(vec![dim(clean(text))]);
+    }
+    pub fn error(&mut self, text: &str) {
+        self.say(vec![colored(clean(text), Color::Red)]);
+    }
+    pub fn say(&mut self, line: Line) {
+        self.finish_stream();
+        self.blocks.push_back(Block::Lines(vec![line]));
+    }
+    pub fn table(&mut self, rows: &[(String, String)]) {
+        let w = rows.iter().map(|(a, _)| a.chars().count()).max().unwrap_or(0) + 2;
+        let lines = rows.iter().map(|(a, b)| vec![bold(format!("{a:w$}")), plain(clean(b))]).collect();
+        self.blocks.push_back(Block::Lines(lines));
+    }
+    pub fn sessions(&mut self, items: Vec<(String, String, String)>) {
+        let items = items.into_iter().map(|(id, name, when)| (clean(&name), when, Action::Resume(id))).collect();
+        self.pick = Some(Pick { title: "Switch to a session", items, sel: 0 });
+    }
+
+    fn step(&mut self, call: Option<&str>) -> Option<&mut Step> {
+        let call = call?;
+        self.blocks.iter_mut().rev().find_map(|b| match b {
+            Block::Step(s) if s.call == call => Some(&mut **s),
+            _ => None,
+        })
+    }
+
+    /// Everything streamed so far is a finished piece of text.
+    fn finish_stream(&mut self) {
+        let t = std::mem::take(&mut self.stream);
+        self.streamed.push_str(&t);
+        if !t.trim().is_empty() {
+            self.blocks.push_back(Block::Text(t));
+        }
+        self.thinking = false;
+    }
+
+    /// Take in an event. `live` is false for the history of a resumed session. Returns a child
+    /// session to subscribe to.
+    pub fn event(&mut self, e: &Event, live: bool) -> Option<String> {
+        if e.session_id.0 != self.info.session {
+            self.child_event(e);
+            return None;
+        }
+        let call = e.call_id.as_deref();
+        match &e.kind {
+            EventKind::SessionStarted { sandbox, model, mode, .. } => {
+                self.info.sandbox = sandbox.clone();
+                self.info.model = model.clone();
+                self.mode = *mode;
+            }
+            EventKind::ConfigLoaded { skipped, .. } if live => {
+                for s in skipped {
+                    self.note(&format!("Skipped {s}"));
+                }
+            }
+            EventKind::TurnStarted { text, .. } => {
+                self.running = true;
+                self.turn_started = Instant::now();
+                self.turn_usage = Usage::default();
+                self.streamed.clear();
+                self.user(text, e.provenance);
+            }
+            EventKind::InputAdded { text } => {
+                if let Some(i) = self.queued.iter().position(|q| q == text) {
+                    self.queued.remove(i);
+                }
+                self.user(text, e.provenance);
+            }
+            EventKind::ModelDelta { thinking: true, .. } => self.thinking = true,
+            EventKind::ModelDelta { text, .. } => {
+                self.thinking = false;
+                self.stream.push_str(text);
+            }
+            EventKind::ModelMessage { message, .. } => {
+                let full: String = message
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                // The stored message is what counts; the stream only showed it early.
+                self.stream = full.strip_prefix(self.streamed.as_str()).unwrap_or(if self.streamed.is_empty() { &full } else { &self.stream }).to_string();
+                self.finish_stream();
+                self.streamed.clear();
+            }
+            EventKind::UsageUpdated { call, total, .. } => {
+                self.turn_usage.add(call);
+                self.total = *total;
+            }
+            EventKind::ToolRequested { tool, input, .. } => {
+                self.finish_stream();
+                self.blocks.push_back(Block::Step(Box::new(Step {
+                    call: call.unwrap_or_default().into(),
+                    tool: tool.clone(),
+                    input: input.clone(),
+                    started: Instant::now(),
+                    began: false,
+                    by: None,
+                    output: String::new(),
+                    outcome: None,
+                    ms: 0,
+                    diffs: vec![],
+                    child: None,
+                })));
+            }
+            EventKind::PolicyDecided { decision: DecisionKind::Approved, source, rule, .. } => {
+                let by = match source {
+                    DecisionSource::ReadOnlyAuto => dim("read-only"),
+                    DecisionSource::AllowRule => dim(format!("rule {}", clean(rule.as_deref().unwrap_or("")))),
+                    DecisionSource::Reviewer => dim("reviewer said yes"),
+                    DecisionSource::User => dim("you said yes"),
+                    DecisionSource::Hook => dim(format!("hook {}", clean(rule.as_deref().unwrap_or("")))),
+                    DecisionSource::DangerousMode => colored("not checked", Color::Red),
+                    _ => dim(""),
+                };
+                if let Some(s) = self.step(call) {
+                    s.by = Some(by);
+                }
+            }
+            EventKind::ToolStarted { .. } => {
+                if let Some(s) = self.step(call) {
+                    s.started = Instant::now();
+                    s.began = true;
+                }
+            }
+            EventKind::ToolOutputChunk { chunk } => {
+                if let Some(s) = self.step(call) {
+                    s.output.push_str(chunk);
+                }
+            }
+            EventKind::FileChanged { change } => {
+                let path = self.short_path(&change.path);
+                match self.step(call) {
+                    Some(s) => s.diffs.push((path, change.diff.clone())),
+                    None => self.note(&format!("{path} changed")),
+                }
+            }
+            EventKind::ToolFinished { tool, outcome, output, duration_ms, .. } => {
+                if let Some(s) = self.step(call) {
+                    s.outcome = Some(*outcome);
+                    s.output = output.clone();
+                    // The engine's figure includes the time spent waiting for a decision.
+                    s.ms = if live && s.began { s.started.elapsed().as_millis() as u64 } else { *duration_ms };
+                    let title = flatten(&step_title(self, call.unwrap_or_default()));
+                    self.last_output = Some((title, output.clone()));
+                } else {
+                    self.last_output = Some((tool.clone(), output.clone()));
+                }
+            }
+            EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } if live => self.ask(e, None),
+            EventKind::ApprovalResolved { request_id, timed_out, .. } => {
+                self.asks.retain(|a| a.request != *request_id);
+                if *timed_out && live {
+                    self.note("Nobody answered in time, so the call was refused.");
+                }
+            }
+            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            EventKind::SubagentStarted { child, name, .. } => {
+                if let Some(s) = self.step(call) {
+                    s.child = Some(Child { name: clean(name), steps: 0, doing: "starting".into() });
+                }
+                self.children.insert(child.0.clone(), call.unwrap_or_default().into());
+                return live.then(|| child.0.clone());
+            }
+            EventKind::SubagentFinished { child, .. } => {
+                self.asks.retain(|a| a.session != child.0);
+                self.children.remove(&child.0);
+            }
+            EventKind::ModeChanged { to, .. } => self.mode = *to,
+            EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
+            EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
+                self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));
+            }
+            EventKind::Error { message, .. } => self.error(message),
+            EventKind::HookRan { hook, outcome, .. } if matches!(outcome.as_str(), "reject" | "failed" | "narrow") => {
+                self.note(&format!("Hook {hook}: {outcome}"));
+            }
+            EventKind::SkillLoaded { name, .. } => self.note(&format!("Using the {name} skill.")),
+            EventKind::MessageReceived { from, text, .. } => self.note(&format!("Message from {from}: {}", fit(&clean(text), 200))),
+            EventKind::TimerFired { note, .. } => self.note(&format!("Timer: {note}")),
+            EventKind::TimerSet { fires_at, note, .. } => self.note(&format!("Timer set for {fires_at}: {note}")),
+            EventKind::TaskUpdated { task } if task.state.is_terminal() => {
+                self.note(&format!("Background task {}: {}", format!("{:?}", task.state).to_lowercase(), task.title));
+            }
+            EventKind::UiBlock { fallback_text, .. } => self.note(fallback_text),
+            EventKind::TurnFinished { reason, result, structured } => self.turn_finished(reason, result.as_deref(), structured.as_ref(), live),
+            _ => {}
+        }
+        None
+    }
+
+    fn user(&mut self, text: &str, from: Provenance) {
+        self.finish_stream();
+        if from == Provenance::User {
+            self.blocks.push_back(Block::User(clean(text)));
+        } else {
+            self.note(text);
+        }
+    }
+
+    fn turn_finished(&mut self, reason: &str, result: Option<&str>, structured: Option<&Value>, live: bool) {
+        self.finish_stream();
+        // A step without a result will not get one any more.
+        for b in &mut self.blocks {
+            if let Block::Step(s) = b {
+                s.outcome.get_or_insert(ToolOutcome::Cancelled);
+            }
+        }
+        self.asks.retain(|a| a.who.is_some());
+        self.running = false;
+        if let Some(s) = structured {
+            self.blocks.push_back(Block::Text(format!("```\n{}\n```", serde_json::to_string_pretty(s).unwrap_or_default())));
+        }
+        if reason != "end_turn" {
+            let text = match (reason, result) {
+                (_, Some(r)) => r.to_string(),
+                ("interrupted", _) => "Stopped. Tell Stewpot what to do instead.".into(),
+                ("shutdown" | "error", _) => "This turn did not finish. Say \"continue\" to go on from here.".into(),
+                (r, _) => format!("The turn ended early: {r}."),
+            };
+            self.say(vec![colored(clean(&text), Color::Ember)]);
+        } else if live {
+            let u = &self.turn_usage;
+            let took = duration(self.turn_started.elapsed().as_millis() as u64);
+            let took = if took.is_empty() { "Done".into() } else { format!("Done in {took}") };
+            self.note(&format!("{took}, {} tokens in and {} out", count(tokens_in(u)), count(u.output_tokens)));
+        }
+    }
+
+    fn child_event(&mut self, e: &Event) {
+        let Some(call) = self.children.get(&e.session_id.0).cloned() else { return };
+        match &e.kind {
+            EventKind::ToolRequested { tool, input, .. } => {
+                let (verb, what) = self.describe(tool, input);
+                let doing = format!("{verb} {}", fit(&what, 200));
+                if let Some(c) = self.step(Some(&call)).and_then(|s| s.child.as_mut()) {
+                    c.steps += 1;
+                    c.doing = doing;
+                }
+            }
+            EventKind::ModelDelta { thinking: false, .. } => {
+                if let Some(c) = self.step(Some(&call)).and_then(|s| s.child.as_mut()) {
+                    c.doing = "writing its answer".into();
+                }
+            }
+            EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } => {
+                let who = self.step(Some(&call)).and_then(|s| s.child.as_ref()).map_or("a subagent".into(), |c| c.name.clone());
+                self.ask(e, Some(who));
+            }
+            EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
+            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            _ => {}
+        }
+    }
+
+    fn ask(&mut self, e: &Event, who: Option<String>) {
+        let session = e.session_id.0.clone();
+        let base = |request: &str, tool: &str, input: &Value, reason: &str, options: Vec<String>| Ask {
+            session,
+            call: e.call_id.clone().unwrap_or_default(),
+            request: request.into(),
+            tool: tool.into(),
+            input: input.clone(),
+            reason: reason.into(),
+            who,
+            options,
+            printed: false,
+            since: Instant::now(),
+            sel: 0,
+        };
+        match &e.kind {
+            EventKind::ApprovalRequested { request_id, tool, input, reason, .. } => self.asks.push_back(base(request_id, tool, input, reason, vec![])),
+            EventKind::QuestionRequested { request_id, question, options, .. } => {
+                self.questions.push_back(base(request_id, "", &Value::Null, question, options.clone()));
+            }
+            _ => return,
+        }
+        self.bell = true;
+    }
+
+    /// Approvals to give without asking (`--approve-all`).
+    pub fn automatic(&mut self) -> Vec<Action> {
+        if !self.approve_all {
+            return vec![];
+        }
+        self.bell = false;
+        self.asks.drain(..).map(|a| Action::Approve { session: a.session, request: a.request, decision: "allow_once" }).collect()
+    }
+
+    /// A step in words: what it does, and to what.
+    fn describe(&self, tool: &str, input: &Value) -> (&'static str, String) {
+        let path = || self.short_path(text_of(input, "path"));
+        match tool {
+            "core.shell" => {
+                // Models like to go where they already are.
+                let command = clean(text_of(input, "command"));
+                let here = format!("cd {} && ", self.info.workspace);
+                ("Run", command.strip_prefix(&here).unwrap_or(&command).to_string())
+            }
+            "core.read" => ("Read", path()),
+            "core.edit" if text_of(input, "old_string").is_empty() => ("Write", path()),
+            "core.edit" => ("Edit", path()),
+            "core.search" => {
+                let at = if text_of(input, "path").is_empty() { String::new() } else { format!(" in {}", path()) };
+                ("Search", format!("/{}/{at}", clean(text_of(input, "pattern"))))
+            }
+            "core.agent" => ("Agent", format!("{} {}", clean(text_of(input, "agent")), clean(text_of(input, "task"))).trim().to_string()),
+            "core.skill" => ("Skill", clean(text_of(input, "name"))),
+            "core.message" => ("Message", format!("{}: {}", clean(text_of(input, "to")), clean(text_of(input, "text")))),
+            "core.memory_read" => ("Recall", compact(input)),
+            "core.memory_write" => ("Remember", compact(input)),
+            "core.timer" => ("Timer", compact(input)),
+            _ => ("Use", format!("{} {}", clean(tool), compact(input))),
+        }
+    }
+
+    fn render_step(&self, s: &Step, w: usize, live: bool) -> Vec<Line> {
+        let (glyph, color) = match s.outcome {
+            None => ("◌", Color::Ember),
+            Some(ToolOutcome::Ok) => ("●", Color::Herb),
+            Some(ToolOutcome::Rejected) => ("✗", Color::Red),
+            Some(_) => ("●", Color::Red),
+        };
+        let title = step_title_of(self, s);
+        // On the right: who allowed it, and how long it took.
+        let mut tag: Line = vec![];
+        if let Some(by) = &s.by {
+            tag.push(by.clone());
+        }
+        let ms = if s.outcome.is_some() { s.ms } else if !s.began { 0 } else { s.started.elapsed().as_millis() as u64 };
+        let took = duration(ms);
+        if !took.is_empty() {
+            tag.push(dim(format!("  {took}")));
+        }
+        let tag_w = width(&tag);
+        let room = w.saturating_sub(tag_w + 4).max(20);
+        let mut head = wrap(&title, room);
+        // What a subagent was told is long, and its answer matters more.
+        let most = if s.tool == "core.agent" { 1 } else { 3 };
+        if head.len() > most {
+            head.truncate(most);
+            if let Some(l) = head.last_mut() {
+                l.push(dim("…"));
+            }
+        }
+        if let Some(first) = head.first_mut() {
+            let pad = (w.saturating_sub(2)).saturating_sub(width(first) + tag_w);
+            if pad > 0 && tag_w > 0 {
+                first.push(plain(" ".repeat(pad)));
+                first.extend(tag);
+            }
+        }
+        let mut out = prefix(head, vec![colored(glyph, color), plain(" ")], vec![plain("  ")]);
+        let body = self.step_body(s, w.saturating_sub(4), live);
+        out.extend(prefix(body, vec![dim("  │ ")], vec![dim("  │ ")]));
+        out
+    }
+
+    fn step_body(&self, s: &Step, w: usize, live: bool) -> Vec<Line> {
+        let text = clean(&s.output).replace(&format!("{}/", self.info.workspace), "");
+        let one = |t: String, c: Color| wrap(&[colored(t, c)], w);
+        match s.outcome {
+            Some(ToolOutcome::Rejected) => {
+                let why = text.split_once("): ").map_or(text.as_str(), |(_, r)| r).trim();
+                let who = if text.contains("(User)") { "You said no" } else if text.contains("(Reviewer)") { "The reviewer said no" } else { "Blocked" };
+                return one(if why.is_empty() || who == "You said no" { who.into() } else { format!("{who}: {why}") }, Color::Red);
+            }
+            Some(ToolOutcome::Cancelled) => return vec![vec![dim("Stopped")]],
+            _ => {}
+        }
+        let mut out = vec![];
+        for (_, d) in &s.diffs {
+            out.extend(diff_lines(d, w, DIFF_LINES));
+        }
+        if let Some(c) = &s.child {
+            if s.outcome.is_none() {
+                let steps = if c.steps == 1 { "1 step".into() } else { format!("{} steps", c.steps) };
+                return vec![vec![dim(fit(&format!("{steps}, now: {}", c.doing), w))]];
+            }
+        }
+        if !s.diffs.is_empty() && s.outcome != Some(ToolOutcome::Error) {
+            return out;
+        }
+        let quiet = matches!(s.tool.as_str(), "core.read" | "core.search" | "core.skill" | "core.memory_read");
+        if quiet && s.outcome == Some(ToolOutcome::Ok) {
+            return out;
+        }
+        if s.tool == "core.agent" && s.outcome == Some(ToolOutcome::Ok) {
+            // After "Subagent x (session …) finished:". The start of an answer says the most.
+            let answer = text.split_once('\n').map_or("", |(_, a)| a);
+            let mut rows: Vec<Line> = markdown(answer, w).into_iter().filter(|l| width(l) > 0).collect();
+            if rows.len() > OUTPUT_LINES + 1 {
+                let more = rows.len() - OUTPUT_LINES;
+                rows.truncate(OUTPUT_LINES);
+                rows.push(vec![dim(format!("… {more} more lines"))]);
+            }
+            return rows;
+        }
+        let mut lines: Vec<&str> = text.lines().collect();
+        // The exit code matters only when it is not zero.
+        lines.retain(|l| !l.trim().is_empty() && *l != "[exit 0]" && *l != "(no output)");
+        let failed = s.outcome.is_some_and(|o| o != ToolOutcome::Ok);
+        let max = if live && s.outcome.is_none() { 3 } else { OUTPUT_LINES };
+        // The end of a command's output says how it went.
+        let hidden = if lines.len() > max + 1 { lines.len() - max } else { 0 };
+        let rows: Vec<Line> = lines[hidden..]
+            .iter()
+            .map(|l| {
+                let exit = failed && l.starts_with("[exit ");
+                let l = fit(l.trim_end(), w);
+                vec![if exit { colored(l, Color::Red) } else { dim(l) }]
+            })
+            .collect();
+        if hidden > 0 {
+            out.push(vec![dim(format!("… {hidden} more lines (ctrl+o)"))]);
+        }
+        out.extend(rows);
+        if s.outcome == Some(ToolOutcome::Timeout) {
+            out.extend(one("Took too long and was stopped".into(), Color::Red));
+        }
+        out
+    }
+
+    fn render(&self, b: &Block, w: usize, live: bool) -> Vec<Line> {
+        let gutter = || vec![plain("  ")];
+        match b {
+            Block::User(t) => {
+                let st = Style { bg: Some(Color::UserBg), ..Style::default() };
+                let mark = Style { fg: Some(Color::Ember), bold: true, ..st };
+                let lines = prefix(wrap(&[span(t.clone(), st)], w.saturating_sub(3)), vec![span("❯ ", mark)], vec![span("  ", st)]);
+                lines
+                    .into_iter()
+                    .map(|mut l| {
+                        let pad = w.saturating_sub(width(&l));
+                        l.push(span(" ".repeat(pad), st));
+                        l
+                    })
+                    .collect()
+            }
+            Block::Text(t) => prefix(markdown(t, w.saturating_sub(2)), gutter(), gutter()),
+            Block::Step(s) => self.render_step(s, w, live),
+            Block::Lines(l) => l.iter().flat_map(|l| prefix(wrap(l, w.saturating_sub(2)), gutter(), gutter())).collect(),
+        }
+    }
+
+    /// Lines that will not change any more, to be printed for good.
+    pub fn done(&mut self, w: usize, height: usize) -> Vec<Line> {
+        let mut out = vec![];
+        while let Some(b) = self.blocks.front() {
+            if matches!(b, Block::Step(s) if s.outcome.is_none()) {
+                break;
+            }
+            let lines = self.render(b, w, false);
+            let tight = matches!(b, Block::Step(_)) && lines.len() == 1;
+            if self.printed_any && !(tight && self.tight) {
+                out.push(vec![]);
+            }
+            self.tight = tight;
+            self.printed_any = true;
+            out.extend(lines);
+            self.blocks.pop_front();
+        }
+        // Finished paragraphs of an answer that is still arriving.
+        if self.blocks.is_empty() {
+            if let Some(i) = paragraph_end(&self.stream) {
+                let rest = self.stream.split_off(i);
+                let t = std::mem::replace(&mut self.stream, rest);
+                self.streamed.push_str(&t);
+                self.blocks.push_back(Block::Text(t));
+                out.extend(self.done(w, height));
+            }
+            // A call too long for the panel is printed whole, so nothing is approved unseen.
+            if let Some(mut a) = self.asks.pop_front() {
+                if !a.printed {
+                    let body = self.ask_body(&a, w.saturating_sub(4));
+                    if body.len() > ask_room(height) {
+                        a.printed = true;
+                        out.push(vec![]);
+                        out.push(vec![colored("  This is the whole call you are asked about:", Color::Ember)]);
+                        out.extend(prefix(body, vec![dim("  │ ")], vec![dim("  │ ")]));
+                    }
+                }
+                self.asks.push_front(a);
+            }
+        }
+        out
+    }
+
+    /// Everything a call would do, with nothing cut or hidden.
+    fn ask_body(&self, a: &Ask, w: usize) -> Vec<Line> {
+        let show = |t: &str, c: Option<Color>| chop(&[span(reveal(t), Style { fg: c, ..Style::default() })], w);
+        let mut out = vec![];
+        let mut rest = a.input.clone();
+        let mut skip = |keys: &[&str]| {
+            if let Some(o) = rest.as_object_mut() {
+                keys.iter().for_each(|k| {
+                    o.remove(*k);
+                });
+            }
+        };
+        match a.tool.as_str() {
+            "core.shell" => {
+                out.extend(show(text_of(&a.input, "command"), Some(Color::Code)));
+                skip(&["command"]);
+            }
+            "core.edit" => {
+                out.extend(show(text_of(&a.input, "path"), None));
+                for (key, sign, bg) in [("old_string", "- ", Color::DelBg), ("new_string", "+ ", Color::AddBg)] {
+                    let t = reveal(text_of(&a.input, key));
+                    if !t.is_empty() {
+                        let st = Style { bg: Some(bg), ..Style::default() };
+                        out.extend(t.lines().flat_map(|l| prefix(chop(&[span(l, st)], w.saturating_sub(2)), vec![span(sign, st)], vec![span("  ", st)])));
+                    }
+                }
+                skip(&["path", "old_string", "new_string"]);
+            }
+            _ => {}
+        }
+        if let Some(o) = rest.as_object() {
+            for (k, v) in o {
+                let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                out.extend(show(&format!("{k}: {v}"), None));
+            }
+        }
+        out
+    }
+
+    fn ask_panel(&self, a: &Ask, w: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
+        let what = match a.tool.as_str() {
+            "core.shell" => "Run this command?".to_string(),
+            "core.edit" => "Change this file?".to_string(),
+            t => format!("Allow {}?", clean(t)),
+        };
+        let mut head = vec![bold(what)];
+        if let Some(who) = &a.who {
+            head.push(dim(format!("  asked by {who}")));
+        }
+        if self.asks.len() > 1 {
+            head.push(dim(format!("  {} more waiting", self.asks.len() - 1)));
+        }
+        let mut lines = vec![head];
+        if a.printed {
+            lines.push(vec![dim("It is shown in full above.")]);
+        } else {
+            lines.extend(prefix(self.ask_body(a, w.saturating_sub(4)), vec![plain("  ")], vec![plain("  ")]));
+        }
+        lines.extend(wrap(&[dim(format!("Why you are asked: {}", clean(&a.reason)))], w).into_iter().take(3));
+        lines.push(vec![]);
+        let options = [("y", "Yes, this once"), ("s", "Yes, and calls like it for the rest of this session"), ("n", "No (esc)")];
+        let first = lines.len();
+        for (i, (k, t)) in options.iter().enumerate() {
+            lines.push(choice(i == a.sel, vec![plain(*t)], Some(k)));
+        }
+        // Never taller than the screen; the choices matter most.
+        let cut = lines.len().saturating_sub(height);
+        lines.drain(..cut);
+        (lines, (first + a.sel - cut.min(first), 0))
+    }
+
+    /// The part of the screen that changes: work in progress, then the message box.
+    pub fn live(&self, w: usize, height: usize, now: Instant) -> (Vec<Line>, (usize, usize)) {
+        let (mut lines, cursor) = self.live_parts(w, height, now);
+        // A line that wrapped by itself would put the next drawing in the wrong place.
+        for l in lines.iter_mut().filter(|l| width(l) > w) {
+            *l = chop(l, w).swap_remove(0);
+        }
+        (lines, cursor)
+    }
+
+    fn live_parts(&self, w: usize, height: usize, now: Instant) -> (Vec<Line>, (usize, usize)) {
+        let (mut bottom, mut cursor) = if let Some(a) = self.asks.front() {
+            let (l, c) = self.ask_panel(a, w.saturating_sub(4), height.saturating_sub(3));
+            framed(l, c, w, Color::Ember, "needs your answer")
+        } else if let Some(p) = &self.pick {
+            let from = p.sel.saturating_sub(7);
+            let mut l = vec![vec![bold(p.title), dim("  enter to choose, esc to go back")]];
+            let name_w = p.items.iter().map(|i| i.0.chars().count()).max().unwrap_or(0).min(w / 2);
+            for (i, (name, desc, _)) in p.items.iter().enumerate().skip(from).take(8) {
+                let name = fit(name, name_w);
+                l.push(choice(i == p.sel, vec![plain(format!("{name:name_w$}  ")), dim(fit(desc, w.saturating_sub(name_w + 10)))], None));
+            }
+            framed(l, (1 + p.sel - from, 0), w, Color::Ember, "")
+        } else if self.chat {
+            self.message_box(w, height)
+        } else {
+            (vec![], (0, 0))
+        };
+
+        let mut top: Vec<Line> = vec![];
+        let asked = self.asks.front().map(|a| a.call.as_str());
+        for b in &self.blocks {
+            if matches!(b, Block::Step(s) if Some(s.call.as_str()) == asked) {
+                continue;
+            }
+            top.push(vec![]);
+            top.extend(self.render(b, w, true));
+        }
+        if !self.stream.trim().is_empty() {
+            top.push(vec![]);
+            top.extend(self.render(&Block::Text(self.stream.clone()), w, true));
+        }
+        if self.running && self.asks.is_empty() {
+            top.push(vec![]);
+            top.push(self.working(now));
+        }
+        for q in &self.queued {
+            top.push(vec![dim(fit(&format!("  Next: {}", clean(q)), w.saturating_sub(2)))]);
+        }
+        if !bottom.is_empty() {
+            top.push(vec![]);
+        }
+        let room = height.saturating_sub(bottom.len());
+        let cut = top.len().saturating_sub(room);
+        top.drain(..cut);
+        if bottom.is_empty() {
+            let row = top.len();
+            bottom.push(vec![]);
+            cursor = (0, 0);
+            top.extend(bottom);
+            return (top, (row + cursor.0, cursor.1));
+        }
+        cursor.0 += top.len();
+        top.extend(bottom);
+        (top, cursor)
+    }
+
+    /// The simmering line.
+    fn working(&self, now: Instant) -> Line {
+        const BUBBLES: [&str; 8] = ["∘   ", "°∘  ", "·°∘ ", " ·°∘", "  ·°", "∘  ·", "°∘  ", " °∘ "];
+        let t = now.saturating_duration_since(self.turn_started);
+        let busy = self.blocks.iter().filter(|b| matches!(b, Block::Step(s) if s.outcome.is_none())).count();
+        let what = match busy {
+            0 if !self.stream.is_empty() => "Writing",
+            0 if self.thinking => "Thinking",
+            0 => "Simmering",
+            1 => "Working",
+            _ => "Working on several things",
+        };
+        vec![
+            colored(format!("  {}", BUBBLES[(t.as_millis() / 160) as usize % BUBBLES.len()]), Color::Ember),
+            colored(format!(" {what}"), Color::Ember),
+            dim(format!("  {}s  esc to stop", t.as_secs())),
+        ]
+    }
+
+    fn matches(&self) -> Vec<(&'static str, &'static str)> {
+        match self.input.text().strip_prefix('/') {
+            Some(t) if !t.contains(char::is_whitespace) => COMMANDS.iter().filter(|(n, _)| n.starts_with(t)).copied().collect(),
+            _ => vec![],
+        }
+    }
+
+    fn message_box(&self, w: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
+        let inner = w.saturating_sub(6).max(4);
+        let (rows, (row, col)) = self.input.rows(inner);
+        let max = (height / 3).clamp(1, 12);
+        let from = (row + 1).saturating_sub(max);
+        let mut lines: Vec<Line> = vec![];
+        if let Some(q) = self.questions.front() {
+            lines.extend(wrap(&[bold(clean(&q.reason))], w.saturating_sub(4)));
+            for (i, o) in q.options.iter().enumerate() {
+                lines.push(vec![colored(format!("{} ", i + 1), Color::Ember), plain(fit(&clean(o), inner))]);
+            }
+        }
+        let before = lines.len();
+        for (i, r) in rows.iter().enumerate().skip(from).take(max) {
+            lines.push(vec![if i == 0 { span("❯ ", Style { fg: Some(Color::Ember), bold: true, ..Style::default() }) } else { plain("  ") }, plain(r.clone())]);
+        }
+        if self.input.is_empty() {
+            let hint = if !self.questions.is_empty() {
+                "Type your answer, or a number"
+            } else if self.running {
+                "Add something while Stewpot works"
+            } else {
+                "What should Stewpot do?"
+            };
+            lines[before].push(dim(hint));
+        }
+        let (mut out, cursor) = framed(lines, (before + row - from, 2 + col), w, mode_color(self.mode), mode_name(self.mode));
+
+        let found = self.matches();
+        for (i, (n, d)) in found.iter().enumerate() {
+            let mut l = vec![plain("  ")];
+            l.extend(choice(i == self.palette.min(found.len() - 1), vec![plain(format!("/{n:<10}")), dim(*d)], None));
+            out.push(l);
+        }
+        if found.is_empty() {
+            out.push(self.status(w));
+        }
+        (out, cursor)
+    }
+
+    fn status(&self, w: usize) -> Line {
+        if self.quit_asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return vec![colored("  Press ctrl+c again to leave", Color::Ember)];
+        }
+        let folder = clean(self.info.workspace.rsplit('/').next().unwrap_or_default());
+        let mut left = vec![plain(format!("  {folder}")), dim(format!("  {}", self.model_name()))];
+        let used = tokens_in(&self.total) + self.total.output_tokens;
+        if used > 0 {
+            left.push(dim(format!("  {} tokens", count(used))));
+        }
+        if let Some(c) = self.total.cost_usd.filter(|c| *c > 0.0) {
+            left.push(dim(format!("  ${c:.2}")));
+        }
+        let right = "shift+tab changes mode   / for commands  ";
+        let pad = w.saturating_sub(width(&left) + right.len());
+        if pad >= 2 {
+            left.push(dim(format!("{}{right}", " ".repeat(pad))));
+        }
+        let text = flatten(&left);
+        if width(&left) > w { vec![dim(fit(&text, w))] } else { left }
+    }
+
+    /// Handle a paste.
+    pub fn paste(&mut self, s: &str) {
+        if self.asks.is_empty() && self.pick.is_none() && self.chat {
+            self.input.insert(s);
+        }
+        self.typed();
+    }
+
+    /// A key arrived: hold off anything it was not meant for.
+    fn typed(&mut self) {
+        if let Some(a) = self.asks.front_mut() {
+            a.since = Instant::now();
+        }
+    }
+
+    /// Handle a key.
+    pub fn key(&mut self, k: Key, now: Instant) -> Option<Action> {
+        if k == Key::Ctrl('c') {
+            if self.running {
+                // A second one leaves even when the turn does not stop.
+                if self.quit_asked.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2)) {
+                    return Some(Action::Quit);
+                }
+                self.quit_asked = Some(now);
+                return Some(Action::Interrupt);
+            }
+            if !self.input.is_empty() {
+                self.input.take();
+                return None;
+            }
+            if !self.chat || self.quit_asked.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2)) {
+                return Some(Action::Quit);
+            }
+            self.quit_asked = Some(now);
+            return None;
+        }
+        if k == Key::Ctrl('o') {
+            self.full_output();
+            return None;
+        }
+        if let Some(a) = self.asks.front_mut() {
+            match k {
+                Key::Up => a.sel = a.sel.saturating_sub(1),
+                Key::Down => a.sel = (a.sel + 1).min(2),
+                _ => {
+                    let pick = match k {
+                        Key::Char('y' | 'Y') => 0,
+                        Key::Char('s' | 'S') => 1,
+                        Key::Char('n' | 'N') | Key::Esc => 2,
+                        Key::Enter => a.sel,
+                        _ => {
+                            a.since = now;
+                            return None;
+                        }
+                    };
+                    // Saying no is always safe.
+                    if pick != 2 && now.saturating_duration_since(a.since) < GUARD {
+                        a.since = now;
+                        return None;
+                    }
+                    let a = self.asks.pop_front()?;
+                    if let Some(next) = self.asks.front_mut() {
+                        next.since = now;
+                    }
+                    return Some(Action::Approve { session: a.session, request: a.request, decision: ["allow_once", "allow_session", "reject"][pick] });
+                }
+            }
+            return None;
+        }
+        if let Some(p) = &mut self.pick {
+            match k {
+                Key::Up => p.sel = p.sel.saturating_sub(1),
+                Key::Down => p.sel = (p.sel + 1).min(p.items.len().saturating_sub(1)),
+                Key::Esc => self.pick = None,
+                Key::Enter => {
+                    let p = self.pick.take()?;
+                    return p.items.into_iter().nth(p.sel).map(|i| i.2);
+                }
+                _ => {}
+            }
+            return None;
+        }
+        if !self.chat {
+            return (k == Key::Esc && self.running).then_some(Action::Interrupt);
+        }
+        let found = self.matches();
+        self.palette = self.palette.min(found.len().saturating_sub(1));
+        match k {
+            Key::Up if !found.is_empty() => self.palette = self.palette.saturating_sub(1),
+            Key::Down if !found.is_empty() => self.palette = (self.palette + 1).min(found.len() - 1),
+            Key::Tab if !found.is_empty() => self.input.set(&format!("/{}", found[self.palette].0)),
+            Key::Enter if !found.is_empty() => {
+                let name = found[self.palette].0;
+                self.input.take();
+                self.palette = 0;
+                return self.command(name, "");
+            }
+            Key::Enter => return self.submit(),
+            Key::Esc if self.running => return Some(Action::Interrupt),
+            Key::Esc => {
+                self.input.take();
+            }
+            Key::BackTab => {
+                // Dangerous mode takes a deliberate choice in /mode.
+                return Some(Action::SetMode(match self.mode {
+                    Mode::Plan => Mode::Manual,
+                    Mode::Manual => Mode::Auto,
+                    Mode::Auto | Mode::Dangerous => Mode::Plan,
+                }));
+            }
+            Key::Ctrl('d') if self.input.is_empty() => return Some(Action::Quit),
+            Key::Char(c) => self.input.insert(&c.to_string()),
+            Key::Newline | Key::Ctrl('j') => self.input.insert("\n"),
+            Key::Backspace => self.input.backspace(),
+            Key::Delete | Key::Ctrl('d') => self.input.delete(),
+            Key::DeleteWord | Key::Ctrl('w') => self.input.delete_word(),
+            Key::Ctrl('u') => self.input.delete_to_start(),
+            Key::Ctrl('k') => self.input.delete_to_end(),
+            Key::Left | Key::Ctrl('b') => self.input.left(false),
+            Key::Right | Key::Ctrl('f') => self.input.right(false),
+            Key::WordLeft => self.input.left(true),
+            Key::WordRight => self.input.right(true),
+            Key::Home | Key::Ctrl('a') => self.input.home(),
+            Key::End | Key::Ctrl('e') => self.input.end(),
+            Key::Up | Key::Ctrl('p') => self.input.up(),
+            Key::Down | Key::Ctrl('n') => self.input.down(),
+            Key::Tab | Key::Ctrl(_) => {}
+        }
+        None
+    }
+
+    fn submit(&mut self) -> Option<Action> {
+        // A backslash at the end asks for another line.
+        if self.input.text().ends_with('\\') {
+            self.input.end();
+            self.input.backspace();
+            self.input.insert("\n");
+            return None;
+        }
+        let text = self.input.take().trim().to_string();
+        if let Some(q) = self.questions.front() {
+            let n: Option<usize> = text.parse().ok();
+            let answer = n.and_then(|n| q.options.get(n.wrapping_sub(1))).cloned().unwrap_or(text);
+            if answer.is_empty() {
+                return None;
+            }
+            let q = self.questions.pop_front()?;
+            return Some(Action::Answer { session: q.session, request: q.request, answer });
+        }
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(c) = text.strip_prefix('/') {
+            let (name, arg) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
+            if name == "exit" {
+                return Some(Action::Quit);
+            }
+            // Something like /usr/bin is a message, not a command.
+            if name.chars().all(|c| c.is_ascii_lowercase()) {
+                return match COMMANDS.iter().find(|(n, _)| *n == name) {
+                    Some((n, _)) => self.command(n, arg.trim()),
+                    None => {
+                        self.error(&format!("There is no /{name} command. Type / to see them."));
+                        None
+                    }
+                };
+            }
+        }
+        if self.running {
+            self.queued.push(text.clone());
+            return Some(Action::Steer(text));
+        }
+        Some(Action::Send(text))
+    }
+
+    fn command(&mut self, name: &'static str, arg: &str) -> Option<Action> {
+        let modes = [Mode::Plan, Mode::Manual, Mode::Auto, Mode::Dangerous];
+        match name {
+            "quit" => return Some(Action::Quit),
+            "output" => self.full_output(),
+            "help" => {
+                let mut rows: Vec<(String, String)> = COMMANDS.iter().map(|(n, d)| (format!("/{n}"), d.to_string())).collect();
+                for (k, d) in [
+                    ("enter", "Send. While Stewpot works, it is added to what it is doing"),
+                    ("alt+enter", "New line (also ctrl+j, or \\ before enter)"),
+                    ("shift+tab", "Change mode: plan, manual, auto"),
+                    ("esc", "Stop the current turn"),
+                    ("up, down", "Earlier messages"),
+                    ("ctrl+c", "Stop, clear the box, or leave when pressed twice"),
+                ] {
+                    rows.push((k.into(), d.into()));
+                }
+                self.table(&rows);
+            }
+            "mode" if !arg.is_empty() => match modes.iter().find(|m| mode_name(**m) == arg) {
+                Some(m) => return Some(Action::SetMode(*m)),
+                None => self.error("The modes are plan, manual, auto and dangerous."),
+            },
+            "mode" => {
+                let items = modes.iter().map(|m| (mode_name(*m).to_string(), mode_help(*m).to_string(), Action::SetMode(*m))).collect();
+                let sel = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
+                self.pick = Some(Pick { title: "How much may Stewpot do without asking?", items, sel });
+            }
+            n => return Some(Action::Command(n)),
+        }
+        None
+    }
+
+    fn full_output(&mut self) {
+        let Some((title, out)) = self.last_output.clone() else {
+            self.note("No step has finished yet.");
+            return;
+        };
+        let mut lines: Vec<Line> = vec![vec![bold(format!("All output of: {}", fit(&title, 200)))]];
+        lines.extend(clean(&out).lines().map(|l| vec![plain(l.to_string())]));
+        self.blocks.push_back(Block::Lines(lines));
+    }
+
+    /// Rows for `/status`.
+    pub fn status_rows(&self) -> Vec<(String, String)> {
+        let u = &self.total;
+        let cost = u.cost_usd.map_or(String::new(), |c| format!(", ${c:.4}"));
+        [
+            ("Session", format!("{}{}", self.info.session, self.info.name.as_ref().map_or(String::new(), |n| format!(" ({n})")))),
+            ("Folder", self.info.workspace.clone()),
+            ("Model", self.info.model.clone()),
+            ("Mode", format!("{}: {}", mode_name(self.mode), mode_help(self.mode))),
+            ("Sandbox", self.info.sandbox.clone()),
+            ("Used", format!("{} tokens in, {} from cache, {} out{cost}", count(tokens_in(u)), count(u.cache_read_tokens), count(u.output_tokens))),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b))
+        .collect()
+    }
+}
+
+/// Rows of a call that fit in the panel with everything around them.
+fn ask_room(height: usize) -> usize {
+    height.saturating_sub(14).max(3)
+}
+
+fn compact(v: &Value) -> String {
+    match v.as_object() {
+        Some(o) => o.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).map(|s| clean(&s)).collect::<Vec<_>>().join(", "),
+        None => String::new(),
+    }
+}
+
+fn flatten(l: &[Span]) -> String {
+    l.iter().map(|s| s.text.as_str()).collect()
+}
+
+fn step_title(app: &App, call: &str) -> Line {
+    app.blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Step(s) if s.call == call => Some(step_title_of(app, s)),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn step_title_of(app: &App, s: &Step) -> Line {
+    let (verb, what) = app.describe(&s.tool, &s.input);
+    let mut l = vec![bold(format!("{verb} ")), plain(what)];
+    let (add, del) = s.diffs.iter().map(|(_, d)| diff_stat(d)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    if add > 0 {
+        l.push(colored(format!("  +{add}"), Color::Herb));
+    }
+    if del > 0 {
+        l.push(colored(format!("  -{del}"), Color::Red));
+    }
+    l
+}
+
+fn choice(on: bool, text: Line, key: Option<&str>) -> Line {
+    let mut l = vec![if on { colored("❯ ", Color::Ember) } else { plain("  ") }];
+    if let Some(k) = key {
+        l.push(colored(format!("{k}  "), Color::Ember));
+    }
+    l.extend(text.into_iter().map(|mut s| {
+        s.style.bold = on && !s.style.dim;
+        s
+    }));
+    l
+}
+
+/// Lines in a box with a label in the top edge. Returns the cursor moved into the box.
+fn framed(lines: Vec<Line>, cursor: (usize, usize), w: usize, c: Color, label: &str) -> (Vec<Line>, (usize, usize)) {
+    let inner = w.saturating_sub(4);
+    let label = if label.is_empty() { String::new() } else { format!(" {label} ") };
+    let bar = w.saturating_sub(3 + label.chars().count());
+    let mut out = vec![vec![colored(format!("╭{}", "─".repeat(bar)), c), span(label, Style { fg: Some(c), bold: true, ..Style::default() }), colored("─╮", c)]];
+    for l in lines {
+        let l = if width(&l) > inner { chop(&l, inner).swap_remove(0) } else { l };
+        let pad = inner.saturating_sub(width(&l));
+        let mut row = vec![colored("│ ", c)];
+        row.extend(l);
+        row.push(plain(" ".repeat(pad)));
+        row.push(colored(" │", c));
+        out.push(row);
+    }
+    out.push(vec![colored(format!("╰{}╯", "─".repeat(w.saturating_sub(2))), c)]);
+    (out, (cursor.0 + 1, cursor.1 + 2))
+}
+
+/// Where the finished paragraphs of streaming Markdown end.
+fn paragraph_end(s: &str) -> Option<usize> {
+    let (mut at, mut fence, mut blank, mut end) = (0, false, false, None);
+    for l in s.split_inclusive('\n') {
+        let t = l.trim();
+        if blank && !t.is_empty() && !fence && !l.starts_with(' ') {
+            end = Some(at);
+        }
+        if t.starts_with("```") {
+            fence = !fence;
+        }
+        blank = t.is_empty() && l.ends_with('\n');
+        at += l.len();
+    }
+    end.filter(|e| !s[..*e].trim().is_empty())
+}

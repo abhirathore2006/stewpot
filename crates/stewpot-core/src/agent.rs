@@ -388,6 +388,10 @@ pub async fn run_turn(
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
+            // The user added something while this answer was being written: go on with that.
+            if lock(&s.inbox).iter().any(|(_, from)| *from == Provenance::User) {
+                continue 'turn;
+            }
             if let Some(schema) = &output_schema {
                 match check_output(schema, &final_text) {
                     Ok(v) => break 'turn ("end_turn", Some(final_text), Some(v)),
@@ -928,9 +932,12 @@ async fn execute(
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     let res = tokio::select! {
+        // Cancelled first, always: a turn stopped because its log cannot be written must not
+        // start another step.
+        biased;
+        _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
         r = crate::extras::scoped(rt, s, meta, tool.run(input, ctx)) => r,
         _ = tokio::time::sleep(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
-        _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
     };
     let _ = fwd.await;
     let outcome = match &res {

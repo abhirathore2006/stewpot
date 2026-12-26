@@ -1060,3 +1060,65 @@ async fn a_damaged_session_can_be_salvaged() {
     assert!(log.contains("the answer is 42") && !log.contains("tampered"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged, "the damaged log is left alone");
 }
+
+/// Subagents asked for in one step work at the same time.
+#[tokio::test]
+async fn subagents_run_side_by_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = Message {
+        content: ["one", "two"]
+            .iter()
+            .map(|t| stewpot_protocol::ContentBlock::ToolUse { id: format!("a-{t}"), name: "core__agent".into(), input: json!({"task": format!("child {t}")}) })
+            .collect(),
+        ..Message::assistant_text("")
+    };
+    let model = Model::routed(move |req| {
+        let text = serde_json::to_string(&req.messages).unwrap();
+        if text.contains("tool_result") {
+            Message::assistant_text("done")
+        } else if text.contains("child ") {
+            call("s", "core__shell", json!({"command": "sleep 0.5"}))
+        } else {
+            two.clone()
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "go").await;
+    let order: Vec<&str> = events.iter().map(|e| e.kind.type_name()).filter(|t| t.starts_with("subagent.")).collect();
+    assert_eq!(order, ["subagent.started", "subagent.started", "subagent.finished", "subagent.finished"]);
+}
+
+/// Subagents that change the same file at the same time do not undo each other's changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_of_one_file_are_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = Message {
+        content: (0..8)
+            .map(|i| stewpot_protocol::ContentBlock::ToolUse { id: format!("a{i}"), name: "core__agent".into(), input: json!({"task": format!("child-{i}.")}) })
+            .collect(),
+        ..Message::assistant_text("")
+    };
+    let model = Model::routed(move |req| {
+        let text = serde_json::to_string(&req.messages).unwrap();
+        if text.contains("tool_result") {
+            return Message::assistant_text("done");
+        }
+        match (0..8).find(|i| text.contains(&format!("child-{i}."))) {
+            Some(i) => call("e", "core__edit", json!({"path": "shared.txt", "old_string": format!("[{i}]"), "new_string": format!("done {i}")})),
+            None => all.clone(),
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let file = dir.path().join("ws/shared.txt");
+    for _ in 0..5 {
+        // Large, so that reading and writing take a moment.
+        let filler = "x".repeat(400_000);
+        std::fs::write(&file, (0..8).map(|i| format!("[{i}]\n{filler}\n")).collect::<String>()).unwrap();
+        let id = h.create(json!({})).await;
+        h.turn(&id, "go").await;
+        let after = std::fs::read_to_string(&file).unwrap();
+        let missing: Vec<_> = (0..8).filter(|i| !after.contains(&format!("done {i}"))).collect();
+        assert!(missing.is_empty(), "lost: {missing:?}");
+    }
+}

@@ -1,0 +1,416 @@
+//! The terminal interface: connects the terminal, the engine and the [`view`].
+
+mod input;
+mod screen;
+mod text;
+mod view;
+
+use std::io::Write;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use serde_json::{json, Value};
+use stewpot_core::{ClientCtx, Engine};
+use stewpot_protocol::{Event, EventKind, EventNotification, Notification, SessionInfo};
+use tokio::sync::mpsc;
+
+use screen::Screen;
+pub use text::{clean, fit, reveal};
+use text::Theme;
+use view::{Action, App, Info, Key};
+
+/// What to show.
+pub struct Start {
+    pub engine: Engine,
+    pub ctx: ClientCtx,
+    pub rx: mpsc::UnboundedReceiver<Notification>,
+    pub session: SessionInfo,
+    pub prompt: Option<String>,
+    /// Leave after the first turn.
+    pub once: bool,
+    pub approve_all: bool,
+    pub output_schema: Option<Value>,
+    pub resumed: bool,
+}
+
+/// Puts the terminal back as it was, whatever happens.
+struct Raw;
+
+impl Raw {
+    fn on() -> Result<Raw> {
+        crossterm::terminal::enable_raw_mode()?;
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            Raw::off();
+            before(p);
+        }));
+        print!("\x1b[?2004h");
+        Ok(Raw)
+    }
+    fn off() {
+        print!("\x1b[?2004l\x1b[?2026l\x1b[?25h");
+        let _ = std::io::stdout().flush();
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        Raw::off();
+    }
+}
+
+/// Ask the terminal for its background colour, to choose readable ones. Needs raw mode.
+#[cfg(unix)]
+fn light_background() -> bool {
+    print!("\x1b]11;?\x1b\\\x1b[c");
+    let _ = std::io::stdout().flush();
+    let until = Instant::now() + Duration::from_millis(300);
+    let mut got: Vec<u8> = vec![];
+    // Every terminal answers the second question, so its answer means nothing more will come.
+    while !(got.ends_with(b"c") && got.windows(3).any(|w| w == b"\x1b[?")) {
+        let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, and a buffer of the length given.
+        let n = unsafe {
+            if left == 0 || libc::poll(&mut p, 1, left) <= 0 {
+                break;
+            }
+            let mut b = [0u8; 1];
+            let n = libc::read(0, b.as_mut_ptr().cast(), 1);
+            got.push(b[0]);
+            n
+        };
+        if n <= 0 {
+            break;
+        }
+    }
+    is_light(&String::from_utf8_lossy(&got))
+}
+
+#[cfg(not(unix))]
+fn light_background() -> bool {
+    false
+}
+
+/// Read an answer like `]11;rgb:ffff/ffff/ffff`.
+fn is_light(answer: &str) -> bool {
+    let Some((_, rgb)) = answer.split_once("rgb:") else { return false };
+    let part = |s: &str| {
+        let hex: String = s.chars().take_while(char::is_ascii_hexdigit).collect();
+        let max = 16f64.powi(hex.len() as i32) - 1.0;
+        u32::from_str_radix(&hex, 16).map_or(0.0, |n| f64::from(n) / max.max(1.0))
+    };
+    let c: Vec<f64> = rgb.splitn(3, '/').map(part).collect();
+    c.len() == 3 && 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 0.5
+}
+
+fn theme() -> Theme {
+    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    Theme { color: var("NO_COLOR").is_empty(), truecolor: matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"), light: light_background() }
+}
+
+fn key(k: KeyEvent) -> Option<Key> {
+    let has = |m| k.modifiers.contains(m);
+    let (ctrl, alt) = (has(KeyModifiers::CONTROL), has(KeyModifiers::ALT));
+    Some(match k.code {
+        KeyCode::Enter if alt || has(KeyModifiers::SHIFT) => Key::Newline,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Char(c) if ctrl && !alt => Key::Ctrl(c.to_ascii_lowercase()),
+        KeyCode::Char('b') if alt => Key::WordLeft,
+        KeyCode::Char('f') if alt => Key::WordRight,
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Backspace if alt || ctrl => Key::DeleteWord,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Left if alt || ctrl => Key::WordLeft,
+        KeyCode::Right if alt || ctrl => Key::WordRight,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::BackTab => Key::BackTab,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Esc => Key::Esc,
+        _ => return None,
+    })
+}
+
+fn info(s: &SessionInfo) -> Info {
+    Info {
+        session: s.session_id.0.clone(),
+        name: s.name.clone(),
+        model: s.model.clone(),
+        workspace: s.workspace.clone(),
+        sandbox: String::new(),
+        home: dirs::home_dir().map(|h| h.display().to_string()).unwrap_or_default(),
+    }
+}
+
+struct Ui {
+    engine: Engine,
+    ctx: ClientCtx,
+    app: App,
+    /// The turn to leave after, when running one prompt.
+    turn: Option<String>,
+    output_schema: Option<Value>,
+    exit: Option<ExitCode>,
+}
+
+impl Ui {
+    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.engine.handle(&self.ctx, method, params).await.map_err(|e| anyhow!("{}", e.message))
+    }
+
+    fn session(&self) -> &str {
+        &self.app.info.session
+    }
+
+    async fn send(&mut self, text: String) {
+        let mut p = json!({"session_id": self.session(), "text": text});
+        if let Some(s) = &self.output_schema {
+            p["output_schema"] = s.clone();
+        }
+        match self.call("turn/send", p).await {
+            Ok(t) => {
+                self.app.running = true;
+                self.turn = t["turn_id"].as_str().map(str::to_string);
+            }
+            Err(e) => {
+                self.app.error(&e.to_string());
+                if !self.app.chat {
+                    self.exit = Some(ExitCode::from(1));
+                } else {
+                    // Nothing typed is lost.
+                    self.app.input.set(&text);
+                }
+            }
+        }
+    }
+
+    async fn act(&mut self, a: Action) {
+        let id = self.session().to_string();
+        let done = match a {
+            Action::Send(t) => {
+                self.send(t).await;
+                Ok(())
+            }
+            Action::Steer(t) => self.call("turn/steer", json!({"session_id": id, "text": t})).await.map(drop),
+            Action::Interrupt => self.call("turn/interrupt", json!({"session_id": id})).await.map(drop),
+            Action::Quit => {
+                self.exit = Some(if self.app.chat { ExitCode::SUCCESS } else { ExitCode::from(2) });
+                Ok(())
+            }
+            Action::SetMode(m) => self.call("mode/set", json!({"session_id": id, "mode": m})).await.map(drop),
+            Action::Approve { session, request, decision } => {
+                self.call("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision})).await.map(drop)
+            }
+            Action::Answer { session, request, answer } => {
+                self.call("question/respond", json!({"session_id": session, "request_id": request, "answer": answer})).await.map(drop)
+            }
+            Action::Resume(other) => self.switch(&other).await,
+            Action::Command(c) => self.command(c).await,
+        };
+        if let Err(e) = done {
+            self.app.error(&e.to_string());
+        }
+    }
+
+    async fn command(&mut self, name: &str) -> Result<()> {
+        let id = self.session().to_string();
+        match name {
+            "status" => {
+                let rows = self.app.status_rows();
+                self.app.table(&rows);
+            }
+            "tasks" => {
+                let r = self.call("task/list", json!({"session_id": id})).await?;
+                let rows: Vec<(String, String)> = r["tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|t| (t["state"].as_str().unwrap_or_default().replace('_', " "), t["title"].as_str().unwrap_or_default().to_string()))
+                    .collect();
+                if rows.is_empty() {
+                    self.app.note("Nothing is running in the background.");
+                } else {
+                    self.app.table(&rows);
+                }
+            }
+            "sessions" => {
+                if self.app.running {
+                    self.app.error("Stop this turn first (esc), then switch.");
+                    return Ok(());
+                }
+                let r = self.call("session/list", json!({"workspace": self.app.info.workspace})).await?;
+                let items: Vec<_> = r["sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s["parent"]["kind"] != "subagent" && s["session_id"] != id.as_str())
+                    .map(|s| {
+                        let sid = s["session_id"].as_str().unwrap_or_default();
+                        let when = s["created_at"].as_str().unwrap_or_default().replace('T', " ").chars().take(16).collect::<String>();
+                        (sid.to_string(), s["name"].as_str().unwrap_or(sid).to_string(), format!("started {when} UTC"))
+                    })
+                    .collect();
+                if items.is_empty() {
+                    self.app.note("This is the only session in this folder.");
+                } else {
+                    self.app.sessions(items);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn switch(&mut self, id: &str) -> Result<()> {
+        let s: SessionInfo = serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)?;
+        self.app.info = info(&s);
+        self.app.mode = s.mode;
+        self.history(&s).await
+    }
+
+    /// Show the end of a session's history and follow what comes next.
+    async fn history(&mut self, s: &SessionInfo) -> Result<()> {
+        let id = &s.session_id.0;
+        let log = self.call("events/read", json!({"session_id": id})).await?;
+        let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+        let turns: Vec<usize> = events.iter().enumerate().filter(|(_, e)| matches!(e.kind, EventKind::TurnStarted { .. })).map(|(i, _)| i).collect();
+        let from = turns.iter().rev().nth(2).copied().unwrap_or(0);
+        if let Some(e) = events.iter().rev().find(|e| matches!(e.kind, EventKind::SessionStarted { .. })) {
+            self.app.event(e, false);
+        }
+        self.app.mode = s.mode;
+        self.app.header();
+        if from > 0 && turns.len() > 3 {
+            self.app.note(&format!("{} earlier turns are not shown.", turns.len() - 3));
+        }
+        let mode = s.mode;
+        for e in &events[from..] {
+            self.app.event(e, false);
+        }
+        self.app.mode = mode;
+        self.app.running = false;
+        let last = events.last().map_or(0, |e| e.seq);
+        self.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.map(drop)
+    }
+
+    async fn notification(&mut self, n: Notification) {
+        let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { return };
+        let e = ev.event;
+        if let Some(child) = self.app.event(&e, true) {
+            let _ = self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await;
+        }
+        for a in self.app.automatic() {
+            self.act(a).await;
+        }
+        if let EventKind::TurnFinished { reason, .. } = &e.kind {
+            if !self.app.chat && self.turn.is_some() && e.turn_id == self.turn {
+                self.exit = Some(if reason == "end_turn" { ExitCode::SUCCESS } else { ExitCode::from(2) });
+            }
+        }
+    }
+}
+
+/// Run the interface until the user leaves, or the single turn is over.
+pub async fn run(start: Start) -> Result<ExitCode> {
+    let Start { engine, ctx, mut rx, session, prompt, once, approve_all, output_schema, resumed } = start;
+    let raw = Raw::on()?;
+    let mut screen = Screen::new(std::io::stdout(), theme());
+    let mut app = App::new(info(&session), session.mode);
+    app.chat = !once;
+    app.approve_all = approve_all;
+    let folder = text::clean(session.workspace.rsplit('/').next().unwrap_or_default());
+    screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
+
+    let mut ui = Ui { engine, ctx, app, turn: None, output_schema, exit: None };
+    if resumed {
+        ui.history(&session).await?;
+    } else {
+        // The first event says which sandbox is in use.
+        ui.call("events/subscribe", json!({"session_id": session.session_id, "from_seq": 1})).await?;
+        let mut first = vec![];
+        while let Ok(Some(n)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+            first.push(n);
+        }
+        if let Some(e) = first.first().and_then(|n| serde_json::from_value::<EventNotification>(n.params.clone()).ok()) {
+            ui.app.event(&e.event, true);
+        }
+        ui.app.header();
+        for n in first.into_iter().skip(1) {
+            ui.notification(n).await;
+        }
+    }
+    if let Some(p) = prompt {
+        ui.send(p).await;
+    }
+
+    let (tx, mut keys) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        while let Ok(e) = crossterm::event::read() {
+            if tx.send(e).is_err() {
+                break;
+            }
+        }
+    });
+    let mut tick = tokio::time::interval(Duration::from_millis(160));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let stop = crate::stop_signal();
+    tokio::pin!(stop);
+    let code = loop {
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+        // One column stays free, so no line wraps by itself.
+        let (w, h) = ((cols as usize).saturating_sub(1).clamp(20, 160), (rows as usize).saturating_sub(1).max(6));
+        let done = ui.app.done(w, h);
+        if let Some(code) = ui.exit {
+            screen.draw(&done, vec![vec![]], (0, 0), true, cols as usize)?;
+            break code;
+        }
+        let (live, cursor) = ui.app.live(w, h, Instant::now());
+        screen.draw(&done, live, cursor, !ui.app.choosing(), cols as usize)?;
+        if std::mem::take(&mut ui.app.bell) {
+            screen.send("\x07")?;
+        }
+        tokio::select! {
+            n = rx.recv() => {
+                let Some(n) = n else { break ExitCode::from(1) };
+                ui.notification(n).await;
+                // Take what else is there before drawing again.
+                while let Ok(n) = rx.try_recv() {
+                    ui.notification(n).await;
+                }
+            }
+            k = keys.recv() => {
+                let Some(k) = k else { break ExitCode::from(1) };
+                let action = match k {
+                    TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(k).and_then(|k| ui.app.key(k, Instant::now())),
+                    TermEvent::Paste(s) => {
+                        ui.app.paste(&s);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(a) = action {
+                    ui.act(a).await;
+                }
+            }
+            _ = tick.tick() => {}
+            _ = &mut stop => ui.exit = Some(ExitCode::from(2)),
+        }
+    };
+    drop(raw);
+    if ui.app.chat {
+        println!("To go on later: stewpot resume {}", ui.app.info.name.as_deref().map_or_else(|| ui.session().to_string(), text::clean));
+    }
+    ui.engine.shutdown().await;
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests;

@@ -91,6 +91,24 @@ A project's own config can turn `review_all` on, but cannot choose or instruct t
 `stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
 running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
 
+## The terminal interface
+
+`stewpot` on its own opens a session in the current folder; `stewpot run "<task>"` does one task and
+leaves. Finished steps go to your terminal's normal scrollback, so scrolling, searching and copying
+work as usual.
+
+- Every step shows what ran, its result or diff, and **who allowed it**: read-only, a rule, the
+  reviewer, or you.
+- When Stewpot needs an answer it shows the whole call. Nothing is cut, hidden characters are
+  spelled out, and keys pressed just before the question appears are ignored.
+- Subagents run side by side, each with a line saying what it is doing. Their questions come to you too.
+- You can type while it works: enter adds your message to the current turn, esc stops it.
+- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous. `/` lists the
+  commands, among them `/sessions` to switch sessions and `/output` for a step's full output.
+
+Colours follow a light or dark background and `NO_COLOR`. `--plain` prints simple lines, which is
+also what you get in pipes and scripts. Log messages go to `stewpot.log` in the state directory.
+
 ## Where things are kept, and resuming
 
 `stewpot resume` picks up the latest session in the current folder; `stewpot resume <name or ID>`

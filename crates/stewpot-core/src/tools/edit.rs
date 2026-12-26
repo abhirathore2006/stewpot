@@ -11,6 +11,15 @@ use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 /// `core.edit`: replace text in a file, or create a file.
 pub struct EditTool;
 
+/// The lock for edits of `path`. A few paths may share one, which only makes them wait.
+fn path_lock(path: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
+    use std::hash::{Hash, Hasher};
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let mut h = std::hash::DefaultHasher::new();
+    path.hash(&mut h);
+    &LOCKS[h.finish() as usize % LOCKS.len()]
+}
+
 #[async_trait]
 impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
@@ -64,6 +73,8 @@ impl Tool for EditTool {
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let path = ctx.env.resolve(str_arg(&input, "path").unwrap_or_default());
+        // From reading to writing: subagents edit side by side, and no change may be lost.
+        let _one_at_a_time = path_lock(&path).lock().await;
         let new_string = str_arg(&input, "new_string").unwrap_or_default();
         let replace_all = input.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
         let before: Option<String> = match tokio::fs::try_exists(&path).await {

@@ -53,7 +53,14 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
 
 /// The forward-slash string form the policy crate matches on.
 pub fn to_policy_path(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
+    #[allow(unused_mut)]
+    let mut s = p.to_string_lossy().replace('\\', "/");
+    // A backslash next to a slash, as in the search pattern `/\.git/`. Not on Windows, where two
+    // slashes at the start name another machine.
+    #[cfg(unix)]
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
     if s.len() > 1 {
         s.trim_end_matches('/').to_string()
     } else {
@@ -64,6 +71,15 @@ pub fn to_policy_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn backslashes_give_clean_policy_paths() {
+        assert_eq!(to_policy_path(Path::new("/\\.git")), "/.git");
+        assert_eq!(to_policy_path(Path::new("/w/\\\\x/")), "/w/x");
+        // Still refused by the policy, which accepts no dot-dot.
+        assert_eq!(to_policy_path(Path::new("/w/\\../x")), "/w/../x");
+    }
 
     #[test]
     fn dot_dot_cannot_escape() {

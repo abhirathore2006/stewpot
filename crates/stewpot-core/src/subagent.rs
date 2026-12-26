@@ -220,7 +220,7 @@ impl Tool for AgentTool {
             }),
             output_schema: None,
             capabilities: CapabilityDecl {
-                parallel: false,
+                parallel: true,
                 idempotent: false,
                 long_running: true,
                 timeout_ms: Some(3_600_000),

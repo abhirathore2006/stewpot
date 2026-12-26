@@ -11,6 +11,7 @@ use stewpot_core::{ClientCtx, Engine};
 use stewpot_protocol::{Event, EventKind, EventNotification, Mode, Notification, Scope, ToolOutcome};
 use tokio::sync::mpsc;
 
+use crate::tui::{self, clean, fit, reveal};
 use crate::{setup, Common};
 
 /// Parse a mode name.
@@ -30,10 +31,25 @@ pub struct TurnOpts {
     /// JSON Schema file the final answer must match; the result is printed as JSON.
     #[arg(long, value_name = "SCHEMA.json")]
     pub output_schema: Option<PathBuf>,
+    /// Print plain lines instead of the full interface, for screen readers and simple terminals.
+    #[arg(long)]
+    pub plain: bool,
+}
+
+impl TurnOpts {
+    /// Whether to use the full interface.
+    pub fn full(&self) -> bool {
+        let term = std::env::var("TERM").unwrap_or_default();
+        !self.json && !self.plain && term != "dumb" && (cfg!(windows) || !term.is_empty()) && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn schema(&self) -> Result<Option<Value>> {
+        self.output_schema.as_ref().map(|f| serde_json::from_str(&std::fs::read_to_string(f)?).context("output schema is not JSON")).transpose()
+    }
 }
 
 /// `stewpot run`.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub struct RunArgs {
     /// The prompt. Without one, an interactive session starts.
     pub prompt: Vec<String>,
@@ -154,8 +170,7 @@ impl Client {
     /// Send one turn and render it. Returns the finish reason.
     async fn turn(&mut self, text: &str, opts: &TurnOpts) -> Result<String> {
         let mut p = json!({"session_id": self.session, "text": text});
-        if let Some(f) = &opts.output_schema {
-            let schema: Value = serde_json::from_str(&std::fs::read_to_string(f)?).context("output schema is not JSON")?;
+        if let Some(schema) = opts.schema()? {
             p["output_schema"] = schema;
         }
         let turn = self.call("turn/send", p).await?;
@@ -180,15 +195,19 @@ impl Client {
             if opts.json {
                 println!("{}", serde_json::to_string(&e)?);
             }
-            if let EventKind::ApprovalRequested { request_id, tool, summary, reason, .. } = &e.kind {
+            if let EventKind::SubagentStarted { child, .. } = &e.kind {
+                // Its approval requests arrive on its own session.
+                self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await?;
+            }
+            if let EventKind::ApprovalRequested { request_id, tool, input, reason, .. } = &e.kind {
                 let decision = if opts.approve_all {
                     "allow_once".to_string()
                 } else {
-                    self.ask(tool, summary, reason, &mut at_line_start).await
+                    self.ask(tool, input, reason, &mut at_line_start).await
                 };
-                self.call("approval/respond", json!({"session_id": self.session, "request_id": request_id, "decision": decision})).await?;
+                self.call("approval/respond", json!({"session_id": e.session_id, "request_id": request_id, "decision": decision})).await?;
             }
-            if !opts.json {
+            if !opts.json && e.session_id.0 == self.session {
                 self.render(&e, &mut at_line_start);
             }
             if let EventKind::TurnFinished { reason, result, structured } = &e.kind {
@@ -211,13 +230,18 @@ impl Client {
         }
     }
 
-    async fn ask(&mut self, tool: &str, summary: &str, reason: &str, at_line_start: &mut bool) -> String {
+    async fn ask(&mut self, tool: &str, input: &Value, reason: &str, at_line_start: &mut bool) -> String {
         if !*at_line_start {
             eprintln!();
             *at_line_start = true;
         }
-        eprintln!("{} {} {}", self.term.ember("?"), self.term.ember(tool), summary);
-        eprintln!("  {}", self.term.dim(reason));
+        // The whole call, with hidden characters shown: nobody can approve what they cannot see.
+        eprintln!("{} {}", self.term.ember("?"), self.term.ember(tool));
+        for (k, v) in input.as_object().into_iter().flatten() {
+            let v = reveal(&v.as_str().map_or_else(|| v.to_string(), str::to_string));
+            eprintln!("  {k}: {}", v.replace('\n', "\n    "));
+        }
+        eprintln!("  {}", self.term.dim(&clean(reason)));
         loop {
             eprint!("  allow? [y] once  [s] for this session  [n] no › ");
             let _ = std::io::stderr().flush();
@@ -245,27 +269,30 @@ impl Client {
         };
         match &e.kind {
             EventKind::ModelDelta { text, thinking: false } => {
-                print!("{text}");
+                print!("{}", clean(text));
                 let _ = std::io::stdout().flush();
                 *at_line_start = text.ends_with('\n');
             }
-            EventKind::ToolStarted { tool } => line(t.dim(&format!("→ {tool}"))),
+            EventKind::ToolRequested { tool, input, .. } => {
+                let what = ["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default();
+                line(t.dim(&format!("→ {tool} {}", fit(&clean(what), 160))));
+            }
             EventKind::ToolFinished { tool, outcome, output, .. } => {
-                let first = output.lines().next().unwrap_or("").chars().take(120).collect::<String>();
+                let first = fit(clean(output).lines().next().unwrap_or(""), 160);
                 match outcome {
                     ToolOutcome::Ok => line(format!("{} {}", t.herb("✓"), t.dim(&format!("{tool} ({} lines)", output.lines().count())))),
                     ToolOutcome::Rejected => line(format!("{} {tool}: {}", t.red("✗"), t.dim(&first))),
                     other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
                 }
             }
-            EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", change.path))),
+            EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", clean(&change.path)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
                 line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
             }
-            EventKind::Error { message, .. } => line(t.red(&format!("error: {message}"))),
+            EventKind::Error { message, .. } => line(t.red(&format!("error: {}", clean(message)))),
             EventKind::HookRan { hook, outcome, .. } if outcome != "allow" && outcome != "none" => {
                 line(t.dim(&format!("hook {hook}: {outcome}")))
             }
@@ -388,6 +415,10 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
             anyhow!("{}", e.message)
         }
     })?;
+    let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
+    if a.opts.full() {
+        return full(engine, ctx, rx, info, prompt, a.opts, false).await;
+    }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     let c = Client { engine, ctx, rx, term, input: None, session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
@@ -396,8 +427,14 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     if !a.opts.json {
         drain_startup(&mut c).await;
     }
-    let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
     drive(c, prompt, a.opts).await
+}
+
+/// The full interface: for one turn when there is a prompt, else until the user leaves.
+async fn full(engine: Engine, ctx: ClientCtx, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
+    let session = serde_json::from_value(info)?;
+    let output_schema = opts.schema()?;
+    tui::run(tui::Start { engine, ctx, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed }).await
 }
 
 async fn drain_startup(c: &mut Client) {
@@ -447,6 +484,9 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
             if e.to_string().contains("event log corrupt") { anyhow!("{e}\nContinue from the part before the damage with: stewpot resume {id} --salvage") } else { e }
         })?
     };
+    if opts.full() {
+        return full(engine, ctx, rx, info, prompt, opts, true).await;
+    }
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
     if !opts.json {
         let name = info["name"].as_str().map(|n| format!(" ({n})")).unwrap_or_default();

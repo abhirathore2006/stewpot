@@ -4,6 +4,7 @@
 
 mod run;
 mod setup;
+mod tui;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,8 +19,9 @@ use stewpot_protocol::{Mode, Scope};
 struct Cli {
     #[command(flatten)]
     common: Common,
+    /// What to do. Without one, an interactive session starts here.
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 /// Options shared by every command.
@@ -274,12 +276,39 @@ fn parse_ttl(s: &str) -> Result<Duration> {
     Ok(Duration::from_secs(secs))
 }
 
+/// `stewpot.log` in the state directory.
+fn log_file(common: &Common) -> Option<std::fs::File> {
+    let dir = common.data_dir.clone().or_else(|| dirs::home_dir().map(|h| h.join(".stewpot")))?;
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::OpenOptions::new().create(true).append(true).open(dir.join("stewpot.log")).ok()
+}
+
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_new(&cli.common.log).unwrap_or_else(|_| "warn".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).init();
+    let cmd = match cli.cmd {
+        Some(c) => c,
+        None if run::TurnOpts::default().full() => Cmd::Run(run::RunArgs::default()),
+        None => {
+            let _ = <Cli as clap::CommandFactory>::command().print_help();
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let full = match &cmd {
+        Cmd::Run(a) => a.opts.full(),
+        Cmd::Resume { opts, .. } => opts.full(),
+        _ => false,
+    };
+    // Lines on stderr would tear up the full interface.
+    let file = full.then(|| log_file(&cli.common)).flatten();
+    let logs = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
+    match file {
+        Some(f) => logs.with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
+        None if full => logs.with_writer(std::io::sink).init(),
+        None => logs.with_writer(std::io::stderr).init(),
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    match rt.block_on(real_main(cli)) {
+    match rt.block_on(real_main(cli.common, cmd)) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("stewpot: {e:#}");
@@ -288,9 +317,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-async fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
-    let common = cli.common;
-    match cli.cmd {
+async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
+    match cmd {
         Cmd::Run(args) => run::run(&common, args).await,
         Cmd::Resume { session, prompt, salvage, opts } => run::resume(&common, session, prompt, salvage, opts).await,
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),

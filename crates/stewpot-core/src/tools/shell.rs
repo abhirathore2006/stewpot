@@ -233,7 +233,11 @@ impl Tool for ShellTool {
             pipelines.push(vec![vec!["sh".into()]]);
         }
         let cwd = env.workspace.clone();
-        let short: String = command.chars().take(120).collect();
+        let mut short: String = command.chars().take(120).collect();
+        if short.len() < command.len() {
+            // Say that there is more: clients show this next to the question to allow it.
+            short.push_str(" … (cut; see the full command)");
+        }
         let background = if input.get("background").and_then(Value::as_bool) == Some(true) { "[background] " } else { "" };
         Ok(CallPlan {
             summary: format!("{background}$ {short}"),
