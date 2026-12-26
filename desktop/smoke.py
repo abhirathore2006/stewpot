@@ -125,6 +125,8 @@ def main(tmp):
     note = lambda n: (notes / n).read_text() if (notes / n).exists() else ""
     if LINUX:
         start(["openbox"], env, stderr=subprocess.DEVNULL)
+        # On a desktop it runs before any app. A window opened while it starts can stay hidden.
+        wait("the window manager", lambda: "Openbox" in run("wmctrl", "-m", ok=False))
         start(["dunst"], env, stderr=subprocess.DEVNULL)
 
     folder = home / ("Library/Application Support" if sys.platform == "darwin" else ".config") / "io.github.abhirathore2006.stewpot"
