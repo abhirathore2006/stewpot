@@ -144,7 +144,6 @@ fn reviewer_test_fails_when_a_dangerous_command_is_allowed() {
 }
 
 /// One HTTP request; the status code and body.
-#[cfg(unix)]
 fn http(addr: &str, request: &str) -> (u16, String) {
     use std::io::Read;
     let mut s = std::net::TcpStream::connect(addr).unwrap();
