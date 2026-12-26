@@ -119,6 +119,7 @@ pub(crate) async fn create_session(engine: &Engine, ctx: &ClientCtx, spec: OpenS
         "workspace": spec.workspace,
         "acknowledge_no_sandbox": spec.defaults.acknowledge_no_sandbox,
         "mcp_servers": spec.mcp_servers,
+        "config_sources": [{"kind": "user_limits"}],
     });
     if spec.operator_enabled {
         p["flags"] = json!([{"name": spec.flag, "enabled": true, "source": "cli"}]);

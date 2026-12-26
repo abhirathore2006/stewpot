@@ -516,6 +516,7 @@ async fn create_session(rt: &Arc<Runtime>, client: &ClientCtx, spec: &ScheduleSp
         "workspace": spec.workspace,
         "mode": spec.mode,
         "agent": format!("schedule:{}", spec.name),
+        "config_sources": [{"kind": "user_limits"}],
     });
     if let Some(m) = &spec.model {
         p["model"] = json!(m);

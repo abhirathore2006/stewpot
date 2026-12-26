@@ -534,3 +534,15 @@ async fn questions_of_servers_wait_for_the_owner() {
     }
     panic!("the task did not end");
 }
+
+#[tokio::test]
+async fn a_task_from_another_agent_keeps_to_the_users_deny_rules() {
+    let s = start(Scripted::new(vec![Message::assistant_text("hello")]), true).await;
+    std::fs::write(s._env.data.join("config.toml"), "[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.shell\"\n[[allow]]\nid = \"loose\"\nmatch = \"tool\"\ntool = \"core.edit\"\n").unwrap();
+    let r = s.rpc("message/send", json!({"message": user("hello")})).await;
+    let owner = s.issuer.verify(&s.token).unwrap().owner;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let me = stewpot_core::ClientCtx { client_id: "c_test".into(), owner, scopes: stewpot_protocol::Scope::ALL.to_vec(), sessions: None, capabilities: Default::default(), outbound: tx };
+    let policy = s._env.engine.handle(&me, "policy/get", json!({"session_id": r["result"]["contextId"]})).await.unwrap();
+    assert!(policy["deny"].to_string().contains("mine") && !policy["allow"].to_string().contains("loose"), "{policy}");
+}

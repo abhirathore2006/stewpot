@@ -570,6 +570,14 @@ class ConfigSourceUser(TypedDict):
     kind: Literal["user"]
 
 
+class ConfigSourceUserLimits(TypedDict):
+    """Only what restricts in the computer's and the user's config files: their deny rules, and
+    having every call reviewed. For sessions nobody asked to load the rest into.
+    """
+
+    kind: Literal["user_limits"]
+
+
 class ConfigSourceProject(TypedDict):
     """The workspace's `.stewpot/` config, subject to project trust."""
 
@@ -598,6 +606,7 @@ class ConfigSourceImport(TypedDict):
 # named (SDK-15).
 ConfigSource = Union[
     "ConfigSourceUser",
+    "ConfigSourceUserLimits",
     "ConfigSourceProject",
     "ConfigSourceFolder",
     "ConfigSourceImport",

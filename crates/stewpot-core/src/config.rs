@@ -425,9 +425,20 @@ impl Loader<'_> {
             let user = self.data_dir.join("config.toml");
             self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
         }
+        if !wants_user && sources.contains(&ConfigSource::UserLimits) {
+            // Nothing that loosens comes along.
+            let mut rest = LoadedConfig::default();
+            if let Some(sys) = &self.system_path {
+                self.load_file(&mut rest, sys, policy::Layer::System, FlagSource::System, "system");
+            }
+            self.load_file(&mut rest, &self.data_dir.join("config.toml"), policy::Layer::User, FlagSource::User, "user");
+            out.deny = rest.deny;
+            out.review_all = rest.review_all;
+            out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
+        }
         for s in sources {
             match s {
-                ConfigSource::User => {}
+                ConfigSource::User | ConfigSource::UserLimits => {}
                 ConfigSource::Project => {
                     let ws = self.env.workspace.clone();
                     self.load_folder(&mut out, &trust, &ws, "project");
@@ -676,6 +687,22 @@ mod tests {
         let out = loader.load(&[ConfigSource::Project]);
         assert_eq!(out.allow.len(), 1);
         assert_eq!(out.instructions.len(), 1);
+    }
+
+    #[test]
+    fn the_users_limits_come_without_anything_that_loosens() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = "mode = \"auto\"\nreview_all = true\n[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.shell\"\n[[allow]]\nid=\"a\"\nmatch=\"tool\"\ntool=\"*\"\n[mcp_servers.x]\ncommand=\"true\"\n";
+        std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+        let e = env(dir.path());
+        let l = Loader { data_dir: dir.path(), system_path: None, env: &e };
+        assert!(l.load(&[]).deny.is_empty(), "nothing is loaded unnamed (SDK-15)");
+        for sources in [vec![ConfigSource::UserLimits], vec![ConfigSource::Project, ConfigSource::UserLimits]] {
+            let out = l.load(&sources);
+            assert_eq!(out.deny.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["mine"]);
+            assert!(out.review_all && out.allow.is_empty() && out.mcp_servers.is_empty() && out.mode.is_none());
+        }
+        assert_eq!(l.load(&[ConfigSource::User, ConfigSource::UserLimits]).deny.len(), 1, "once, not twice");
     }
 
     #[test]

@@ -408,6 +408,14 @@ export interface ConfigSourceUser {
   kind: "user";
 }
 
+/**
+ * Only what restricts in the computer's and the user's config files: their deny rules, and
+ * having every call reviewed. For sessions nobody asked to load the rest into.
+ */
+export interface ConfigSourceUserLimits {
+  kind: "user_limits";
+}
+
 /** The workspace's `.stewpot/` config, subject to project trust. */
 export interface ConfigSourceProject {
   kind: "project";
@@ -433,6 +441,7 @@ export interface ConfigSourceImport {
  */
 export type ConfigSource =
   | ConfigSourceUser
+  | ConfigSourceUserLimits
   | ConfigSourceProject
   | ConfigSourceFolder
   | ConfigSourceImport;

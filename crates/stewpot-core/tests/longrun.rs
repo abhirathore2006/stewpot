@@ -2465,3 +2465,17 @@ async fn only_an_administrator_brings_mcp_servers_and_only_who_answers_brings_al
     h.client.scopes = Scope::ALL.to_vec();
     h.call("session/create", session).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_scheduled_run_keeps_to_the_users_deny_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| Message::assistant_text("report written"));
+    let h = harness_at(dir.path(), model, true);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("config.toml"), "[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.shell\"\n").unwrap();
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
+    let run = h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+    let policy = h.call("policy/get", json!({"session_id": run["session_id"]})).await.unwrap();
+    assert!(policy["deny"].to_string().contains("mine"), "{policy}");
+}
