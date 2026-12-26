@@ -2509,6 +2509,16 @@ class SessionRewindResult(TypedDict):
     session: SessionInfo
 
 
+class SessionSetModelParams(TypedDict):
+    """`session/set_model` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
+    model: str
+
+
 # State of a session.
 SessionState = Literal[
     "idle",  # Waiting for a turn.
@@ -3016,11 +3026,13 @@ METHODS: Dict[str, MethodSpec] = {
     "scratch/read": MethodSpec("ScratchReadParams", "ScratchReadResult", "read_events"),
     "session/close": MethodSpec("SessionRef", "Empty", "send_turns"),
     "session/create": MethodSpec("SessionCreateParams", "SessionInfo", "send_turns"),
+    "session/delete": MethodSpec("SessionRef", "Empty", "manage_config"),
     "session/fork": MethodSpec("SessionForkParams", "SessionInfo", "send_turns"),
     "session/get": MethodSpec("SessionRef", "SessionInfo", "read_events"),
     "session/list": MethodSpec("SessionListParams", "SessionListResult", "read_events"),
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
+    "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
@@ -3293,6 +3305,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["session/delete"], params: SessionRef
+    ) -> Empty: ...
+
+    @overload
+    async def request(
         self, method: Literal["session/fork"], params: SessionForkParams
     ) -> SessionInfo: ...
 
@@ -3315,6 +3332,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/rewind"], params: SessionRewindParams
     ) -> SessionRewindResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/set_model"], params: SessionSetModelParams
+    ) -> SessionInfo: ...
 
     @overload
     async def request(

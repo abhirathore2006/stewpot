@@ -42,6 +42,24 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             session_close(rt, client, &r.session_id).await?;
             ok(Empty {})
         }
+        "session/delete" => {
+            session_delete(rt, client, &params::<SessionRef>(p)?.session_id).await?;
+            ok(Empty {})
+        }
+        "session/set_model" => {
+            let r: SessionSetModelParams = params(p)?;
+            if rt.cfg.providers.resolve(&r.model).is_none_or(|(_, m)| m.trim().is_empty()) || r.model.len() > 200 {
+                return Err(RpcError::invalid_params(format!("no provider for model {}", r.model)));
+            }
+            let s = live_session(rt, client, &r.session_id).await?;
+            let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
+            if old != r.model {
+                let what = format!("model: {old} to {}", r.model);
+                s.emit(EventKind::ConfigChanged { what, origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
+                s.save_meta();
+            }
+            ok(s.info())
+        }
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
@@ -638,6 +656,48 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     }
     crate::extras::on_close(rt, id);
     lock(&rt.sessions).remove(id);
+    Ok(())
+}
+
+/// Delete a session and the subagent sessions below it, with their scratchpads. Refused while any of
+/// them works, here or in another process, and for the session an agent lives in.
+async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
+    check_visible(rt, client, id)?;
+    if let Some(agent) = crate::agents::name_of_session(rt, id) {
+        return Err(RpcError::conflict(format!("this session belongs to the agent {agent}; delete the agent first")));
+    }
+    let all = rt.all_meta();
+    let mut found = vec![id.clone()];
+    let mut at = 0;
+    while let Some(parent) = found.get(at).cloned() {
+        let below = |m: &&SessionMeta| m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent);
+        found.extend(all.iter().filter(below).map(|m| m.session_id.clone()).filter(|c| !found.contains(c)).collect::<Vec<_>>());
+        at += 1;
+    }
+    let working = || found.iter().any(|i| rt.live(i).is_some_and(|s| lock(&s.turn).is_some()));
+    if working() {
+        return Err(RpcError::conflict("the session is working; stop it first"));
+    }
+    // Subagents first, so that an interrupted delete can be asked for again.
+    for i in found.iter().rev() {
+        let Some(meta) = rt.meta(i) else { continue };
+        if rt.live(i).is_some() {
+            session_close(rt, client, i).await?;
+        }
+        // Nobody opens it again meanwhile.
+        let _g = rt.open_lock.lock().await;
+        let gone = !rt.live(i).is_some_and(|s| lock(&s.turn).is_some())
+            && rt.store.delete_session(i).map_err(|e| RpcError::internal(format!("could not delete the session: {e}")))?;
+        if !gone {
+            return Err(RpcError::conflict("the session is in use, perhaps by another Stewpot process; try again when it is not"));
+        }
+        // Only a folder made for this session: older records may name any path.
+        let scratch = rt.scratch_of(&meta);
+        if scratch == rt.cfg.scratch_dir.join(&i.0) {
+            let _ = std::fs::remove_dir_all(scratch);
+        }
+    }
+    tracing::info!(session = %id, client = %client.client_id, "deleted a session");
     Ok(())
 }
 

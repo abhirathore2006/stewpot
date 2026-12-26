@@ -124,6 +124,8 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A subagent escapes its parent | Child policy is derived with `derive_child`, keeps the parent's deny rules, gets the stricter mode and a subset of tools, never client tools. Depth and count are capped. |
 | Sessions message each other into a loop | Same-owner only, hop limit 4, 50 messages per session, content labelled untrusted. |
 | A schedule runs with more power than its creator | Auto and dangerous schedules need `change_mode` and an enforcing sandbox. The creator's scopes are stored with the schedule. |
+| A client deletes the history of a session it should not touch | `session/delete` needs `manage_config` and hides sessions of other owners or outside the token's sessions. It refuses while the session or a subagent of it works, while another process has it open, and for the session an agent lives in. Editors get it only with `stewpot acp --allow-delete`; without that it is neither advertised nor accepted. The audit record of a deleted session goes with it. |
+| An editor picks a mode or model the operator did not mean to offer | The ACP mode option has no dangerous mode, and the model option holds only the session's own model and those given with `--offer-model`. |
 | Adapter HTTP endpoints (A2A, AG-UI) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
 
 ## Known holes and limits

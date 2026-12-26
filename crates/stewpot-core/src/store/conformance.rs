@@ -11,6 +11,7 @@ pub fn check(open: &dyn Fn() -> Arc<dyn Store>) {
     bad_keys(open);
     logs(open);
     one_writer(open);
+    deletion(open);
     locks(open);
     concurrent_puts(open);
 }
@@ -69,6 +70,27 @@ fn one_writer(open: &dyn Fn() -> Arc<dyn Store>) {
     assert!(b.open_log(&crate::ids::new_session_id()).unwrap().is_some(), "other logs are free");
     drop(first);
     assert!(b.open_log(&id).unwrap().is_some());
+}
+
+fn deletion(open: &dyn Fn() -> Arc<dyn Store>) {
+    let (a, b) = (open(), open());
+    let (id, other) = (crate::ids::new_session_id(), crate::ids::new_session_id());
+    let key = |id: &stewpot_protocol::SessionId, name: &str| format!("sessions/{}/{name}", id.0);
+    a.open_log(&other).unwrap().unwrap().0.append(1, "keep").unwrap();
+    a.put(&key(&other, "meta.json"), b"keep").unwrap();
+    let (mut w, _) = a.open_log(&id).unwrap().unwrap();
+    w.append(1, "one").unwrap();
+    a.put(&key(&id, "meta.json"), b"x").unwrap();
+    a.put(&key(&id, "deep/er.bin"), b"x").unwrap();
+    assert!(!b.delete_session(&id).unwrap(), "not while someone writes it");
+    assert_eq!((b.read_log(&id).unwrap().len(), b.get(&key(&id, "meta.json")).unwrap().is_some()), (1, true));
+    drop(w);
+    assert!(b.delete_session(&id).unwrap());
+    assert!(a.read_log(&id).unwrap().is_empty() && a.get(&key(&id, "meta.json")).unwrap().is_none());
+    assert!(a.get(&key(&id, "deep/er.bin")).unwrap().is_none() && !a.list("sessions").unwrap().contains(&id.0));
+    assert!(a.delete_session(&id).unwrap(), "deleting again is fine");
+    assert!(a.delete_session(&stewpot_protocol::SessionId("../x".into())).is_err());
+    assert_eq!((a.read_log(&other).unwrap().len(), a.get(&key(&other, "meta.json")).unwrap().is_some()), (1, true));
 }
 
 fn locks(open: &dyn Fn() -> Arc<dyn Store>) {

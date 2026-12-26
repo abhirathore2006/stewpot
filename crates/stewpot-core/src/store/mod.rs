@@ -55,6 +55,10 @@ pub trait Store: Send + Sync {
     /// writer has the log open. A line that was only partly written is left out.
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>>;
 
+    /// Delete a session: its log and every record below `sessions/<id>`. False, with nothing
+    /// deleted, while a writer has the log open. A session that is not there counts as deleted.
+    fn delete_session(&self, id: &SessionId) -> io::Result<bool>;
+
     /// Read a record.
     fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>>;
 

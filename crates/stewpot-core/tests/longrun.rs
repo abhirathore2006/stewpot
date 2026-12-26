@@ -828,6 +828,9 @@ impl stewpot_core::store::Store for FullDisk {
     fn read_log(&self, id: &SessionId) -> std::io::Result<Vec<String>> {
         self.inner.read_log(id)
     }
+    fn delete_session(&self, id: &SessionId) -> std::io::Result<bool> {
+        self.inner.delete_session(id)
+    }
     fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
         self.inner.get(key)
     }
@@ -2280,4 +2283,39 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     assert!(cwd.as_str().unwrap().ends_with("ws"));
     assert!(!h.ws.join("no.json").exists());
     assert!(notices_of(&h).await.notices.is_empty(), "a hook does not turn notices on");
+}
+
+#[tokio::test]
+async fn deleting_a_session_takes_its_subagents_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__agent", json!({"task": "count"})), Message::assistant_text("2"), Message::assistant_text("two")]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "how many?").await;
+    let other = h.create(json!({})).await;
+    let agent = h.call("agent/create", json!({"name": "ann", "session": {"workspace": h.ws.display().to_string()}})).await.unwrap()["session_id"].clone();
+    let count = |v: Value| v["sessions"].as_array().unwrap().len();
+    assert_eq!(count(h.call("session/list", json!({})).await.unwrap()), 4);
+
+    let mut weak = ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns], ..h.client.clone() };
+    let refused = h.engine.handle(&weak, "session/delete", json!({"session_id": id})).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorCode::Forbidden);
+    weak = ClientCtx { owner: "someone".into(), ..h.client.clone() };
+    let refused = h.engine.handle(&weak, "session/delete", json!({"session_id": id})).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorCode::NotFound);
+    let refused = h.call("session/delete", json!({"session_id": agent})).await.unwrap_err();
+    assert!(refused.message.contains("agent ann"), "{refused}");
+
+    // Another process, here a second engine on the same data, has it open.
+    let second = harness_at(dir.path(), model.clone(), false);
+    let refused = second.call("session/delete", json!({"session_id": other})).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorCode::Conflict, "{refused}");
+    assert_eq!(count(second.call("session/list", json!({})).await.unwrap()), 4);
+
+    h.call("session/delete", json!({"session_id": id})).await.unwrap();
+    assert_eq!(count(h.call("session/list", json!({})).await.unwrap()), 2, "the session and its subagent are gone");
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("data/sessions")).unwrap().flatten().collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(!dir.path().join("scratch").join(&id).exists() && dir.path().join("scratch").join(&other).exists());
+    h.turn(&other, "still there?").await;
 }

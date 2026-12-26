@@ -1842,6 +1842,14 @@ export interface SessionRewindResult {
   session: SessionInfo;
 }
 
+/** `session/set_model` parameters. */
+export interface SessionSetModelParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Model for the next turn on, as `provider/model`. A running turn keeps the one it has. */
+  model: string;
+}
+
 /** State of a session. */
 export type SessionState =
   | "idle" // Waiting for a turn.
@@ -2210,11 +2218,13 @@ export interface Methods {
   "scratch/read": { params: ScratchReadParams; result: ScratchReadResult };
   "session/close": { params: SessionRef; result: Empty };
   "session/create": { params: SessionCreateParams; result: SessionInfo };
+  "session/delete": { params: SessionRef; result: Empty };
   "session/fork": { params: SessionForkParams; result: SessionInfo };
   "session/get": { params: SessionRef; result: SessionInfo };
   "session/list": { params: SessionListParams; result: SessionListResult };
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams; result: SessionRewindResult };
+  "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
   "task/cancel": { params: TaskRef; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
@@ -2282,11 +2292,13 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "scratch/read": "read_events",
   "session/close": "send_turns",
   "session/create": "send_turns",
+  "session/delete": "manage_config",
   "session/fork": "send_turns",
   "session/get": "read_events",
   "session/list": "read_events",
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
+  "session/set_model": "send_turns",
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",

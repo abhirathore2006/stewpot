@@ -393,6 +393,15 @@ pub struct SessionListResult {
     pub sessions: Vec<SessionInfo>,
 }
 
+/// `session/set_model` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSetModelParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
+    pub model: String,
+}
+
 /// `session/rewind` parameters (STB-3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRewindParams {
@@ -1489,6 +1498,8 @@ methods! {
     SessionList = "session/list", Some(Scope::ReadEvents), SessionListParams => SessionListResult;
     SessionGet = "session/get", Some(Scope::ReadEvents), SessionRef => SessionInfo;
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
+    SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
+    SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     TurnSend = "turn/send", Some(Scope::SendTurns), TurnSendParams => TurnSendResult;
     TurnInterrupt = "turn/interrupt", Some(Scope::SendTurns), SessionRef => Empty;

@@ -2,12 +2,14 @@
 
 mod common;
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use common::{call, env, Env, Scripted};
 use serde_json::{json, Value};
 use stewpot_adapters::{serve_acp, AcpConfig};
-use stewpot_protocol::Message;
+use stewpot_protocol::{Message, Scope};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 struct Editor {
@@ -17,11 +19,52 @@ struct Editor {
     _env: Env,
 }
 
-fn start(model: std::sync::Arc<Scripted>, operator_enabled: bool) -> Editor {
-    let env = env(model);
+/// Check a value against a type of the published ACP v1 schema (schema-v1.39.1 of
+/// github.com/agentclientprotocol/agent-client-protocol, Apache-2.0).
+fn conforms(kind: &str, v: &Value) {
+    static SCHEMA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("data/acp-v1.schema.json")).unwrap());
+    static BUILT: LazyLock<Mutex<HashMap<String, Arc<jsonschema::JSONSchema>>>> = LazyLock::new(Default::default);
+    let validator = BUILT
+        .lock()
+        .unwrap()
+        .entry(kind.to_string())
+        .or_insert_with(|| {
+            assert!(SCHEMA["$defs"].get(kind).is_some(), "ACP has no type {kind}");
+            let schema = json!({"$schema": SCHEMA["$schema"], "$ref": format!("#/$defs/{kind}"), "$defs": SCHEMA["$defs"]});
+            Arc::new(jsonschema::JSONSchema::options().compile(&schema).unwrap())
+        })
+        .clone();
+    if let Err(errors) = validator.validate(v) {
+        let all: Vec<String> = errors.map(|e| format!("{e} at {}", e.instance_path)).collect();
+        panic!("not a valid {kind}: {all:?}: {v}");
+    };
+}
+
+/// The type of a method's result.
+fn result_type(method: &str) -> &'static str {
+    match method {
+        "initialize" => "InitializeResponse",
+        "session/new" => "NewSessionResponse",
+        "session/load" => "LoadSessionResponse",
+        "session/resume" => "ResumeSessionResponse",
+        "session/list" => "ListSessionsResponse",
+        "session/close" => "CloseSessionResponse",
+        "session/delete" => "DeleteSessionResponse",
+        "session/prompt" => "PromptResponse",
+        "session/set_mode" => "SetSessionModeResponse",
+        "session/set_config_option" => "SetSessionConfigOptionResponse",
+        other => panic!("no result type for {other}"),
+    }
+}
+
+fn start(model: Arc<Scripted>, operator_enabled: bool) -> Editor {
+    connect(env(model), AcpConfig { operator_enabled, ..Default::default() })
+}
+
+fn connect(env: Env, cfg: AcpConfig) -> Editor {
     let (client_w, agent_r) = tokio::io::duplex(1 << 20);
     let (agent_w, client_r) = tokio::io::duplex(1 << 20);
-    let cfg = AcpConfig { owner: Some("tester".into()), operator_enabled, ..Default::default() };
+    let cfg = AcpConfig { owner: Some("tester".into()), ..cfg };
     tokio::spawn(serve_acp(env.engine.clone(), agent_r, agent_w, cfg));
     Editor { w: client_w, r: BufReader::new(client_r).lines(), next: 1, _env: env }
 }
@@ -39,7 +82,17 @@ impl Editor {
 
     async fn recv(&mut self) -> Value {
         let line = tokio::time::timeout(Duration::from_secs(20), self.r.next_line()).await.expect("timed out").unwrap().expect("eof");
-        serde_json::from_str(&line).unwrap()
+        let v: Value = serde_json::from_str(&line).unwrap();
+        match v["method"].as_str() {
+            Some("session/update") => conforms("SessionNotification", &v["params"]),
+            Some("session/request_permission") => conforms("RequestPermissionRequest", &v["params"]),
+            Some(other) => panic!("unexpected {other}"),
+            None => {}
+        }
+        if let Some(e) = v.get("error") {
+            conforms("Error", e);
+        }
+        v
     }
 
     /// Send a request; collect notifications until its response. `on_request`
@@ -68,6 +121,9 @@ impl Editor {
             } else if m.get("method").is_some() {
                 notes.push(m);
             } else if m["id"] == json!(id) {
+                if let Some(r) = m.get("result") {
+                    conforms(result_type(method), r);
+                }
                 return (m, notes);
             }
         }
@@ -220,9 +276,137 @@ async fn methods_need_initialize_and_known_sessions() {
     assert_eq!(r["error"]["code"], -32600);
     ed.simple("initialize", json!({"protocolVersion": 1})).await;
     let r = ed.simple("session/prompt", json!({"sessionId": "nope", "prompt": [{"type": "text", "text": "x"}]})).await;
-    assert_eq!(r["error"]["code"], -32602);
+    assert_eq!((&r["error"]["code"], &r["error"]["data"]["sessionId"]), (&json!(-32002), &json!("nope")));
     let r = ed.simple("session/new", json!({"cwd": "relative/path"})).await;
     assert_eq!(r["error"]["code"], -32602);
     let r = ed.simple("does/not/exist", json!({})).await;
     assert_eq!(r["error"]["code"], -32601);
+}
+
+fn deleting() -> AcpConfig {
+    let mut scopes = AcpConfig::default().scopes;
+    scopes.push(Scope::ManageConfig);
+    AcpConfig { operator_enabled: true, scopes, ..Default::default() }
+}
+
+fn prompt(sid: &str, text: &str) -> Value {
+    json!({"sessionId": sid, "prompt": [{"type": "text", "text": text}]})
+}
+
+#[tokio::test]
+async fn sessions_are_listed_resumed_closed_and_deleted() {
+    let mut ed = connect(env(Scripted::new(vec![])), deleting());
+    let sid = ed.init_and_new().await;
+    let ws = ed.ws();
+    ed.simple("session/prompt", prompt(&sid, "\n  Fix the cart total\nand more")).await;
+
+    let r = ed.simple("session/list", json!({"cwd": ws})).await;
+    let found = &r["result"]["sessions"][0];
+    assert_eq!((found["sessionId"].as_str(), found["title"].as_str()), (Some(&*sid), Some("Fix the cart total")), "{r}");
+    assert!(found["updatedAt"].as_str().unwrap() > "2026", "{r}");
+    let elsewhere = ed.simple("session/list", json!({"cwd": ed._env.dir.path()})).await;
+    assert_eq!(elsewhere["result"]["sessions"], json!([]));
+    assert_eq!(ed.simple("session/list", json!({"cursor": "made up"})).await["error"]["code"], -32602);
+    assert_eq!(ed.simple("session/list", json!({"cwd": "relative"})).await["error"]["code"], -32602);
+
+    // Closed: not active any more, but still there to continue, without a replay.
+    assert_eq!(ed.simple("session/close", json!({"sessionId": sid})).await["result"], json!({}));
+    assert_eq!(ed.simple("session/close", json!({"sessionId": sid})).await["result"], json!({}), "closing again is fine");
+    assert_eq!(ed.simple("session/prompt", prompt(&sid, "x")).await["error"]["code"], -32002);
+    let wrong = ed.simple("session/resume", json!({"sessionId": sid, "cwd": ed._env.dir.path(), "mcpServers": []})).await;
+    assert_eq!(wrong["error"]["code"], -32602, "{wrong}");
+    let (r, notes) = ed.request("session/resume", json!({"sessionId": sid, "cwd": ws, "mcpServers": []}), |_| None, |_| vec![]).await;
+    assert_eq!(r["result"]["modes"]["currentModeId"], "manual", "{r}");
+    assert!(updates(&notes).is_empty(), "nothing is replayed: {notes:?}");
+    assert_eq!(ed.simple("session/prompt", prompt(&sid, "go on")).await["result"]["stopReason"], "end_turn");
+
+    assert_eq!(ed.simple("session/delete", json!({"sessionId": sid})).await["result"], json!({}));
+    assert_eq!(ed.simple("session/list", json!({})).await["result"]["sessions"], json!([]));
+    assert_eq!(ed.simple("session/delete", json!({"sessionId": sid})).await["result"], json!({}), "deleting again is fine");
+    assert_eq!(ed.simple("session/load", json!({"sessionId": sid, "cwd": ws, "mcpServers": []})).await["error"]["code"], -32002);
+    let dir = ed._env.data.join("sessions").join(&sid);
+    assert!(!dir.exists() && !ed._env.dir.path().join("scratch").join(&sid).exists());
+}
+
+#[tokio::test]
+async fn deleting_is_offered_only_with_the_scope_and_never_removes_a_working_session() {
+    let mut ed = start(Scripted::new(vec![]), true);
+    let r = ed.simple("initialize", json!({"protocolVersion": 1})).await;
+    assert_eq!(r["result"]["agentCapabilities"]["sessionCapabilities"], json!({"list": {}, "resume": {}, "close": {}}));
+    assert_eq!(ed.simple("session/delete", json!({"sessionId": "x"})).await["error"]["code"], -32601);
+
+    let mut ed = connect(env(Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"}))])), deleting());
+    let r = ed.simple("initialize", json!({"protocolVersion": 1})).await;
+    assert_eq!(r["result"]["agentCapabilities"]["sessionCapabilities"]["delete"], json!({}));
+    let ws = ed.ws();
+    let sid = ed.simple("session/new", json!({"cwd": ws, "mcpServers": []})).await["result"]["sessionId"].as_str().unwrap().to_string();
+    // While the agent waits for permission, a delete is refused and a close ends the prompt.
+    ed.send(json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": prompt(&sid, "read")})).await;
+    while ed.recv().await["method"] != "session/request_permission" {}
+    ed.send(json!({"jsonrpc": "2.0", "id": "d", "method": "session/delete", "params": {"sessionId": sid}})).await;
+    let refused = ed.recv().await;
+    assert_eq!((&refused["id"], &refused["error"]["data"]["code"]), (&json!("d"), &json!("conflict")), "{refused}");
+    ed.send(json!({"jsonrpc": "2.0", "id": "c", "method": "session/close", "params": {"sessionId": sid}})).await;
+    let mut answers = HashMap::new();
+    while answers.len() < 2 {
+        let m = ed.recv().await;
+        if let Some(id) = m["id"].as_str() {
+            answers.insert(id.to_string(), m["result"].clone());
+        }
+    }
+    assert_eq!((&answers["p"]["stopReason"], &answers["c"]), (&json!("cancelled"), &json!({})));
+    assert_eq!(ed.simple("session/delete", json!({"sessionId": sid})).await["result"], json!({}));
+}
+
+#[tokio::test]
+async fn mode_and_model_are_options() {
+    let cfg = AcpConfig { operator_enabled: true, models: vec!["fake/m2".into()], ..Default::default() };
+    let mut ed = connect(env(Scripted::new(vec![])), cfg);
+    ed.simple("initialize", json!({"protocolVersion": 1})).await;
+    let ws = ed.ws();
+    let r = ed.simple("session/new", json!({"cwd": ws, "mcpServers": []})).await;
+    let options = &r["result"]["configOptions"];
+    assert_eq!((&options[0]["id"], &options[1]["id"], &options[1]["currentValue"]), (&json!("mode"), &json!("model"), &json!("fake/m1")), "{r}");
+    let sid = r["result"]["sessionId"].clone();
+    let set = |id: &str, v: Value| json!({"sessionId": sid, "configId": id, "value": v});
+    let r = ed.simple("session/set_config_option", set("model", json!("fake/m2"))).await;
+    assert_eq!(r["result"]["configOptions"][1]["currentValue"], "fake/m2", "{r}");
+    let r = ed.simple("session/set_config_option", set("model", json!("fake/m1"))).await;
+    assert_eq!(r["result"]["configOptions"][1]["currentValue"], "fake/m1", "the first one can be chosen again: {r}");
+    ed.simple("session/set_config_option", set("model", json!("fake/m2"))).await;
+    let (r, notes) = ed.request("session/set_config_option", set("mode", json!("plan")), |_| None, |_| vec![]).await;
+    assert_eq!(r["result"]["configOptions"][0]["currentValue"], "plan", "{r}");
+    assert_eq!(updates(&notes)[0]["currentModeId"], "plan");
+    let (_, notes) = ed.request("session/set_mode", json!({"sessionId": sid, "modeId": "manual"}), |_| None, |_| vec![]).await;
+    assert_eq!(updates(&notes)[0]["configOptions"][0]["currentValue"], "manual");
+    for (id, v) in [("model", json!("fake/m3")), ("mode", json!("dangerous")), ("mode", json!(true)), ("speed", json!("x"))] {
+        assert_eq!(ed.simple("session/set_config_option", set(id, v.clone())).await["error"]["code"], -32602, "{id} {v}");
+    }
+    // The next turn uses the model that was set.
+    ed.simple("session/prompt", json!({"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})).await;
+    let log = std::fs::read_to_string(ed._env.data.join("sessions").join(sid.as_str().unwrap()).join("events.jsonl")).unwrap();
+    assert!(log.contains("model: fake/m1 to fake/m2") && log.lines().any(|l| l.contains("\"model.message\"") && l.contains("m2")), "{log}");
+}
+
+#[tokio::test]
+async fn long_lists_come_in_pages() {
+    let mut ed = start(Scripted::new(vec![]), true);
+    ed.simple("initialize", json!({"protocolVersion": 1})).await;
+    let ws = ed.ws();
+    let mut made = std::collections::BTreeSet::new();
+    for _ in 0..27 {
+        let r = ed.simple("session/new", json!({"cwd": ws, "mcpServers": []})).await;
+        made.insert(r["result"]["sessionId"].as_str().unwrap().to_string());
+    }
+    let one = ed.simple("session/list", json!({})).await["result"].clone();
+    let two = ed.simple("session/list", json!({"cursor": one["nextCursor"]})).await["result"].clone();
+    assert!(two.get("nextCursor").is_none());
+    let all: Vec<String> = [&one, &two].iter().flat_map(|p| p["sessions"].as_array().unwrap()).map(|s| s["sessionId"].as_str().unwrap().to_string()).collect();
+    assert_eq!((all.len(), all.into_iter().collect::<std::collections::BTreeSet<_>>()), (27, made));
+}
+
+#[test]
+#[should_panic(expected = "not a valid SessionNotification")]
+fn the_schema_check_finds_mistakes() {
+    conforms("SessionNotification", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "title": "no id"}}));
 }

@@ -116,6 +116,30 @@ impl Store for FileStore {
         Ok(complete_lines(&self.session_dir(id)?.join("events.jsonl"))?.0)
     }
 
+    fn delete_session(&self, id: &SessionId) -> io::Result<bool> {
+        let dir = self.session_dir(id)?;
+        // Nothing here may lead out of the store.
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a folder", dir.display()))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        }
+        let Some(lock) = lock_file(&dir.join("writer.lock"), LOCK_RETRIES)? else { return Ok(false) };
+        // Without its meta the session is gone for everyone, so an interrupted delete leaves no half session.
+        self.delete(&format!("sessions/{}/meta.json", id.0))?;
+        for e in std::fs::read_dir(&dir)?.flatten().filter(|e| e.file_name() != "writer.lock") {
+            if e.file_type()?.is_dir() {
+                std::fs::remove_dir_all(e.path())?;
+            } else {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+        drop(lock);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(true)
+    }
+
     fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.path(key)?) {
             Ok(b) => Ok(Some(b)),

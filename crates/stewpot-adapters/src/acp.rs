@@ -9,9 +9,14 @@
 //! | `initialize`                       | (answered locally; pins [`ACP_PROTOCOL_VERSION`]) |
 //! | `session/new`                      | `session/create` + `events/subscribe`           |
 //! | `session/load`                     | `session/resume`, history replayed as updates   |
+//! | `session/resume`                   | `session/resume`, nothing replayed              |
+//! | `session/list`                     | `session/list`, without subagent sessions       |
+//! | `session/close`                    | `session/close`, for a session open on this connection |
+//! | `session/delete`                   | `session/delete`; needs the `manage_config` scope |
 //! | `session/prompt`                   | `turn/send`, events streamed as `session/update` until `turn.finished` |
 //! | `session/cancel` (notification)    | `turn/interrupt`                                |
 //! | `session/set_mode`                 | `mode/set` (never `dangerous`)                  |
+//! | `session/set_config_option`        | `mode/set` or `session/set_model`               |
 //! | `session/request_permission` (to the client) | `approval.requested` → `approval/respond` |
 //!
 //! Event mapping ([`AcpMapper`]): `model.delta` → `agent_message_chunk` /
@@ -36,11 +41,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use stewpot_core::{ClientCtx, Engine};
+use stewpot_core::{paths::normalize, ClientCtx, Engine};
 use stewpot_protocol::limits::{json_depth, Limits};
 use stewpot_protocol::{
-    ApprovalDecision, ErrorCode, Event, EventKind, McpServerSpec, Mode, RpcError, Scope, SessionId, ToolOutcome,
-    TurnSendResult,
+    ApprovalDecision, ErrorCode, Event, EventKind, McpServerSpec, Mode, ParentKind, RpcError, Scope, SessionId, SessionInfo,
+    SessionListResult, ToolOutcome, TurnSendResult,
 };
 use stewpot_server::{FrameReader, Inbound, LineReader};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -66,6 +71,16 @@ pub mod method {
     pub const SESSION_NEW: &str = "session/new";
     /// Client → agent: load an existing session.
     pub const SESSION_LOAD: &str = "session/load";
+    /// Client → agent: continue an existing session without replaying it.
+    pub const SESSION_RESUME: &str = "session/resume";
+    /// Client → agent: existing sessions, in pages.
+    pub const SESSION_LIST: &str = "session/list";
+    /// Client → agent: stop a session's work and let go of it.
+    pub const SESSION_CLOSE: &str = "session/close";
+    /// Client → agent: remove a session from the history.
+    pub const SESSION_DELETE: &str = "session/delete";
+    /// Client → agent: change a configuration option.
+    pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
     /// Client → agent: user prompt; answered when the turn ends.
     pub const SESSION_PROMPT: &str = "session/prompt";
     /// Client → agent notification: cancel the running prompt.
@@ -92,6 +107,8 @@ pub mod update {
     pub const TOOL_CALL_UPDATE: &str = "tool_call_update";
     /// The session mode changed.
     pub const CURRENT_MODE_UPDATE: &str = "current_mode_update";
+    /// A configuration option changed.
+    pub const CONFIG_OPTION_UPDATE: &str = "config_option_update";
 }
 
 /// Field names used on the wire.
@@ -177,6 +194,9 @@ pub struct AcpConfig {
     pub operator_enabled: bool,
     /// Session settings. The workspace is the editor's `cwd`.
     pub session: SessionDefaults,
+    /// Models the user may switch to, besides the one a session has. Without any there is no
+    /// model option.
+    pub models: Vec<String>,
     /// Start the MCP servers the editor passes in `session/new`. Off by default:
     /// the operator decides which servers run.
     pub allow_client_mcp_servers: bool,
@@ -193,6 +213,7 @@ impl Default for AcpConfig {
             scopes: stewpot_auth::presets::interactive(),
             operator_enabled: false,
             session: SessionDefaults::default(),
+            models: vec![],
             allow_client_mcp_servers: false,
             permission_timeout: Duration::from_secs(600),
             limits: Limits::default(),
@@ -276,9 +297,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Sessions in one page of `session/list`.
+const PAGE: usize = 25;
+/// Longest title made from a first message (characters).
+const MAX_TITLE: usize = 80;
+
 struct AcpSession {
     id: SessionId,
     workspace: String,
+    /// The model it had when it was opened here, so that the user can go back to it.
+    model: String,
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>,
     cancelled: AtomicBool,
 }
@@ -308,6 +336,13 @@ impl AcpError {
     }
     fn invalid_params(message: impl Into<String>) -> Self {
         Self::new(-32602, message)
+    }
+    fn unknown_session(id: &str) -> Self {
+        AcpError { data: Some(json!({field::SESSION_ID: id})), ..Self::new(-32002, "no such session on this connection") }
+    }
+    /// For a request that names a session: a missing one gets the error ACP has for it.
+    fn of_session(e: RpcError, id: &SessionId) -> Self {
+        if e.kind() == ErrorCode::NotFound { Self::unknown_session(&id.0) } else { e.into() }
     }
 }
 
@@ -401,6 +436,11 @@ impl Conn {
             method::AUTHENTICATE => Ok(json!({})),
             method::SESSION_NEW => self.session_new(&params).await,
             method::SESSION_LOAD => self.session_load(&params).await,
+            method::SESSION_RESUME => self.session_resume(&params).await,
+            method::SESSION_LIST => self.session_list(&params).await,
+            method::SESSION_CLOSE => self.session_close(&params).await,
+            method::SESSION_DELETE if self.may_delete() => self.session_delete(&params).await,
+            method::SESSION_SET_CONFIG_OPTION => self.set_config_option(&params).await,
             method::SESSION_PROMPT => self.prompt(&params).await,
             method::SESSION_SET_MODE => self.set_mode(&params).await,
             _ => Err(AcpError::new(-32601, format!("method not found: {m}"))),
@@ -409,6 +449,10 @@ impl Conn {
 
     fn initialize(&self, _params: &Value) -> Value {
         self.initialized.store(true, Ordering::SeqCst);
+        let mut session = json!({"list": {}, "resume": {}, "close": {}});
+        if self.may_delete() {
+            session["delete"] = json!({});
+        }
         // Version negotiation: answer with the version we speak; the client
         // disconnects if it cannot speak it.
         json!({
@@ -417,6 +461,7 @@ impl Conn {
                 "loadSession": true,
                 "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                 "mcpCapabilities": {"http": self.cfg.allow_client_mcp_servers, "sse": false},
+                "sessionCapabilities": session,
             },
             "authMethods": [],
             "agentInfo": {"name": "stewpot", "version": env!("CARGO_PKG_VERSION")},
@@ -465,14 +510,16 @@ impl Conn {
     }
 
     /// Register a route for a session's events and subscribe from `from_seq`.
-    async fn attach(&self, id: &SessionId, workspace: String, from_seq: u64) -> Result<(), AcpError> {
+    async fn attach(&self, info: &SessionInfo, from_seq: u64) -> Result<(), AcpError> {
+        let id = &info.session_id;
         let (tx, rx) = mpsc::unbounded_channel();
         lock(&self.routes).insert(id.0.clone(), tx);
         lock(&self.sessions).insert(
             id.0.clone(),
             Arc::new(AcpSession {
                 id: id.clone(),
-                workspace,
+                workspace: info.workspace.clone(),
+                model: info.model.clone(),
                 events: tokio::sync::Mutex::new(rx),
                 cancelled: AtomicBool::new(false),
             }),
@@ -509,20 +556,194 @@ impl Conn {
             name: None,
         };
         let info = create_session(&self.engine, &self.ctx, spec).await?;
-        self.attach(&info.session_id, info.workspace.clone(), info.last_seq + 1).await?;
-        Ok(json!({field::SESSION_ID: info.session_id, "modes": Self::modes(info.mode)}))
+        self.attach(&info, info.last_seq + 1).await?;
+        Ok(json!({field::SESSION_ID: info.session_id, "modes": Self::modes(info.mode), "configOptions": self.config_options(&info)}))
+    }
+
+    /// The `sessionId` parameter, and whether it could be a session here at all.
+    fn session_id(params: &Value) -> Result<(SessionId, bool), AcpError> {
+        let id = params.get(field::SESSION_ID).and_then(|c| c.as_str()).ok_or_else(|| AcpError::invalid_params("sessionId is required"))?;
+        let id = SessionId(id.to_string());
+        let ok = id.is_well_formed();
+        Ok((id, ok))
+    }
+
+    /// Open the stored session a `session/load` or `session/resume` names, in the folder it has.
+    async fn reopen(&self, params: &Value) -> Result<SessionInfo, AcpError> {
+        let (id, ok) = Self::session_id(params)?;
+        if !ok {
+            return Err(AcpError::unknown_session(&id.0));
+        }
+        let info: SessionInfo = common::call(&self.engine, &self.ctx, "session/get", json!({"session_id": id}))
+            .await
+            .map_err(|e| AcpError::of_session(e, &id))?;
+        let cwd = params.get("cwd").and_then(|c| c.as_str()).ok_or_else(|| AcpError::invalid_params("cwd is required"))?;
+        if normalize(Path::new(cwd)).display().to_string() != info.workspace {
+            return Err(AcpError::invalid_params(format!("this session works in {}, not in {cwd}", info.workspace)));
+        }
+        if params.get("mcpServers").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
+            tracing::info!("a reopened session keeps the MCP servers it was created with");
+        }
+        common::resume_session(&self.engine, &self.ctx, &id, FLAG_ACP, self.cfg.operator_enabled)
+            .await
+            .map_err(|e| AcpError::of_session(e, &id))
+    }
+
+    async fn session_resume(&self, params: &Value) -> Result<Value, AcpError> {
+        let info = self.reopen(params).await?;
+        if !lock(&self.sessions).contains_key(&info.session_id.0) {
+            self.attach(&info, info.last_seq + 1).await?;
+        }
+        Ok(json!({"modes": Self::modes(info.mode), "configOptions": self.config_options(&info)}))
+    }
+
+    async fn session_list(&self, params: &Value) -> Result<Value, AcpError> {
+        let mut filter = json!({});
+        if let Some(cwd) = params.get("cwd").and_then(|c| c.as_str()) {
+            if !Path::new(cwd).is_absolute() {
+                return Err(AcpError::invalid_params("cwd must be an absolute path"));
+            }
+            filter["workspace"] = json!(cwd);
+        }
+        let mut found: SessionListResult = common::call(&self.engine, &self.ctx, "session/list", filter).await?;
+        found.sessions.retain(|s| s.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent));
+        // The cursor is the last session of the page before.
+        let start = match params.get("cursor").and_then(|c| c.as_str()) {
+            None => 0,
+            Some(c) => 1 + found.sessions.iter().position(|s| s.session_id.0 == c).ok_or_else(|| AcpError::invalid_params("this cursor is not valid (any more); list from the start"))?,
+        };
+        let more = found.sessions.len() > start + PAGE;
+        let page: Vec<SessionInfo> = found.sessions.into_iter().skip(start).take(PAGE).collect();
+        let mut out = vec![];
+        for s in &page {
+            // A damaged log is listed too, so that it can be deleted.
+            let events = common::read_events(&self.engine, &self.ctx, &s.session_id, 1).await.unwrap_or_default();
+            let first = events.iter().find_map(|e| match &e.kind {
+                EventKind::TurnStarted { text, .. } => Some(title(text)),
+                _ => None,
+            });
+            let mut item = json!({
+                field::SESSION_ID: s.session_id,
+                "cwd": s.workspace,
+                "updatedAt": events.last().map_or(&s.created_at, |e| &e.ts),
+            });
+            if let Some(t) = s.name.clone().or(first).filter(|t| !t.is_empty()) {
+                item["title"] = json!(t);
+            }
+            out.push(item);
+        }
+        let mut result = json!({"sessions": out});
+        if let Some(last) = page.last().filter(|_| more) {
+            result["nextCursor"] = json!(last.session_id);
+        }
+        Ok(result)
+    }
+
+    /// Stop the session's work and let go of it. One that is not open here is left alone: closing
+    /// is idempotent, and an editor has no say over what others have open.
+    async fn session_close(&self, params: &Value) -> Result<Value, AcpError> {
+        let (id, _) = Self::session_id(params)?;
+        let open = lock(&self.sessions).get(&id.0).cloned();
+        if let Some(s) = open {
+            s.cancelled.store(true, Ordering::SeqCst);
+            // First the running prompt, so that it is answered as cancelled.
+            let _ = self.engine.handle(&self.ctx, "turn/interrupt", json!({"session_id": id})).await;
+            let _ = tokio::time::timeout(CLOSE_WAIT, s.events.lock()).await;
+            self.engine.handle(&self.ctx, "session/close", json!({"session_id": id})).await?;
+            self.forget(&id);
+        }
+        Ok(json!({}))
+    }
+
+    fn forget(&self, id: &SessionId) {
+        lock(&self.sessions).remove(&id.0);
+        lock(&self.routes).remove(&id.0);
+    }
+
+    fn may_delete(&self) -> bool {
+        self.ctx.has(Scope::ManageConfig)
+    }
+
+    async fn session_delete(&self, params: &Value) -> Result<Value, AcpError> {
+        let (id, ok) = Self::session_id(params)?;
+        if ok {
+            match self.engine.handle(&self.ctx, "session/delete", json!({"session_id": id})).await {
+                Err(e) if e.kind() != ErrorCode::NotFound => return Err(e.into()),
+                _ => self.forget(&id),
+            }
+        }
+        // Deleting what is not there succeeds.
+        Ok(json!({}))
+    }
+
+    /// The options of a session: its mode and, if there is a choice, its model.
+    fn config_options(&self, info: &SessionInfo) -> Value {
+        let modes = Self::modes(info.mode);
+        let mut values: Vec<Value> = modes["availableModes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| json!({"value": m["id"], "name": m["name"], "description": m["description"]}))
+            .collect();
+        if info.mode == Mode::Dangerous {
+            // Set elsewhere. It is shown, but cannot be chosen here.
+            values.push(json!({"value": "dangerous", "name": "Dangerous", "description": "Nothing is asked. Cannot be chosen here"}));
+        }
+        let mut options = vec![json!({
+            "type": "select", "id": OPTION_MODE, "name": "Mode", "category": "mode",
+            "currentValue": mode_id(info.mode), "options": values,
+        })];
+        let mut models = vec![info.model.clone()];
+        models.extend(lock(&self.sessions).get(&info.session_id.0).map(|s| s.model.clone()));
+        models.extend(self.cfg.models.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        models.retain(|m| seen.insert(m.clone()));
+        models.sort();
+        if models.len() > 1 {
+            let values: Vec<Value> = models.iter().map(|m| json!({"value": m, "name": m})).collect();
+            options.push(json!({
+                "type": "select", "id": OPTION_MODEL, "name": "Model", "category": "model",
+                "currentValue": info.model, "options": values,
+            }));
+        }
+        json!(options)
+    }
+
+    async fn set_config_option(&self, params: &Value) -> Result<Value, AcpError> {
+        let s = self.session(params)?;
+        let value = params.get("value").and_then(|v| v.as_str()).ok_or_else(|| AcpError::invalid_params("value must be a string"))?;
+        let now: SessionInfo = common::call(&self.engine, &self.ctx, "session/get", json!({"session_id": s.id})).await?;
+        let info: SessionInfo = match params.get("configId").and_then(|c| c.as_str()) {
+            Some(OPTION_MODE) => {
+                let mode = pick_mode(value)?;
+                let info = common::call(&self.engine, &self.ctx, "mode/set", json!({"session_id": s.id, "mode": mode})).await?;
+                if now.mode != mode {
+                    // For what the client shows of the older session modes.
+                    self.notify_update(&s.id, json!({field::SESSION_UPDATE: update::CURRENT_MODE_UPDATE, field::CURRENT_MODE_ID: mode_id(mode)}));
+                }
+                info
+            }
+            Some(OPTION_MODEL) if value == now.model => now,
+            Some(OPTION_MODEL) if value == s.model || self.cfg.models.iter().any(|m| m == value) => {
+                common::call(&self.engine, &self.ctx, "session/set_model", json!({"session_id": s.id, "model": value})).await?
+            }
+            Some(OPTION_MODEL) => return Err(AcpError::invalid_params("this model is not offered")),
+            _ => return Err(AcpError::invalid_params("unknown configuration option")),
+        };
+        Ok(json!({"configOptions": self.config_options(&info)}))
+    }
+
+    /// Tell the client the options as they are now.
+    async fn notify_options(&self, id: &SessionId) {
+        let info: Result<SessionInfo, _> = common::call(&self.engine, &self.ctx, "session/get", json!({"session_id": id})).await;
+        if let Ok(info) = info {
+            self.notify_update(id, json!({field::SESSION_UPDATE: update::CONFIG_OPTION_UPDATE, "configOptions": self.config_options(&info)}));
+        }
     }
 
     async fn session_load(&self, params: &Value) -> Result<Value, AcpError> {
-        let id = params
-            .get(field::SESSION_ID)
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| AcpError::invalid_params("sessionId is required"))?;
-        let id = SessionId(id.to_string());
-        if !id.is_well_formed() {
-            return Err(AcpError::invalid_params("unknown session"));
-        }
-        let info = common::resume_session(&self.engine, &self.ctx, &id, FLAG_ACP, self.cfg.operator_enabled).await?;
+        let info = self.reopen(params).await?;
+        let id = info.session_id.clone();
         // Replay the conversation, then follow live events.
         let history = common::read_events(&self.engine, &self.ctx, &id, 1).await?;
         let mut mapper = AcpMapper::new(&info.workspace);
@@ -535,9 +756,9 @@ impl Conn {
         }
         let attached = lock(&self.sessions).contains_key(&id.0);
         if !attached {
-            self.attach(&id, info.workspace.clone(), last + 1).await?;
+            self.attach(&info, last + 1).await?;
         }
-        Ok(json!({"modes": Self::modes(info.mode)}))
+        Ok(json!({"modes": Self::modes(info.mode), "configOptions": self.config_options(&info)}))
     }
 
     fn session(&self, params: &Value) -> Result<Arc<AcpSession>, AcpError> {
@@ -548,18 +769,14 @@ impl Conn {
         lock(&self.sessions)
             .get(id)
             .cloned()
-            .ok_or_else(|| AcpError::invalid_params("unknown session: call session/new or session/load first"))
+            .ok_or_else(|| AcpError::unknown_session(id))
     }
 
     async fn set_mode(&self, params: &Value) -> Result<Value, AcpError> {
         let s = self.session(params)?;
-        let mode = match params.get("modeId").and_then(|m| m.as_str()) {
-            Some("plan") => Mode::Plan,
-            Some("manual") => Mode::Manual,
-            Some("auto") => Mode::Auto,
-            _ => return Err(AcpError::invalid_params("unknown mode")),
-        };
+        let mode = pick_mode(params.get("modeId").and_then(|m| m.as_str()).unwrap_or(""))?;
         self.engine.handle(&self.ctx, "mode/set", json!({"session_id": s.id, "mode": mode})).await?;
+        self.notify_options(&s.id).await;
         Ok(json!({}))
     }
 
@@ -746,6 +963,32 @@ impl Conn {
                 .await;
         }
     }
+}
+
+/// IDs of the configuration options.
+const OPTION_MODE: &str = "mode";
+const OPTION_MODEL: &str = "model";
+/// How long closing a session waits for its running prompt to be answered.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// A mode the client may choose. Never dangerous.
+fn pick_mode(id: &str) -> Result<Mode, AcpError> {
+    match id {
+        "plan" => Ok(Mode::Plan),
+        "manual" => Ok(Mode::Manual),
+        "auto" => Ok(Mode::Auto),
+        _ => Err(AcpError::invalid_params("unknown mode")),
+    }
+}
+
+/// A title from the first line of a message.
+fn title(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let mut t: String = line.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect();
+    if line.chars().count() > MAX_TITLE {
+        t.push('…');
+    }
+    t
 }
 
 fn mode_id(m: Mode) -> &'static str {

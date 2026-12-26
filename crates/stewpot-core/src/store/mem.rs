@@ -94,6 +94,16 @@ impl Store for MemStore {
         Ok(self.lock().logs.get(&id.0).cloned().unwrap_or_default())
     }
 
+    fn delete_session(&self, id: &SessionId) -> io::Result<bool> {
+        check_key(&id.0)?;
+        let Some(_held) = self.hold(format!("log:{}", id.0)) else { return Ok(false) };
+        let below = format!("sessions/{}/", id.0);
+        let mut state = self.lock();
+        state.logs.remove(&id.0);
+        state.records.retain(|k, _| !k.starts_with(&below));
+        Ok(true)
+    }
+
     fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
         check_key(key)?;
         Ok(self.lock().records.get(key).cloned())

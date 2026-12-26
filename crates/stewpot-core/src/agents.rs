@@ -83,6 +83,11 @@ pub(crate) fn held(rt: &Runtime, meta: &SessionMeta) -> bool {
     agent_of(rt, meta).is_some_and(|r| r.state != AgentState::Active)
 }
 
+/// The agent that has this very session as its own, if any.
+pub(crate) fn name_of_session(rt: &Runtime, id: &stewpot_protocol::SessionId) -> Option<String> {
+    load(rt).into_iter().find(|r| r.session_id == *id).map(|r| r.spec.name)
+}
+
 fn info(rt: &Arc<Runtime>, r: &Record) -> AgentInfo {
     let live = rt.live(&r.session_id);
     let usage = match &live {

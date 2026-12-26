@@ -4816,6 +4816,24 @@
       ],
       "type": "object"
     },
+    "SessionSetModelParams": {
+      "description": "`session/set_model` parameters.",
+      "properties": {
+        "model": {
+          "description": "Model for the next turn on, as `provider/model`. A running turn keeps the one it has.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "model"
+      ],
+      "type": "object"
+    },
     "SessionState": {
       "description": "State of a session.",
       "oneOf": [
@@ -6217,6 +6235,15 @@
       },
       "scope": "send_turns"
     },
+    "session/delete": {
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
     "session/fork": {
       "params": {
         "$ref": "#/$defs/SessionForkParams"
@@ -6259,6 +6286,15 @@
       },
       "result": {
         "$ref": "#/$defs/SessionRewindResult"
+      },
+      "scope": "send_turns"
+    },
+    "session/set_model": {
+      "params": {
+        "$ref": "#/$defs/SessionSetModelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
       },
       "scope": "send_turns"
     },

@@ -228,6 +228,12 @@ enum Cmd {
         /// Model for new sessions.
         #[arg(long)]
         model: Option<String>,
+        /// Another model to offer in the editor's model menu; repeat for more.
+        #[arg(long, value_name = "MODEL")]
+        offer_model: Vec<String>,
+        /// Let the editor delete sessions for good, with their history.
+        #[arg(long)]
+        allow_delete: bool,
         /// Accept auto mode without a sandbox (SBX-7).
         #[arg(long)]
         acknowledge_no_sandbox: bool,
@@ -582,10 +588,16 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Explain { tool, input, mode, workspace } => run::explain(&common, tool, input, mode, workspace).await,
         Cmd::Token { cmd } => token(&common, cmd),
         Cmd::Plugin { cmd } => plugin(&common, cmd),
-        Cmd::Acp { mode, model, acknowledge_no_sandbox } => {
+        Cmd::Acp { mode, model, offer_model, allow_delete, acknowledge_no_sandbox } => {
             let engine = setup::engine(&common)?;
+            let mut scopes = stewpot_auth::presets::interactive();
+            if allow_delete {
+                scopes.push(stewpot_protocol::Scope::ManageConfig);
+            }
             let cfg = stewpot_adapters::AcpConfig {
                 operator_enabled: true,
+                scopes,
+                models: offer_model,
                 session: stewpot_adapters::SessionDefaults { mode, model, acknowledge_no_sandbox, ..Default::default() },
                 ..Default::default()
             };

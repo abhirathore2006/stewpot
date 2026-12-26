@@ -1986,6 +1986,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonschema",
  "reqwest",
  "serde",
  "serde_json",
