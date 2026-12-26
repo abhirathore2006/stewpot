@@ -27,7 +27,7 @@ fn start(script: Value, args: &[&str]) -> Term {
     let mut size = libc::winsize { ws_row: 40, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: valid pointers to two integers and a size; both descriptors are owned below.
     let (main, side) = unsafe {
-        assert_eq!(libc::openpty(&mut main, &mut side, std::ptr::null_mut(), std::ptr::null_mut(), &mut size), 0);
+        assert_eq!(libc::openpty(&mut main, &mut side, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size), 0);
         (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
     };
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_stewpot"));
