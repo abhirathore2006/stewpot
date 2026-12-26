@@ -246,7 +246,7 @@ impl AgUiMapper {
                     "role": "tool",
                 }));
             }
-            EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms } => {
+            EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, .. } => {
                 let value = json!({
                     "sessionId": self.session_id,
                     "requestId": request_id,

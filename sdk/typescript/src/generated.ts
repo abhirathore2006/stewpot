@@ -562,6 +562,8 @@ export interface EventApprovalRequested extends EventBase {
   reason: string;
   /** Timeout; unanswered requests are rejected. */
   timeout_ms: number;
+  /** Name of the leading agent that was asked too, if any. */
+  leader?: string | null;
 }
 
 /** An approval request was answered or timed out. */

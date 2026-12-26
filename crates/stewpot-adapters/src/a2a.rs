@@ -407,7 +407,7 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
                 let m = task.agent_message(json!([{"kind": "text", "text": format!("Running {tool}")}]));
                 task.set_status(state::WORKING, Some(m));
             }
-            EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms } => {
+            EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, .. } => {
                 lock(&task.data).pending = Some(Pending::Approval(request_id.clone()));
                 let m = task.agent_message(json!([
                     {"kind": "text", "text": format!(

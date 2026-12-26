@@ -1351,6 +1351,13 @@
             "input": {
               "description": "Tool input."
             },
+            "leader": {
+              "description": "Name of the leading agent that was asked too, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "reason": {
               "description": "Why approval is needed.",
               "type": "string"

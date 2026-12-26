@@ -204,3 +204,28 @@ fn resume_picks_the_latest_session_in_this_folder() {
         assert!(out.status.success() && text(&out).contains(want) && text(&out).contains("answer"), "{}", text(&out));
     }
 }
+
+/// Unattended work with a leader must wait for the leader instead of refusing at once.
+#[test]
+fn without_input_an_approval_waits_for_the_leader() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "x.txt", "new_string": "x"}}]},
+        {"text": "undecided"}, {"text": "undecided"}
+    ]}));
+    for args in [vec!["create", "boss"], vec!["create", "worker", "--leader", "boss"]] {
+        let out = f.cmd().arg("agents").args(args).current_dir(f.ws()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let mut c = f.cmd().args(["resume", "worker", "write x", "--plain"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut seen = String::new();
+    for line in BufReader::new(c.stderr.take().unwrap()).lines() {
+        seen.push_str(&line.unwrap());
+        seen.push('\n');
+        if seen.contains("waiting for boss") || seen.contains("rejecting") {
+            break;
+        }
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+    assert!(seen.contains("waiting for boss") && !seen.contains("rejecting"), "{seen}");
+}

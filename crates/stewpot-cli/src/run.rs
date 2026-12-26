@@ -1,5 +1,6 @@
 //! `stewpot run` and `stewpot resume`: a terminal client over the in-process engine.
 
+use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -155,6 +156,8 @@ struct Client {
     rx: mpsc::UnboundedReceiver<Notification>,
     term: Term,
     input: Option<mpsc::UnboundedReceiver<String>>,
+    /// Events that arrived while a question was open.
+    held: VecDeque<Notification>,
     session: String,
 }
 
@@ -178,7 +181,9 @@ impl Client {
         let mut at_line_start = true;
         let mut interrupted = false;
         loop {
+            let held = self.held.pop_front();
             let n = tokio::select! {
+                n = async { held.unwrap() }, if held.is_some() => n,
                 n = self.rx.recv() => n.ok_or_else(|| anyhow!("engine stopped"))?,
                 _ = tokio::signal::ctrl_c() => {
                     if interrupted {
@@ -199,13 +204,19 @@ impl Client {
                 // Its approval requests arrive on its own session.
                 self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await?;
             }
-            if let EventKind::ApprovalRequested { request_id, tool, input, reason, .. } = &e.kind {
+            if let EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } = &e.kind {
                 let decision = if opts.approve_all {
-                    "allow_once".to_string()
+                    Some("allow_once".to_string())
                 } else {
-                    self.ask(tool, input, reason, &mut at_line_start).await
+                    self.ask(request_id, tool, input, reason, leader.as_deref(), &mut at_line_start).await?
                 };
-                self.call("approval/respond", json!({"session_id": e.session_id, "request_id": request_id, "decision": decision})).await?;
+                if let Some(decision) = decision {
+                    let sent = self.call("approval/respond", json!({"session_id": e.session_id, "request_id": request_id, "decision": decision})).await;
+                    // The leader may have answered a moment earlier.
+                    if leader.is_none() {
+                        sent?;
+                    }
+                }
             }
             if !opts.json && e.session_id.0 == self.session {
                 self.render(&e, &mut at_line_start);
@@ -230,7 +241,8 @@ impl Client {
         }
     }
 
-    async fn ask(&mut self, tool: &str, input: &Value, reason: &str, at_line_start: &mut bool) -> String {
+    /// Ask the user about a call. `None` means its leader, or the time limit, settled it first.
+    async fn ask(&mut self, request: &str, tool: &str, input: &Value, reason: &str, leader: Option<&str>, at_line_start: &mut bool) -> Result<Option<String>> {
         if !*at_line_start {
             eprintln!();
             *at_line_start = true;
@@ -242,17 +254,44 @@ impl Client {
             eprintln!("  {k}: {}", v.replace('\n', "\n    "));
         }
         eprintln!("  {}", self.term.dim(&clean(reason)));
+        if let Some(l) = leader {
+            eprintln!("  {}", self.term.dim(&format!("{} was asked too", clean(l))));
+        }
+        let mut typing = true;
+        let mut prompt = true;
         loop {
-            eprint!("  allow? [y] once  [s] for this session  [n] no › ");
-            let _ = std::io::stderr().flush();
-            let Some(line) = self.input().recv().await else {
+            if prompt {
+                eprint!("  allow? [y] once  [s] for this session  [n] no › ");
+                let _ = std::io::stderr().flush();
+            }
+            prompt = true;
+            let line = tokio::select! {
+                line = self.input.get_or_insert_with(stdin_lines).recv(), if typing => line,
+                n = self.rx.recv(), if leader.is_some() => {
+                    let n = n.ok_or_else(|| anyhow!("engine stopped"))?;
+                    let settled = n.params["event"]["type"] == "approval.resolved" && n.params["event"]["request_id"] == request;
+                    self.held.push_back(n);
+                    if settled {
+                        eprintln!();
+                        return Ok(None);
+                    }
+                    prompt = false;
+                    continue;
+                }
+            };
+            let Some(line) = line else {
+                if let Some(l) = leader {
+                    eprintln!("\n  {}", self.term.dim(&format!("no input: waiting for {}", clean(l))));
+                    (typing, prompt) = (false, false);
+                    continue;
+                }
                 eprintln!("\n  {}", self.term.dim("no input: rejecting"));
-                return "reject".into();
+                return Ok(Some("reject".into()));
             };
             match line.trim().to_lowercase().as_str() {
-                "y" | "yes" => return "allow_once".into(),
-                "s" | "session" => return "allow_session".into(),
-                "n" | "no" | "" => return "reject".into(),
+                "y" | "yes" => return Ok(Some("allow_once".into())),
+                "s" | "session" => return Ok(Some("allow_session".into())),
+                "n" | "no" | "" => return Ok(Some("reject".into())),
                 _ => {}
             }
         }
@@ -284,6 +323,9 @@ impl Client {
                     ToolOutcome::Rejected => line(format!("{} {tool}: {}", t.red("✗"), t.dim(&first))),
                     other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
                 }
+            }
+            EventKind::ApprovalResolved { by: Some(by), reason, .. } => {
+                line(t.dim(&format!("  {} decided: {}", clean(by), fit(&clean(reason.as_deref().unwrap_or_default()), 200))));
             }
             EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", clean(&change.path)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
@@ -420,7 +462,7 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         return full(engine, ctx, rx, info, prompt, a.opts, false).await;
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
-    let c = Client { engine, ctx, rx, term, input: None, session: session.clone() };
+    let c = Client { engine, ctx, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
     let mut c = c;
     // Show what config loaded, and what was skipped and why (CTX-8).
@@ -498,7 +540,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
         }
     }
     let last = info["last_seq"].as_u64().unwrap_or(0);
-    let c = Client { engine, ctx, rx, term: Term::new(), input: None, session: id.clone() };
+    let c = Client { engine, ctx, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
     drive(c, prompt, opts).await
 }

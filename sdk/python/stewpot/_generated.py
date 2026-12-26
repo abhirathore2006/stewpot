@@ -744,7 +744,12 @@ class EventPolicyDecided(EventBase, _EventPolicyDecidedOptional):
     effect: Effect
 
 
-class EventApprovalRequested(EventBase):
+class _EventApprovalRequestedOptional(TypedDict, total=False):
+    #: Name of the leading agent that was asked too, if any.
+    leader: Optional[str]
+
+
+class EventApprovalRequested(EventBase, _EventApprovalRequestedOptional):
     """The core asks a client to approve a call (PROTO-9, POL-9)."""
 
     type: Literal["approval.requested"]

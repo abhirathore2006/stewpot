@@ -371,6 +371,9 @@ pub enum EventKind {
         reason: String,
         /// Timeout; unanswered requests are rejected.
         timeout_ms: u64,
+        /// Name of the leading agent that was asked too, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader: Option<String>,
     },
     /// An approval request was answered or timed out.
     #[serde(rename = "approval.resolved")]

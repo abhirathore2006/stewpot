@@ -846,6 +846,7 @@ async fn ask_user(
     lock(&s.approvals).insert(request_id.clone(), open);
     let timeout = rt.cfg.approval_timeout;
     lock(&s.live).state = SessionState::Waiting;
+    let leader = crate::agents::ask_leader(rt, s, &request_id, input, reason);
     s.emit(
         EventKind::ApprovalRequested {
             request_id: request_id.clone(),
@@ -854,10 +855,10 @@ async fn ask_user(
             input: input.clone(),
             reason: reason.into(),
             timeout_ms: timeout.as_millis() as u64,
+            leader,
         },
         meta.clone(),
     );
-    crate::agents::ask_leader(rt, s, &request_id, input, reason);
     let answer = tokio::select! {
         r = rx => r.ok(),
         _ = tokio::time::sleep(timeout) => None,

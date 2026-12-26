@@ -303,23 +303,25 @@ fn publishes(argv: &[String]) -> bool {
     })
 }
 
-/// Ask the leader of the session's agent to decide an open request, if it has one that may.
-pub(crate) fn ask_leader(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, input: &Value, reason: &str) {
+/// Ask the leader of the session's agent to decide an open request, if it has one that may. Returns
+/// the leader's name.
+pub(crate) fn ask_leader(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, input: &Value, reason: &str) -> Option<String> {
     let meta = lock(&s.meta).clone();
-    let Some(worker) = agent_of(rt, &meta) else { return };
-    let Some(leader) = worker.spec.leader.clone() else { return };
-    let Some(open) = lock(&s.approvals).get(request_id).map(|o| (o.action.tool.clone(), for_the_user(&o.action, o.effect))) else { return };
+    let worker = agent_of(rt, &meta)?;
+    let leader = worker.spec.leader.clone()?;
+    let open = lock(&s.approvals).get(request_id).map(|o| (o.action.tool.clone(), for_the_user(&o.action, o.effect)))?;
     let input = serde_json::to_string_pretty(input).unwrap_or_default();
     if open.1 && !leader.destructive || input.len() > MAX_SHOWN {
-        return;
+        return None;
     }
     let all = load(rt);
-    let Some(boss) = position(&all, &worker.owner, &leader.agent).ok().map(|i| all[i].clone()).filter(|b| b.state == AgentState::Active) else { return };
+    let boss = position(&all, &worker.owner, &leader.agent).ok().map(|i| all[i].clone()).filter(|b| b.state == AgentState::Active)?;
     let text = format!(
         "Your worker {} asks to do something that needs a decision. The user can also answer.\nrequest_id: {request_id}\ntool: {}\nwhy it needs a decision: {reason}\ninput:\n{input}\n\n\
          Decide with the core.decide tool. Approve only what fits the work the user wants done. If you are not sure, do nothing and the user decides.",
         worker.spec.name, open.0
     );
+    let asked = boss.spec.name.clone();
     let (rt, owner) = (rt.clone(), worker.owner);
     tokio::spawn(async move {
         let client = crate::extras::system_client(&owner, "leader", vec![Scope::SendTurns]);
@@ -330,6 +332,7 @@ pub(crate) fn ask_leader(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, 
             Err(e) => tracing::warn!(leader = %boss.spec.name, "could not ask the leader: {}", e.message),
         }
     });
+    Some(asked)
 }
 
 /// `core.decide`: a leader answers a worker's approval request.

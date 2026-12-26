@@ -636,7 +636,13 @@ impl App {
             sel: 0,
         };
         match &e.kind {
-            EventKind::ApprovalRequested { request_id, tool, input, reason, .. } => self.asks.push_back(base(request_id, tool, input, reason, vec![])),
+            EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } => {
+                let reason = match leader {
+                    Some(l) => format!("{reason}; {} was asked too", clean(l)),
+                    None => reason.clone(),
+                };
+                self.asks.push_back(base(request_id, tool, input, &reason, vec![]));
+            }
             EventKind::QuestionRequested { request_id, question, options, .. } => {
                 self.questions.push_back(base(request_id, "", &Value::Null, question, options.clone()));
             }
