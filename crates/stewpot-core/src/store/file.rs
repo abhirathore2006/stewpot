@@ -158,7 +158,7 @@ impl Store for FileStore {
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         let rd = match std::fs::read_dir(self.path(prefix)?) {
             Ok(rd) => rd,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(vec![]),
             Err(e) => return Err(e),
         };
         // Names no key can have, such as `.DS_Store` and files being written, are not records.

@@ -37,11 +37,12 @@ pub use proxy::fuzz_request;
 pub use proxy::{HostAllowlist, HostFilterProxy, ProxyHandle, ProxyPool, PROXY_USER};
 pub use seatbelt::{build_profile as seatbelt_profile, sbpl_string, SeatbeltSandbox, SANDBOX_EXEC};
 
-/// Check that `bwrap` can actually create a sandbox here; user namespaces may be disabled.
+/// Check that `bwrap` can actually create a sandbox here, with the mounts every command gets:
+/// a host may forbid user namespaces, and a container also a fresh `/proc`.
 #[cfg(target_os = "linux")]
 fn bwrap_works(sb: &BubblewrapSandbox) -> Result<(), String> {
     let out = std::process::Command::new(sb.program())
-        .args(["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--", "true"])
+        .args(["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"])
         .env_clear()
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -72,6 +73,31 @@ pub fn detect() -> Arc<dyn Sandbox> {
         }
     }
     Arc::new(NoSandbox)
+}
+
+/// Why commands cannot be confined here and what to do about it, or `None` when they can.
+pub fn problem() -> Option<String> {
+    if detect().is_enforcing() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let why = match BubblewrapSandbox::detect() {
+            Some(sb) => bwrap_works(&sb).err().unwrap_or_default(),
+            None => "`bwrap` is not installed; install the `bubblewrap` package".into(),
+        };
+        let container = ["/.dockerenv", "/run/.containerenv"].iter().any(|p| std::path::Path::new(p).exists());
+        let help = if container {
+            "This container may not create the sandbox that agents' commands run in. Start it with the security options \
+             in docker/compose.yaml, and on Ubuntu or Debian also docker/compose.apparmor.yaml. If the host does not allow them, use another host. Do not use --privileged: it \
+             takes away the container's own protection."
+        } else {
+            "Agents' commands run in a sandbox made of user namespaces, which this system does not allow."
+        };
+        Some(format!("{help}\nWhat the system said: {why}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Some("There is no sandbox for agents' commands on this system.".into())
 }
 
 /// A human-readable description of which sandbox backends are and are not available here.

@@ -1,0 +1,10 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE-PENDING.md
+!crates
+!xtask
+**/node_modules
+**/dist
+**/__pycache__
+**/.venv

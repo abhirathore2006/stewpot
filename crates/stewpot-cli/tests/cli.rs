@@ -314,3 +314,106 @@ fn published_pages_never_share_the_web_apps_address() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("another address"), "{}", String::from_utf8_lossy(&o.stderr));
 }
+
+#[test]
+fn a_backup_of_a_running_service_continues_elsewhere() {
+    let f = Fixture::new(json!({"steps": [{"text": "I will remember the plum."}]}));
+    let at = |data: &str, args: &[&str]| {
+        let mut c = bin();
+        let p = f.dir.path();
+        c.arg("--data-dir").arg(p.join(data)).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
+        c.args(args).current_dir(f.ws()).stdin(Stdio::null()).env("USER", "ann");
+        c
+    };
+    let run = |data: &str, args: &[&str]| {
+        let o = at(data, args).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    assert!(run("data", &["run", "--name", "fruit", "remember a plum"]).0);
+    for name in ["on", "off"] {
+        assert!(run("data", &["agents", "create", name, "--description", "x"]).0);
+    }
+    assert!(run("data", &["agents", "pause", "off"]).0);
+    assert!(run("data", &["token", "issue"]).0);
+
+    let start = |data: &str| {
+        let mut c = Running(at(data, &["service"]).stderr(Stdio::piped()).spawn().unwrap());
+        BufReader::new(c.0.stderr.take().unwrap()).lines().map(|l| l.unwrap()).find(|l| l.contains("service running")).unwrap();
+        c
+    };
+    let service = start("data");
+    let file = f.dir.path().join("b.tar").display().to_string();
+    let (ok, _, said) = run("data", &["backup", &file]);
+    assert!(ok && said.contains("backed up 3 sessions") && said.contains("Left out: access tokens"), "{said}");
+    assert!(!run("data", &["backup", &file]).0, "a backup never replaces a file");
+    assert!(run("data", &["restore", &file, "--replace"]).2.contains("running"));
+    drop(service);
+
+    let (ok, said, err) = run("new", &["restore", &file]);
+    assert!(ok && said.contains("restored 3 sessions"), "{said}{err}");
+    assert!(run("new", &["token", "list"]).1.is_empty());
+    assert!(run("new", &["restore", &file]).2.contains("already holds"));
+
+    let service = start("new");
+    let team = run("new", &["agents", "list"]).1;
+    let state = |name: &str| team.lines().find(|l| l.contains(name)).unwrap_or_default().to_string();
+    assert!(state("off").contains("paused") && !state("on").contains("paused"), "{team}");
+    drop(service);
+    let (ok, said, err) = run("new", &["resume", "fruit", "what was it?"]);
+    assert!(ok && said.contains("plum"), "{said}{err}");
+
+    let (_, text, _) = run("new", &["export", "fruit"]);
+    assert!(text.contains("**You**\n\nremember a plum") && text.contains("what was it?") && text.contains("**Agent**"), "{text}");
+    let out = f.dir.path().join("fruit.jsonl").display().to_string();
+    assert!(run("new", &["export", "fruit", "--json", "-o", &out]).0);
+    assert!(std::fs::read_to_string(&out).unwrap().lines().all(|l| l.contains("\"hash\"")));
+}
+
+#[test]
+fn a_stored_key_is_used_and_never_shown() {
+    let f = Fixture::new(json!({"steps": []}));
+    let data = f.dir.path().join("data");
+    let run = |args: &[&str], input: &str| {
+        let mut c = bin();
+        c.arg("--data-dir").arg(&data).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for k in ["OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "STEWPOT_MODEL"] {
+            c.env_remove(k);
+        }
+        let mut c = c.spawn().unwrap();
+        let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+        let o = c.wait_with_output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    assert!(run(&["doctor"], "").1.contains("providers  none"));
+    assert!(!run(&["login", "openai"], "\n").0);
+    let (ok, said) = run(&["login", "openai", "--base-url", "https://models.example.com/v1"], "sk-plum\n");
+    assert!(ok && !said.contains("sk-plum"), "{said}");
+    let doctor = run(&["doctor"], "").1;
+    assert!(doctor.contains("providers  openai") && !doctor.contains("sk-plum"), "{doctor}");
+    assert!(run(&["logout", "openai"], "").0);
+    assert!(run(&["doctor"], "").1.contains("providers  none"));
+}
+
+/// A `bwrap` that always fails stands for a host that does not allow sandboxes.
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(json!({"steps": [{"text": "hi"}]}));
+    let fake = f.dir.path().join("bwrap");
+    std::fs::write(&fake, "#!/bin/sh\necho no namespaces here >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", f.dir.path().display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str], required: &str| {
+        let o = f.cmd().args(args).current_dir(f.ws()).env("PATH", &path).env("STEWPOT_REQUIRE_SANDBOX", required).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for args in [&["service"][..], &["run", "hello"]] {
+        let (ok, said) = run(args, "1");
+        assert!(!ok && said.contains("no namespaces here"), "{args:?}: {said}");
+    }
+    assert!(run(&["sessions"], "1").0, "looking at what is there still works");
+    let mut c = Running(f.cmd().arg("service").env("PATH", &path).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let first = BufReader::new(c.0.stderr.take().unwrap()).lines().next().unwrap().unwrap();
+    assert!(first.starts_with("WARNING"), "{first}");
+}

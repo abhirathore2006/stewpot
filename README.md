@@ -189,6 +189,22 @@ Host header and WebSockets. Without a proxy, use `--tls-cert` and `--tls-key` wi
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
 shown as source until you publish them. There are no passkeys and no notifications yet.
 
+## On a server
+
+```sh
+docker compose -f docker/compose.yaml up --build -d --wait
+docker compose -f docker/compose.yaml exec stewpot stewpot web login        # sign a browser in
+docker compose -f docker/compose.yaml exec stewpot stewpot login anthropic  # paste a model key; it goes into no file of yours
+```
+
+The image is built here and published nowhere. The container is not root, its system is read-only, and commands of agents
+still get a sandbox of their own inside it. Where the host does not allow that, it does not start and says why. Ubuntu needs one
+more step. See [docs/deploy.md](docs/deploy.md).
+
+`stewpot backup <file>` works while the service runs, `stewpot restore <file>` checks everything before it writes and never
+overwrites, and `stewpot export <session>` writes one session as Markdown. Access tokens, signed-in browsers, model keys and the
+ChatGPT sign-in are left out of a backup unless you ask for them.
+
 ## What it remembers
 
 | Layer | Lasts | Seen by |
@@ -296,6 +312,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot` | Rust SDK |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
+| `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 
 ## Status

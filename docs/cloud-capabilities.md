@@ -41,13 +41,13 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-17 | **Easy install** | Missing. Development image only | One small image and a Compose file, first-run setup, upgrades |
+| CLD-17 | **Easy install** | Mostly built. `docker/compose.yaml`: one image of about 230 MB, built locally, with health checks, not root and read-only; `stewpot login` stores model keys. See [deploy.md](deploy.md) | A published image, setup from the browser, ChatGPT sign-in inside a container |
 | CLD-1 | **Replaceable storage** | Partial. Session logs, records, timers, schedules, checkpoints and locks go through one `Store` interface, with files as default and a shared test suite for backends. The folders for sessions, scratchpads and memory can be set, or be temporary | Access tokens and memory still use files directly |
 | CLD-33 | **Postgres and S3-compatible backends** | Missing | Built on CLD-1; moving between backends without losing the hash chain |
-| CLD-34 | **Backup, restore and export** | Partial. A damaged session can be continued from the part before the damage | Backup, restore and export, one command each; a restore must not restart paused agents |
+| CLD-34 | **Backup, restore and export** | Built. `stewpot backup`, `restore` and `export`; secrets only if asked for; paused agents stay paused | Encrypted and scheduled backups; one session at a time into a running service |
 | CLD-18 | **Event format ready for growth** | Built. Events carry the writer number and their cause; the first event carries the owner and agent. The hash covers the stored text, so logs still verify after the format grows | |
 | CLD-15 | **Safe restarts** | Built. `/healthz` and `/readyz`; on SIGTERM the current step finishes, and the service continues the turn when it starts again | |
-| CLD-35 | **Sandbox that works inside a container** | Partial. Works in Docker only with security options loosened | A setup that is safe by default on common hosts, and a clear refusal when it is not |
+| CLD-35 | **Sandbox that works inside a container** | Built for Docker, tested on Docker Desktop and Ubuntu 24.04. Refuses to start where the host does not allow it | Podman, rootless Docker, SELinux; hosts that allow no user namespaces |
 
 ### Always-on agents
 

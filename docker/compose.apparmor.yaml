@@ -1,0 +1,6 @@
+# Add this file on hosts that use AppArmor, after loading docker/apparmor-stewpot:
+#   docker compose -f docker/compose.yaml -f docker/compose.apparmor.yaml up --build -d
+services:
+  stewpot:
+    security_opt:
+      - apparmor=stewpot

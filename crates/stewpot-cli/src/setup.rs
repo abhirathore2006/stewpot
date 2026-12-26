@@ -37,12 +37,20 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
         return Ok(reg);
     }
     let mut default: Option<(String, String)> = None;
-    if let Ok(p) = stewpot_providers::AnthropicProvider::from_env() {
+    // Keys in the environment win over those from `stewpot login`.
+    let data_dir = engine_config(common)?.data_dir;
+    if let Ok(p) = stewpot_providers::AnthropicProvider::from_env_or(stewpot_auth::model_key(&data_dir, "anthropic")?.map(|k| k.key)) {
         reg.add(Arc::new(p));
         default = Some(("anthropic".into(), stewpot_providers::DEFAULT_ANTHROPIC_MODEL.into()));
     }
-    if std::env::var_os("OPENAI_API_KEY").is_some() || std::env::var_os("OPENAI_BASE_URL").is_some() {
-        let p = stewpot_providers::OpenAiProvider::from_env();
+    let in_env = |k: &str| std::env::var(k).is_ok_and(|v| !v.trim().is_empty());
+    let stored = stewpot_auth::model_key(&data_dir, "openai")?.filter(|_| !in_env("OPENAI_API_KEY"));
+    if stored.is_some() || in_env("OPENAI_API_KEY") || in_env("OPENAI_BASE_URL") {
+        let p = match stored {
+            // It goes to the address it was given for, and nowhere else.
+            Some(k) => stewpot_providers::OpenAiProvider::new("openai", k.base_url.unwrap_or_else(|| stewpot_providers::DEFAULT_OPENAI_BASE_URL.into()), Some(k.key)),
+            None => stewpot_providers::OpenAiProvider::from_env(),
+        };
         let id = p.id().to_string();
         reg.add(Arc::new(p));
         if default.is_none() {
@@ -50,7 +58,7 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
             default = Some((id, model));
         }
     }
-    let chatgpt = stewpot_providers::ChatGptProvider::new(&engine_config(common)?.data_dir);
+    let chatgpt = stewpot_providers::ChatGptProvider::new(&data_dir);
     if let Some(models) = chatgpt.models() {
         reg.add(Arc::new(chatgpt));
         // Keys set in the environment come first: they were there before the sign-in.
@@ -87,9 +95,17 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     }
     cfg.providers = providers(common)?;
     cfg.sandbox = stewpot_sandbox::detect();
+    if sandbox_required() && !cfg.sandbox.is_enforcing() {
+        cfg.refuse_without_sandbox = stewpot_sandbox::problem();
+    }
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
     Engine::new(cfg)
+}
+
+/// Set in the container image: no session may run without a sandbox.
+pub fn sandbox_required() -> bool {
+    std::env::var("STEWPOT_REQUIRE_SANDBOX").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "no"))
 }
 
 /// An in-process client with every given scope.

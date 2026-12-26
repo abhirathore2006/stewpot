@@ -63,9 +63,15 @@ impl AnthropicProvider {
 
     /// Build from `ANTHROPIC_API_KEY` and, if set, `ANTHROPIC_BASE_URL`.
     pub fn from_env() -> Result<Self, ProviderError> {
+        Self::from_env_or(None)
+    }
+
+    /// [`from_env`](Self::from_env), with a key for when the environment has none.
+    pub fn from_env_or(key: Option<String>) -> Result<Self, ProviderError> {
         let key = std::env::var("ANTHROPIC_API_KEY")
             .ok()
             .filter(|k| !k.trim().is_empty())
+            .or(key)
             .ok_or_else(|| ProviderError::new(ProviderErrorKind::Auth, "ANTHROPIC_API_KEY is not set"))?;
         let mut p = Self::new(key);
         if let Some(url) = std::env::var("ANTHROPIC_BASE_URL").ok().filter(|u| !u.trim().is_empty()) {

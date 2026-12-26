@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod agents;
 pub mod artifacts;
+pub mod backup;
 pub mod board;
 pub mod checkpoint;
 pub mod config;

@@ -481,6 +481,9 @@ pub async fn open_session(
     kind: OpenKind,
     client_id: Option<String>,
 ) -> Result<Arc<Session>, RpcError> {
+    if let Some(why) = rt.cfg.refuse_without_sandbox.as_ref().filter(|_| !rt.cfg.sandbox.is_enforcing()) {
+        return Err(RpcError::conflict(why.clone()));
+    }
     let log = EventLog::open(rt.store.clone(), meta.session_id.clone()).map_err(|e| match e {
         LogError::Locked => RpcError::conflict("the session is open in another process"),
         other => RpcError::internal(other.to_string()),

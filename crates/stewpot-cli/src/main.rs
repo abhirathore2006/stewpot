@@ -4,6 +4,7 @@
 
 mod agents;
 mod artifacts;
+mod backup;
 mod memory;
 mod run;
 mod setup;
@@ -82,7 +83,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Sign in so Stewpot can use a plan you already pay for.
+    /// Sign in to a ChatGPT plan, or store the key of a model provider.
     Login {
         /// What to sign in to.
         #[arg(value_enum)]
@@ -90,6 +91,9 @@ enum Cmd {
         /// Only print the address; do not open a browser.
         #[arg(long)]
         no_browser: bool,
+        /// Address of a service that works like OpenAI's, such as https://openrouter.ai/api/v1.
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Sign out again.
     Logout {
@@ -114,6 +118,44 @@ enum Cmd {
     Memory {
         #[command(subcommand)]
         cmd: memory::MemoryCmd,
+    },
+    /// Back up sessions, agents, tasks, schedules, artifacts, memory, plugins and settings.
+    ///
+    /// Works while the service runs. Access tokens, signed-in browsers, model keys and the ChatGPT
+    /// sign-in are left out unless you pass --with-secrets. Never included: your project folders and
+    /// scratchpads. Always included: what was said in sessions, links to published artifacts, and
+    /// config.toml as it is, with any password you wrote into it.
+    Backup {
+        /// File to write, or `-` for the standard output. An existing file is never replaced.
+        file: PathBuf,
+        /// Also include access tokens, signed-in browsers, model keys and the ChatGPT sign-in.
+        /// Whoever gets such a file can act as you.
+        #[arg(long)]
+        with_secrets: bool,
+    },
+    /// Restore a backup.
+    ///
+    /// The whole file and the hash chain of every session are checked before anything is written.
+    /// Stop the service first. Only restore your own backups: the settings and plugins in one can
+    /// run programs. Paused agents stay paused.
+    Restore {
+        /// Backup file, or `-` for the standard input.
+        file: PathBuf,
+        /// Restore although there is state here already. That is moved to a folder beside it, not
+        /// deleted.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Export one session as Markdown, or as its original event log.
+    Export {
+        /// Session ID or name, or the name of an agent.
+        session: String,
+        /// File to write instead of the standard output. An existing file is never replaced.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// The event log as it is stored, with everything the tools returned.
+        #[arg(long)]
+        json: bool,
     },
     /// Print a session's events as NDJSON.
     Events {
@@ -197,6 +239,10 @@ enum Cmd {
 enum Plan {
     /// Your ChatGPT plan.
     Chatgpt,
+    /// An Anthropic API key, read from the standard input.
+    Anthropic,
+    /// An API key for OpenAI or a service like it, read from the standard input.
+    Openai,
 }
 
 #[derive(Args)]
@@ -242,6 +288,10 @@ struct ServiceArgs {
     /// a proxy or reachable from other machines.
     #[arg(long, requires = "web")]
     web_url: Option<String>,
+    /// Allow --web on an address other machines could reach without TLS, because only this computer
+    /// or a proxy with TLS can: the port of a container. Never use it on a port open to a network.
+    #[arg(long, requires = "web_url")]
+    web_behind_proxy: bool,
     /// Serve published artifacts on this address, to anyone with a link. Use another host name than
     /// the API if you put both behind a proxy.
     #[arg(long)]
@@ -464,8 +514,19 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Service(a) => service(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Login { with: Plan::Chatgpt, no_browser } => {
-            login(&common, no_browser).await?;
+        Cmd::Login { with, no_browser, base_url } => {
+            match with {
+                Plan::Chatgpt => login(&common, no_browser).await?,
+                Plan::Anthropic if base_url.is_some() => bail!("--base-url is for `stewpot login openai`"),
+                Plan::Anthropic => store_key(&common, "anthropic", None)?,
+                Plan::Openai => store_key(&common, "openai", base_url)?,
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Logout { from: from @ (Plan::Anthropic | Plan::Openai), .. } => {
+            let name = if matches!(from, Plan::Openai) { "openai" } else { "anthropic" };
+            let had = stewpot_auth::set_model_key(&setup::engine_config(&common)?.data_dir, name, None)?;
+            println!("{}", if had { "Key forgotten. A running service keeps using it until it restarts." } else { "No key was stored." });
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Logout { from: Plan::Chatgpt, forget } => {
@@ -492,6 +553,11 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Memory { cmd } => {
             memory::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Backup { file, with_secrets } => backup::backup(&common, &file, with_secrets).map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Restore { file, replace } => backup::restore(&common, &file, replace).map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Export { session, output, json } => {
+            backup::export(&common, &session, output.as_deref(), json).map(|_| std::process::ExitCode::SUCCESS)
         }
         Cmd::Doctor => doctor(&common),
         Cmd::ReviewerTest { reviewer_model, cases, guidance, parallel, json } => {
@@ -613,6 +679,12 @@ fn wait_time(s: &str) -> Result<std::time::Duration, String> {
 }
 
 async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
+    if let Some(why) = stewpot_sandbox::problem() {
+        if setup::sandbox_required() {
+            bail!("not starting without a sandbox.\n{why}");
+        }
+        eprintln!("WARNING: commands of agents run with everything your user may do.\n{why}");
+    }
     let engine = setup::engine_ext(common, true, Some(a.approval_wait))?;
     let cfg = setup::engine_config(common)?;
     std::fs::create_dir_all(&cfg.data_dir)?;
@@ -635,7 +707,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     }
     let web = match a.web {
         Some(addr) => {
-            let c = stewpot_server::WebConfig { url: a.web_url, tls: tls.clone(), ..Default::default() };
+            let c = stewpot_server::WebConfig { url: a.web_url, tls: tls.clone(), behind_proxy: a.web_behind_proxy, ..Default::default() };
             Some(stewpot_server::WebServer::bind(engine.clone(), issuer.clone(), addr, c).await?)
         }
         None => None,
@@ -760,6 +832,60 @@ async fn login(common: &Common, no_browser: bool) -> Result<()> {
     Ok(())
 }
 
+/// Read a key without showing it, and keep it where no agent can read it.
+fn store_key(common: &Common, provider: &str, base_url: Option<String>) -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Read};
+    let base_url = base_url.map(|u| u.trim().trim_end_matches('/').to_string());
+    if base_url.as_ref().is_some_and(|u| !u.starts_with("https://") && !u.starts_with("http://")) {
+        bail!("--base-url must be an address such as https://openrouter.ai/api/v1");
+    }
+    let key = if std::io::stdin().is_terminal() {
+        eprint!("Paste the key and press Enter (it is not shown): ");
+        let key = hidden_line();
+        eprintln!();
+        key?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().lock().take(4096).read_line(&mut line)?;
+        line
+    };
+    let key = key.trim().to_string();
+    if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("that is not a key; nothing was changed");
+    }
+    let data = setup::engine_config(common)?.data_dir;
+    stewpot_auth::set_model_key(&data, provider, Some(stewpot_auth::ModelKey { key, base_url }))?;
+    println!("Key stored. Agents cannot read it. A running service uses it after a restart.");
+    let var = if provider == "openai" { "OPENAI_API_KEY" } else { "ANTHROPIC_API_KEY" };
+    if std::env::var(var).is_ok_and(|v| !v.trim().is_empty()) {
+        println!("{var} is set too, and comes first.");
+    }
+    Ok(())
+}
+
+fn hidden_line() -> Result<String> {
+    use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    let mut line = String::new();
+    enable_raw_mode()?;
+    let done = loop {
+        match read() {
+            Ok(Event::Paste(s)) => line.push_str(&s),
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Char('c' | 'd') if k.modifiers.contains(KeyModifiers::CONTROL) => break Err(anyhow::anyhow!("cancelled")),
+                KeyCode::Char(c) => line.push(c),
+                KeyCode::Backspace => _ = line.pop(),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+    };
+    disable_raw_mode()?;
+    done.map(|()| line)
+}
+
 fn open_browser(url: &str) {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
@@ -788,7 +914,7 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!();
     let reg = setup::providers(common)?;
     if reg.ids().is_empty() {
-        println!("providers  none: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or run `stewpot login chatgpt`");
+        println!("providers  none: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or run `stewpot login`");
     } else {
         println!("providers  {}", reg.ids().join(", "));
         if let Some(m) = reg.default_model() {

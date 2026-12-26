@@ -38,6 +38,10 @@ pub struct WebConfig {
     pub url: Option<String>,
     /// TLS. Needed for an address other machines can reach.
     pub tls: Option<Arc<ServerConfig>>,
+    /// Accept plain connections on an address other machines could reach. Only right when they
+    /// cannot: the port of a container that is published to this computer alone, or one that only
+    /// a proxy with TLS reaches. Browsers are still only served under `url`.
+    pub behind_proxy: bool,
     /// Limits per connection.
     pub conn: ConnConfig,
 }
@@ -89,7 +93,7 @@ impl WebServer {
     /// Bind. Refuses an address other machines can reach without TLS, and a plain `http` address
     /// for them, because the sign-in cookie would travel in the clear.
     pub async fn bind(engine: Engine, issuer: Arc<TokenIssuer>, addr: SocketAddr, cfg: WebConfig) -> Result<Self, ServeError> {
-        if !addr.ip().is_loopback() && cfg.tls.is_none() {
+        if !addr.ip().is_loopback() && cfg.tls.is_none() && !cfg.behind_proxy {
             return Err(ServeError::NonLoopbackWithoutTls(addr));
         }
         let given = match &cfg.url {
@@ -111,6 +115,13 @@ impl WebServer {
         let scheme = if cfg.tls.is_some() { "https" } else { "http" };
         let local = |h: &str| web_origin(&format!("{scheme}://{h}:{port}")).unwrap_or_default();
         let origins = match given {
+            // The ways to write this computer's address are one place.
+            Some(o) if is_loopback(&o) && o.starts_with("http://") => {
+                let port = o.rsplit_once(':').map(|(_, p)| p).filter(|p| p.chars().all(|c| c.is_ascii_digit())).unwrap_or("80");
+                let mut all: Vec<String> = ["127.0.0.1", "localhost", "[::1]"].iter().filter_map(|h| web_origin(&format!("http://{h}:{port}"))).collect();
+                all.sort_by_key(|a| *a != o);
+                all
+            }
             Some(o) => vec![o],
             None => vec![local("127.0.0.1"), local("localhost"), local("[::1]")],
         };

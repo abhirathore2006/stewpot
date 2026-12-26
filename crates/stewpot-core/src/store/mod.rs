@@ -22,6 +22,14 @@ mod mem;
 pub use file::FileStore;
 pub use mem::MemStore;
 
+/// Address published artifacts are served on. Belongs to this machine, not to the state.
+pub(crate) const HOST_RECORD: &str = "artifact-host.json";
+/// Records at the top of a store. A backup takes these and [`TREES`], so each has to be listed.
+pub(crate) const RECORDS: [&str; 7] =
+    ["agents.json", "board.json", "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD];
+/// What has records and logs below it.
+pub(crate) const TREES: &[&str] = &["sessions", "artifacts"];
+
 /// A log opened for writing, with the lines already in it.
 pub type OpenedLog = (Box<dyn LogWriter>, Vec<String>);
 
@@ -55,7 +63,7 @@ pub trait Store: Send + Sync {
     fn delete(&self, key: &str) -> io::Result<bool>;
 
     /// Names directly below `prefix`, sorted: the next path component of every key and, below
-    /// `sessions`, every session with a log.
+    /// `sessions`, every session with a log. A record has nothing below it.
     fn list(&self, prefix: &str) -> io::Result<Vec<String>>;
 
     /// Take a named lock, held until the guard is dropped or the process ends. `None` when
@@ -112,5 +120,6 @@ pub(crate) fn wait_lock(store: &dyn Store, name: &str) -> io::Result<Box<dyn Sto
 
 /// Write a JSON record.
 pub(crate) fn put_json<T: serde::Serialize + ?Sized>(store: &dyn Store, key: &str, value: &T) -> io::Result<()> {
+    debug_assert!(RECORDS.contains(&key) || TREES.iter().any(|t| key.starts_with(t)), "{key} would be missing from backups");
     store.put(key, &serde_json::to_vec_pretty(value)?)
 }

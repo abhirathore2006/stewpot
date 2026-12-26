@@ -39,6 +39,23 @@ jobs:
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
 
+  # The production image: refused where Ubuntu's AppArmor forbids a sandbox, then the whole way
+  # from first start to a restored backup with our profile loaded.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f docker/compose.yaml build
+      - name: Without the AppArmor profile it refuses
+        run: |
+          if docker compose -f docker/compose.yaml run --rm stewpot service > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt
+          grep -q "not starting without a sandbox" out.txt
+      - name: With it, everything works
+        run: |
+          sudo apparmor_parser -r docker/apparmor-stewpot
+          scripts/container-test.sh docker/compose.apparmor.yaml
+
   # Windows is deferred: informational only until it gets a sandbox backend (SBX-7).
   windows:
     runs-on: windows-latest

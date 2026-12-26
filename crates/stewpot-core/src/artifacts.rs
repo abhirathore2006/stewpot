@@ -32,7 +32,7 @@ const MAX_SHOWN: usize = 64 * 1024;
 /// What is published, by the hash of the secret part of its link.
 const PUBLISHED: &str = "published.json";
 /// Where the service shows published artifacts.
-const HOST: &str = "artifact-host.json";
+const HOST: &str = store::HOST_RECORD;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {

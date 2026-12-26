@@ -122,7 +122,7 @@ pub fn read_undamaged(store: &dyn Store, id: &SessionId) -> Result<Vec<Event>, L
 }
 
 /// Decode lines and check that each event's hash follows from the one before.
-fn verify(lines: &[String]) -> Result<Vec<Event>, LogError> {
+pub(crate) fn verify(lines: &[String]) -> Result<Vec<Event>, LogError> {
     let mut out = Vec::with_capacity(lines.len());
     let mut prev = String::new();
     for (i, line) in lines.iter().enumerate() {

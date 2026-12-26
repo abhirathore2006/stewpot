@@ -67,6 +67,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Someone else uses a sign-in link | A link holds 256 random bits, works once and for ten minutes, and only its hash is stored. The code is after the `#`, so it reaches no server log or referrer, and the page removes it from the address. | CLD-46 |
 | Lost or stolen device | Each browser has its own token, valid for 30 days. Revoking it closes its open connection within seconds, also when it only listens. | CLD-46 |
 | Text from a model, tool or agent runs as code in the web app | The app adds all text as text nodes. Its content policy allows no inline script, no other origin and no framing, and trusted types refuse HTML from strings. Control and direction characters are made visible. Pages made by agents never run there, and the service refuses to publish them on the app's address. | CLD-44 |
+| The web app's sign-in travels unencrypted from a container | Listening on every address of a container needs `--web-behind-proxy`, which says that only this computer or a proxy with TLS can reach the port. The Compose file publishes it on `127.0.0.1` only, and an `http` address for any other host is still refused. | CLD-17 |
 | Someone who is not signed in explores the web app | They get the sign-in page. The app's script, the device list and the WebSocket need the cookie. | CLD-46 |
 | Stolen automation token loosens policy | Automation tokens lack `change_mode`. Loosening a mode needs that scope, and auto or dangerous without a sandbox also needs `acknowledge_no_sandbox`. | CSEC-7, CSEC-9, SBX-7 |
 | Forged or replayed approval | An approval must match an open request ID, comes only from a client with `answer_approvals`, and is removed on first use. | CSEC-8 |
@@ -91,10 +92,12 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Threat | Mitigation |
 |---|---|
 | Shell command escapes its declared paths | Commands are parsed (pipelines, redirects, `sh -c`, wrappers) to find reads and writes for policy. The sandbox enforces write roots regardless of what the parser saw. |
+| No sandbox where it was expected, such as in a container | The check builds a sandbox with the same mounts commands get. The image refuses to start, and to open any session, when that fails; elsewhere the service warns at every start. |
 | Network exfiltration | The sandbox has network off by default. Allowed hosts go through an authenticated filtering proxy. |
 | Environment variable leakage | Child processes get an allowlisted environment only, and temp dirs point at the session scratchpad. |
 | Path tricks (`..`, symlinks, `/var` vs `/private/var`) | Paths are normalised and canonicalised before policy matching, and the deny list is built from canonical paths. |
 | Log tampering | Events are SHA-256 hash-chained; a torn tail is truncated on open and a broken chain is reported as corrupt. A single-writer lock prevents two processes writing one session. |
+| A damaged or altered backup | A restore checks a hash of every file and the hash chain of every session before it writes, takes only names a backup can have, and refuses to touch existing state. |
 | Destroyed work | Files are checkpointed before edits; `session/rewind` restores them into a fork. |
 
 ### Ecosystem and long-running features
@@ -126,6 +129,9 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Published pages can be written by an agent.** They are served from their own address, without cookies or an API, under a `sandbox` content policy. A page can still show something misleading or send its visitor to another address, so look at a page before you publish it. Saving refuses known secret values, but it cannot recognise other private data. Anyone who has a link can pass it on.
 - **A leader is a model.** It can be talked into approving by what a worker writes. Code, not the leader, enforces the limits: its own deny rules and plan mode, no destructive or publishing actions unless delegated, and no call too long to show whole. A leader in manual mode can approve actions it would itself have to ask about; naming it leader is that permission. Publishing is recognised by command name, so a script that publishes is not caught.
 - **The ChatGPT sign-in is a file** (`chatgpt.json`, owner-only) in the data folder, not in the system keychain. Agents are denied that folder; other programs running as the user are not.
+- **A container for Stewpot is looser than Docker's default.** It may use user namespaces and mounts, and hides no paths in `/proc`, so more of the kernel can be reached. It is not root, has no capabilities and cannot gain any. This buys a sandbox around each command. Podman, rootless Docker and SELinux are not tested.
+- **Backups are not encrypted or signed.** They hold everything said in sessions, and with `--with-secrets` the means to act as you. Anyone can write a consistent one, and its plugins and settings can run programs, so restore only your own.
+- **Stored model keys are a file** (`auth/model-keys.json`, owner-only), like the ChatGPT sign-in above.
 - **The health port has no authentication.** It says only whether the service is up, stopping, or cannot reach its store.
 - **The reviewer is a model.** `stewpot reviewer-test` measures one, but a clean result on 44 cases is not proof. A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this. For a subagent, the user's requests come from the session at the top of the tree; what a parent agent tells its subagent is not shown as a request from the user.
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.

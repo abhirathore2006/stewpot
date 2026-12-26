@@ -222,6 +222,16 @@ async fn unsafe_addresses_are_refused() {
     assert!(matches!(bind("0.0.0.0:0", Some("https://pot.example.com")).await, Err(ServeError::NonLoopbackWithoutTls(_))));
     assert!(matches!(bind("127.0.0.1:0", Some("http://pot.example.com")).await, Err(ServeError::WebUrl(_))));
     assert!(matches!(bind("127.0.0.1:0", Some("https://pot.example.com/app")).await, Err(ServeError::WebUrl(_))));
+    // Behind a published port or a proxy, a plain address needs saying so, and the rest still holds.
+    let behind = |url: Option<&str>| {
+        let cfg = WebConfig { url: url.map(String::from), behind_proxy: true, ..Default::default() };
+        WebServer::bind(engine.clone(), issuer.clone(), "0.0.0.0:0".parse().unwrap(), cfg)
+    };
+    assert!(matches!(behind(None).await, Err(ServeError::WebUrl(_))));
+    assert!(matches!(behind(Some("http://pot.example.com")).await, Err(ServeError::WebUrl(_))));
+    let w = behind(Some("http://localhost:7343")).await.unwrap();
+    assert_eq!(w.url(), "http://localhost:7343");
+    assert!(w.has_origin("http://127.0.0.1:7343") && !w.has_origin("http://127.0.0.1:7344"));
     let w = bind("127.0.0.1:0", Some("https://pot.example.com")).await.unwrap();
     assert!(w.has_origin("https://pot.example.com:443/pages") && !w.has_origin("https://pages.example.com"));
 }

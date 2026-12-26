@@ -7,6 +7,7 @@
 //!   requests from browsers at the WebSocket upgrade (CSEC-5).
 //! - [`TokenIssuer::create_login_code`] and [`TokenIssuer::sign_in`] sign a browser in
 //!   with a one-time link; each [`Device`] can be revoked.
+//! - [`set_model_key`] keeps a key for a model provider.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
 //!
 //! Nothing in this crate logs or returns a token string or the signing key, except
@@ -18,6 +19,7 @@
 mod error;
 mod files;
 mod headers;
+mod keys;
 pub mod presets;
 mod ratelimit;
 mod token;
@@ -25,6 +27,7 @@ mod web;
 
 pub use error::AuthError;
 pub use headers::{check_host, check_host_with, check_origin};
+pub use keys::{model_key, set_model_key, ModelKey};
 pub use ratelimit::{RateLimiter, TokenBucket};
 pub use token::{
     Clock, IssuedToken, TokenInfo, TokenIssuer, DEFAULT_TTL, MAX_TOKEN_LEN, MAX_TTL, TOKEN_PREFIX,

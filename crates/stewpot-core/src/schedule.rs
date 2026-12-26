@@ -287,7 +287,7 @@ pub struct SchedulerState {
 }
 
 const KEY: &str = "schedules.json";
-const LOCK: &str = "scheduler";
+pub(crate) const LOCK: &str = "scheduler";
 
 fn load(rt: &Runtime) -> StoreFile {
     store::get_json(&*rt.store, KEY).unwrap_or_default()

@@ -25,6 +25,7 @@ fn records(open: &dyn Fn() -> Arc<dyn Store>) {
     assert_eq!(b.get("conf/x.json").unwrap().as_deref(), Some(&b"two\0\xff"[..]), "bytes come back unchanged");
     assert_eq!(b.get("conf/deep/y.bin").unwrap().as_deref(), Some(&b""[..]), "an empty record exists");
     assert_eq!(b.list("conf").unwrap(), ["deep", "x.json"]);
+    assert_eq!(b.list("conf/x.json").unwrap(), Vec::<String>::new());
     assert!(b.delete("conf/x.json").unwrap());
     assert!(!a.delete("conf/x.json").unwrap());
     assert_eq!(a.get("conf/x.json").unwrap(), None);

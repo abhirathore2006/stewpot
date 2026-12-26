@@ -1,0 +1,52 @@
+# Stewpot on a machine of your own. Steps, and what each option is for: docs/deploy.md
+#
+#   docker compose -f docker/compose.yaml up --build -d
+#   docker compose -f docker/compose.yaml exec stewpot stewpot web login
+name: stewpot
+
+services:
+  stewpot:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: stewpot:local
+    command:
+      - service
+      - --health=127.0.0.1:7340
+      - --web=0.0.0.0:7343
+      - --web-behind-proxy
+      # What you type into the browser. Behind a proxy with TLS: https://pot.example.com
+      - --web-url=${STEWPOT_WEB_URL:-http://127.0.0.1:7343}
+    ports:
+      # This computer only. Do not remove 127.0.0.1: the connection is not encrypted. To reach it
+      # from elsewhere, put a proxy with TLS in front.
+      - "127.0.0.1:7343:7343"
+    volumes:
+      - data:/data
+      # Your projects. A folder of this computer works too: - /path/to/projects:/work
+      - work:/work
+    environment:
+      # Sessions belong to this name. After restoring a backup, use the name it was made with.
+      USER: ${STEWPOT_USER:-stewpot}
+      # Such as openai/gpt-5 or anthropic/claude-opus-5-6. Never put a key here: use stewpot login.
+      STEWPOT_MODEL: ${STEWPOT_MODEL:-}
+    restart: unless-stopped
+    # Longer than the 20 s Stewpot gives running turns to finish their step.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,size=512m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # The two below let Stewpot build a stricter sandbox around each command of an agent.
+      # Docker's own system call filter, and in addition user namespaces.
+      - seccomp=seccomp.json
+      # Lets the sandbox have a /proc of its own. This process has no rights that the paths Docker
+      # usually hides would need.
+      - systempaths=unconfined
+      # Ubuntu and Debian also need docker/compose.apparmor.yaml.
+
+volumes:
+  data:
+  work:

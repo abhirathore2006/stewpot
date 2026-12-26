@@ -41,6 +41,9 @@ pub struct EngineConfig {
     pub providers: ProviderRegistry,
     /// Sandbox backend.
     pub sandbox: Arc<dyn Sandbox>,
+    /// When the sandbox does not confine anything: refuse to open sessions, saying this.
+    /// `None` leaves that to each session, which must acknowledge it for auto mode (SBX-7).
+    pub refuse_without_sandbox: Option<String>,
     /// Secrets broker.
     pub secrets: Arc<dyn SecretsBroker>,
     /// Reviewer for auto mode. Without one, auto mode escalates to the user.
@@ -96,6 +99,7 @@ impl EngineConfig {
             home,
             providers: ProviderRegistry::new(),
             sandbox: Arc::new(NoSandbox),
+            refuse_without_sandbox: None,
             secrets: Arc::new(EnvSecrets::new()),
             reviewer: None,
             mcp: None,
@@ -113,6 +117,11 @@ impl EngineConfig {
 }
 
 impl EngineConfig {
+    /// The store: the one given, or files in the data folder.
+    pub fn open_store(&self) -> Arc<dyn crate::store::Store> {
+        self.store.clone().unwrap_or_else(|| Arc::new(crate::store::FileStore::new(&self.data_dir)))
+    }
+
     /// The folder memory is kept in.
     pub fn memory_root(&self) -> PathBuf {
         self.memory_dir.clone().unwrap_or_else(|| self.data_dir.join("memory"))

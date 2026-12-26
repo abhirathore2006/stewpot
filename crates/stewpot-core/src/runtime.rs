@@ -14,7 +14,7 @@ use crate::engine::EngineConfig;
 use crate::eventlog::{read_events, LogError};
 use crate::provider::RetryingProvider;
 use crate::session::{lock, Session, SessionMeta};
-use crate::store::{FileStore, Store};
+use crate::store::Store;
 
 /// How long a cancelled turn gets to record its end at shutdown.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
@@ -65,7 +65,7 @@ impl Runtime {
             std::fs::create_dir_all(d)?;
             cfg.memory_dir = Some(crate::paths::normalize(d));
         }
-        let store = cfg.store.clone().unwrap_or_else(|| Arc::new(FileStore::new(&cfg.data_dir)));
+        let store = cfg.open_store();
         // Tools may write to scratchpads but never touch Stewpot's own state, so neither can
         // contain the other.
         let state = [vec![cfg.data_dir.clone()], store.local_paths(), cfg.memory_dir.iter().cloned().collect()].concat();
