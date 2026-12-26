@@ -43,6 +43,19 @@ fn split(rel: &str) -> io::Result<(Vec<&str>, &str)> {
     Ok((v, name))
 }
 
+/// Let a file that changed a moment ago become a little older. Linux counts these times in steps of
+/// some milliseconds, and sets them when a write starts: a second write within the same step, or the
+/// rest of the first, would leave no trace. Files of the same moment wait together, not each.
+fn settle(changed: i64) {
+    let age = crate::shared::now_ns().saturating_sub(changed);
+    if (0..SETTLED).contains(&age) {
+        std::thread::sleep(std::time::Duration::from_nanos((SETTLED - age) as u64));
+    }
+}
+
+/// Longer than a step of the clock that stamps files, and than writing a small file takes.
+const SETTLED: i64 = 20_000_000;
+
 fn temporary() -> String {
     format!(".stewpot-{}.tmp", uuid::Uuid::now_v7().simple())
 }
@@ -136,6 +149,7 @@ mod imp {
             for _ in 0..3 {
                 // Without NONBLOCK a pipe put in its place would block for ever.
                 let fd = fs::openat(&dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
+                settle(meta(&fs::fstat(&fd)?).sig.2);
                 let before = meta(&fs::fstat(&fd)?);
                 if before.kind != Kind::File || before.size > max {
                     return Ok(None);
@@ -279,6 +293,7 @@ mod imp {
         pub fn read(&self, rel: &str, max: u64) -> io::Result<Option<(Vec<u8>, Meta)>> {
             let p = self.at(rel)?;
             for _ in 0..3 {
+                settle(meta(&std::fs::symlink_metadata(&p)?).sig.1);
                 let before = meta(&std::fs::symlink_metadata(&p)?);
                 if before.kind != Kind::File || before.size > max {
                     return Ok(None);
