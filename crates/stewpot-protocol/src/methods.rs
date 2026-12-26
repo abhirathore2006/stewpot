@@ -288,6 +288,9 @@ pub struct SessionCreateParams {
     /// Acknowledge that no sandbox backend is available (SBX-7).
     #[serde(default)]
     pub acknowledge_no_sandbox: bool,
+    /// Idempotency key (PROTO-12): creating again with the same key returns the first session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// An MCP server definition (MCP-10).

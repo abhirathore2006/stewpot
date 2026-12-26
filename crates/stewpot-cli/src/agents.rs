@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Subcommand;
 use serde_json::{json, Value};
-use stewpot_protocol::{AgentInfo, AgentState, Mode, Scope};
+use stewpot_protocol::{AgentInfo, AgentState, Mode};
 
 use crate::{run, setup, Common};
 
@@ -164,15 +164,14 @@ fn print(agents: &[AgentInfo]) {
 }
 
 pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
-    let engine = setup::engine(common)?;
-    let client = setup::local_client(&engine, Scope::ALL.to_vec()).0;
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
     let mut as_json = false;
     let (method, params) = match cmd {
         AgentCmd::Create(a) => {
-            let ws = std::path::absolute(a.workspace.unwrap_or(std::env::current_dir()?))?;
+            let ws = backend.folder(a.workspace.as_deref())?;
             let leader = a.leader.map(|l| json!({"agent": l, "destructive": a.leader_destructive}));
             let session = json!({
-                "workspace": ws.display().to_string(), "mode": a.mode, "model": a.model, "reviewer_model": a.reviewer_model,
+                "workspace": ws, "mode": a.mode, "model": a.model, "reviewer_model": a.reviewer_model,
                 "budgets": {"max_cost_usd": a.max_cost, "max_tokens": a.max_tokens},
                 "acknowledge_no_sandbox": a.acknowledge_no_sandbox, "config_sources": [{"kind": "user"}, {"kind": "project"}],
             });
@@ -198,8 +197,8 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
             ("board/list", json!({}))
         }
         AgentCmd::AddTask { title, details, assignee, after, workspace } => {
-            let ws = std::path::absolute(workspace.unwrap_or(std::env::current_dir()?))?;
-            ("board/add", json!({"workspace": ws.display().to_string(), "title": title, "details": details, "assignee": assignee, "after": after}))
+            let ws = backend.folder(workspace.as_deref())?;
+            ("board/add", json!({"workspace": ws, "title": title, "details": details, "assignee": assignee, "after": after}))
         }
         AgentCmd::Pause { name: Some(name), team, .. } => ("agent/pause", json!({"name": name, "team": team})),
         AgentCmd::Pause { name: None, .. } => ("agent/pause_all", json!({})),
@@ -207,7 +206,7 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Stop { name, team } => ("agent/stop", json!({"name": name, "team": team})),
         AgentCmd::Delete { name } => ("agent/delete", json!({"name": name})),
     };
-    let r: Value = engine.handle(&client, method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
+    let r: Value = backend.call(method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
     if method == "agent/team" {
         if as_json {
             println!("{}", serde_json::to_string_pretty(&r["members"])?);

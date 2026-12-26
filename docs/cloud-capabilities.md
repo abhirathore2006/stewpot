@@ -56,10 +56,10 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts | Own credentials; change settings after creation; creating them in the web app |
 | CLD-10 | **Schedules** | Partial. Cron, missed-run and overlap rules work | Named time zones; tell the owner when a run fails |
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
-| CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; answering from the CLI (needs CLD-45) |
+| CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; a CLI command that lists and answers them without opening the session |
 | CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
 | CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`). `agent/pause_all` stops everything, subagents included | One budget for a leader and the agents it leads |
-| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row | Idempotency keys that survive a restart |
+| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row. Keys of messages and new sessions survive a restart | Keys for other calls that change something, such as `turn/steer` |
 
 ### Orchestration
 
@@ -113,9 +113,9 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-44 | **Web app** | Mostly built. `stewpot service --web`: team, approvals, live sessions, tasks, artifacts, memory and devices, on a computer or phone, over the existing protocol | Schedules, budgets and settings; creating agents; showing a private page as it will look; questions are drawn, but nothing in the core asks them yet |
-| CLD-45 | **CLI for a remote Stewpot** | Missing. The CLI runs locally | `stewpot connect`, then the same commands against the server |
+| CLD-45 | **CLI for a remote Stewpot** | Mostly built. `stewpot connect`, then `--remote` with the interface, `run`, `resume`, `sessions`, `events`, `explain`, `agents`, `artifacts` and `memory` | Copying files to and from the server; schedules, plugins and backups from afar; renewing the 30-day sign-in by itself |
 | CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
-| CLD-8, 19 | **Leave and come back** | Partial. SDKs can connect and read events from a position | Automatic reconnect; no duplicate sessions on retry; the same SDK calls locally and remotely |
+| CLD-8, 19 | **Leave and come back** | Mostly built. The CLI and the web app reconnect and go on after the last event. A message or a new session sent again with its key is not run twice, also after a restart | Automatic reconnect in the SDKs; the same SDK calls locally and remotely |
 | CLD-20 | **Sign-in to remote MCP servers** | Missing | OAuth and stored tokens |
 | CLD-7 | **Secrets stay out of the sandbox** | Partial. Host allowlist proxy, no credential insertion | The proxy adds the real credential for approved hosts only |
 

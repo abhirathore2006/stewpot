@@ -19,7 +19,10 @@ struct Term {
 }
 
 fn start(script: Value, args: &[&str]) -> Term {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap(), script, args)
+}
+
+fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
     let p = dir.path();
     std::fs::create_dir_all(p.join("ws")).unwrap();
     std::fs::write(p.join("script.json"), script.to_string()).unwrap();
@@ -119,4 +122,72 @@ fn one_prompt_runs_and_leaves() {
     assert_eq!(t.exit(), 0);
     let end = t.text();
     assert!(end.contains("❯ what is it?") && end.contains("forty-two") && !end.contains("╭"), "{end}");
+}
+
+/// The whole interface on a Stewpot elsewhere, which is killed and started again meanwhile.
+#[test]
+fn works_on_another_computer_through_a_restart() {
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().to_path_buf();
+    std::fs::create_dir_all(p.join("work")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let there = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+        c.arg("--data-dir").arg(p.join("there")).arg("--scratch-dir").arg(p.join("there-scratch")).stdin(std::process::Stdio::null());
+        c
+    };
+    let serve = |script: Value| {
+        std::fs::write(p.join("there.json"), script.to_string()).unwrap();
+        let mut c = there();
+        c.arg("--fake-model").arg(p.join("there.json")).args(["service", "--web", &format!("127.0.0.1:{port}")]);
+        let s = Running(c.stderr(std::process::Stdio::null()).spawn().unwrap());
+        let until = Instant::now() + Duration::from_secs(20);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < until, "the service does not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s
+    };
+    let service = serve(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "new.txt", "new_string": "made\n"}}]}]}));
+    // The address is written down a moment after the port opens.
+    let link = std::iter::repeat_with(|| there().args(["web", "login"]).output().unwrap()).take(50).find(|o| o.status.success()).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    c.arg("--data-dir").arg(p.join("data")).args(["connect", "--name", "pot", "--folder"]).arg(p.join("work"));
+    let mut c = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(&link.stdout).unwrap();
+    assert!(c.wait().unwrap().success());
+
+    let mut t = start_in(dir, json!({"steps": []}), &["--remote"]);
+    let first = t.wait("What should Stewpot do?");
+    assert!(first.contains("on pot") && first.contains("pot:work"), "{first}");
+    t.press("make it\r");
+    t.wait("new.txt");
+    drop(service);
+    t.wait("Connection to pot lost");
+    // An answer that cannot be delivered is asked for again.
+    std::thread::sleep(Duration::from_millis(700));
+    t.press("y");
+    t.wait("so nothing was sent");
+    t.wait("Change this file?");
+    let _service = serve(json!({"steps": [{"text": "after the restart"}, {"text": "still here"}]}));
+    t.wait("interrupted by a restart");
+    t.wait("Change this file?");
+    std::thread::sleep(Duration::from_millis(1000));
+    t.press("y");
+    let end = t.wait("after the restart");
+    assert_eq!(end.matches("❯ make it").count(), 1, "{end}");
+    assert_eq!(std::fs::read_to_string(p.join("work/new.txt")).unwrap(), "made\n");
+    t.wait("Done in");
+    t.press("and now?\r");
+    t.wait("still here");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    assert!(t.text().contains("stewpot --remote=pot resume"), "{}", t.text());
 }

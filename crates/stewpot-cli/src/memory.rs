@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use serde_json::{json, Value};
-use stewpot_protocol::{MemoryListResult, Scope};
+use stewpot_protocol::MemoryListResult;
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -40,7 +40,8 @@ pub enum MemoryCmd {
 }
 
 pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
-    let ws = std::env::current_dir()?.display().to_string();
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let ws = backend.folder(None)?;
     let one = |entry: String, agent: Option<String>| -> Result<Value> {
         let (scope, id) = entry.split_once('/').context("name the entry as scope/id, as `stewpot memory list` shows it")?;
         Ok(json!({"workspace": ws, "agent": agent, "scope": scope, "id": id}))
@@ -54,9 +55,7 @@ pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
         MemoryCmd::Undo { entry, agent } => ("memory/undo", one(entry, agent)?),
         MemoryCmd::Forget { entry, agent } => ("memory/erase", one(entry, agent)?),
     };
-    let engine = setup::engine(common)?;
-    let client = setup::local_client(&engine, Scope::ALL.to_vec()).0;
-    let r: Value = engine.handle(&client, method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
+    let r: Value = backend.call(method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
     if method != "memory/list" {
         println!("done");
         return Ok(());

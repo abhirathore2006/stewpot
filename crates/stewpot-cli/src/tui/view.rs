@@ -99,6 +99,7 @@ enum Block {
     Lines(Vec<Line>),
 }
 
+#[derive(Clone)]
 struct Ask {
     session: String,
     call: String,
@@ -130,6 +131,8 @@ pub struct Info {
     pub workspace: String,
     pub sandbox: String,
     pub home: String,
+    /// The Stewpot on another computer this is.
+    pub remote: Option<String>,
 }
 
 pub struct App {
@@ -137,6 +140,8 @@ pub struct App {
     pub mode: Mode,
     pub input: Input,
     pub running: bool,
+    /// Shown instead of the status while the link to another computer is down.
+    pub offline: Option<String>,
     /// Show the message box. Off when running a single prompt.
     pub chat: bool,
     /// Answer approval requests with yes.
@@ -148,6 +153,8 @@ pub struct App {
     thinking: bool,
     asks: VecDeque<Ask>,
     questions: VecDeque<Ask>,
+    /// The request answered last, until the answer has arrived.
+    answered: Option<Ask>,
     pick: Option<Pick>,
     palette: usize,
     children: HashMap<String, String>,
@@ -273,6 +280,7 @@ impl App {
             mode,
             input: Input::default(),
             running: false,
+            offline: None,
             chat: true,
             approve_all: false,
             blocks: VecDeque::new(),
@@ -281,6 +289,7 @@ impl App {
             thinking: false,
             asks: VecDeque::new(),
             questions: VecDeque::new(),
+            answered: None,
             pick: None,
             palette: 0,
             children: HashMap::new(),
@@ -326,6 +335,9 @@ impl App {
         let e = |s: &str| colored(s, Color::Ember);
         let body = |s: &str| span(s, Style { fg: Some(Color::Ink), bg: Some(Color::Ember), bold: true, ..Style::default() });
         let mut title = vec![bold("stewpot"), dim(concat!(" ", env!("CARGO_PKG_VERSION")))];
+        if let Some(r) = &self.info.remote {
+            title.push(dim(format!("  on {}", clean(r))));
+        }
         if let Some(n) = &self.info.name {
             title.push(dim(format!("  {}", clean(n))));
         }
@@ -392,6 +404,9 @@ impl App {
     /// Take in an event. `live` is false for the history of a resumed session. Returns a child
     /// session to subscribe to.
     pub fn event(&mut self, e: &Event, live: bool) -> Option<String> {
+        if let EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } = &e.kind {
+            self.answered.take_if(|a| a.request == *request_id);
+        }
         if e.session_id.0 != self.info.session {
             self.child_event(e);
             return None;
@@ -618,6 +633,30 @@ impl App {
             EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
             EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
             _ => {}
+        }
+    }
+
+    /// A request that was open before this session was shown here.
+    pub fn reopen(&mut self, e: &Event) {
+        self.ask(e, None);
+    }
+
+    /// The last answer arrived, or (`false`) it may not have: then the request is shown again.
+    pub fn delivered(&mut self, yes: bool) {
+        let Some(mut a) = self.answered.take().filter(|_| !yes) else { return };
+        a.since = Instant::now();
+        // Only a question has no tool.
+        let list = if a.tool.is_empty() { &mut self.questions } else { &mut self.asks };
+        if list.iter().all(|b| b.request != a.request) {
+            list.push_front(a);
+        }
+    }
+
+    /// A message for the running turn did not get through: put it back in the box.
+    pub fn unqueue(&mut self, text: &str) {
+        self.queued.retain(|q| q != text);
+        if self.input.is_empty() {
+            self.input.set(text);
         }
     }
 
@@ -947,8 +986,13 @@ impl App {
 
     fn live_parts(&self, w: usize, height: usize, now: Instant) -> (Vec<Line>, (usize, usize)) {
         let (mut bottom, mut cursor) = if let Some(a) = self.asks.front() {
-            let (l, c) = self.ask_panel(a, w.saturating_sub(4), height.saturating_sub(3));
-            framed(l, c, w, Color::Ember, "needs your answer")
+            let below = self.offline.is_some() as usize;
+            let (l, c) = self.ask_panel(a, w.saturating_sub(4), height.saturating_sub(3 + below));
+            let (mut out, c) = framed(l, c, w, Color::Ember, "needs your answer");
+            if below > 0 {
+                out.push(self.status(w));
+            }
+            (out, c)
         } else if let Some(p) = &self.pick {
             let from = p.sel.saturating_sub(7);
             let mut l = vec![vec![bold(p.title), dim("  enter to choose, esc to go back")]];
@@ -1072,7 +1116,13 @@ impl App {
         if self.quit_asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return vec![colored("  Press ctrl+c again to leave", Color::Ember)];
         }
-        let folder = clean(self.info.workspace.rsplit('/').next().unwrap_or_default());
+        if let Some(o) = &self.offline {
+            return vec![colored(fit(&format!("  {o}"), w), Color::Ember)];
+        }
+        let mut folder = clean(self.info.workspace.rsplit('/').next().unwrap_or_default());
+        if let Some(r) = &self.info.remote {
+            folder = format!("{}:{folder}", clean(r));
+        }
         let mut left = vec![plain(format!("  {folder}")), dim(format!("  {}", self.model_name()))];
         let used = tokens_in(&self.total) + self.total.output_tokens;
         if used > 0 {
@@ -1151,6 +1201,7 @@ impl App {
                         return None;
                     }
                     let a = self.asks.pop_front()?;
+                    self.answered = Some(a.clone());
                     if let Some(next) = self.asks.front_mut() {
                         next.since = now;
                     }
@@ -1237,6 +1288,7 @@ impl App {
                 return None;
             }
             let q = self.questions.pop_front()?;
+            self.answered = Some(q.clone());
             return Some(Action::Answer { session: q.session, request: q.request, answer });
         }
         if text.is_empty() {

@@ -390,6 +390,9 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     Ok(())
 }
 
+/// Longest idempotency key kept.
+const MAX_KEY: usize = 200;
+
 async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
     let ws = std::path::Path::new(&p.workspace);
     if !ws.is_absolute() {
@@ -426,6 +429,17 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
             "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
         ));
     }
+    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > MAX_KEY) {
+        return Err(RpcError::invalid_params("the idempotency key is too long"));
+    }
+    // Held until the session is saved, so of two equal requests only one creates a session.
+    let _g = rt.open_lock.lock().await;
+    if let Some(key) = &p.idempotency_key {
+        let same = |m: &SessionMeta| client.may_see(&m.owner, &m.session_id) && m.params.idempotency_key.as_ref() == Some(key);
+        if let Some(m) = rt.all_meta().into_iter().find(same) {
+            return info(rt, client, &m.session_id);
+        }
+    }
     if let Some(name) = &p.name {
         if rt.all_meta().iter().any(|m| m.owner == client.owner && m.name.as_deref() == Some(name)) {
             return Err(RpcError::conflict(format!("a session named {name} already exists")));
@@ -456,7 +470,6 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         crashes: 0,
         last_seq: 0,
     };
-    let _g = rt.open_lock.lock().await;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     lock(&rt.sessions).insert(id, s.clone());
     Ok(s.info())
@@ -509,6 +522,7 @@ async fn fork_from(
     let mut meta = parent.clone();
     meta.session_id = id.clone();
     meta.name = None;
+    meta.params.idempotency_key = None;
     meta.created_at = now();
     meta.closed = false;
     meta.scratch = None;
@@ -611,24 +625,26 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
         return Err(RpcError::conflict("this agent is paused; resume it first"));
     }
     let s = live_session(rt, client, &p.session_id).await?;
-    if let Some(key) = &p.idempotency_key {
-        if let Some(turn) = lock(&s.idempotency).get(key) {
-            return Ok(TurnSendResult { turn_id: turn.clone() });
-        }
+    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > MAX_KEY) {
+        return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
     let turn_id = new_id("turn");
     let cancel = tokio_util::sync::CancellationToken::new();
     {
         let mut t = lock(&s.turn);
+        // Looked up and stored under the turn lock, so of two equal requests only one starts a turn.
+        if let Some(turn) = p.idempotency_key.as_ref().and_then(|k| lock(&s.idempotency).get(k).cloned()) {
+            return Ok(TurnSendResult { turn_id: turn });
+        }
         if t.is_some() {
             return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
         }
         *t = Some(TurnHandle { turn_id: turn_id.clone(), cancel: cancel.clone() });
+        if let Some(key) = &p.idempotency_key {
+            lock(&s.idempotency).insert(key.clone(), turn_id.clone());
+        }
     }
-    if let Some(key) = p.idempotency_key {
-        lock(&s.idempotency).insert(key, turn_id.clone());
-    }
-    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client), cancel));
+    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client, p.idempotency_key), cancel));
     Ok(TurnSendResult { turn_id })
 }
 

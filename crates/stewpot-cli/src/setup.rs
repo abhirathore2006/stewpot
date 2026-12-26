@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use stewpot_core::provider::{ModelProvider, ProviderRegistry};
 use stewpot_core::reviewer::ModelReviewer;
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
-use stewpot_protocol::{ClientCapabilities, Notification, Scope};
+use stewpot_protocol::{ClientCapabilities, Notification, RpcError, Scope};
 use tokio::sync::mpsc;
 
+use crate::remote::Remote;
 use crate::Common;
 
 /// Engine configuration from the common options.
@@ -101,6 +102,92 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
     Engine::new(cfg)
+}
+
+/// Where commands go: an engine in this process, or a Stewpot on another computer.
+#[derive(Clone)]
+pub enum Backend {
+    Local(Engine, ClientCtx),
+    Remote(Remote),
+}
+
+/// How patient a remote connection is.
+#[derive(Clone, Copy)]
+pub enum Patience {
+    /// The full interface: it shows that the link is down, and looks for it as long as it is open.
+    Watching,
+    /// Commands and scripts: wait, but not forever.
+    Waiting,
+}
+
+impl Backend {
+    /// The backend the options name.
+    pub async fn open(common: &Common, patience: Patience) -> Result<(Backend, mpsc::UnboundedReceiver<Notification>)> {
+        let Some(name) = common.remote() else {
+            let engine = engine(common)?;
+            let (ctx, rx) = local_client(&engine, Scope::ALL.to_vec());
+            return Ok((Backend::Local(engine, ctx), rx));
+        };
+        let mut all = stewpot_auth::remotes(&engine_config(common)?.data_dir)?;
+        let names = all.keys().cloned().collect::<Vec<_>>().join(", ");
+        let name = match name {
+            "default" if !all.contains_key("default") => match all.len() {
+                1 => names.clone(),
+                0 => bail!("this computer is not signed in to another Stewpot; run: stewpot connect"),
+                _ => bail!("say which one, such as --remote={}: {names}", all.keys().next().map_or("", |k| k)),
+            },
+            n => n.to_string(),
+        };
+        let Some(login) = all.remove(&name) else { bail!("this computer is not signed in to {name:?}{}", if names.is_empty() { String::new() } else { format!("; it is to: {names}") }) };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (calls, link) = match patience {
+            Patience::Watching => (Some(std::time::Duration::from_secs(15)), None),
+            Patience::Waiting => (None, Some(std::time::Duration::from_secs(600))),
+        };
+        Ok((Backend::Remote(Remote::open(&name, login, calls, link, tx).await?), rx))
+    }
+
+    pub async fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        match self {
+            Backend::Local(engine, ctx) => engine.handle(ctx, method, params).await,
+            Backend::Remote(r) => r.call(method, params).await,
+        }
+    }
+
+    pub fn remote(&self) -> Option<&Remote> {
+        match self {
+            Backend::Local(..) => None,
+            Backend::Remote(r) => Some(r),
+        }
+    }
+
+    /// The folder to work in, as the computer that does the work names it.
+    pub fn folder(&self, given: Option<&std::path::Path>) -> Result<String> {
+        let Some(r) = self.remote() else {
+            let p = match given {
+                Some(p) => std::path::absolute(p)?,
+                None => std::env::current_dir()?,
+            };
+            return Ok(p.display().to_string());
+        };
+        match (given, r.folder()) {
+            (Some(p), _) => Ok(p.display().to_string()),
+            (None, Some(f)) => Ok(f.to_string()),
+            (None, None) => bail!("name a folder on {0}, or set the usual one: stewpot connect --name {0} --folder /work", r.name()),
+        }
+    }
+
+    /// How long the first events of a new session may take.
+    pub fn first_events(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(if self.remote().is_some() { 3000 } else { 50 })
+    }
+
+    /// Stop the engine in this process. A Stewpot elsewhere goes on.
+    pub async fn shutdown(&self) {
+        if let Backend::Local(engine, _) = self {
+            engine.shutdown().await;
+        }
+    }
 }
 
 /// Set in the container image: no session may run without a sandbox.

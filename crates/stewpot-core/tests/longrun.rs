@@ -1878,3 +1878,35 @@ async fn artifacts_stay_with_their_owner_and_workspace() {
     let listed = h.call("artifact/list", json!({})).await.unwrap();
     assert!(listed["artifacts"][0]["published"].is_null());
 }
+
+/// A client that lost the answer to a request sends it again, also after the service restarted.
+#[tokio::test]
+async fn the_same_key_never_starts_a_turn_or_a_session_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"idempotency_key": "s1"})).await;
+    assert_eq!(h.create(json!({"idempotency_key": "s1"})).await, id);
+    assert_ne!(h.create(json!({"idempotency_key": "s2"})).await, id);
+    let send = json!({"session_id": id, "text": "once", "idempotency_key": "t1"});
+    let first = h.call("turn/send", send.clone()).await.unwrap();
+    // While it runs, and when it is over.
+    assert_eq!(h.call("turn/send", send.clone()).await.unwrap(), first);
+    let sid = id.clone();
+    h.until(20, move |e| e.session_id.0 == sid && matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert_eq!(h.call("turn/send", send.clone()).await.unwrap(), first);
+    // A copy is a session of its own.
+    let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    assert_eq!(h.create(json!({"idempotency_key": "s1"})).await, id);
+    assert_ne!(fork, id);
+    h.engine.shutdown().await;
+    drop(h);
+
+    let h = harness_at(dir.path(), model, false);
+    assert_eq!(h.create(json!({"idempotency_key": "s1"})).await, id);
+    assert_eq!(h.call("turn/send", send).await.unwrap(), first);
+    let turns = h.events(&id).await.iter().filter(|e| matches!(e.kind, EventKind::TurnStarted { .. })).count();
+    assert_eq!(turns, 1);
+    let long = json!({"session_id": id, "text": "x", "idempotency_key": "k".repeat(300)});
+    assert_eq!(h.call("turn/send", long).await.unwrap_err().data.code, ErrorCode::InvalidParams);
+}

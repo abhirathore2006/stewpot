@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
-use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::{Event, EventKind, EventNotification, Notification, SessionInfo};
+use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, SessionInfo};
 use tokio::sync::mpsc;
 
+use crate::remote::LINK;
+use crate::run::{open_turn, Follow};
+use crate::setup::Backend;
 use screen::Screen;
 pub use text::{clean, fit, reveal};
 use text::Theme;
@@ -23,8 +25,7 @@ use view::{Action, App, Info, Key};
 
 /// What to show.
 pub struct Start {
-    pub engine: Engine,
-    pub ctx: ClientCtx,
+    pub backend: Backend,
     pub rx: mpsc::UnboundedReceiver<Notification>,
     pub session: SessionInfo,
     pub prompt: Option<String>,
@@ -140,30 +141,34 @@ fn key(k: KeyEvent) -> Option<Key> {
     })
 }
 
-fn info(s: &SessionInfo) -> Info {
+fn info(s: &SessionInfo, backend: &Backend) -> Info {
+    let remote = backend.remote().map(|r| r.name().to_string());
     Info {
         session: s.session_id.0.clone(),
         name: s.name.clone(),
         model: s.model.clone(),
         workspace: s.workspace.clone(),
         sandbox: String::new(),
-        home: dirs::home_dir().map(|h| h.display().to_string()).unwrap_or_default(),
+        // Paths there have nothing to do with the home folder here.
+        home: if remote.is_some() { None } else { dirs::home_dir() }.map(|h| h.display().to_string()).unwrap_or_default(),
+        remote,
     }
 }
 
 struct Ui {
-    engine: Engine,
-    ctx: ClientCtx,
+    backend: Backend,
     app: App,
     /// The turn to leave after, when running one prompt.
-    turn: Option<String>,
+    turn: Option<Follow>,
+    /// A message that may or may not have arrived, with its key: sent again, it does not run twice.
+    unsure: Option<(String, String)>,
     output_schema: Option<Value>,
     exit: Option<ExitCode>,
 }
 
 impl Ui {
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.engine.handle(&self.ctx, method, params).await.map_err(|e| anyhow!("{}", e.message))
+        self.backend.call(method, params).await.map_err(|e| anyhow!("{}", e.message))
     }
 
     fn session(&self) -> &str {
@@ -175,10 +180,17 @@ impl Ui {
         if let Some(s) = &self.output_schema {
             p["output_schema"] = s.clone();
         }
+        if self.backend.remote().is_some() {
+            let again = self.unsure.take().filter(|(t, _)| *t == text);
+            let key = again.map_or_else(|| uuid::Uuid::now_v7().to_string(), |(_, k)| k);
+            p["idempotency_key"] = json!(key);
+            self.unsure = Some((text.clone(), key));
+        }
         match self.call("turn/send", p).await {
             Ok(t) => {
+                self.unsure = None;
                 self.app.running = true;
-                self.turn = t["turn_id"].as_str().map(str::to_string);
+                self.turn = t["turn_id"].as_str().map(|t| Follow::new(t, self.backend.remote().is_some()));
             }
             Err(e) => {
                 self.app.error(&e.to_string());
@@ -192,6 +204,13 @@ impl Ui {
         }
     }
 
+    async fn answer(&mut self, method: &str, params: Value) -> Result<()> {
+        let r = self.backend.call(method, params).await;
+        // Not found: it was answered elsewhere, or is out of time.
+        self.app.delivered(r.as_ref().map_or_else(|e| e.kind() == ErrorCode::NotFound, |_| true));
+        r.map(drop).map_err(|e| anyhow::anyhow!("{}", e.message))
+    }
+
     async fn act(&mut self, a: Action) {
         let id = self.session().to_string();
         let done = match a {
@@ -199,7 +218,13 @@ impl Ui {
                 self.send(t).await;
                 Ok(())
             }
-            Action::Steer(t) => self.call("turn/steer", json!({"session_id": id, "text": t})).await.map(drop),
+            Action::Steer(t) => {
+                let r = self.call("turn/steer", json!({"session_id": id, "text": t})).await;
+                if r.is_err() {
+                    self.app.unqueue(&t);
+                }
+                r.map(drop)
+            }
             Action::Interrupt => self.call("turn/interrupt", json!({"session_id": id})).await.map(drop),
             Action::Quit => {
                 self.exit = Some(if self.app.chat { ExitCode::SUCCESS } else { ExitCode::from(2) });
@@ -207,10 +232,10 @@ impl Ui {
             }
             Action::SetMode(m) => self.call("mode/set", json!({"session_id": id, "mode": m})).await.map(drop),
             Action::Approve { session, request, decision } => {
-                self.call("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision})).await.map(drop)
+                self.answer("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision})).await
             }
             Action::Answer { session, request, answer } => {
-                self.call("question/respond", json!({"session_id": session, "request_id": request, "answer": answer})).await.map(drop)
+                self.answer("question/respond", json!({"session_id": session, "request_id": request, "answer": answer})).await
             }
             Action::Resume(other) => self.switch(&other).await,
             Action::Command(c) => self.command(c).await,
@@ -279,7 +304,7 @@ impl Ui {
 
     async fn switch(&mut self, id: &str) -> Result<()> {
         let s: SessionInfo = serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)?;
-        self.app.info = info(&s);
+        self.app.info = info(&s, &self.backend);
         self.app.mode = s.mode;
         self.history(&s).await
     }
@@ -304,12 +329,46 @@ impl Ui {
             self.app.event(e, false);
         }
         self.app.mode = mode;
-        self.app.running = false;
+        // Elsewhere, or under a service, a turn can be running already.
+        let running = open_turn(&events);
+        self.app.running = running.is_some();
+        if running.is_some() {
+            let open = self.call("approval/list", json!({})).await?;
+            for a in open["approvals"].as_array().into_iter().flatten().filter(|a| a["session_id"] == id.as_str()) {
+                let same = |e: &&Event| matches!(&e.kind, EventKind::ApprovalRequested { request_id, .. } if a["request_id"] == request_id.as_str());
+                if let Some(e) = events.iter().rev().find(same) {
+                    self.app.reopen(e);
+                }
+            }
+        }
         let last = events.last().map_or(0, |e| e.seq);
         self.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.map(drop)
     }
 
+    /// What the link to another computer says about itself.
+    fn link(&mut self, n: &Notification) {
+        let text = n.params["text"].as_str().unwrap_or_default();
+        match n.params["state"].as_str() {
+            Some("lost") => self.app.offline = Some(clean(text)),
+            Some("back") => {
+                self.app.offline = None;
+                if let Some(f) = &mut self.turn {
+                    f.back();
+                }
+            }
+            Some("closed") => {
+                self.app.offline = None;
+                self.app.error(text);
+                self.exit = Some(ExitCode::from(1));
+            }
+            _ => self.app.error(text),
+        }
+    }
+
     async fn notification(&mut self, n: Notification) {
+        if n.method == LINK {
+            return self.link(&n);
+        }
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { return };
         let e = ev.event;
         if let Some(child) = self.app.event(&e, true) {
@@ -318,34 +377,51 @@ impl Ui {
         for a in self.app.automatic() {
             self.act(a).await;
         }
-        if let EventKind::TurnFinished { reason, .. } = &e.kind {
-            if !self.app.chat && self.turn.is_some() && e.turn_id == self.turn {
-                self.exit = Some(if reason == "end_turn" { ExitCode::SUCCESS } else { ExitCode::from(2) });
+        if let EventKind::TurnStarted { idempotency_key: Some(k), .. } = &e.kind {
+            // It did arrive.
+            if let Some((text, _)) = self.unsure.take_if(|(_, key)| key == k) {
+                if self.app.input.text() == text {
+                    self.app.input.take();
+                }
             }
+        }
+        if e.session_id.0 == self.app.info.session {
+            if let Some(reason) = self.turn.as_mut().and_then(|t| t.event(&e)) {
+                self.ended(&reason);
+            }
+        }
+    }
+
+    fn ended(&mut self, reason: &str) {
+        self.turn = None;
+        if !self.app.chat {
+            self.exit = Some(if reason == "end_turn" { ExitCode::SUCCESS } else { ExitCode::from(2) });
         }
     }
 }
 
 /// Run the interface until the user leaves, or the single turn is over.
 pub async fn run(start: Start) -> Result<ExitCode> {
-    let Start { engine, ctx, mut rx, session, prompt, once, approve_all, output_schema, resumed } = start;
+    let Start { backend, mut rx, session, prompt, once, approve_all, output_schema, resumed } = start;
     let raw = Raw::on()?;
     let mut screen = Screen::new(std::io::stdout(), theme());
-    let mut app = App::new(info(&session), session.mode);
+    let mut app = App::new(info(&session, &backend), session.mode);
     app.chat = !once;
     app.approve_all = approve_all;
     let folder = text::clean(session.workspace.rsplit('/').next().unwrap_or_default());
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
-    let mut ui = Ui { engine, ctx, app, turn: None, output_schema, exit: None };
+    let mut wait = backend.first_events();
+    let mut ui = Ui { backend, app, turn: None, unsure: None, output_schema, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
         // The first event says which sandbox is in use.
         ui.call("events/subscribe", json!({"session_id": session.session_id, "from_seq": 1})).await?;
         let mut first = vec![];
-        while let Ok(Some(n)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+        while let Ok(Some(n)) = tokio::time::timeout(wait, rx.recv()).await {
             first.push(n);
+            wait = Duration::from_millis(50);
         }
         if let Some(e) = first.first().and_then(|n| serde_json::from_value::<EventNotification>(n.params.clone()).ok()) {
             ui.app.event(&e.event, true);
@@ -369,6 +445,8 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     });
     let mut tick = tokio::time::interval(Duration::from_millis(160));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Keys pressed while an action waited for its answer.
+    let mut early: std::collections::VecDeque<TermEvent> = Default::default();
     let stop = crate::stop_signal();
     tokio::pin!(stop);
     let code = loop {
@@ -385,16 +463,11 @@ pub async fn run(start: Start) -> Result<ExitCode> {
         if std::mem::take(&mut ui.app.bell) {
             screen.send("\x07")?;
         }
+        let ready = early.pop_front();
         tokio::select! {
-            n = rx.recv() => {
-                let Some(n) = n else { break ExitCode::from(1) };
-                ui.notification(n).await;
-                // Take what else is there before drawing again.
-                while let Ok(n) = rx.try_recv() {
-                    ui.notification(n).await;
-                }
-            }
-            k = keys.recv() => {
+            biased;
+            _ = &mut stop => ui.exit = Some(ExitCode::from(2)),
+            k = async { match ready { Some(k) => Some(k), None => keys.recv().await } } => {
                 let Some(k) = k else { break ExitCode::from(1) };
                 let action = match k {
                     TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(k).and_then(|k| ui.app.key(k, Instant::now())),
@@ -405,18 +478,51 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     _ => None,
                 };
                 if let Some(a) = action {
-                    ui.act(a).await;
+                    // An answer from elsewhere can take long, so ctrl+c gets through.
+                    let stopped = {
+                        let act = ui.act(a);
+                        tokio::pin!(act);
+                        loop {
+                            tokio::select! {
+                                _ = &mut act => break false,
+                                Some(k) = keys.recv() => match k {
+                                    TermEvent::Key(k) if k.kind == KeyEventKind::Press && key(k) == Some(Key::Ctrl('c')) => break true,
+                                    k => early.push_back(k),
+                                }
+                            }
+                        }
+                    };
+                    if stopped {
+                        ui.app.delivered(false);
+                        if let Some((text, _)) = ui.unsure.as_ref().filter(|_| ui.app.input.is_empty()) {
+                            ui.app.input.set(text);
+                        }
+                        ui.app.error("Stopped waiting for an answer. What you asked for may still have arrived.");
+                    }
                 }
             }
-            _ = tick.tick() => {}
-            _ = &mut stop => ui.exit = Some(ExitCode::from(2)),
+            n = rx.recv() => {
+                let Some(n) = n else { break ExitCode::from(1) };
+                ui.notification(n).await;
+                // Take what else is there before drawing again.
+                while let Ok(n) = rx.try_recv() {
+                    ui.notification(n).await;
+                }
+            }
+            _ = tick.tick() => {
+                let connected = ui.backend.remote().is_some_and(|r| r.connected());
+                if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {
+                    ui.ended(&reason);
+                }
+            }
         }
     };
     drop(raw);
     if ui.app.chat {
-        println!("To go on later: stewpot resume {}", ui.app.info.name.as_deref().map_or_else(|| ui.session().to_string(), text::clean));
+        let at = ui.backend.remote().map(|r| format!("--remote={} ", r.name())).unwrap_or_default();
+        println!("To go on later: stewpot {at}resume {}", ui.app.info.name.as_deref().map_or_else(|| ui.session().to_string(), text::clean));
     }
-    ui.engine.shutdown().await;
+    ui.backend.shutdown().await;
     Ok(code)
 }
 

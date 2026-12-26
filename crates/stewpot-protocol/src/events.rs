@@ -217,6 +217,10 @@ pub enum EventKind {
         /// JSON Schema the final answer must match (SDK-7).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_schema: Option<serde_json::Value>,
+        /// The key the client sent the turn with, so that it is recognised if it is sent again,
+        /// also after a restart (PROTO-12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idempotency_key: Option<String>,
     },
     /// Input added to a running turn at a step boundary: a steer message, a
     /// delivered message, a task completion or a fired timer.
@@ -706,7 +710,7 @@ mod tests {
             span_id: None,
             ephemeral: false,
             hash: None,
-            kind: EventKind::TurnStarted { text: "hi".into(), output_schema: None },
+            kind: EventKind::TurnStarted { text: "hi".into(), output_schema: None, idempotency_key: None },
         };
         let mut v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "turn.started");

@@ -4,16 +4,18 @@ use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use serde_json::{json, Value};
-use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::{Event, EventKind, EventNotification, Mode, Notification, Scope, ToolOutcome};
+use stewpot_protocol::{ContentBlock, ErrorCode, Event, EventKind, EventNotification, Mode, Notification, RpcError, ToolOutcome};
 use tokio::sync::mpsc;
 
+use crate::remote::LINK;
+use crate::setup::{Backend, Patience};
 use crate::tui::{self, clean, fit, reveal};
-use crate::{setup, Common};
+use crate::Common;
 
 /// Parse a mode name.
 pub fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -42,6 +44,10 @@ impl TurnOpts {
     pub fn full(&self) -> bool {
         let term = std::env::var("TERM").unwrap_or_default();
         !self.json && !self.plain && term != "dumb" && (cfg!(windows) || !term.is_empty()) && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn patience(&self) -> Patience {
+        if self.full() { Patience::Watching } else { Patience::Waiting }
     }
 
     fn schema(&self) -> Result<Option<Value>> {
@@ -150,9 +156,64 @@ fn stdin_lines() -> mpsc::UnboundedReceiver<String> {
     rx
 }
 
+/// How long a restarted service has to go on with a turn.
+const GOES_ON: Duration = Duration::from_secs(30);
+
+/// Follows a turn to its end. A service that restarts ends the turn and goes on with it in a new one.
+pub struct Follow {
+    turn: String,
+    remote: bool,
+    /// When the turn was cut short, and how it ended.
+    cut: Option<(Instant, String)>,
+}
+
+impl Follow {
+    pub fn new(turn: &str, remote: bool) -> Follow {
+        Follow { turn: turn.into(), remote, cut: None }
+    }
+
+    /// Take in an event of the session. Returns how the turn ended, once it has.
+    pub fn event(&mut self, e: &Event) -> Option<String> {
+        match &e.kind {
+            EventKind::TurnStarted { .. } if self.cut.is_some() && e.cause.as_deref().is_some_and(|c| c.starts_with("restart")) => {
+                self.cut = None;
+                self.turn = e.turn_id.clone().unwrap_or_default();
+            }
+            // The service gave the turn up.
+            EventKind::Error { .. } if e.turn_id.is_none() => return self.cut.take().map(|(_, r)| r),
+            EventKind::TurnFinished { reason, result, .. } if e.turn_id.as_deref() == Some(self.turn.as_str()) => {
+                let restart = reason == "shutdown" || reason == "error" && result.as_deref() == Some("The turn was interrupted by a restart.");
+                if !(self.remote && restart) {
+                    return Some(reason.clone());
+                }
+                self.cut = Some((Instant::now(), reason.clone()));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The service is back: it has its time from now on.
+    pub fn back(&mut self) {
+        if let Some(c) = &mut self.cut {
+            c.0 = Instant::now();
+        }
+    }
+
+    /// How the turn ended, if nothing went on with it. Only right while connected.
+    pub fn overdue(&self) -> Option<String> {
+        self.cut.as_ref().filter(|c| c.0.elapsed() > GOES_ON).map(|c| c.1.clone())
+    }
+}
+
+/// The turn that has not ended in a log, and the position it began at.
+pub fn open_turn(events: &[Event]) -> Option<(String, u64)> {
+    let e = events.iter().rev().find(|e| matches!(e.kind, EventKind::TurnStarted { .. } | EventKind::TurnFinished { .. }))?;
+    matches!(e.kind, EventKind::TurnStarted { .. }).then(|| (e.turn_id.clone().unwrap_or_default(), e.seq))
+}
+
 struct Client {
-    engine: Engine,
-    ctx: ClientCtx,
+    backend: Backend,
     rx: mpsc::UnboundedReceiver<Notification>,
     term: Term,
     input: Option<mpsc::UnboundedReceiver<String>>,
@@ -162,41 +223,121 @@ struct Client {
 }
 
 impl Client {
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.engine.handle(&self.ctx, method, params).await.map_err(|e| anyhow!("{}", e.message))
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.try_call(method, params).await?.map_err(|e| anyhow!("{}", e.message))
+    }
+
+    /// Call a method. The outer error means that the user wants to leave.
+    async fn try_call(&mut self, method: &str, params: Value) -> Result<Result<Value, RpcError>> {
+        if self.backend.remote().is_none() {
+            return Ok(self.backend.call(method, params).await);
+        }
+        // It may wait for a lost link. Listening for Ctrl-C once turns off its usual effect.
+        let backend = self.backend.clone();
+        let mut call = std::pin::pin!(backend.call(method, params));
+        loop {
+            tokio::select! {
+                r = &mut call => return Ok(r),
+                _ = tokio::signal::ctrl_c() => bail!(self.left()),
+                Some(n) = self.rx.recv() => {
+                    // Say why it takes long. The call itself says when the link is gone for good.
+                    if n.method == LINK && (n.params["state"] == "lost" || n.params["state"] == "back") {
+                        self.link(&n, None, &mut true)?;
+                    } else {
+                        self.held.push_back(n);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether an approval request still needs an answer. Replayed ones may have had theirs.
+    async fn still_open(&mut self, request: &str) -> Result<bool> {
+        if self.backend.remote().is_none() {
+            return Ok(true);
+        }
+        let r = self.call("approval/list", json!({})).await?;
+        Ok(r["approvals"].as_array().into_iter().flatten().any(|a| a["request_id"] == request))
+    }
+
+    /// Take in what the link says about itself. Fails when it is gone for good.
+    fn link(&self, n: &Notification, follow: Option<&mut Follow>, at_line_start: &mut bool) -> Result<()> {
+        let text = clean(n.params["text"].as_str().unwrap_or_default());
+        match n.params["state"].as_str() {
+            Some("lost" | "back") => {
+                if !*at_line_start {
+                    eprintln!();
+                    *at_line_start = true;
+                }
+                eprintln!("{}", self.term.dim(&text));
+                if let Some(f) = follow {
+                    f.back();
+                }
+                Ok(())
+            }
+            _ => bail!("{text}"),
+        }
+    }
+
+    /// What to say on leaving in the middle of something.
+    fn left(&self) -> String {
+        match self.backend.remote() {
+            Some(r) => format!("left. If the turn is still running, it goes on at {0}: stewpot --remote={0} resume {1}", r.name(), self.session),
+            None => "interrupted".into(),
+        }
     }
 
     fn input(&mut self) -> &mut mpsc::UnboundedReceiver<String> {
         self.input.get_or_insert_with(stdin_lines)
     }
 
-    /// Send one turn and render it. Returns the finish reason.
+    /// Send one turn and render it. Returns how it ended.
     async fn turn(&mut self, text: &str, opts: &TurnOpts) -> Result<String> {
         let mut p = json!({"session_id": self.session, "text": text});
         if let Some(schema) = opts.schema()? {
             p["output_schema"] = schema;
         }
         let turn = self.call("turn/send", p).await?;
-        let turn_id = turn["turn_id"].as_str().unwrap_or_default().to_string();
+        self.follow(turn["turn_id"].as_str().unwrap_or_default(), opts).await
+    }
+
+    /// Render a turn until it ends.
+    async fn follow(&mut self, turn: &str, opts: &TurnOpts) -> Result<String> {
+        let mut follow = Follow::new(turn, self.backend.remote().is_some());
         let mut at_line_start = true;
+        // Answer text printed since the last whole message.
+        let mut streamed = String::new();
         let mut interrupted = false;
         loop {
             let held = self.held.pop_front();
             let n = tokio::select! {
+                // In this order, or a held event could be dropped for a new one.
+                biased;
                 n = async { held.unwrap() }, if held.is_some() => n,
-                n = self.rx.recv() => n.ok_or_else(|| anyhow!("engine stopped"))?,
                 _ = tokio::signal::ctrl_c() => {
-                    if interrupted {
-                        bail!("interrupted");
+                    if interrupted || self.backend.remote().is_some_and(|r| !r.connected()) {
+                        bail!(self.left());
                     }
                     interrupted = true;
                     eprintln!("\n{}", self.term.dim("interrupting… (Ctrl-C again to quit)"));
                     let _ = self.call("turn/interrupt", json!({"session_id": self.session})).await;
                     continue;
                 }
+                n = self.rx.recv() => n.ok_or_else(|| anyhow!("engine stopped"))?,
+                _ = tokio::time::sleep(Duration::from_secs(1)), if follow.cut.is_some() => {
+                    match follow.overdue().filter(|_| self.backend.remote().is_some_and(|r| r.connected())) {
+                        Some(reason) => return Ok(reason),
+                        None => continue,
+                    }
+                }
             };
+            if n.method == LINK {
+                self.link(&n, Some(&mut follow), &mut at_line_start)?;
+                continue;
+            }
             let ev: EventNotification = serde_json::from_value(n.params)?;
             let e = ev.event;
+            let ours = e.session_id.0 == self.session;
             if opts.json {
                 println!("{}", serde_json::to_string(&e)?);
             }
@@ -205,24 +346,27 @@ impl Client {
                 self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await?;
             }
             if let EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } = &e.kind {
-                let decision = if opts.approve_all {
+                let decision = if !self.still_open(request_id).await? {
+                    None
+                } else if opts.approve_all {
                     Some("allow_once".to_string())
                 } else {
                     self.ask(request_id, tool, input, reason, leader.as_deref(), &mut at_line_start).await?
                 };
                 if let Some(decision) = decision {
-                    let sent = self.call("approval/respond", json!({"session_id": e.session_id, "request_id": request_id, "decision": decision})).await;
-                    // The leader may have answered a moment earlier.
-                    if leader.is_none() {
-                        sent?;
+                    let answer = json!({"session_id": e.session_id, "request_id": request_id, "decision": decision});
+                    match self.try_call("approval/respond", answer).await? {
+                        // Its leader, or the owner on another device, answered a moment earlier.
+                        Err(e) if e.kind() == ErrorCode::NotFound => {}
+                        r => _ = r.map_err(|e| anyhow!("{}", e.message))?,
                     }
                 }
             }
-            if !opts.json && e.session_id.0 == self.session {
-                self.render(&e, &mut at_line_start);
+            if !opts.json && ours {
+                self.render(&e, &mut at_line_start, &mut streamed);
             }
-            if let EventKind::TurnFinished { reason, result, structured } = &e.kind {
-                if e.turn_id.as_deref() == Some(turn_id.as_str()) {
+            if let Some(reason) = if ours { follow.event(&e) } else { None } {
+                if let EventKind::TurnFinished { reason, result, structured } = &e.kind {
                     if !opts.json {
                         if !at_line_start {
                             println!();
@@ -235,8 +379,8 @@ impl Client {
                             }
                         }
                     }
-                    return Ok(reason.clone());
                 }
+                return Ok(reason);
             }
         }
     }
@@ -267,8 +411,15 @@ impl Client {
             prompt = true;
             let line = tokio::select! {
                 line = self.input.get_or_insert_with(stdin_lines).recv(), if typing => line,
-                n = self.rx.recv(), if leader.is_some() => {
+                _ = tokio::signal::ctrl_c() => bail!(self.left()),
+                n = self.rx.recv(), if leader.is_some() || self.backend.remote().is_some() => {
                     let n = n.ok_or_else(|| anyhow!("engine stopped"))?;
+                    if n.method == LINK {
+                        // The question stays open there, and an answer waits for the link.
+                        eprintln!();
+                        self.link(&n, None, at_line_start)?;
+                        continue;
+                    }
                     let settled = n.params["event"]["type"] == "approval.resolved" && n.params["event"]["request_id"] == request;
                     self.held.push_back(n);
                     if settled {
@@ -297,7 +448,7 @@ impl Client {
         }
     }
 
-    fn render(&self, e: &Event, at_line_start: &mut bool) {
+    fn render(&self, e: &Event, at_line_start: &mut bool, streamed: &mut String) {
         let t = &self.term;
         let mut line = |s: String| {
             if !*at_line_start {
@@ -311,6 +462,30 @@ impl Client {
                 print!("{}", clean(text));
                 let _ = std::io::stdout().flush();
                 *at_line_start = text.ends_with('\n');
+                streamed.push_str(text);
+            }
+            EventKind::TurnStarted { .. } => {
+                // A restart cut an answer short, and it is written anew.
+                if !std::mem::take(streamed).is_empty() {
+                    println!();
+                    *at_line_start = true;
+                }
+            }
+            EventKind::ModelMessage { message, .. } => {
+                // The stream only showed the message early. What a lost link swallowed is added.
+                let text = |b: &ContentBlock| if let ContentBlock::Text { text } = b { Some(text.clone()) } else { None };
+                let full: String = message.content.iter().filter_map(text).collect();
+                let seen = std::mem::take(streamed);
+                let rest = full.strip_prefix(seen.as_str());
+                if rest.is_none() && !*at_line_start {
+                    println!();
+                }
+                let rest = clean(rest.unwrap_or(&full));
+                if !rest.is_empty() {
+                    print!("{rest}");
+                    let _ = std::io::stdout().flush();
+                    *at_line_start = rest.ends_with('\n');
+                }
             }
             EventKind::ToolRequested { tool, input, .. } => {
                 let what = ["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default();
@@ -385,7 +560,13 @@ fn exit_for(reason: &str) -> ExitCode {
     }
 }
 
-async fn drive(mut c: Client, prompt: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+    if let Some(turn) = running {
+        let reason = c.follow(&turn, &opts).await?;
+        if !std::io::stdin().is_terminal() {
+            return Ok(exit_for(&reason));
+        }
+    }
     let code = match prompt {
         Some(p) => {
             let reason = c.turn(&p, &opts).await?;
@@ -405,18 +586,14 @@ async fn drive(mut c: Client, prompt: Option<String>, opts: TurnOpts) -> Result<
             }
         }
     };
-    c.engine.shutdown().await;
+    c.backend.shutdown().await;
     Ok(code)
 }
 
 /// `stewpot run`.
 pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
-    let engine = setup::engine(common)?;
-    let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
-    let workspace = match &a.workspace {
-        Some(w) => std::path::absolute(w)?,
-        None => std::env::current_dir()?,
-    };
+    let (backend, rx) = Backend::open(common, a.opts.patience()).await?;
+    let workspace = backend.folder(a.workspace.as_deref())?;
     let mut sources: Vec<Value> = if a.no_config { vec![] } else { vec![json!({"kind": "user"}), json!({"kind": "project"})] };
     for eco in &a.imports {
         sources.push(json!({"kind": "import", "ecosystem": eco}));
@@ -430,7 +607,7 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let flags = [set(&a.enable, true), set(&a.disable, false)].concat();
     let mut p = json!({
         "flags": flags,
-        "workspace": workspace.display().to_string(),
+        "workspace": workspace,
         "review_all": a.review_all,
         "config_sources": sources,
         "acknowledge_no_sandbox": a.acknowledge_no_sandbox,
@@ -448,8 +625,10 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         p["name"] = json!(n);
     }
     let term = Term::new();
-    let info = engine.handle(&ctx, "session/create", p).await.map_err(|e| {
-        if e.message.contains("SBX-7") {
+    let info = backend.call("session/create", p).await.map_err(|e| {
+        if let Some(r) = backend.remote() {
+            anyhow!("{}: {}", r.name(), e.message)
+        } else if e.message.contains("SBX-7") {
             anyhow!("{}\nNo sandbox backend is available here. Pass --acknowledge-no-sandbox to run without one.", e.message)
         } else if e.message.contains("no default model") {
             anyhow!("no model configured: set ANTHROPIC_API_KEY (or OPENAI_API_KEY), or pass --model")
@@ -459,28 +638,36 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     })?;
     let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
     if a.opts.full() {
-        return full(engine, ctx, rx, info, prompt, a.opts, false).await;
+        return full(backend, rx, info, prompt, a.opts, false).await;
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
-    let c = Client { engine, ctx, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
+    let mut c = Client { backend, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
-    let mut c = c;
     // Show what config loaded, and what was skipped and why (CTX-8).
     if !a.opts.json {
         drain_startup(&mut c).await;
     }
-    drive(c, prompt, a.opts).await
+    drive(c, prompt, None, a.opts).await
 }
 
 /// The full interface: for one turn when there is a prompt, else until the user leaves.
-async fn full(engine: Engine, ctx: ClientCtx, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
+async fn full(backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
     let session = serde_json::from_value(info)?;
     let output_schema = opts.schema()?;
-    tui::run(tui::Start { engine, ctx, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed }).await
+    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed }).await
 }
 
 async fn drain_startup(c: &mut Client) {
-    while let Ok(Some(n)) = tokio::time::timeout(std::time::Duration::from_millis(50), c.rx.recv()).await {
+    let mut wait = c.backend.first_events();
+    loop {
+        let n = match c.held.pop_front() {
+            Some(n) => n,
+            None => match tokio::time::timeout(wait, c.rx.recv()).await {
+                Ok(Some(n)) => n,
+                _ => return,
+            },
+        };
+        wait = Duration::from_millis(50);
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { continue };
         match ev.event.kind {
             EventKind::SessionStarted { sandbox, .. } if sandbox == "none" => {
@@ -498,17 +685,21 @@ async fn drain_startup(c: &mut Client) {
 
 /// `stewpot resume`.
 pub async fn resume(common: &Common, session: String, prompt: Option<String>, salvage: bool, opts: TurnOpts) -> Result<ExitCode> {
-    let engine = setup::engine(common)?;
-    let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
+    let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let call = |method: &'static str, p: Value| {
-        let (engine, ctx) = (&engine, &ctx);
-        async move { engine.handle(ctx, method, p).await.map_err(|e| anyhow!("{}", e.message)) }
+        let backend = &backend;
+        async move { backend.call(method, p).await.map_err(|e| anyhow!("{}", e.message)) }
     };
     let id = if stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-') {
         session
     } else {
-        let here = (session == "last").then(std::env::current_dir).transpose()?;
-        let list = call("session/list", json!({"workspace": here.map(|d| d.display().to_string())})).await?;
+        // There, `last` is the latest one in its usual folder, or of all.
+        let here = match backend.remote() {
+            _ if session != "last" => None,
+            Some(r) => r.folder().map(str::to_string),
+            None => Some(backend.folder(None)?),
+        };
+        let list = call("session/list", json!({"workspace": here})).await?;
         // Newest first. Subagents' sessions are not ones a person started.
         let found = list["sessions"].as_array().into_iter().flatten().find(|s| {
             if session == "last" { s["parent"]["kind"] != "subagent" } else { s["name"] == session.as_str() }
@@ -527,39 +718,37 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
         })?
     };
     if opts.full() {
-        return full(engine, ctx, rx, info, prompt, opts, true).await;
+        return full(backend, rx, info, prompt, opts, true).await;
     }
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
+    let log = call("events/read", json!({"session_id": id})).await?;
     if !opts.json {
         let name = info["name"].as_str().map(|n| format!(" ({n})")).unwrap_or_default();
         eprintln!("resumed {id}{name} in {}", info["workspace"].as_str().unwrap_or_default());
-        let log = call("events/read", json!({"session_id": id})).await?;
         let last_end = log["events"].as_array().into_iter().flatten().rfind(|e| e["type"] == "turn.finished");
         if last_end.is_some_and(|e| matches!(e["reason"].as_str(), Some("error" | "shutdown" | "interrupted"))) {
             eprintln!("The last turn did not finish. Say \"continue\" to go on from there.");
         }
     }
-    let last = info["last_seq"].as_u64().unwrap_or(0);
-    let c = Client { engine, ctx, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
+    let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+    // A turn that is still running there is shown from its beginning.
+    let running = backend.remote().and_then(|_| open_turn(&events)).filter(|_| prompt.is_none());
+    let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
+    let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
-    drive(c, prompt, opts).await
+    drive(c, prompt, running.map(|r| r.0), opts).await
 }
 
 /// `stewpot explain`.
 pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
-    let engine = setup::engine(common)?;
-    let (ctx, _rx) = setup::local_client(&engine, Scope::ALL.to_vec());
+    let backend = Backend::open(common, Patience::Waiting).await?.0;
     let input: Value = serde_json::from_str(&input).context("input must be JSON")?;
-    let workspace = match workspace {
-        Some(w) => std::path::absolute(w)?,
-        None => std::env::current_dir()?,
-    };
-    let info = engine
-        .handle(
-            &ctx,
+    let workspace = backend.folder(workspace.as_deref())?;
+    let info = backend
+        .call(
             "session/create",
             json!({
-                "workspace": workspace.display().to_string(),
+                "workspace": workspace,
                 "mode": mode,
                 "model": "explain",
                 "config_sources": [{"kind": "user"}, {"kind": "project"}],
@@ -570,8 +759,8 @@ pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, w
         .await
         .map_err(|e| anyhow!("{}", e.message))?;
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
-    let r = engine.handle(&ctx, "policy/explain", json!({"session_id": id, "tool": tool, "input": input})).await;
-    let _ = engine.handle(&ctx, "session/close", json!({"session_id": id})).await;
+    let r = backend.call("policy/explain", json!({"session_id": id, "tool": tool, "input": input})).await;
+    let _ = backend.call("session/close", json!({"session_id": id})).await;
     let r = r.map_err(|e| anyhow!("{}", e.message))?;
     println!("decision  {}", r["decision"].as_str().unwrap_or(""));
     println!("source    {}", r["source"].as_str().unwrap_or(""));

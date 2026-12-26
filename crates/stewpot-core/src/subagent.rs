@@ -110,6 +110,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
 
     let mut params = pmeta.params.clone();
     params.name = None;
+    params.idempotency_key = None;
     params.tools = Some(allowed.clone());
     params.mode = Some(mode);
     params.model = Some(model.clone());

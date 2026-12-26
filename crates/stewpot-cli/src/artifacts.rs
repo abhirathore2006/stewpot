@@ -6,7 +6,7 @@ use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use clap::Subcommand;
 use serde_json::{json, Value};
-use stewpot_protocol::{ArtifactInfo, Scope};
+use stewpot_protocol::ArtifactInfo;
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -57,11 +57,10 @@ pub enum ArtifactCmd {
 }
 
 pub async fn main(common: &Common, cmd: ArtifactCmd) -> Result<()> {
-    let engine = setup::engine(common)?;
-    let client = setup::local_client(&engine, Scope::ALL.to_vec()).0;
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
     let call = |method: &'static str, params: Value| {
-        let (engine, client) = (&engine, &client);
-        async move { engine.handle(client, method, params).await.map_err(|e| anyhow!(e.message)) }
+        let backend = &backend;
+        async move { backend.call(method, params).await.map_err(|e| anyhow!(e.message)) }
     };
     match cmd {
         ArtifactCmd::List { json } => {

@@ -148,6 +148,7 @@ pub(crate) async fn create(rt: &Arc<Runtime>, client: &ClientCtx, mut spec: Agen
     spec.session.name = Some(spec.name.clone());
     spec.session.agent = Some(spec.name.clone());
     let mut params = spec.session.clone();
+    params.idempotency_key = None;
     let mut about = format!("You are {}, a long-running agent with a name. Messages may reach you at any time from the user and from other agents.", spec.name);
     if !spec.description.trim().is_empty() {
         about.push_str(&format!(" Your job: {}", spec.description.trim()));

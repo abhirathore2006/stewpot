@@ -1972,8 +1972,10 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "futures",
  "libc",
  "pulldown-cmark",
+ "rcgen",
  "serde_json",
  "stewpot-adapters",
  "stewpot-auth",
@@ -1985,10 +1987,14 @@ dependencies = [
  "stewpot-server",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "unicode-width 0.2.3",
+ "uuid",
  "vt100",
+ "webpki-roots",
 ]
 
 [[package]]

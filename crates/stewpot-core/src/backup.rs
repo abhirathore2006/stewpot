@@ -595,7 +595,7 @@ mod tests {
         store.put(&format!("sessions/{}/checkpoints/c1/blob", id.0), &[0, 159, 146]).unwrap();
         let log = EventLog::open(store, id.clone()).unwrap();
         for n in 0..events {
-            let kind = EventKind::TurnStarted { text: format!("message {n}"), output_schema: None };
+            let kind = EventKind::TurnStarted { text: format!("message {n}"), output_schema: None, idempotency_key: None };
             log.append(kind, EventMeta::default()).unwrap();
         }
         id.0
@@ -759,7 +759,7 @@ mod tests {
                 let mut n = 0;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     n += 1;
-                    log.append(EventKind::TurnStarted { text: "x".repeat(5000), output_schema: None }, EventMeta::default()).unwrap();
+                    log.append(EventKind::TurnStarted { text: "x".repeat(5000), output_schema: None, idempotency_key: None }, EventMeta::default()).unwrap();
                     store.put("agents.json", format!("[{n}]").as_bytes()).unwrap();
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }

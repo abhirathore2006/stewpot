@@ -5,7 +5,9 @@
 mod agents;
 mod artifacts;
 mod backup;
+mod connect;
 mod memory;
+mod remote;
 mod run;
 mod setup;
 mod team;
@@ -42,9 +44,20 @@ pub struct Common {
     /// Replace the model with a scripted fake (testing).
     #[arg(long, global = true, value_name = "SCRIPT.json")]
     pub fake_model: Option<PathBuf>,
+    /// Use the Stewpot on another computer that `stewpot connect` signed in to. With several, give
+    /// its name: --remote=pot. An empty name means this computer.
+    #[arg(long, global = true, env = "STEWPOT_REMOTE", value_name = "NAME", num_args = 0..=1, require_equals = true, default_missing_value = "default")]
+    pub remote: Option<String>,
     /// Log filter for stderr, e.g. `info` or `stewpot_core=debug`.
     #[arg(long, global = true, env = "STEWPOT_LOG", default_value = "warn")]
     pub log: String,
+}
+
+impl Common {
+    /// The remote to use, if not this computer.
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref().filter(|r| !r.is_empty())
+    }
 }
 
 #[derive(Subcommand)]
@@ -63,6 +76,16 @@ enum Cmd {
         salvage: bool,
         #[command(flatten)]
         opts: run::TurnOpts,
+    },
+    /// Sign this computer in to a Stewpot on another one, for use with --remote.
+    ///
+    /// Run `stewpot web login` there and paste the link when asked. Then run, resume, sessions,
+    /// events, explain, agents, artifacts and memory work there with --remote.
+    Connect(connect::ConnectArgs),
+    /// Sign this computer out of a Stewpot on another one, and forget it.
+    Disconnect {
+        /// Its name, as `stewpot connect --list` shows it.
+        name: String,
     },
     /// Serve the client protocol.
     Serve(ServeArgs),
@@ -409,6 +432,8 @@ fn main() -> std::process::ExitCode {
 fn start() -> std::process::ExitCode {
     let cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_new(&cli.common.log).unwrap_or_else(|_| "warn".into());
+    // It would log the whole request that opens a connection, with the sign-in in it.
+    let filter = "tungstenite::handshake=off".parse().map(|d| filter.clone().add_directive(d)).unwrap_or(filter);
     let cmd = match cli.cmd {
         Some(c) => c,
         None if run::TurnOpts::default().full() => Cmd::Run(run::RunArgs::default()),
@@ -441,9 +466,19 @@ fn start() -> std::process::ExitCode {
 }
 
 async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
+    let anywhere = matches!(
+        cmd,
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+            | Cmd::Memory { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
+    );
+    if let Some(r) = common.remote().filter(|_| !anywhere) {
+        bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
+    }
     match cmd {
         Cmd::Run(args) => run::run(&common, args).await,
         Cmd::Resume { session, prompt, salvage, opts } => run::resume(&common, session, prompt, salvage, opts).await,
+        Cmd::Connect(a) => connect::connect(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Disconnect { name } => connect::disconnect(&common, &name).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Trust { path, list } => {
             let cfg = setup::engine_config(&common)?;
@@ -465,13 +500,12 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Sessions { workspace, json } => {
-            let engine = setup::engine(&common)?;
-            let client = setup::local_client(&engine, Scope::ALL.to_vec()).0;
+            let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let mut p = serde_json::json!({});
             if let Some(w) = workspace {
-                p["workspace"] = serde_json::json!(std::path::absolute(w)?.display().to_string());
+                p["workspace"] = serde_json::json!(backend.folder(Some(&w))?);
             }
-            let r = engine.handle(&client, "session/list", p).await.map_err(|e| anyhow::anyhow!(e.message))?;
+            let r = backend.call("session/list", p).await.map_err(|e| anyhow::anyhow!(e.message))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r["sessions"])?);
             } else {
@@ -487,17 +521,16 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                         s["state"].as_str().unwrap_or(""),
                         s["mode"].as_str().unwrap_or(""),
                         s["created_at"].as_str().unwrap_or(""),
-                        s["name"].as_str().map(|n| format!("{n}  ")).unwrap_or_default() + s["workspace"].as_str().unwrap_or("")
+                        tui::clean(&(s["name"].as_str().map(|n| format!("{n}  ")).unwrap_or_default() + s["workspace"].as_str().unwrap_or("")))
                     );
                 }
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Events { session, from } => {
-            let engine = setup::engine(&common)?;
-            let client = setup::local_client(&engine, Scope::ALL.to_vec()).0;
-            let r = engine
-                .handle(&client, "events/read", serde_json::json!({"session_id": session, "from_seq": from}))
+            let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
+            let r = backend
+                .call("events/read", serde_json::json!({"session_id": session, "from_seq": from}))
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))?;
             for e in r["events"].as_array().into_iter().flatten() {
@@ -869,7 +902,7 @@ fn store_key(common: &Common, provider: &str, base_url: Option<String>) -> Resul
     Ok(())
 }
 
-fn hidden_line() -> Result<String> {
+pub fn hidden_line() -> Result<String> {
     use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     let mut line = String::new();

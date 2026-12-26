@@ -81,7 +81,10 @@ pub fn recover(s: &Session) {
     for e in &events {
         match &e.kind {
             EventKind::UsageUpdated { total, .. } => live.usage = *total,
-            EventKind::TurnStarted { .. } => {
+            EventKind::TurnStarted { idempotency_key, .. } => {
+                if let (Some(k), Some(t)) = (idempotency_key, &e.turn_id) {
+                    lock(&s.idempotency).insert(k.clone(), t.clone());
+                }
                 live.turns += 1;
                 turn_open = e.turn_id.clone();
             }
@@ -241,17 +244,19 @@ pub struct TurnOrigin {
     pub client: Option<String>,
     /// What caused it, when no client did ([`stewpot_protocol::Event::cause`]).
     pub cause: Option<String>,
+    /// The client's idempotency key.
+    pub key: Option<String>,
 }
 
 impl TurnOrigin {
     /// A turn the user sent through a client.
-    pub fn client(c: &crate::engine::ClientCtx) -> Self {
-        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None }
+    pub fn client(c: &crate::engine::ClientCtx, key: Option<String>) -> Self {
+        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None, key }
     }
 
     /// A turn no client sent.
     pub fn caused(provenance: Provenance, cause: String) -> Self {
-        TurnOrigin { provenance, client: None, cause: Some(cause) }
+        TurnOrigin { provenance, client: None, cause: Some(cause), key: None }
     }
 }
 
@@ -279,13 +284,13 @@ pub async fn run_turn(
         let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
         s.emit(run.event("user_prompt"), tmeta.clone());
         if let policy::HookOutcome::Reject(why) = &run.verdict {
-            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
+            s.emit(EventKind::TurnStarted { text: text.clone(), output_schema: output_schema.clone(), idempotency_key: from.key }, tmeta.clone().with_provenance(from.provenance));
             finish(&s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None);
             return;
         }
     }
 
-    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
+    s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone(), idempotency_key: from.key }, tmeta.clone().with_provenance(from.provenance));
     // Only the service continues turns: one that a person ran and stopped stays stopped.
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;

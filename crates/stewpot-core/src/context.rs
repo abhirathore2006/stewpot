@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn pairs_tool_results() {
         let events = vec![
-            ev(1, None, EventKind::TurnStarted { text: "hi".into(), output_schema: None }),
+            ev(1, None, EventKind::TurnStarted { text: "hi".into(), output_schema: None, idempotency_key: None }),
             ev(2, None, tool_msg("c1")),
             ev(
                 3,
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn crash_mid_call_reports_unknown() {
-        let events = vec![ev(1, None, EventKind::TurnStarted { text: "hi".into(), output_schema: None }), ev(2, None, tool_msg("c1"))];
+        let events = vec![ev(1, None, EventKind::TurnStarted { text: "hi".into(), output_schema: None, idempotency_key: None }), ev(2, None, tool_msg("c1"))];
         let a = assemble(&events);
         assert!(matches!(&a.messages[2].content[0], ContentBlock::ToolResult { is_error: true, content, .. } if content.contains("unknown")));
     }

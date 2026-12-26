@@ -855,6 +855,10 @@ class EventSessionStarted(EventBase, _EventSessionStartedOptional):
 
 
 class _EventTurnStartedOptional(TypedDict, total=False):
+    #: The key the client sent the turn with, so that it is recognised if it is sent again,
+    #: also after a restart (PROTO-12).
+    idempotency_key: Optional[str]
+
     #: JSON Schema the final answer must match (SDK-7).
     output_schema: Any
 
@@ -2223,6 +2227,9 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
 
     #: Flag settings (SDK session option).
     flags: List[FlagSetting]
+
+    #: Idempotency key (PROTO-12): creating again with the same key returns the first session.
+    idempotency_key: Optional[str]
 
     #: MCP servers to connect, by name from loaded config, plus inline definitions.
     mcp_servers: List[McpServerSpec]

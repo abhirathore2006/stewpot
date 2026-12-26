@@ -8,7 +8,7 @@ use super::text::{flat, plain, Line, Theme};
 use super::view::{Action, App, Info, Key};
 
 fn app() -> App {
-    let info = Info { session: "main".into(), model: "p/some-model".into(), workspace: "/w/shop".into(), sandbox: "seatbelt".into(), home: "/home/u".into(), name: None };
+    let info = Info { session: "main".into(), model: "p/some-model".into(), workspace: "/w/shop".into(), sandbox: "seatbelt".into(), remote: None, home: "/home/u".into(), name: None };
     App::new(info, Mode::Manual)
 }
 

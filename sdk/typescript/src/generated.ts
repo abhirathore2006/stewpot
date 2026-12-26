@@ -630,6 +630,11 @@ export interface EventTurnStarted extends EventBase {
   type: "turn.started";
   /** The message text. */
   text: string;
+  /**
+   * The key the client sent the turn with, so that it is recognised if it is sent again,
+   * also after a restart (PROTO-12).
+   */
+  idempotency_key?: string | null;
   /** JSON Schema the final answer must match (SDK-7). */
   output_schema?: unknown;
 }
@@ -1624,6 +1629,8 @@ export interface SessionCreateParams {
   deny?: RuleSpec[];
   /** Flag settings (SDK session option). */
   flags?: FlagSetting[];
+  /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
+  idempotency_key?: string | null;
   /** MCP servers to connect, by name from loaded config, plus inline definitions. */
   mcp_servers?: McpServerSpec[];
   /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). */
