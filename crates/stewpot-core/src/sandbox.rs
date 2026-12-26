@@ -154,10 +154,12 @@ pub struct ExecOutput {
 
 #[cfg(unix)]
 fn kill_tree(pid: u32) {
-    // The child leads its own process group, so a negative PID reaches every descendant.
+    // The child leads its own process group, so a negative PID reaches every descendant. 0 would
+    // mean our own group, and 1 every process of the user.
+    let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else { return };
     // SAFETY: libc::kill has no memory-safety preconditions.
     unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
+        libc::kill(-group, libc::SIGKILL);
     }
 }
 
