@@ -16,6 +16,7 @@ mod team;
 mod telemetry;
 mod tui;
 mod web;
+mod webhook;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -147,6 +148,11 @@ enum Cmd {
     Notices {
         #[command(subcommand)]
         cmd: notices::NoticeCmd,
+    },
+    /// Let another service, such as GitHub, start an agent's work with signed events. Off until you add one.
+    Webhook {
+        #[command(subcommand)]
+        cmd: webhook::WebhookCmd,
     },
     /// List MCP servers, and sign in to those that need it.
     Mcp {
@@ -354,6 +360,13 @@ struct ServiceArgs {
     /// The address visitors use for artifacts, such as https://pages.example.com.
     #[arg(long, requires = "artifacts")]
     artifacts_url: Option<String>,
+    /// Take signed events from other services on this address. Add them with `stewpot webhook add`.
+    #[arg(long, value_name = "ADDRESS", num_args = 0..=1, default_missing_value = "127.0.0.1:7344")]
+    webhooks: Option<std::net::SocketAddr>,
+    /// Allow --webhooks on an address other machines could reach without TLS, because a proxy with
+    /// TLS is in front of it. Never use it on a port open to a network.
+    #[arg(long, requires = "webhooks")]
+    webhooks_behind_proxy: bool,
     /// Serve the A2A adapter (token required).
     #[arg(long)]
     a2a: bool,
@@ -668,6 +681,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             notices::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Webhook { cmd } => {
+            webhook::main(&common, cmd)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Mcp { cmd } => {
             mcp::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
@@ -825,6 +842,14 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     if let Some(addr) = a.health {
         let server = stewpot_server::HealthServer::bind(engine.clone(), addr).await?;
         eprintln!("health checks on http://{}/healthz", server.local_addr());
+        tasks.spawn(server.run());
+    }
+    if let Some(addr) = a.webhooks {
+        if !engine.takes_webhooks() {
+            bail!("another Stewpot service runs with this data, and webhooks belong to that one");
+        }
+        let server = stewpot_server::IncomingServer::bind(engine.clone(), addr, tls.clone(), a.webhooks_behind_proxy).await?;
+        eprintln!("webhooks on {}://{}/hook/", if tls.is_some() { "https" } else { "http" }, server.local_addr());
         tasks.spawn(server.run());
     }
     let web = match a.web {

@@ -21,7 +21,7 @@ stewpot notices off                          # forget the address too
 |---|---|---|---|
 | An approval request has waited 6 seconds, or 2 minutes when another agent was asked to decide first | `permission_prompt` | `notification.permission_prompt` | Claude Code |
 | A question of an [MCP server](mcp.md#questions-from-servers) has waited 6 seconds | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
-| A scheduled run could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
+| A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | You ran `stewpot notices test` | `test` | `notification.test` | Stewpot |
 

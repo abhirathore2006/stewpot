@@ -144,7 +144,11 @@ fn plain(name: &str) -> String {
 
 fn message(kind: NoticeType, agent: Option<&str>) -> String {
     let who = match agent {
-        Some(a) => a.strip_prefix("schedule:").map_or_else(|| a.to_string(), |s| format!("Scheduled run {s}")),
+        Some(a) => match a.split_once(':') {
+            Some(("schedule", s)) => format!("Scheduled run {s}"),
+            Some(("webhook", s)) => format!("Webhook run {s}"),
+            _ => a.to_string(),
+        },
         None => "A session".into(),
     };
     match kind {
@@ -274,9 +278,10 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
     tokio::spawn(async move { hooks(&rt, &s, NoticeType::BudgetExceeded, agent.as_deref()).await });
 }
 
-/// A scheduled run could not start or did not end well.
-pub(crate) async fn run_failed(rt: &Arc<Runtime>, owner: &str, schedule: &str, session: Option<SessionId>) {
-    let agent = format!("schedule:{schedule}");
+/// A run nobody started by hand could not start or did not end well. `agent` is `schedule:` or
+/// `webhook:` and a name.
+pub(crate) async fn run_failed(rt: &Arc<Runtime>, owner: &str, agent: &str, session: Option<SessionId>) {
+    let agent = agent.to_string();
     let live = session.as_ref().and_then(|id| rt.live(id));
     let raised = Raised { kind: NoticeType::ScheduledRunFailed, owner, agent: Some(agent.clone()), session, key: new_id("run") };
     raise(rt, raised, |q| lately(q, NoticeType::ScheduledRunFailed, Some(&agent), None));

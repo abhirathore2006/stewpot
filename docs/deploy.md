@@ -86,7 +86,7 @@ Without a container: `stewpot backup <file>`, `stewpot restore <file>`, `stewpot
 | In a backup | Not in it |
 | --- | --- |
 | Sessions with their logs, checkpoints and timers | Your project folders (`/work`) and scratchpads, except their notes file |
-| Agents, tasks, messages, schedules, spending | Access tokens and signed-in browsers |
+| Agents, tasks, messages, schedules, spending | Access tokens, signed-in browsers and webhooks |
 | Artifacts and the links to published ones | Model keys and the ChatGPT sign-in |
 | Memory, skills, plugins, `config.toml`, trusted folders | Files that are links; it lists what it left out |
 

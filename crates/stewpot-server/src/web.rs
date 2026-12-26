@@ -180,15 +180,15 @@ async fn accept(app: Arc<App>, stream: TcpStream, tls: Option<TlsAcceptor>) -> s
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(crate) struct Request {
+    pub method: String,
+    pub path: String,
     headers: Vec<(String, String)>,
 }
 
 impl Request {
     /// Strict on purpose: what this reads and what the WebSocket library reads must agree.
-    fn parse(head: &[u8]) -> Option<Request> {
+    pub fn parse(head: &[u8]) -> Option<Request> {
         let text = std::str::from_utf8(head).ok()?.strip_suffix("\r\n\r\n")?;
         let mut lines = text.split("\r\n");
         let mut words = lines.next()?.split(' ');
@@ -213,7 +213,12 @@ impl Request {
         Some(Request { method: method.to_string(), path, headers })
     }
 
-    fn header(&self, name: &str) -> Option<&str> {
+    /// How often a header came.
+    pub fn count(&self, name: &str) -> usize {
+        self.headers.iter().filter(|(n, _)| n == name).count()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 }
@@ -426,7 +431,7 @@ where
 }
 
 /// The request head, and what arrived after it.
-async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+pub(crate) async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
     let mut buf = Vec::new();
     loop {
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {

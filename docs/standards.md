@@ -14,7 +14,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
 | OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
 | AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
-| Standard Webhooks | 1.0.0 | Sending, `v1` signatures | [Others](#others) |
+| Standard Webhooks | 1.0.0 | Sending and receiving, `v1` signatures | [Others](#others) |
 | Claude Code and Codex hooks | as of December 2026 | Command hooks | [Others](#others) |
 | Agent Plugins | 1.0.0 and 1.1.0 | Installing and running | [Others](#others) |
 | Agent Skills | `SKILL.md` | Local and in plugins | [Others](#others) |
@@ -142,7 +142,8 @@ Where Stewpot differs or the standard leaves a choice:
 | Standard | Tests |
 | --- | --- |
 | AG-UI | `stewpot-adapters`, file `ag_ui`: `run_streams_text_events`, `approval_is_an_interactive_event` |
-| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [notices.md](notices.md) |
+| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [notices.md](notices.md). Receiving: `stewpot-server`: `standard_example`, and file `incoming`. What differs: [webhooks.md](webhooks.md#what-is-accepted) |
+| GitHub webhooks (`X-Hub-Signature-256`) | `stewpot-server`: `github_example`, with the values GitHub publishes, and file `incoming`. No event from GitHub itself has been tried |
 | Hooks | `stewpot-core`, file `ecosystem`: `tool_hooks_get_the_shared_input_and_decide`, `hooks_of_a_project_run_after_trust_and_approval`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#where-stewpot-differs) |
 | Agent Plugins | `stewpot-core`: `an_agent_plugin_works_and_gets_what_the_schema_says`, `servers_and_hooks_are_checked_one_by_one`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#agent-plugins) |
 | Agent Skills | `stewpot-core`: `skills_disclose_progressively_and_record_loads`, `skills_respect_trust_imports_and_flags` |

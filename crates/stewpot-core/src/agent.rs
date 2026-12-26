@@ -78,7 +78,7 @@ pub fn recover(s: &Session) {
     let mut turn_open: Option<String> = None;
     let mut asked: Vec<(String, EventMeta)> = vec![];
     // Messages that arrived but that no turn has read, such as those of a paused agent.
-    let mut unread: Vec<String> = vec![];
+    let mut unread: Vec<(String, Provenance)> = vec![];
     let mut live = lock(&s.live);
     for e in &events {
         match &e.kind {
@@ -93,10 +93,10 @@ pub fn recover(s: &Session) {
             EventKind::TurnFinished { .. } => turn_open = None,
             EventKind::MessageReceived { message_id, from, text, .. } => {
                 lock(&s.seen_messages).insert(message_id.clone());
-                unread.push(crate::extras::as_input(from, text));
+                unread.push((crate::extras::as_input(from, text), e.provenance));
             }
             EventKind::InputAdded { text } => {
-                if let Some(i) = unread.iter().position(|u| u == text) {
+                if let Some(i) = unread.iter().position(|(u, _)| u == text) {
                     unread.remove(i);
                 }
             }
@@ -352,6 +352,8 @@ pub async fn run_turn(
         Ok(said) => said,
         Err(why) => {
             begun(&s, &tmeta, text, output_schema, from.key, from.provenance, from.queued);
+            // An event is refused together with the instruction for it.
+            s.take_input(|i| i.event, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, tmeta.clone().with_provenance(i.from)).is_some());
             // A hook that refuses the harness's own turns would refuse the next one too.
             let own = from.provenance == Provenance::System;
             finish(&rt, &s, &tmeta, "rejected", Some(why), None, !own);

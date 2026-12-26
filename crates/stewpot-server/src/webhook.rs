@@ -17,12 +17,18 @@ use time::OffsetDateTime;
 /// How long a receiver has to answer.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// `webhook-signature` for a body: `v1,` and the HMAC-SHA256 of ID, time and body.
-fn sign(secret: &str, id: &str, at: i64, body: &str) -> Option<String> {
+/// HMAC-SHA256 of ID, time and body, with the key a `whsec_` secret holds.
+pub(crate) fn mac(secret: &str, id: &str, at: i64, body: &[u8]) -> Option<hmac::Hmac<sha2::Sha256>> {
     let key = STANDARD.decode(secret.strip_prefix("whsec_").unwrap_or(secret)).ok()?;
     let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&key).ok()?;
-    mac.update(format!("{id}.{at}.{body}").as_bytes());
-    Some(format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes())))
+    mac.update(format!("{id}.{at}.").as_bytes());
+    mac.update(body);
+    Some(mac)
+}
+
+/// `webhook-signature` for a body: `v1,` and the code above.
+fn sign(secret: &str, id: &str, at: i64, body: &str) -> Option<String> {
+    Some(format!("v1,{}", STANDARD.encode(mac(secret, id, at, body.as_bytes())?.finalize().into_bytes())))
 }
 
 /// `retry-after`: seconds, or a date.

@@ -188,6 +188,9 @@ pub struct Input {
     pub client: Option<String>,
     /// Last event in the log when it arrived.
     after: u64,
+    /// An event from outside, which belongs to the turn it started. The log has it, as messages.
+    #[serde(default)]
+    pub(crate) event: bool,
     /// The prompt hooks let it through.
     #[serde(skip)]
     pub(crate) vetted: bool,
@@ -435,8 +438,17 @@ impl Session {
 
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
+        self.enqueue(text, from, client, false);
+    }
+
+    /// Add an event for the turn that is about to start.
+    pub(crate) fn queue_event(&self, text: String, from: Provenance) {
+        self.enqueue(text, from, None, true);
+    }
+
+    fn enqueue(&self, text: String, from: Provenance, client: Option<String>, event: bool) {
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), vetted: false });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -465,12 +477,12 @@ impl Session {
 
     /// After a restart, find what no turn has read. Messages from other sessions are in the log
     /// themselves, so `messages` has those.
-    pub(crate) fn restore_inbox(&self, events: &[stewpot_protocol::Event], messages: Vec<String>) {
+    pub(crate) fn restore_inbox(&self, events: &[stewpot_protocol::Event], messages: Vec<(String, Provenance)>) {
         let kept: Vec<Input> = store::get_json(&*self.store, &record_key(&self.id, INBOX)).unwrap_or_default();
         let had = !kept.is_empty();
         let mut read = std::collections::HashSet::new();
         let mut inbox = lock(&self.inbox);
-        for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession) {
+        for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession && !i.event) {
             let seen = events.iter().find(|e| {
                 e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text)
             });
@@ -480,7 +492,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|text| Input { text, from: Provenance::OtherSession, client: None, after, vetted: false }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }

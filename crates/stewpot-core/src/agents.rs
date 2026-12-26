@@ -53,6 +53,11 @@ fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Record>) -> Result<T, RpcErro
     Ok(out)
 }
 
+/// The session of an agent, by its name.
+pub(crate) fn session_of(rt: &Runtime, owner: &str, name: &str) -> Option<stewpot_protocol::SessionId> {
+    load(rt).into_iter().find(|r| r.owner == owner && r.spec.name == name).map(|r| r.session_id)
+}
+
 fn position(all: &[Record], owner: &str, name: &str) -> Result<usize, RpcError> {
     all.iter().position(|r| r.owner == owner && r.spec.name == name).ok_or_else(|| RpcError::not_found(format!("no agent named {name}")))
 }

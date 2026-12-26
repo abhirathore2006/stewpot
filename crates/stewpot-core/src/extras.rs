@@ -69,6 +69,8 @@ pub struct LongRun {
     pub(crate) scheduler: crate::schedule::SchedulerState,
     /// Notices for the user.
     pub(crate) notices: crate::notices::NoticeState,
+    /// Incoming webhooks.
+    pub(crate) webhooks: crate::webhooks::WebhookState,
 }
 
 /// Harness tools enabled by the session's flags.
@@ -186,6 +188,25 @@ pub fn deliver_message(to: &Session, message_id: &str, from: &str, text: &str, h
     );
     to.queue(as_input(from, text), Provenance::OtherSession, None);
     true
+}
+
+/// An event from outside that starts a turn (CLD-11).
+pub(crate) struct Event {
+    /// Its ID; the same one is taken once.
+    pub id: String,
+    /// Where it comes from, such as `webhook:ci`.
+    pub from: String,
+    pub text: String,
+}
+
+/// Put an event in the log and the inbox, for the turn that starts with it.
+pub(crate) fn deliver_event(to: &Session, e: &Event) {
+    if lock(&to.seen_messages).insert(e.id.clone()) {
+        let from = crate::webhooks::PROVENANCE;
+        to.emit(EventKind::MessageReceived { message_id: e.id.clone(), from: e.from.clone(), text: e.text.clone(), hops: 0 }, EventMeta::default().with_provenance(from));
+        to.queue_event(as_input(&e.from, &e.text), from);
+        let _ = to.log.sync();
+    }
 }
 
 /// A message as its recipient reads it.

@@ -542,7 +542,7 @@ async fn fire_and_record(rt: &Arc<Runtime>, st: &Stored) -> Result<SessionInfo, 
             }
             record_run(rt, &st.owner, &name, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: outcome.into() });
             if outcome == "failed" {
-                crate::notices::run_failed(rt, &st.owner, &name, None).await;
+                crate::notices::run_failed(rt, &st.owner, &format!("schedule:{name}"), None).await;
             }
             Err(e)
         }
@@ -571,7 +571,7 @@ fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: Sessio
             // ends as `paused` after three rejected calls: when nobody was there to approve them.
             let by_user = reason == "interrupted" || reason == "paused" && rt.meta(&session).is_some_and(|m| crate::agents::held(&rt, &m));
             if !by_user && reason != "budget" {
-                crate::notices::run_failed(&rt, &owner, &name, Some(session)).await;
+                crate::notices::run_failed(&rt, &owner, &format!("schedule:{name}"), Some(session)).await;
             }
         }
     });
@@ -731,6 +731,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
             }
         }
         if let Some(rt) = weak.upgrade() {
+            crate::webhooks::recover(&rt).await;
             answer_late_input(&rt).await;
             let runs = unfinished_runs(&rt);
             continue_turns(&rt).await;
@@ -738,6 +739,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
                 watch_outcome(&rt, owner, name, session);
             }
         }
+        tokio::spawn(crate::webhooks::run(weak.clone()));
         loop {
             match weak.upgrade() {
                 Some(rt) if rt.stopping.is_cancelled() => return,

@@ -33,7 +33,8 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
-| `stewpot service [--ws addr] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
+| `stewpot webhook add\|list\|secret\|remove` | Let GitHub or another service start an agent's work with signed events. |
+| `stewpot service [--ws addr] [--webhooks [addr]] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
@@ -223,6 +224,18 @@ stewpot notices test
 
 [docs/notices.md](docs/notices.md) has the format, the hook for your own programs, and time zones in schedules.
 
+### Incoming webhooks
+
+GitHub, or any service that follows Standard Webhooks, can start an agent's work. Only signed events are taken, each once, and
+what they say is data for the agent and not your words.
+
+```sh
+stewpot webhook add issues --from github --agent builder --do "Sort this issue and tell me if it is urgent."
+stewpot service --webhooks                   # on this computer only; put a proxy with HTTPS in front
+```
+
+[docs/webhooks.md](docs/webhooks.md) has the setup, the limits and what remains to watch.
+
 ## From another computer
 
 ```sh
@@ -401,7 +414,7 @@ Not built yet:
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** incoming webhooks, and notices while the web app is closed (Web Push).
+- **Always-on:** notices while the web app is closed (Web Push).
 - **Other:** OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

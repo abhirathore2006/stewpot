@@ -39,6 +39,7 @@ pub mod shellparse;
 pub mod skills;
 pub mod tool;
 pub mod tools;
+pub mod webhooks;
 
 mod code;
 mod dispatch;

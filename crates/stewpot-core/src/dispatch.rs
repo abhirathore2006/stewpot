@@ -714,6 +714,11 @@ async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -
 }
 
 async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
+    start_turn(rt, client, p, None).await
+}
+
+/// Start a turn. An `event` is put before it, so that this turn and no other reads it.
+pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams, event: Option<crate::extras::Event>) -> Result<TurnSendResult, RpcError> {
     if rt.stopping.is_cancelled() {
         return Err(RpcError::new(ErrorCode::Unavailable, "the server is stopping; try again when it is back"));
     }
@@ -739,6 +744,9 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
         *t = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
         if let Some(key) = &p.idempotency_key {
             lock(&s.idempotency).insert(key.clone(), turn_id.clone());
+        }
+        if let Some(e) = &event {
+            crate::extras::deliver_event(&s, e);
         }
     }
     tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client, p.idempotency_key), cancel));
