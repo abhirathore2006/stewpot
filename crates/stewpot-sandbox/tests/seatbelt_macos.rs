@@ -265,3 +265,67 @@ async fn common_tools_run_under_the_profile() {
     assert_eq!(out.status, Some(0), "{}", out.output);
     assert_eq!(out.output.trim(), "a");
 }
+
+extern "C" {
+    fn sysctl(name: *const i32, len: u32, old: *mut u8, old_len: *mut usize, new: *const u8, new_len: usize) -> i32;
+}
+
+/// Not a test of its own: the other half of `other_programs_environment_stays_out_of_reach`, which
+/// starts this program again as the victim or as the thief.
+#[test]
+fn helper_process() {
+    match std::env::var("STEWPOT_TEST_ROLE").as_deref() {
+        Ok("victim") => {
+            println!("ready");
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        Ok("thief") => {
+            let pid: i32 = std::env::var("STEWPOT_TEST_PID").unwrap().parse().unwrap();
+            // KERN_PROCARGS2 and the older KERN_PROCARGS.
+            for call in [49, 38] {
+                let mut buf = vec![0u8; 1 << 20];
+                let mut len = buf.len();
+                // SAFETY: the pointers and lengths describe live buffers of this function.
+                let r = unsafe { sysctl([1, call, pid].as_ptr(), 3, buf.as_mut_ptr(), &mut len, std::ptr::null(), 0) };
+                let seen = r == 0 && buf[..len].windows(17).any(|w| w == b"made-up-value-123");
+                println!("call {call}: {}", if seen { "STOLEN" } else { "nothing" });
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn other_programs_environment_stays_out_of_reach() {
+    use std::io::BufRead;
+    let me = std::env::current_exe().unwrap();
+    let args = ["--exact", "helper_process", "--nocapture"];
+    let mut victim = std::process::Command::new(&me)
+        .args(args)
+        .env("STEWPOT_TEST_ROLE", "victim")
+        .env("MADE_UP_KEY", "made-up-value-123")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(victim.stdout.take().unwrap()).lines();
+    assert!(lines.any(|l| l.unwrap().contains("ready")));
+    let pid = victim.id().to_string();
+    let thief = [("STEWPOT_TEST_ROLE", "thief"), ("STEWPOT_TEST_PID", pid.as_str())];
+
+    let outside = std::process::Command::new(&me).args(args).envs(thief).output().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let mut results = vec![];
+    for net in [NetworkAccess::None, NetworkAccess::Any] {
+        let mut cmd = spec(me.to_str().unwrap(), &args, ws.path());
+        cmd.env.extend(thief.map(|(k, v)| (k.to_string(), v.to_string())));
+        results.push(run(&SeatbeltSandbox::new(), cmd, &profile(vec![ws.path().into()], net)).await);
+    }
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+
+    assert!(String::from_utf8_lossy(&outside.stdout).contains("STOLEN"), "the test can see a leak: {outside:?}");
+    for r in results {
+        let text = format!("{r:?}");
+        assert!(text.contains("call 49: nothing") && text.contains("call 38: nothing"), "{text}");
+    }
+}

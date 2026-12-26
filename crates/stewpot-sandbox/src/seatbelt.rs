@@ -7,6 +7,10 @@
 //!   need. Mach services are listed one by one: a blanket `mach-lookup` would let a command
 //!   resolve names through `mDNSResponder` (a DNS exfiltration channel) or ask other daemons
 //!   to act for it.
+//! - The arguments and environment of other processes, which macOS otherwise shows to every
+//!   process of the same user, are out of reach. That takes both denies below, `process-info*`
+//!   written out although it is the default, and `kern.procargs`: either one alone does nothing
+//!   (macOS 26.2). This is not documented, so a test tries the theft.
 //! - Reads: everything when `read_roots` is empty; otherwise the read roots, the write roots,
 //!   the program and the system locations binaries and the dynamic linker need. Metadata
 //!   (`stat`) stays readable everywhere so path resolution works.
@@ -142,8 +146,10 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         "(allow process-exec)\n\
          (allow process-fork)\n\
          (allow signal (target same-sandbox))\n\
+         (deny process-info*)\n\
          (allow process-info* (target same-sandbox))\n\
          (allow sysctl-read)\n\
+         (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n\
          (allow pseudo-tty)\n\
          (allow ipc-posix-sem)\n\
          (allow ipc-posix-shm-read* (ipc-posix-name \"apple.shm.notification_center\"))\n\
