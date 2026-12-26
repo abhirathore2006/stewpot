@@ -1,0 +1,54 @@
+# The desktop app (CLD-47). A workspace of its own, so that nobody who only wants `stewpot` builds
+# a window toolkit. See docs/desktop.md.
+[package]
+name = "stewpot-desktop"
+description = "Stewpot in a window of its own"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/abhirathore2006/stewpot"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.8", default-features = false }
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+open = "5"
+rand = "0.8"
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+stewpot-auth = { path = "../crates/stewpot-auth" }
+# No devtools feature: without it, a release build has no developer tools at all.
+tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "custom-protocol", "tray-icon", "image-png", "x11", "dbus", "linux-ksni"] }
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-window-state = "2.5"
+tokio = { version = "1", features = ["rt", "time", "sync", "signal", "macros", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+tokio-tungstenite = { version = "0.24", features = ["__rustls-tls"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify-rust = { version = "4.19", features = ["preview-macos-un"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4.19"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tauri = { version = "2.13", default-features = false, features = ["test"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

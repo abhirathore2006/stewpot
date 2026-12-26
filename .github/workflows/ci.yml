@@ -117,6 +117,50 @@ jobs:
         if: failure()
         run: docker logs --tail 100 stewpot-postgres; docker logs --tail 50 stewpot-s3
 
+  # The desktop app: its window against a real service with a scripted model, and a hostile page.
+  desktop:
+    name: desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop
+      - name: Install the web view, a display and a place for notifications
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev bubblewrap xvfb dbus xdotool dunst imagemagick
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo build -p stewpot-cli --locked
+      - working-directory: desktop
+        run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --release --locked
+      - name: Open the window (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- desktop/smoke.py desktop/target/release/stewpot-desktop target/debug/stewpot shots
+      - name: Open the window (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          desktop/bundle.sh desktop/target/release/stewpot-desktop target/debug/stewpot "$RUNNER_TEMP"
+          desktop/smoke.py "$RUNNER_TEMP/Stewpot.app/Contents/MacOS/stewpot-desktop" target/debug/stewpot
+      - run: ls -l desktop/target/release/stewpot-desktop
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Linux'
+        with:
+          name: desktop-linux-screenshots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Windows is deferred: informational only until it gets a sandbox backend (SBX-7).
   windows:
     runs-on: windows-latest

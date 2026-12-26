@@ -175,6 +175,14 @@ impl TokenIssuer {
         Ok((info, device))
     }
 
+    /// Shows that whoever answers at `origin` runs with this data folder: something only its owner's
+    /// programs can compute. The desktop app asks for it before it sends a sign-in code, because any
+    /// user of this computer can listen on a port that a service used before.
+    pub fn proof_of(&self, origin: &str, nonce: &str) -> String {
+        // Signed tokens never hold a zero byte, so this can never pass for one.
+        URL_SAFE_NO_PAD.encode(self.mac(format!("web app\0{origin}\0{nonce}").as_bytes()))
+    }
+
     /// Sign a device out. False when there is no such device.
     pub fn revoke_device(&self, id: &str) -> Result<bool, AuthError> {
         if !self.devices()?.iter().any(|d| d.id == id) {
@@ -184,6 +192,16 @@ impl TokenIssuer {
         self.change_devices(|all| all.retain(|d| d.id != id))?;
         Ok(true)
     }
+}
+
+/// The current OS user name, used as the owner of stdio clients.
+pub fn current_user() -> String {
+    ["USER", "USERNAME", "LOGNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty() && s.len() <= 256)
+        .unwrap_or_else(|| "local".to_string())
 }
 
 /// Where the web app is, written by the service for `stewpot web login`.
@@ -215,6 +233,11 @@ mod tests {
         )
         .unwrap();
         (dir, time, i)
+    }
+
+    #[test]
+    fn current_user_is_never_empty() {
+        assert!(!current_user().is_empty());
     }
 
     #[test]

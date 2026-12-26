@@ -251,7 +251,7 @@ impl TokenIssuer {
         Ok((token, info))
     }
 
-    fn mac(&self, data: &[u8]) -> Vec<u8> {
+    pub(crate) fn mac(&self, data: &[u8]) -> Vec<u8> {
         let mut m = self.new_mac();
         m.update(data);
         m.finalize().into_bytes().to_vec()

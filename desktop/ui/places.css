@@ -1,0 +1,25 @@
+/* The colours of the web app. */
+:root { color-scheme: light dark; --ground: #e8edef; --surface: #f7f9fa; --text: #17161a; --quiet: #50606a; --line: #c6d0d5; --ember: #ff6b2c; --bad: #a81e2d; --code: #dde5e9;
+  --round: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --ground: #1b2f39; --surface: #233b47; --text: #edf2f4; --quiet: #a9bcc5; --line: #3c5562; --bad: #ff9c9c; --code: #162831; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+main { padding: 1.5rem; }
+h1 { font: 800 1.5rem/1.2 var(--round); margin: 0 0 .75rem; }
+p { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+ul { list-style: none; margin: 0 0 1.5rem; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+li { display: flex; gap: .75rem; align-items: center; padding: .75rem 1rem; }
+li + li { border-top: 1px solid var(--line); }
+li div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+strong, small { display: block; }
+label { font-weight: 700; }
+small, .quiet { color: var(--quiet); font-size: .875rem; }
+code { background: var(--code); border-radius: 4px; padding: .05em .3em; }
+.row { display: flex; gap: .5rem; }
+input { flex: 1; min-width: 0; font: inherit; padding: .5rem .75rem; border: 1.5px solid var(--quiet); border-radius: 8px; background: var(--surface); color: var(--text); }
+button { font: 600 .9375rem/1.2 var(--round); min-height: 2.5rem; padding: .4rem .9rem; border-radius: 8px; border: 1.5px solid var(--quiet); background: transparent; color: var(--text); }
+button:hover { border-color: var(--text); }
+button.main { background: var(--ember); border-color: var(--ember); color: #17161a; }
+button:disabled { opacity: .55; }
+:focus-visible { outline: 3px solid var(--ember); outline-offset: 2px; }
+#problem { color: var(--bad); margin: .5rem 0 0; }

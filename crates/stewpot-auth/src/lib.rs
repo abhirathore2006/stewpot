@@ -42,6 +42,6 @@ pub use token::{
     Clock, IssuedToken, TokenInfo, TokenIssuer, DEFAULT_TTL, MAX_TOKEN_LEN, MAX_TTL, TOKEN_PREFIX,
     TOKEN_VERSION,
 };
-pub use web::{set_web_url, web_url, Device, DEVICE_TTL, LOGIN_CODE_TTL};
+pub use web::{current_user, set_web_url, web_url, Device, DEVICE_TTL, LOGIN_CODE_TTL};
 
 pub use stewpot_protocol::Scope;

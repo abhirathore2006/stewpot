@@ -19,7 +19,7 @@ In scope:
 - Telemetry, audit, replay, resilience and feature-flagged releases
 Non-goals for the first release:
 - A plugin marketplace
-- A desktop GUI (now planned, see [cloud-capabilities.md](cloud-capabilities.md), CLD-47)
+- A desktop GUI (there is one now, see [desktop.md](desktop.md))
 - Vector-database memory
 - Multi-agent orchestration beyond subagents and messaging
 - A Rattle implementation of any component

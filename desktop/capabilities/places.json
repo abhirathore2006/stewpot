@@ -1,0 +1,7 @@
+{
+  "identifier": "places",
+  "description": "The window that lists places, which is part of the app, may use its four commands. No other window and no page from a Stewpot may use any.",
+  "local": true,
+  "windows": ["places"],
+  "permissions": ["allow-places", "allow-open-place", "allow-add-place", "allow-forget-place"]
+}

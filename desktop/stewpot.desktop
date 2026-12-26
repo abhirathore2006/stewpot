@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stewpot
+Comment=See and steer your agents
+Exec=stewpot-desktop
+Icon=stewpot
+Terminal=false
+Categories=Development;
+StartupWMClass=stewpot-desktop

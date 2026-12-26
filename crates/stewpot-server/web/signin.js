@@ -5,7 +5,7 @@ let code = null;
 function deviceName() {
   const ua = navigator.userAgent;
   const pick = (list) => (list.find(([re]) => re.test(ua)) || [])[1];
-  const browser = pick([[/Edg\//, 'Edge'], [/Firefox\//, 'Firefox'], [/Chrome\/|CriOS\//, 'Chrome'], [/Safari\//, 'Safari']]) || 'Browser';
+  const browser = pick([[/StewpotDesktop\//, 'Stewpot app'], [/Edg\//, 'Edge'], [/Firefox\//, 'Firefox'], [/Chrome\/|CriOS\//, 'Chrome'], [/Safari\//, 'Safari']]) || 'Browser';
   const system = pick([[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Mac OS X/, 'Mac'], [/Windows/, 'Windows'], [/Linux/, 'Linux']]);
   return system ? `${browser} on ${system}` : browser;
 }

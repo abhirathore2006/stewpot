@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Choose a Stewpot</title>
+<link rel="stylesheet" href="places.css">
+<script src="places.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Which Stewpot?</h1>
+  <p id="status" role="status"></p>
+  <ul id="places"></ul>
+  <form id="add">
+    <label for="address">One on another computer</label>
+    <p class="quiet">Run <code>stewpot web login</code> there, and paste the link it prints. Once this app is signed in there, the address is enough.</p>
+    <div class="row">
+      <input id="address" required autocomplete="off" spellcheck="false" placeholder="https://pot.example.com">
+      <button class="main" type="submit">Add and open</button>
+    </div>
+    <p id="problem" role="alert"></p>
+  </form>
+</main>
+</body>
+</html>

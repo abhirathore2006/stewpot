@@ -280,6 +280,12 @@ stewpot service --webhooks                   # on this computer only; put a prox
 
 [docs/webhooks.md](docs/webhooks.md) has the setup, the limits and what remains to watch.
 
+### In a window of its own
+
+A desktop app for macOS and Linux shows the same web app. It uses the service that runs, or starts one and stops it when you
+quit, and signs in by itself. It shows notifications and the number of open requests, and has "Pause all agents" in the menu bar.
+You build it yourself for now: [docs/desktop.md](docs/desktop.md).
+
 ## From another computer
 
 ```sh
@@ -433,6 +439,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, and AG-UI (HTTP) adapters over the public engine API |
 | `crates/stewpot-cli` | The `stewpot` binary |
 | `crates/stewpot` | Rust SDK |
+| `desktop` | The desktop app, built apart from the rest |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
@@ -465,7 +472,7 @@ Not built yet:
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** notices while the web app is closed (Web Push).
+- **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
 - **Other:** OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

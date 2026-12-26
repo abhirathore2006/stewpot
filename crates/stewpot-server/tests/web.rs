@@ -208,6 +208,21 @@ async fn revoking_a_device_ends_its_open_connection_and_leaves_the_others() {
 }
 
 #[tokio::test]
+async fn a_service_proves_which_data_it_runs_with() {
+    let w = start(None).await;
+    let nonce = "0123456789abcdef";
+    let (status, _, body) = w.get(&format!("/auth/proof/{nonce}"), "").await;
+    let said: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, said["proof"].as_str().unwrap()), (200, &*w.issuer.proof_of(&w.origin, nonce)));
+    assert_ne!(w.issuer.proof_of("http://127.0.0.1:1", nonce), w.issuer.proof_of(&w.origin, nonce));
+    for bad in ["", "short", "0123456789abcde%00", &"a".repeat(65)] {
+        assert_eq!(w.get(&format!("/auth/proof/{bad}"), "").await.0, 404, "{bad}");
+    }
+    let public = start(Some("https://pot.example.com")).await;
+    assert_eq!(public.get(&format!("/auth/proof/{nonce}"), "").await.0, 404);
+}
+
+#[tokio::test]
 async fn an_https_address_makes_the_cookie_secure_and_is_the_only_name() {
     let w = start(Some("https://Pot.Example.com/")).await;
     assert_eq!(w.host, "pot.example.com");

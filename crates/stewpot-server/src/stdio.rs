@@ -10,15 +10,7 @@ use stewpot_protocol::Scope;
 
 use crate::conn::{run_lines, AuthMode, ConnConfig, Identity};
 
-/// The current OS user name, used as the owner of stdio clients.
-pub fn current_user() -> String {
-    ["USER", "USERNAME", "LOGNAME"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .map(|s| s.trim().to_string())
-        .find(|s| !s.is_empty() && s.len() <= 256)
-        .unwrap_or_else(|| "local".to_string())
-}
+pub use stewpot_auth::current_user;
 
 /// Serve one client on stdin/stdout until stdin closes.
 pub async fn serve_stdio(engine: Engine, scopes: Vec<Scope>) {
@@ -40,12 +32,4 @@ pub async fn serve_stdio_with(engine: Engine, scopes: Vec<Scope>, cfg: ConnConfi
         cfg,
     )
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn current_user_is_never_empty() {
-        assert!(!super::current_user().is_empty());
-    }
 }

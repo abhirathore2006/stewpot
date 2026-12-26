@@ -302,6 +302,12 @@ impl App {
                 Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
                 Err(e) => Reply::failed(&e),
             },
+            // For the desktop app. Whoever passes the question on to the real service gets the answer
+            // for that one's address, which is of no use for their own.
+            ("GET", p) if !self.secure && p.strip_prefix("/auth/proof/").is_some_and(|n| (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric())) => {
+                let origin = self.origin(r).map_or("", |o| o);
+                Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
+            }
             ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
