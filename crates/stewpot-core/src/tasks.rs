@@ -88,6 +88,8 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
                 }
                 let (state, summary) = if out.cancelled {
                     (TaskState::Cancelled, "cancelled".to_string())
+                } else if let Some(over) = out.over {
+                    (TaskState::Failed, over.to_string())
                 } else if out.timed_out {
                     (TaskState::Failed, "timed out; the process tree was killed".to_string())
                 } else if out.status == Some(0) {

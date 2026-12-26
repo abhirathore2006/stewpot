@@ -233,7 +233,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let owner = cfg.owner.clone().unwrap_or_else(stewpot_server::current_user);
-    let (ctx, mut notif_rx) = new_ctx(owner, cfg.scopes.clone(), None);
+    let (ctx, mut notif_rx) = new_ctx(owner, cfg.scopes.clone(), None, None);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let mut writer = writer;
     let writer_task = tokio::spawn(async move {

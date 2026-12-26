@@ -1,0 +1,467 @@
+//! What one command and everything it starts may use: memory, processor time and processes (SBX-6).
+//!
+//! No system offers a limit for a group of processes that works everywhere without root:
+//!
+//! - macOS refuses `RLIMIT_AS` and `RLIMIT_DATA` outright.
+//! - On Linux they count one process and address space, which Node, Java and browsers reserve by the
+//!   terabyte. A cgroup counts the right thing, but making one takes a systemd user session, which
+//!   containers, many servers and WSL do not have.
+//! - `RLIMIT_NPROC` counts everything the user runs, not what the command started.
+//!
+//! So Stewpot looks at the processes itself, a few times a second, and ends them all once they are
+//! over. Something that takes gigabytes within that time gets further than its limit. On Linux the
+//! kernel is told to end commands before Stewpot when memory runs out, which covers that case.
+
+use std::time::Duration;
+
+use crate::sandbox::ResourceLimits;
+
+const GB: u64 = 1 << 30;
+
+/// The limit a command went over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// Bytes of memory.
+    Memory(u64),
+    /// Seconds of processor time.
+    Cpu(u64),
+    /// Processes at once.
+    Processes(u64),
+}
+
+impl std::fmt::Display for Over {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (what, tip) = match self {
+            Over::Memory(b) => (format!("used more than {} of memory", size(*b)), "Do less at once, such as with fewer parallel jobs."),
+            Over::Cpu(s) => (format!("used more than {} of processor time", time(*s)), "Do less in one command."),
+            Over::Processes(n) => (format!("had more than {n} processes at once"), "Start fewer at once."),
+        };
+        write!(f, "Stopped by Stewpot: the command and what it started {what}, the most one command may use here. {tip} The user can change this under [limits] in Stewpot's config.toml.")
+    }
+}
+
+fn size(b: u64) -> String {
+    match b {
+        b if b >= GB => format!("{:.1} GB", b as f64 / GB as f64),
+        b => format!("{} MB", b >> 20),
+    }
+}
+
+fn time(s: u64) -> String {
+    match s {
+        s if s >= 7200 => format!("{} hours", s / 3600),
+        s if s >= 120 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+/// Limits as written in a `[limits]` table. Unset ones are left to the default for this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsToml {
+    /// Memory, such as `"6 GB"`, or `"off"`.
+    #[serde(default, deserialize_with = "memory", skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u64>,
+    /// Processor time over all cores, such as `"90m"`, or `"off"`.
+    #[serde(default, deserialize_with = "cpu", skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u64>,
+    /// Processes at once, or `"off"`.
+    #[serde(default, deserialize_with = "count", skip_serializing_if = "Option::is_none")]
+    pub processes: Option<u64>,
+}
+
+/// Stands for `"off"`.
+const OFF: u64 = u64::MAX;
+
+fn read<'de, D: serde::Deserializer<'de>>(d: D, parse: fn(&str) -> Option<u64>, hint: &str) -> Result<Option<u64>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Number(u64),
+        Text(String),
+    }
+    let bad = || serde::de::Error::custom(format!("write {hint}"));
+    let n = match <Written as serde::Deserialize>::deserialize(d).map_err(|_| bad())? {
+        Written::Text(t) if t.trim() == "off" => OFF,
+        Written::Text(t) => parse(t.trim()).ok_or_else(bad)?,
+        Written::Number(n) => n,
+    };
+    if n == 0 { Err(bad()) } else { Ok(Some(n)) }
+}
+
+fn memory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let parse = |t: &str| {
+        let (n, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit())?);
+        let by = match unit.trim().to_ascii_uppercase().as_str() {
+            "MB" => 1 << 20,
+            "GB" => GB,
+            _ => return None,
+        };
+        n.parse::<u64>().ok()?.checked_mul(by)
+    };
+    read(d, parse, "a size such as \"6 GB\" or \"500 MB\", or \"off\"")
+}
+
+fn cpu<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    read(d, |t| crate::schedule::parse_duration(t).ok().map(|t| t.whole_seconds() as u64), "a time such as \"90m\" or \"4h\", or \"off\"")
+}
+
+fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    read(d, |t| t.parse().ok(), "a number of processes, or \"off\"")
+}
+
+impl LimitsToml {
+    /// The lower of each limit.
+    pub fn tighten(&mut self, o: &LimitsToml) {
+        let min = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
+        *self = LimitsToml { memory: min(self.memory, o.memory), cpu: min(self.cpu, o.cpu), processes: min(self.processes, o.processes) };
+    }
+
+    /// What the user wrote over the defaults, but nothing above `caps`.
+    pub fn for_commands(&self, caps: &LimitsToml) -> ResourceLimits {
+        let d = default();
+        let mut l = LimitsToml { memory: self.memory.or(d.memory), cpu: self.cpu.or(d.cpu), processes: self.processes.or(d.processes) };
+        l.tighten(caps);
+        let on = |n: Option<u64>| n.filter(|n| *n != OFF);
+        ResourceLimits { memory_bytes: on(l.memory), cpu_secs: on(l.cpu), processes: on(l.processes), ..Default::default() }
+    }
+}
+
+/// Limits no ordinary build comes near on this computer.
+fn default() -> LimitsToml {
+    static ONCE: std::sync::OnceLock<LimitsToml> = std::sync::OnceLock::new();
+    *ONCE.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        LimitsToml {
+            memory: sys::memory().map(memory_for),
+            // A command in the background may run for hours. This is two hours of every core.
+            cpu: Some(cores * 2 * 3600),
+            // Half of what the system lets the user have, so that one command never takes it all.
+            processes: Some((cores * 16).max(1024).min(sys::user_processes().map_or(OFF, |n| (n / 2).max(64)))),
+        }
+    })
+}
+
+/// Three quarters of the memory. A small computer builds with the help of its swap space, so there
+/// it is all of it, up to 8 GB.
+fn memory_for(total: u64) -> u64 {
+    (total / 4 * 3).max(total.min(8 * GB))
+}
+
+/// Never answers unless the command goes over a limit. Then everything it started has been ended.
+pub(crate) async fn watch(root: u32, limits: &ResourceLimits) -> Over {
+    let l = (limits.memory_bytes, limits.cpu_secs, limits.processes);
+    if root <= 1 || l == (None, None, None) {
+        return std::future::pending().await;
+    }
+    let mut pause = Duration::from_millis(100);
+    loop {
+        tokio::time::sleep(pause).await;
+        let (over, near) = tokio::task::spawn_blocking(move || {
+            let u = sys::look(root, l.0);
+            let over = match l {
+                (Some(m), _, _) if u.memory > m => Some(Over::Memory(m)),
+                (_, Some(c), _) if u.cpu > Duration::from_secs(c) => Some(Over::Cpu(c)),
+                (_, _, Some(p)) if u.pids.len() as u64 > p => Some(Over::Processes(p)),
+                _ => None,
+            };
+            if over.is_some() {
+                sys::end(root, &u.pids);
+            }
+            (over, l.0.is_some_and(|m| u.memory > m / 2) || l.2.is_some_and(|p| u.pids.len() as u64 > p / 2))
+        })
+        .await
+        .unwrap_or_default();
+        if let Some(o) = over {
+            return o;
+        }
+        // Looking takes a few milliseconds, so it is done less often once nothing is near.
+        pause = Duration::from_millis(100).max(if near { Duration::ZERO } else { (pause * 2).min(Duration::from_millis(500)) });
+    }
+}
+
+/// What a command and everything it started use now.
+#[derive(Default)]
+struct Usage {
+    memory: u64,
+    /// Including processes that ended, if their parent waited for them.
+    cpu: Duration,
+    pids: Vec<u32>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", test)), allow(dead_code))]
+#[derive(Clone, Copy)]
+struct Process {
+    pid: u32,
+    parent: u32,
+    group: u32,
+}
+
+/// The processes in the group of `root`, and those below them, which may have left the group.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", test)), allow(dead_code))]
+fn tree(root: u32, all: &[Process]) -> Vec<u32> {
+    let mut found: std::collections::HashSet<u32> = all.iter().filter(|p| p.pid == root || p.group == root).map(|p| p.pid).collect();
+    loop {
+        let more: Vec<u32> = all.iter().filter(|p| found.contains(&p.parent) && !found.contains(&p.pid)).map(|p| p.pid).collect();
+        if more.is_empty() {
+            break;
+        }
+        found.extend(more);
+    }
+    let own = std::process::id();
+    found.into_iter().filter(|p| *p > 1 && *p != own).collect()
+}
+
+#[cfg(unix)]
+fn end(root: u32, pids: &[u32]) {
+    crate::sandbox::kill_tree(root);
+    for p in pids.iter().filter_map(|p| i32::try_from(*p).ok()).filter(|p| *p > 1) {
+        // SAFETY: kill has no memory-safety preconditions.
+        unsafe { libc::kill(p, libc::SIGKILL) };
+    }
+}
+
+/// Processes the system lets this user have at once.
+#[cfg(unix)]
+fn user_processes() -> Option<u64> {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the struct outlives the call.
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut r) } == 0;
+    #[allow(clippy::unnecessary_cast)]
+    (ok && r.rlim_cur != libc::RLIM_INFINITY).then_some(r.rlim_cur as u64)
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use super::*;
+    pub(super) use super::{end, user_processes};
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    /// Nanoseconds in a tick, as a fraction.
+    #[repr(C)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut Timebase) -> i32;
+    }
+
+    pub(super) fn memory() -> Option<u64> {
+        let (mut n, mut len) = (0u64, size_of::<u64>());
+        // SAFETY: the name ends in NUL and `len` is the size of `n`.
+        let r = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut n).cast(), &mut len, std::ptr::null_mut(), 0) };
+        (r == 0 && n > 0).then_some(n)
+    }
+
+    fn all() -> Vec<Process> {
+        // SAFETY: a null buffer asks for the count.
+        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }.max(0) as usize;
+        // Some may start in between.
+        let mut pids = vec![0i32; n + 256];
+        // SAFETY: the size given is that of the buffer.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), (pids.len() * size_of::<i32>()) as i32) };
+        pids.truncate(n.max(0) as usize);
+        pids.into_iter()
+            .filter_map(|pid| {
+                const LEN: i32 = size_of::<libc::proc_bsdshortinfo>() as i32;
+                // SAFETY: plain numbers, for which zero is valid; the size given is that of the struct.
+                let (i, got) = unsafe {
+                    let mut i: libc::proc_bsdshortinfo = zeroed();
+                    let got = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut i).cast(), LEN);
+                    (i, got)
+                };
+                (got == LEN).then_some(Process { pid: i.pbsi_pid, parent: i.pbsi_ppid, group: i.pbsi_pgid })
+            })
+            .collect()
+    }
+
+    pub(super) fn look(root: u32, _: Option<u64>) -> Usage {
+        let mut u = Usage { pids: tree(root, &all()), ..Default::default() };
+        let mut ticks = 0u64;
+        for pid in &u.pids {
+            // SAFETY: plain numbers, for which zero is valid, in the form version 2 asks for.
+            let r = unsafe {
+                let mut r: libc::rusage_info_v2 = zeroed();
+                (libc::proc_pid_rusage(*pid as i32, libc::RUSAGE_INFO_V2, (&raw mut r).cast()) == 0).then_some(r)
+            };
+            // Programs of other users, such as sudo, do not say.
+            let Some(r) = r else { continue };
+            // What Activity Monitor shows: with compressed and swapped memory, and what processes share once.
+            u.memory += r.ri_phys_footprint;
+            ticks += r.ri_user_time + r.ri_system_time + r.ri_child_user_time + r.ri_child_system_time;
+        }
+        let mut t = Timebase { numer: 0, denom: 0 };
+        // SAFETY: the struct outlives the call.
+        unsafe {
+            mach_timebase_info(&mut t);
+        }
+        u.cpu = Duration::from_nanos((u128::from(ticks) * u128::from(t.numer) / u128::from(t.denom.max(1))) as u64);
+        u
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use super::*;
+    pub(super) use super::{end, user_processes};
+    use std::fs::read_to_string;
+
+    /// The sum of the named lines, which are in kB.
+    fn kb(text: &str, names: &[&str]) -> u64 {
+        let of = |l: &str| l.split_once(':').filter(|(k, _)| names.contains(k)).and_then(|(_, v)| v.split_whitespace().next()?.parse::<u64>().ok());
+        text.lines().filter_map(of).sum::<u64>() * 1024
+    }
+
+    /// Of the computer, or of the container.
+    pub(super) fn memory() -> Option<u64> {
+        let all = kb(&read_to_string("/proc/meminfo").ok()?, &["MemTotal"]);
+        let own = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"].iter().find_map(|f| read_to_string(f).ok()?.trim().parse::<u64>().ok());
+        Some(own.map_or(all, |o| o.min(all))).filter(|n| *n > 0)
+    }
+
+    pub(super) fn look(root: u32, limit: Option<u64>) -> Usage {
+        let mut all = vec![];
+        let mut ticks = std::collections::HashMap::new();
+        for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Ok(stat) = read_to_string(format!("/proc/{pid}/stat")) else { continue };
+            // The name before the last bracket may hold anything.
+            let f: Vec<&str> = stat.rsplit_once(')').map_or("", |s| s.1).split_whitespace().collect();
+            let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            if f.first() == Some(&"Z") {
+                continue;
+            }
+            all.push(Process { pid, parent: n(1) as u32, group: n(2) as u32 });
+            ticks.insert(pid, n(11) + n(12) + n(13) + n(14));
+        }
+        let mut u = Usage { pids: tree(root, &all), ..Default::default() };
+        // SAFETY: sysconf has no preconditions.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+        u.cpu = Duration::from_millis(u.pids.iter().filter_map(|p| ticks.get(p)).sum::<u64>() * 1000 / hz);
+        let sum = |file: &str, names: &[&str]| u.pids.iter().map(|p| read_to_string(format!("/proc/{p}/{file}")).map(|t| kb(&t, names))).collect::<Vec<_>>();
+        // This counts what processes share, such as after a fork, for each of them. It is quick to read.
+        let rough = sum("status", &["RssAnon", "RssShmem", "VmSwap"]);
+        u.memory = rough.iter().flatten().sum();
+        if limit.is_some_and(|l| u.memory > l) {
+            // This counts it once, and takes the kernel longer. Without it, what is known counts.
+            let exact = sum("smaps_rollup", &["Pss_Anon", "Pss_Shmem", "SwapPss"]);
+            u.memory = exact.into_iter().zip(rough).map(|(e, r)| e.ok().filter(|e| *e > 0).or(r.ok()).unwrap_or(0)).sum();
+        }
+        u
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod sys {
+    use super::*;
+    #[cfg(unix)]
+    pub(super) use super::{end, user_processes};
+
+    pub(super) fn memory() -> Option<u64> {
+        None
+    }
+    pub(super) fn look(_: u32, _: Option<u64>) -> Usage {
+        Usage::default()
+    }
+    #[cfg(not(unix))]
+    pub(super) fn end(_: u32, _: &[u32]) {}
+    #[cfg(not(unix))]
+    pub(super) fn user_processes() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(t: &str) -> Result<LimitsToml, String> {
+        toml::from_str(t).map_err(|e: toml::de::Error| e.message().to_string())
+    }
+
+    #[test]
+    fn limits_are_read_as_people_write_them() {
+        let l = written("memory = \"6 GB\"\ncpu = \"90m\"\nprocesses = 300").unwrap();
+        assert_eq!(l, LimitsToml { memory: Some(6 * GB), cpu: Some(5400), processes: Some(300) });
+        assert_eq!(written("memory = \"500MB\"").unwrap().memory, Some(500 << 20));
+        assert_eq!(written("memory = \"off\"").unwrap().for_commands(&LimitsToml::default()).memory_bytes, None);
+        for bad in ["memory = \"6\"", "memory = \"lots\"", "memory = 0", "memory = -1", "cpu = \"soon\"", "processes = \"many\"", "disk = 1"] {
+            assert!(written(bad).is_err(), "{bad}");
+        }
+        assert!(written("memory = \"lots\"").unwrap_err().contains("6 GB"));
+    }
+
+    #[test]
+    fn only_the_user_raises_a_limit() {
+        let user = LimitsToml { memory: Some(100 * GB), ..Default::default() };
+        assert_eq!(user.for_commands(&LimitsToml::default()).memory_bytes, Some(100 * GB));
+        let cap = |m| LimitsToml { memory: Some(m), ..Default::default() };
+        assert_eq!(user.for_commands(&cap(OFF)).memory_bytes, Some(100 * GB), "a cap does not raise");
+        assert_eq!(user.for_commands(&cap(GB)).memory_bytes, Some(GB));
+        assert_eq!(cap(OFF).for_commands(&cap(GB)).memory_bytes, Some(GB), "nor does \"off\" get past it");
+    }
+
+    #[test]
+    fn defaults_fit_the_computer() {
+        assert_eq!([2, 8, 16, 64].map(|n| memory_for(n * GB) / GB), [2, 8, 12, 48]);
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            let l = LimitsToml::default().for_commands(&LimitsToml::default());
+            assert!(l.memory_bytes.unwrap() > GB / 2 && l.processes.unwrap() >= 64 && l.cpu_secs.unwrap() >= 7200, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_tree_has_those_who_left_the_group_and_no_others() {
+        let p = |pid, parent, group| Process { pid, parent, group };
+        // 13 made a group of its own, 14 lost its parent, 20 is somebody else's.
+        let all = [p(1, 0, 1), p(10, 5, 10), p(12, 10, 10), p(13, 12, 13), p(14, 1, 10), p(15, 13, 13), p(20, 5, 20)];
+        let mut found = tree(10, &all);
+        found.sort_unstable();
+        assert_eq!(found, [10, 12, 13, 14, 15]);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    mod running {
+        use super::*;
+        use crate::sandbox::{allowlisted_env, run_command, CommandSpec, ExecOutput};
+
+        async fn sh(script: &str, limits: ResourceLimits) -> ExecOutput {
+            let cmd = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), env: allowlisted_env(&[]), stdin: None };
+            run_command(&cmd, &ResourceLimits { wall: Duration::from_secs(20), ..limits }, &Default::default(), None).await.unwrap()
+        }
+
+        fn mb(n: u64) -> ResourceLimits {
+            ResourceLimits { memory_bytes: Some(n << 20), ..Default::default() }
+        }
+
+        const HOLD: &str = "import sys, time; b = b'x' * (int(sys.argv[1]) << 20); time.sleep(15)";
+
+        #[tokio::test]
+        async fn memory_is_counted_over_all_the_command_started() {
+            // Each is under the limit. One is in a session of its own.
+            let two = format!("echo start; python3 -c \"{HOLD}\" 40 & python3 -c \"import os; os.setsid(); {HOLD}\" 40 & wait");
+            let t = std::time::Instant::now();
+            let out = sh(&two, mb(70)).await;
+            assert_eq!((out.over, out.timed_out, out.output.as_str()), (Some(Over::Memory(70 << 20)), false, "start\n"));
+            assert!(t.elapsed() < Duration::from_secs(12), "both are gone, or the output would still be open");
+        }
+
+        #[tokio::test]
+        async fn memory_shared_after_a_fork_counts_once() {
+            let fork = "import os, time\nb = b'x' * (40 << 20)\nfor _ in range(4):\n  if os.fork() == 0: time.sleep(1.5); os._exit(0)\nfor _ in range(4): os.wait()\nprint('fine')";
+            let out = sh(&format!("python3 -c \"{fork}\""), mb(130)).await;
+            assert_eq!((out.over, out.output.as_str()), (None, "fine\n"));
+        }
+
+        #[tokio::test]
+        async fn processes_and_processor_time_are_limited() {
+            let many = sh("for i in 1 2 3 4 5 6 7 8; do sleep 15 & done; wait", ResourceLimits { processes: Some(5), ..Default::default() });
+            let busy = sh("(while :; do :; done) & while :; do :; done", ResourceLimits { cpu_secs: Some(1), ..Default::default() });
+            let (many, busy) = tokio::join!(many, busy);
+            assert_eq!((many.over, busy.over), (Some(Over::Processes(5)), Some(Over::Cpu(1))));
+        }
+    }
+}

@@ -114,6 +114,8 @@ pub struct Live {
     pub tools: BTreeMap<String, Arc<dyn Tool>>,
     /// Total usage.
     pub usage: Usage,
+    /// What the last model call left in the provider's cache.
+    pub cached: Option<crate::agent::Cached>,
     /// State.
     pub state: SessionState,
     /// Turns run.
@@ -403,10 +405,9 @@ impl Session {
             network,
             credentials: None,
             limits: ResourceLimits {
-                cpu_secs: None,
-                memory_bytes: None,
                 wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
+                ..self.cfg.command_limits()
             },
         }
     }
@@ -740,6 +741,10 @@ pub async fn open_session(
         builtins.push(Arc::new(crate::agents::DecideTool));
         builtins.push(Arc::new(crate::board::BoardTool));
     }
+    // A subagent has narrower limits than its session, which a schedule would not keep.
+    if stewpot_protocol::flags::is_on(&flags, "schedules") && meta.parent.as_ref().is_none_or(|p| p.kind != stewpot_protocol::ParentKind::Subagent) {
+        builtins.push(Arc::new(crate::schedule::ScheduleTool));
+    }
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
     }
@@ -763,6 +768,7 @@ pub async fn open_session(
             deny_rules,
             tools,
             usage: Usage::default(),
+            cached: None,
             state: SessionState::Idle,
             turns: 0,
             session_approved: meta.session_approved.iter().cloned().collect(),

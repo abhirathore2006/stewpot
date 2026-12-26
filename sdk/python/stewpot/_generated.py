@@ -969,7 +969,9 @@ class EventModelMessage(EventBase):
 
 
 class _EventUsageUpdatedOptional(TypedDict, total=False):
-    #: True when the cacheable prefix changed (MDL-5).
+    #: The provider read much less from its cache than the last call left there, though that was
+    #: minutes ago, so the start of the request must have changed (MDL-5). Never set for what a
+    #: reviewer or a subagent used, or for providers that do not report cache use.
     cache_broken: bool
 
 
@@ -2352,6 +2354,13 @@ class ScheduleRun(TypedDict):
 
 
 class _ScheduleSpecOptional(TypedDict, total=False):
+    #: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals
+    #: in advance. What the administrator and the user deny when a run starts still wins.
+    allow: List[RuleSpec]
+
+    #: Deny rules for runs, besides those of the administrator and the user.
+    deny: List[RuleSpec]
+
     #: Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).
     missed: str
 
@@ -2367,10 +2376,16 @@ class _ScheduleSpecOptional(TypedDict, total=False):
     #: Resume this named session instead of starting a fresh one.
     resume: Optional[str]
 
+    #: In auto mode, send every call to the reviewer.
+    review_all: bool
+
     #: Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset
     #: such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,
     #: unless the hour field starts with `*`.
     time_zone: str
+
+    #: Built-in tools runs may use; all when absent (SCH-7).
+    tools: Optional[List[str]]
 
 
 class ScheduleSpec(_ScheduleSpecOptional):

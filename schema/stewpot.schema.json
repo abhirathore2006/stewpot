@@ -1805,7 +1805,7 @@
           "description": "Usage after a model call.",
           "properties": {
             "cache_broken": {
-              "description": "True when the cacheable prefix changed (MDL-5).",
+              "description": "The provider read much less from its cache than the last call left there, though that was\nminutes ago, so the start of the request must have changed (MDL-5). Never set for what a\nreviewer or a subagent used, or for providers that do not report cache use.",
               "type": "boolean"
             },
             "call": {
@@ -4505,6 +4505,20 @@
     "ScheduleSpec": {
       "description": "A schedule (SCH-1).",
       "properties": {
+        "allow": {
+          "description": "Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals\nin advance. What the administrator and the user deny when a run starts still wins.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Deny rules for runs, besides those of the administrator and the user.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
         "missed": {
           "default": "run_once",
           "description": "Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).",
@@ -4542,10 +4556,24 @@
             "null"
           ]
         },
+        "review_all": {
+          "description": "In auto mode, send every call to the reviewer.",
+          "type": "boolean"
+        },
         "time_zone": {
           "default": "UTC",
           "description": "Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset\nsuch as `+05:30`. A time the clock skips runs right after; one that comes twice runs once,\nunless the hour field starts with `*`.",
           "type": "string"
+        },
+        "tools": {
+          "description": "Built-in tools runs may use; all when absent (SCH-7).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "when": {
           "description": "`once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.",

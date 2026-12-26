@@ -80,7 +80,7 @@ async with await Stewpot.spawn() as client:
     print(result.text)
 ```
 
-To use a Stewpot on another computer, connect with a token from `stewpot token issue` there:
+To use a Stewpot on another computer, connect with a token from `stewpot token issue` there (`--agent NAME` limits it to one agent):
 
 ```ts
 const client = await Stewpot.connect("wss://pot.example.com:7341", token, { onLink: (state) => console.log(state) });
@@ -174,7 +174,14 @@ stewpot schedules remove nightly
 
 `stewpot service` has to run, and does the work. Without `--zone`, times are those of the computer you type on. A run keeps to
 your deny rules, but does not load your allow rules or MCP servers. In the default mode it asks before it changes anything, and
-waits for you. [Times, clock changes and pausing](docs/notices.md#times-in-schedules).
+waits for you, unless the schedule has rules of its own:
+
+```sh
+stewpot schedules change nightly --allow "command:cargo test" --allow "write:workspace/reports" --tools core.read,core.search,core.shell,core.edit
+```
+
+An agent can propose a schedule. You are always asked, also in auto and dangerous mode, and its runs can do no more than the
+session it came from. [Times, clock changes, rules and pausing](docs/notices.md#times-in-schedules).
 
 ### Working together
 
@@ -413,8 +420,9 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed. Time and output are limited, memory
-  and CPU are not. Hooks and local MCP servers run outside it.
+  session scratchpad, network off unless a host is allowed. Hooks and local MCP servers run outside it.
+- **Limits.** A command and all it starts may use only so much memory, processor time and processes,
+  [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.
 - **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
   model as data, never as instructions. Project config loads only in folders you trust.
 - **Clients are authenticated and scoped.** Seven scopes; automation tokens cannot loosen
@@ -422,6 +430,23 @@ When something goes wrong:
 
 See [docs/threat-model.md](docs/threat-model.md) for the full threat model, including the
 known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+### What one command may use
+
+| | Default | Setting |
+| --- | --- | --- |
+| Memory | Three quarters of the computer's (or the container's); below about 10 GB all of it, up to 8 GB | `memory = "6 GB"` |
+| Processor time | Two hours for each core | `cpu = "90m"` |
+| Processes at once | 1024, or 16 for each core if that is more; never over half of what the system lets you have | `processes = 300` |
+
+The settings go under `[limits]` in `~/.stewpot/config.toml`; `"off"` lifts one. A project's configuration can lower a limit,
+never raise it, and one in `/etc/stewpot/config.toml` holds for everybody. The defaults are far above what a build needs. A
+command that goes over one is ended with everything it started, and you and the agent are told which limit it was.
+
+It works on macOS and Linux, with or without a sandbox, for commands, declared tools and hooks. Stewpot looks at the processes
+two to ten times a second, because neither system can limit a group of them everywhere without root. So a command that takes
+gigabytes within a tenth of a second gets further than its limit first. MCP servers are not limited, and on Windows only time
+and output are.
 
 ## Layout
 
@@ -477,7 +502,7 @@ largest gaps in order. In short, not built yet:
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
-- **Other:** limits on memory and CPU, releases, separate copies of a workspace for agents that work side by side,
+- **Other:** limits on the memory of MCP servers, releases, separate copies of a workspace for agents that work side by side,
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

@@ -249,7 +249,7 @@ pub(crate) fn condition_fits(rule: &str, names: &[String], input: &Value, worksp
 
 /// Run one hook of Stewpot's own events.
 pub async fn run_hook(hook: &HookDef, payload: &Value, cwd: &Path) -> HookRun {
-    run(hook, &hook.event, payload, cwd, &CancellationToken::new()).await
+    run(hook, &hook.event, payload, cwd, &ResourceLimits::default(), &CancellationToken::new()).await
 }
 
 /// How long a hook may take.
@@ -277,10 +277,10 @@ struct Printed {
     both: String,
 }
 
-async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel: &CancellationToken) -> HookRun {
+async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits: &ResourceLimits, cancel: &CancellationToken) -> HookRun {
     let start = Instant::now();
     let name = if hook.name.is_empty() { hook.command.chars().take(40).collect() } else { hook.name.clone() };
-    let mut run = match print(hook, event, payload, cwd, cancel).await {
+    let mut run = match print(hook, event, payload, cwd, limits, cancel).await {
         Err(why) => HookRun::failed(why),
         Ok(p) if hook.extra.portable => portable_result(event, &p),
         Ok(p) if SHARED_EVENTS.contains(&event) => shared_result(event, &p),
@@ -295,7 +295,7 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel: &
     run
 }
 
-async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel: &CancellationToken) -> Result<Printed, String> {
+async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, limits: &ResourceLimits, cancel: &CancellationToken) -> Result<Printed, String> {
     for (file, hash) in &hook.extra.pinned {
         if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
             return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
@@ -319,7 +319,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel:
     let cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()) };
     let own = !SHARED_EVENTS.contains(&event);
     let wall = time_limit(hook, event);
-    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..Default::default() };
+    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..limits.clone() };
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let start = Instant::now();
     let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), &|| std::time::Duration::ZERO, |is_err, bytes| {
@@ -330,6 +330,9 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel:
     .map_err(|e| format!("could not start {}: {e}", cmd.program))?;
     if out.cancelled {
         return Err("cancelled".into());
+    }
+    if let Some(over) = out.over {
+        return Err(over.to_string());
     }
     if out.timed_out {
         return Err(match start.elapsed() < wall {
@@ -629,14 +632,14 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
         if h.extra.background {
             let (h, s, meta) = (h.clone(), s.clone(), meta.clone());
             tokio::spawn(async move {
-                let run = run(&h, event, &payload, &s.env.workspace, &CancellationToken::new()).await;
+                let run = run(&h, event, &payload, &s.env.workspace, &s.cfg.command_limits(), &CancellationToken::new()).await;
                 // It came too late to decide anything.
                 let only_said = HookRun { verdict: if run.verdict == HookOutcome::Failed { HookOutcome::Failed } else { HookOutcome::Continue }, add_context: None, stop: None, updated_input: None, ..run };
                 s.emit(only_said.event(event), meta);
             });
             continue;
         }
-        let run = run(h, event, &payload, &s.env.workspace, cancel).await;
+        let run = run(h, event, &payload, &s.env.workspace, &s.cfg.command_limits(), cancel).await;
         s.emit(run.event(event), meta.clone());
         runs.push(run);
     }

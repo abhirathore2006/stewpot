@@ -123,7 +123,9 @@ async fn run(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, key: &str, par
     let kind = kind(method).unwrap_or(Kind::Once);
     // The key of a turn counts in its session only.
     let within = if method == "turn/send" { params["session_id"].clone() } else { Value::Null };
-    let id = sha256_hex(json!([client.owner, client.sessions, method, within, key]).to_string().as_bytes());
+    // The sessions of an agent change with its subagents.
+    let bound = client.agent.as_ref().map_or(json!(client.sessions), |a| json!({"agent": a}));
+    let id = sha256_hex(json!([client.owner, bound, method, within, key]).to_string().as_bytes());
     let request = sha256_hex(json!([key, method, params]).to_string().as_bytes());
     // The same call may be running still.
     let turn = lock(&rt.calls.running).entry(id.clone()).or_default().clone();

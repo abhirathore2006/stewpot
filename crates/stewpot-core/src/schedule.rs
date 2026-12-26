@@ -18,9 +18,12 @@ use std::time::Duration;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use stewpot_policy as policy;
 use stewpot_protocol::{
-    ErrorCode, EventKind, Mode, ParentKind, RpcError, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId, SessionInfo,
+    CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
+    SessionInfo, ToolKind, ToolSpec,
 };
 use time::OffsetDateTime;
 
@@ -28,7 +31,8 @@ use crate::engine::ClientCtx;
 use crate::eventlog::EventMeta;
 use crate::ids::{now, parse_time};
 use crate::runtime::Runtime;
-use crate::session::lock;
+use crate::session::{lock, IntoProtocol, Session, SessionMeta};
+use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use crate::store;
 use crate::timers::fmt_time;
 
@@ -387,6 +391,31 @@ fn may_start_work(c: &ClientCtx) -> Result<(), RpcError> {
     }
 }
 
+/// Allow rules answer approvals in advance, for a session and for a schedule.
+fn may_store_rules(c: &ClientCtx, spec: &ScheduleSpec) -> Result<(), RpcError> {
+    match spec.allow.is_empty() || c.has(Scope::AnswerApprovals) {
+        true => Ok(()),
+        false => Err(RpcError::forbidden("allow rules in a schedule need the answer_approvals scope")),
+    }
+}
+
+fn named(rt: &Runtime, owner: &str, name: &str) -> Option<SessionMeta> {
+    rt.all_meta().into_iter().find(|m| m.owner == owner && m.name.as_deref() == Some(name))
+}
+
+/// A session that exists already keeps its own rules, so a schedule that would limit it more cannot
+/// use it.
+fn same_rules(m: &SessionMeta, spec: &ScheduleSpec) -> Result<(), RpcError> {
+    let p = &m.params;
+    let fits = spec.deny.iter().all(|r| p.deny.contains(r))
+        && spec.tools.as_ref().is_none_or(|t| p.tools.as_ref().is_some_and(|own| own.iter().all(|n| t.contains(n))))
+        && (p.review_all || !spec.review_all);
+    match fits {
+        true => Ok(()),
+        false => Err(RpcError::conflict("the session this schedule goes on with has fewer limits than the schedule; let it start new sessions, or leave its rules out")),
+    }
+}
+
 /// Create or update a schedule (SCH-5, SCH-7, SCH-8).
 pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: bool) -> Result<ScheduleInfo, RpcError> {
     let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
@@ -418,6 +447,10 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
     // A run is never looser than its creator could make a session (SCH-7, POL-16).
     if spec.mode.strictness() < Mode::Manual.strictness() && !c.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
+    }
+    may_store_rules(c, &spec)?;
+    if let Some(m) = spec.resume.as_ref().and_then(|n| named(rt, &c.owner, n)) {
+        same_rules(&m, &spec)?;
     }
     if matches!(spec.mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() {
         return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox (AON-6)"));
@@ -469,6 +502,9 @@ pub(crate) fn set_paused(rt: &Runtime, c: &ClientCtx, name: &str, pause: bool) -
     }
     if !pause && s.info.spec.mode.strictness() < Mode::Manual.strictness() && !c.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
+    }
+    if !pause {
+        may_store_rules(c, &s.info.spec)?;
     }
     s.info.paused_at = pause.then(now);
     let now_t = OffsetDateTime::now_utc();
@@ -589,8 +625,8 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo
     still()?;
     let info: SessionInfo = match &spec.resume {
         Some(name) => {
-            let exists = rt.all_meta().iter().any(|m| m.owner == st.owner && m.name.as_deref() == Some(name.as_str()));
-            let v = if exists {
+            let v = if let Some(m) = named(rt, &st.owner, name) {
+                same_rules(&m, spec)?;
                 crate::extras::call(rt, &client, "session/resume", json!({"name": name})).await?
             } else {
                 create_session(rt, &client, spec, Some(name.clone())).await?
@@ -614,6 +650,10 @@ async fn create_session(rt: &Arc<Runtime>, client: &ClientCtx, spec: &ScheduleSp
         "mode": spec.mode,
         "agent": format!("schedule:{}", spec.name),
         "config_sources": [{"kind": "user_limits"}],
+        "tools": spec.tools,
+        "allow": spec.allow,
+        "deny": spec.deny,
+        "review_all": spec.review_all,
     });
     if let Some(m) = &spec.model {
         p["model"] = json!(m);
@@ -856,6 +896,157 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+// ------------------------------------------------------------------ proposed by an agent
+
+/// `core.schedule`: an agent proposes a schedule (SCH-6). Whatever the mode and the rules, only the
+/// user can approve it: see [`question`].
+pub struct ScheduleTool;
+
+pub(crate) const TOOL: &str = "core.schedule";
+
+/// What an agent may write. The rest of the schedule comes from its session.
+#[derive(Deserialize)]
+struct Proposal {
+    name: String,
+    when: String,
+    #[serde(default = "utc")]
+    time_zone: String,
+    prompt: String,
+    #[serde(default = "manual")]
+    mode: Mode,
+}
+
+fn utc() -> String {
+    "UTC".into()
+}
+
+fn manual() -> Mode {
+    Mode::Manual
+}
+
+/// The rule as it would be written in a request.
+fn as_written(r: &policy::Rule) -> RuleSpec {
+    use policy::{HostPattern, Matcher, PathPattern};
+    let path = |p: &PathPattern| match p {
+        PathPattern::Exact(p) | PathPattern::Under(p) | PathPattern::Glob(p) => p.clone(),
+    };
+    let matcher = match &r.matcher {
+        Matcher::Tool(tool) => MatcherSpec::Tool { tool: tool.clone() },
+        Matcher::Command { program, args } => MatcherSpec::Command { program: program.clone(), args: args.clone() },
+        Matcher::Path(p) => MatcherSpec::Path { path: path(p) },
+        Matcher::Read(p) => MatcherSpec::Read { path: path(p) },
+        Matcher::Write(p) => MatcherSpec::Write { path: path(p) },
+        Matcher::Host(HostPattern::Any) => MatcherSpec::Host { host: "*".into() },
+        Matcher::Host(HostPattern::Exact(h)) => MatcherSpec::Host { host: h.clone() },
+        Matcher::Host(HostPattern::Domain(d)) => MatcherSpec::Host { host: format!("*.{d}") },
+        Matcher::Mcp { server, tool } => MatcherSpec::Mcp { server: server.clone(), tool: tool.clone() },
+    };
+    RuleSpec { id: r.id.clone(), matcher }
+}
+
+/// The schedule an agent asks for, with the limits of its session, so that runs can do no more than
+/// the session could.
+fn proposed(s: &Session, input: &Value) -> Result<ScheduleSpec, String> {
+    let p: Proposal = serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
+    let meta = lock(&s.meta).clone();
+    let live = lock(&s.live);
+    let current: Mode = live.policy.mode().into_protocol();
+    if p.mode == Mode::Dangerous || p.mode.strictness() < current.strictness() {
+        return Err("Runs cannot be in a looser mode than this session, nor in dangerous mode. The user can make such a schedule.".into());
+    }
+    // Those of the administrator and the user are read again for every run.
+    let of_project = live.deny_rules.iter().filter(|r| matches!(r.layer, policy::Layer::Project | policy::Layer::Imported)).map(as_written);
+    let tools = live.tools.values().map(|t| t.spec()).filter(|t| t.kind == ToolKind::Builtin && t.name != TOOL).map(|t| t.name).collect();
+    Ok(ScheduleSpec {
+        name: p.name,
+        when: p.when,
+        time_zone: p.time_zone,
+        prompt: p.prompt,
+        workspace: meta.workspace,
+        resume: None,
+        mode: p.mode,
+        missed: "run_once".into(),
+        overlap: "skip".into(),
+        model: Some(meta.model),
+        tools: Some(tools),
+        allow: meta.params.allow,
+        deny: of_project.chain(meta.params.deny).collect(),
+        review_all: live.policy.review_all(),
+    })
+}
+
+/// Why the user is asked, with what the call itself does not show.
+pub(crate) fn question(s: &Session, input: &Value) -> Result<String, String> {
+    let p = proposed(s, input)?;
+    let mode = serde_json::to_value(p.mode).ok().and_then(|m| m.as_str().map(String::from)).unwrap_or_default();
+    let allow = match p.allow.len() {
+        0 => "asking you for what no rule allows".to_string(),
+        _ => format!("without asking for what this session's rules allow: {}", p.allow.iter().filter_map(|r| serde_json::to_string(&r.matcher).ok()).collect::<Vec<_>>().join(", ")),
+    };
+    Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}"))
+}
+
+#[async_trait]
+impl Tool for ScheduleTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: TOOL.into(),
+            description: "Propose a schedule: work that starts by itself at set times, each time in a new session that knows \
+                          nothing of this one. The user is always asked first. Use it only for work the user wants repeated \
+                          or done at a later time; to wait within this session, use core.timer."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Letters, digits, - _ and ."},
+                    "when": {"type": "string", "description": "once:<RFC 3339 time>, every:<90s, 15m, 2h or 1d>, or cron:<minute hour day-of-month month day-of-week>"},
+                    "time_zone": {"type": "string", "description": "For cron, such as Europe/Berlin. Default UTC"},
+                    "prompt": {"type": "string", "description": "Everything the run needs to know. Nobody is there to ask"},
+                    "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "Default manual; no looser than this session's"}
+                },
+                "required": ["name", "when", "prompt"],
+                "additionalProperties": false
+            }),
+            output_schema: None,
+            capabilities: CapabilityDecl { effect: Effect::Mutating, idempotent: false, parallel: false, timeout_ms: Some(30_000), ..CapabilityDecl::read_only() },
+            role: None,
+            kind: ToolKind::Builtin,
+        }
+    }
+
+    fn plan(&self, input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError> {
+        let p: Proposal = serde_json::from_value(input.clone()).map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+        parse_when(&p.when).and_then(|_| parse_tz(&p.time_zone)).map_err(ToolError::InvalidInput)?;
+        Ok(CallPlan {
+            summary: format!("schedule {}: {} ({}) in {}: {}", p.name, p.when, p.time_zone, env.workspace.display(), p.prompt),
+            effect: Some(Effect::Mutating),
+            ..Default::default()
+        })
+    }
+
+    async fn run(&self, input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let h = crate::extras::current().ok_or_else(|| ToolError::Failed("schedules are not available here".into()))?;
+        let spec = match proposed(&h.session, &input) {
+            Ok(s) => s,
+            Err(why) => return Ok(ToolResult::error(why)),
+        };
+        // What the user granted by approving it.
+        let mut scopes = vec![Scope::SendTurns];
+        if spec.mode.strictness() < Mode::Manual.strictness() {
+            scopes.push(Scope::ChangeMode);
+        }
+        if !spec.allow.is_empty() {
+            scopes.push(Scope::AnswerApprovals);
+        }
+        let owner = lock(&h.session.meta).owner.clone();
+        let client = crate::extras::system_client(&owner, &format!("agent in session {}", h.session.id), scopes);
+        Ok(match put(&h.rt, &client, spec, true) {
+            Ok(i) => ToolResult::ok(format!("The user approved the schedule {}. It first runs at {}.", i.spec.name, i.next_fire.unwrap_or_default())),
+            Err(e) => ToolResult::error(e.message),
+        })
+    }
 }
 
 #[cfg(test)]

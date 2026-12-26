@@ -104,6 +104,7 @@ pub(crate) fn system_client(owner: &str, label: &str, scopes: Vec<Scope>) -> Cli
         owner: owner.to_string(),
         scopes,
         sessions: None,
+        agent: None,
         capabilities: ClientCapabilities::default(),
         outbound: tx,
     }

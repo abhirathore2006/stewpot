@@ -253,7 +253,7 @@ pub fn local_client(_engine: &Engine, scopes: Vec<Scope>) -> (ClientCtx, mpsc::U
         client_id: format!("cli_{}", std::process::id()),
         owner: stewpot_server::current_user(),
         scopes,
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: ClientCapabilities { approvals: true, client_tools: false, ui_formats: vec![] },
         outbound: tx,
     };

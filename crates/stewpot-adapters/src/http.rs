@@ -150,7 +150,8 @@ impl HttpState {
 
     /// A client context acting with the token's identity.
     pub fn ctx(&self, token: &TokenInfo) -> (ClientCtx, mpsc::UnboundedReceiver<Notification>) {
-        new_ctx(token.owner.clone(), token.scopes.clone(), token.sessions.clone())
+        let (ctx, rx) = new_ctx(token.owner.clone(), token.scopes.clone(), token.sessions.clone(), token.agent.clone());
+        (self.engine.bound(&ctx).into_owned(), rx)
     }
 }
 

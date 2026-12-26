@@ -125,3 +125,24 @@ that passed before it. A one-time schedule whose time passed runs on resuming, o
 It needs what changing a schedule needs: the scopes `manage_schedules` and `send_turns`, a token that is not limited to some
 sessions, and to resume one in auto or dangerous mode also `change_mode`. In the protocol these are `schedule/pause` and
 `schedule/resume`; `paused_at` says since when, and `next_fire` is missing meanwhile.
+
+## Rules of schedules
+
+A schedule keeps the mode, tools and rules it was made with, and every run starts with those:
+
+| Setting | In the protocol | What it does |
+| --- | --- | --- |
+| `--mode` | `mode` | `change_mode` is needed for auto and dangerous |
+| `--tools core.read,core.edit` | `tools` | Runs have no other tools |
+| `--allow RULE` | `allow` | Runs do this without asking. It answers approvals in advance, so it needs `answer_approvals` |
+| `--deny RULE` | `deny` | Runs never do this |
+| | `review_all` | In auto mode, the reviewer sees every call |
+
+A rule is `tool:NAME`, `command:PROGRAM ARG…`, `read:PATH`, `write:PATH`, `path:PATH` or `host:NAME`. Whoever changes or resumes a
+schedule needs the scopes for what it holds. What you and the administrator deny is read again for each run and wins. A schedule
+that goes on in a session that exists already uses that session's rules; it is refused if it has limits which that session lacks.
+
+An agent proposes a schedule with `core.schedule`. No mode, rule, hook, reviewer or leading agent can approve it, only you or a
+client with `answer_approvals`, each time. The question shows the times, the instructions, the mode and what the runs may do
+without asking. The schedule gets the tools, rules and model of the session, in manual mode unless the agent asks for another one
+that is no looser. The session's budgets are not carried over. Subagents cannot propose one.

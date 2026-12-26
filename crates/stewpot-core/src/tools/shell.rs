@@ -278,6 +278,9 @@ impl Tool for ShellTool {
         }
         let code = out.status.map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
         let body = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        if let Some(over) = out.over {
+            return Ok(ToolResult::error(format!("{body}\n[{over}]")));
+        }
         Ok(ToolResult { output: format!("{body}\n[exit {code}]"), is_error: out.status != Some(0), ..Default::default() })
     }
 }

@@ -17,16 +17,16 @@ code and its tests on 27 December 2026.
 | [Tools](#tools) | 13 | 0 | 1 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 12 | 1 | 2 | 1 |
-| [Client security](#client-security) | 13 | 2 | 3 | 0 |
+| [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 16 | 0 | 6 | 11 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 17 | 2 | 8 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 18 | 2 | 7 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 11 | 1 | 6 | 2 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 16 | 2 | 8 | 2 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 18 | 2 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 3 | 0 | 4 | 2 |
-| [Stability](#stability) | 5 | 0 | 7 | 0 |
+| [Stability](#stability) | 6 | 0 | 6 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
@@ -38,7 +38,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 0 | 5 |
-| **All 371** | **218** | **16** | **95** | **42** |
+| **All 371** | **223** | **16** | **91** | **41** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -54,16 +54,13 @@ medium up to a week, large more.
 
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
-| 1 | **No limit on memory and CPU** for commands (SBX-6) | One runaway build can take the whole computer down | Small on Linux, medium on macOS |
-| 2 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
-| 3 | **MCP servers and hooks run outside the sandbox** (TOOL-6) | A bad package from npm can read everything the user can | Medium |
-| 4 | **Rewind covers only the edit tool** (STB-3) | What a shell command deletes does not come back | Medium |
-| 5 | **Two sessions in one folder do not notice each other**, and there are no separate copies to work in (STB-7, SUB-5, CLD-55) | Agents can undo each other's work | Medium |
-| 6 | **Loops are found only if the calls are identical** (STB-4) | An unwatched agent can spend its whole budget going in circles | Small |
-| 7 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 8 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 9 | **Schedules forget the rules and tools they were made with**, and an agent cannot make one (SCH-6, SCH-7) | A nightly run stops at questions that were already answered | Small |
-| 10 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
+| 2 | **MCP servers and hooks run outside the sandbox** (TOOL-6), and the servers without a limit on memory (SBX-6) | A bad package from npm can read everything the user can | Medium |
+| 3 | **Rewind covers only the edit tool** (STB-3) | What a shell command deletes does not come back | Medium |
+| 4 | **Two sessions in one folder do not notice each other**, and there are no separate copies to work in (STB-7, SUB-5, CLD-55) | Agents can undo each other's work | Medium |
+| 5 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
+| 6 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
+| 7 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -227,7 +224,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
-| SBX-6 | Partial | Time and output: `sandbox::timeout_kills_tree`, `sandbox::caps_output`. The code for limits on CPU and memory exists, but nothing sets them |
+| SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers have no limit on memory, processor time or processes. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
 | SEC-1 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value` |
 | SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `secrets::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
@@ -251,7 +248,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-4 | Built | `websocket::non_loopback_bind_without_tls_is_refused`, `websocket::tls_round_trip` |
 | CSEC-5 | Built | `websocket::host_and_origin_checked_at_upgrade`, `web::other_sites_and_other_names_are_refused` |
 | CSEC-6 | Built | `authz::token_matrix` |
-| CSEC-7 | Partial | Expiry, revocation and limits to sessions: `token::expiry_and_future_iat`, `connection::revocation_takes_effect_on_open_connections`, `connection::session_binding_and_owner_come_from_token`. A limit to named agents is read from the token, but not enforced |
+| CSEC-7 | Built | `token::expiry_and_future_iat`, `connection::revocation_takes_effect_on_open_connections`, `connection::session_binding_and_owner_come_from_token`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `a2a::a_token_for_one_agent_works_with_that_agent_only` |
 | CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
 | CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
@@ -358,7 +355,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-2 | Built | `engine::review_all_with_a_chosen_reviewer`, `longrun::a_subagent_can_be_described_in_the_configuration`. The one for summaries is not tested |
 | MDL-3 | Built | `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers` |
 | MDL-4 | Built | `openai::streams_text_with_usage` |
-| MDL-5 | Partial | The stable part comes first and is marked for the cache: `anthropic-body::body_shape`. A broken cache is never reported |
+| MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. No method shows the context (CLD-58) |
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
@@ -432,8 +429,8 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-3 | Partial | Missed runs: `schedule::missed_run_policies`. Overlap: skip and queue can be chosen (`tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`), but no test has two runs overlap |
 | SCH-4 | Built, not tested | Fresh sessions are tested, resuming a named one is not |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
-| SCH-6 | Missing | Agents have timers, but no tool to make a schedule |
-| SCH-7 | Partial | The mode is kept, and the user's present deny rules apply: `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. The rules and tools of its maker are not kept |
+| SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |
+| SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
 | SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notice_an_hour` |
 | TMR-1 | Partial | Every tool has one: `sandbox::timeout_kills_tree`. Only shell commands can ask for another, up to a fixed ten minutes |
@@ -487,7 +484,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-1 | Built | `longrun::nothing_runs_once_the_log_cannot_be_written`, `file-store::a_torn_line_is_dropped_and_overwritten`, `real-storage::a_killed_database_keeps_what_was_saved` |
 | STB-2 | Built | `context::crash_mid_call_reports_unknown`, `longrun::a_crashed_turn_is_continued_a_few_times` |
 | STB-3 | Built | `engine::edits_checkpoint_and_rewind`. Only for the edit tool, not for what shell commands change |
-| STB-4 | Partial | Three identical calls in a row: `engine::repeated_identical_calls_are_stuck`. Not edits that undo each other, or turns without progress |
+| STB-4 | Built | `engine::repeated_identical_calls_are_stuck`, `engine::edits_that_undo_each_other_are_stuck`, `loops::a_failure_no_change_helps_against_is_found`, `loops::the_same_error_from_different_attempts_is_found`; what must pass: `loops::asking_until_something_is_done_is_no_loop`, `loops::tests_that_run_again_after_a_change_are_no_loop`. Edits by shell commands are not seen, nor loops over several turns |
 | STB-5 | Partial | With a hook of your own: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No ready-made check |
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
 | STB-7 | Partial | `engine::second_writer_is_refused`. Two sessions in one workspace are not noticed |
@@ -677,6 +674,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | provider | [crates/stewpot-core/src/provider.rs](../crates/stewpot-core/src/provider.rs) |
 | reviewer | [crates/stewpot-core/src/reviewer.rs](../crates/stewpot-core/src/reviewer.rs) |
 | sandbox | [crates/stewpot-core/src/sandbox.rs](../crates/stewpot-core/src/sandbox.rs) |
+| command-limits | [crates/stewpot-core/src/limits.rs](../crates/stewpot-core/src/limits.rs) |
+| loops | [crates/stewpot-core/src/loops.rs](../crates/stewpot-core/src/loops.rs) |
 | schedule | [crates/stewpot-core/src/schedule.rs](../crates/stewpot-core/src/schedule.rs) |
 | secrets | [crates/stewpot-core/src/secrets.rs](../crates/stewpot-core/src/secrets.rs) |
 | shellparse | [crates/stewpot-core/src/shellparse.rs](../crates/stewpot-core/src/shellparse.rs) |

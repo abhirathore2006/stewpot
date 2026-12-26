@@ -320,7 +320,7 @@ impl Client {
             client_id: format!("in-process-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)),
             owner: "local".into(),
             scopes,
-            sessions: None,
+            sessions: None, agent: None,
             capabilities: capabilities(),
             outbound: otx,
         };

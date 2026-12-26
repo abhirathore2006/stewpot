@@ -70,7 +70,7 @@ fn open(root: &Path) -> S {
     cfg.approval_timeout = Duration::from_secs(60);
     cfg.service = true;
     let (outbound, _) = tokio::sync::mpsc::unbounded_channel();
-    let client = ClientCtx { client_id: "c".into(), owner: "me".into(), scopes: Scope::ALL.to_vec(), sessions: None, capabilities: Default::default(), outbound };
+    let client = ClientCtx { client_id: "c".into(), owner: "me".into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound };
     S { engine: Engine::new(cfg).unwrap(), client, model, ws, tasks: Default::default() }
 }
 

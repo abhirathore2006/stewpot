@@ -83,7 +83,7 @@ fn harness(model: Arc<Scripted>) -> H {
         client_id: "c_test".into(),
         owner: "tester".into(),
         scopes: Scope::ALL.to_vec(),
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: ClientCapabilities { approvals: true, client_tools: true, ui_formats: vec![] },
         outbound: tx,
     };

@@ -22,7 +22,7 @@ pub async fn serve_stdio_with(engine: Engine, scopes: Vec<Scope>, cfg: ConnConfi
     let identity = Identity {
         owner: current_user(),
         scopes,
-        sessions: None,
+        sessions: None, agent: None,
     };
     run_lines(
         engine,

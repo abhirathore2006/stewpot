@@ -283,7 +283,9 @@ pub enum EventKind {
         call: Usage,
         /// Session total.
         total: Usage,
-        /// True when the cacheable prefix changed (MDL-5).
+        /// The provider read much less from its cache than the last call left there, though that was
+        /// minutes ago, so the start of the request must have changed (MDL-5). Never set for what a
+        /// reviewer or a subagent used, or for providers that do not report cache use.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cache_broken: bool,
     },

@@ -29,6 +29,10 @@ fn ok<T: Serialize>(v: T) -> Result<Value, RpcError> {
 pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
     match method {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
+        // What comes out of these is not among the sessions this client may see.
+        "session/create" | "session/fork" | "session/rewind" | "agent/create" | "mcp/list" if client.sessions.is_some() => {
+            Err(RpcError::forbidden("this client is limited to some sessions"))
+        }
         "session/create" => ok(session_create(rt, client, params(p)?).await?),
         "session/resume" => ok(session_resume(rt, client, params(p)?).await?),
         "session/fork" => ok(session_fork(rt, client, params(p)?).await?),
@@ -509,7 +513,7 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
         (None, Some(name)) => rt
             .all_meta()
             .into_iter()
-            .find(|m| m.owner == client.owner && m.name.as_deref() == Some(name))
+            .find(|m| client.may_see(&m.owner, &m.session_id) && m.name.as_deref() == Some(name))
             .map(|m| m.session_id)
             .ok_or_else(|| RpcError::not_found("no session with that name"))?,
         (None, None) => return Err(RpcError::invalid_params("give session_id or name")),

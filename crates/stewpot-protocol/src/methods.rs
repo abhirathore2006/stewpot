@@ -878,6 +878,19 @@ pub struct ScheduleSpec {
     /// Model for runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Built-in tools runs may use; all when absent (SCH-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    /// Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals
+    /// in advance. What the administrator and the user deny when a run starts still wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<RuleSpec>,
+    /// Deny rules for runs, besides those of the administrator and the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<RuleSpec>,
+    /// In auto mode, send every call to the reviewer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_all: bool,
 }
 
 fn utc() -> String {

@@ -77,7 +77,7 @@ fn harness(steps: Vec<Message>) -> H {
         client_id: "c_test".into(),
         owner: "tester".into(),
         scopes: Scope::ALL.to_vec(),
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: Default::default(),
         outbound: tx,
     };

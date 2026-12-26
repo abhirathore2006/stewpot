@@ -19,11 +19,13 @@ struct Scripted {
     seen: Mutex<Vec<ModelRequest>>,
     /// Whether each answer costs a cent.
     cost: std::sync::atomic::AtomicBool,
+    /// Tokens read from and written to the cache, call by call.
+    cache: Mutex<VecDeque<(u64, u64)>>,
 }
 
 impl Scripted {
     fn new(steps: Vec<Message>) -> Arc<Self> {
-        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]), cost: Default::default() })
+        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]), cost: Default::default(), cache: Default::default() })
     }
 }
 
@@ -40,7 +42,8 @@ impl ModelProvider for Scripted {
             let _ = deltas.send(StreamDelta::Text(text));
         }
         let stop = if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
-        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, cost_usd: self.cost.load(SeqCst).then_some(0.01), ..Default::default() }, model: req.model.clone() })
+        let (cache_read_tokens, cache_write_tokens) = self.cache.lock().unwrap().pop_front().unwrap_or_default();
+        Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, cost_usd: self.cost.load(SeqCst).then_some(0.01), cache_read_tokens, cache_write_tokens }, model: req.model.clone() })
     }
 }
 
@@ -190,7 +193,7 @@ fn harness_tools(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope
         client_id: "c_test".into(),
         owner: "tester".into(),
         scopes,
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: ClientCapabilities { approvals: true, client_tools: true, ui_formats: vec![] },
         outbound: tx,
     };
@@ -512,6 +515,65 @@ async fn repeated_identical_calls_are_stuck() {
     let id = h.create(json!({"allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
     let events = h.turn(&id, "loop", None).await;
     assert_eq!(turn_result(&events).0, "stuck");
+    // It was told first.
+    assert_eq!(finished_outputs(&events).len(), 5);
+    let told = |e: &Event| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("same call gave the same result 3 times"));
+    assert_eq!(events.iter().filter(|e| told(e)).count(), 1);
+}
+
+#[tokio::test]
+async fn edits_that_undo_each_other_are_stuck() {
+    let edit = |i: usize| {
+        let (old, new) = if i % 2 == 1 { ("bye", "hello") } else { ("hello", "bye") };
+        call(&format!("c{i}"), "core.edit", json!({"path": "README.md", "old_string": old, "new_string": new}))
+    };
+    // Something else in between does not hide it.
+    let look = |i: usize| call(&format!("r{i}"), "core.search", json!({"pattern": format!("x{i}")}));
+    let mut h = harness(Scripted::new((0..20).flat_map(|i| [edit(i), look(i)]).collect()));
+    let id = h.create(json!({"allow": [{"id": "all", "match": "tool", "tool": "core.*"}]})).await;
+    let events = h.turn(&id, "loop", None).await;
+    let (reason, why) = turn_result(&events);
+    assert_eq!(reason, "stuck");
+    assert!(why.unwrap_or_default().contains("brought back"));
+    assert_eq!(kinds(&events).iter().filter(|k| **k == "file.changed").count(), 6);
+}
+
+#[tokio::test]
+async fn a_broken_cache_is_reported() {
+    let model = Scripted::new((0..5).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": format!("x{i}")}))).collect());
+    // Written, read, lost, written again and read; then too little to say.
+    *model.cache.lock().unwrap() = [(0, 9000), (9000, 500), (0, 9800), (9800, 100), (9900, 0), (9000, 0)].into();
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
+    let events = h.turn(&id, "go", None).await;
+    let broken: Vec<bool> = events.iter().filter_map(|e| match e.kind { EventKind::UsageUpdated { cache_broken, .. } => Some(cache_broken), _ => None }).collect();
+    assert_eq!(broken, [false, false, true, false, false, false]);
+}
+
+/// The limits come from the user's file, and both the model and the user read which one it was.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_command_over_its_limits_is_ended_and_says_why() {
+    let hold = "python3 -c \"import time; b = b'x' * (60 << 20); time.sleep(15)\"";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[limits]\nmemory = \"50 MB\"\n").unwrap();
+    let model = Scripted::new(vec![
+        call("c1", "core.shell", json!({"command": format!("echo begun; {hold}")})),
+        call("c2", "core.shell", json!({"command": "echo fine"})),
+        call("c3", "core.shell", json!({"command": hold, "background": true})),
+        Message::assistant_text("done"),
+    ]);
+    let mut h = harness_with(dir, model.clone(), Scope::ALL.to_vec());
+    let id = h.create(json!({"config_sources": [{"kind": "user"}], "allow": [{"id": "s", "match": "tool", "tool": "core.shell"}]})).await;
+    let t = std::time::Instant::now();
+    let outs = finished_outputs(&h.turn(&id, "go", Some("allow_once")).await);
+    assert!(outs[0].0 == ToolOutcome::Error && outs[0].1.starts_with("begun") && outs[0].1.contains("more than 50 MB of memory") && outs[0].1.contains("[limits]"), "{outs:?}");
+    assert_eq!(outs[1].0, ToolOutcome::Ok, "{outs:?}");
+    // The one in the background is told about in a turn of its own.
+    let later = h.collect(&id, None).await;
+    let said = |e: &Event| serde_json::to_string(&e.kind).unwrap().contains("more than 50 MB of memory");
+    assert!(later.iter().any(said) && t.elapsed() < Duration::from_secs(14), "{later:?}");
 }
 
 #[tokio::test]
@@ -546,7 +608,7 @@ async fn resume_in_a_new_engine_keeps_context() {
     cfg.providers = reg;
     let engine = Engine::new(cfg).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let client = ClientCtx { client_id: "c2".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, capabilities: Default::default(), outbound: tx };
+    let client = ClientCtx { client_id: "c2".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
     let info = engine.handle(&client, "session/resume", json!({"name": "my-session"})).await.unwrap();
     assert_eq!(info["session_id"], id.as_str());
     engine.handle(&client, "events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();

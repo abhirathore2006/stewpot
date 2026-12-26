@@ -58,6 +58,23 @@ pub(crate) fn session_of(rt: &Runtime, owner: &str, name: &str) -> Option<stewpo
     load(rt).into_iter().find(|r| r.owner == owner && r.spec.name == name).map(|r| r.session_id)
 }
 
+/// The session of an agent and those of all subagents below it. None when there is no such agent.
+pub(crate) fn sessions_of(rt: &Runtime, owner: &str, name: &str) -> Vec<stewpot_protocol::SessionId> {
+    let mut found: Vec<_> = session_of(rt, owner, name).into_iter().collect();
+    if found.is_empty() {
+        return found;
+    }
+    let all = rt.all_meta();
+    let mut at = 0;
+    while let Some(parent) = found.get(at).cloned() {
+        let below = |m: &&SessionMeta| m.owner == owner && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent);
+        let more: Vec<_> = all.iter().filter(below).map(|m| m.session_id.clone()).filter(|c| !found.contains(c)).collect();
+        found.extend(more);
+        at += 1;
+    }
+    found
+}
+
 fn position(all: &[Record], owner: &str, name: &str) -> Result<usize, RpcError> {
     all.iter().position(|r| r.owner == owner && r.spec.name == name).ok_or_else(|| RpcError::not_found(format!("no agent named {name}")))
 }
@@ -203,6 +220,9 @@ pub(crate) fn get(rt: &Arc<Runtime>, client: &ClientCtx, name: &str) -> Result<A
 pub(crate) fn lead(rt: &Arc<Runtime>, client: &ClientCtx, name: &str, leader: Option<AgentLeader>) -> Result<AgentInfo, RpcError> {
     may_set_leader(client)?;
     find(rt, client, name)?;
+    if let Some(l) = &leader {
+        find(rt, client, &l.agent)?;
+    }
     let r = change(rt, |all| {
         if let Some(l) = &leader {
             check_leader(all, &client.owner, name, l)?;

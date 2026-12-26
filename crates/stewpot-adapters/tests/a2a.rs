@@ -518,7 +518,7 @@ async fn questions_of_servers_wait_for_the_owner() {
         client_id: "c_owner".into(),
         owner: "tester".into(),
         scopes: stewpot_protocol::Scope::ALL.to_vec(),
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: Default::default(),
         outbound: tx,
     };
@@ -542,7 +542,30 @@ async fn a_task_from_another_agent_keeps_to_the_users_deny_rules() {
     let r = s.rpc("message/send", json!({"message": user("hello")})).await;
     let owner = s.issuer.verify(&s.token).unwrap().owner;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let me = stewpot_core::ClientCtx { client_id: "c_test".into(), owner, scopes: stewpot_protocol::Scope::ALL.to_vec(), sessions: None, capabilities: Default::default(), outbound: tx };
+    let me = stewpot_core::ClientCtx { client_id: "c_test".into(), owner, scopes: stewpot_protocol::Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
     let policy = s._env.engine.handle(&me, "policy/get", json!({"session_id": r["result"]["contextId"]})).await.unwrap();
     assert!(policy["deny"].to_string().contains("mine") && !policy["allow"].to_string().contains("loose"), "{policy}");
+}
+
+#[tokio::test]
+async fn a_token_for_one_agent_works_with_that_agent_only() {
+    let s = start(Scripted::new(vec![Message::assistant_text("hello"), Message::assistant_text("hello from ann")]), true).await;
+    let other = s.rpc("message/send", json!({"message": user("hello")})).await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let me = stewpot_core::ClientCtx { client_id: "c_test".into(), owner: "tester".into(), scopes: stewpot_protocol::Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
+    let ann = s._env.engine.handle(&me, "agent/create", json!({"name": "ann", "session": {"workspace": s._env.ws, "flags": [{"name": "protocol.a2a", "enabled": true, "source": "session"}]}})).await.unwrap()["session_id"].clone();
+    let (token, _) = s.issuer.issue("tester", &presets::automation(), None, None, Some("ann".into())).unwrap();
+    let ask = |method: &'static str, p: Value| s.rpc_with(Some(&token), method, p);
+    // Somebody else's task, conversation and list, and a conversation of its own.
+    let task = other["result"]["id"].clone();
+    assert!(ask("tasks/get", json!({"id": task})).await.1["error"].is_object());
+    assert!(!ask("tasks/list", json!({})).await.1.to_string().contains(task.as_str().unwrap()));
+    let mut m = user("hello");
+    assert!(ask("message/send", json!({"message": m})).await.1["error"].is_object(), "a new session is not the agent");
+    m["contextId"] = other["result"]["contextId"].clone();
+    assert!(ask("message/send", json!({"message": m})).await.1["error"].is_object());
+    m = user("hello");
+    m["contextId"] = ann;
+    let r = ask("message/send", json!({"message": m})).await.1;
+    assert!(r.to_string().contains("hello from ann"), "{r}");
 }

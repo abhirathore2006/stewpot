@@ -54,7 +54,7 @@ fn client(owner: &str) -> ClientCtx {
         client_id: "c_test".into(),
         owner: owner.into(),
         scopes: Scope::ALL.to_vec(),
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: Default::default(),
         outbound: mpsc::unbounded_channel().0,
     }

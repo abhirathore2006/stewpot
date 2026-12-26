@@ -107,7 +107,7 @@ fn harness_at(root: &std::path::Path, model: Arc<dyn ModelProvider>, service: bo
         client_id: "c_test".into(),
         owner: "tester".into(),
         scopes: Scope::ALL.to_vec(),
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: ClientCapabilities { approvals: true, client_tools: true, ui_formats: vec![] },
         outbound: tx,
     };
@@ -2735,4 +2735,251 @@ fn copy_without_locks(from: &std::path::Path, to: &std::path::Path) {
             std::fs::copy(&path, &target).unwrap();
         }
     }
+}
+
+// ------------------------------------------------------------------ rules of a schedule, and tokens of an agent
+
+async fn schedules(h: &H) -> Vec<ScheduleInfo> {
+    serde_json::from_value::<ScheduleListResult>(h.call("schedule/list", json!({})).await.unwrap()).unwrap().schedules
+}
+
+/// Run a schedule and return the events of its session.
+async fn run_schedule(h: &H, name: &str) -> Vec<Event> {
+    let info = h.call("schedule/run", json!({"name": name})).await.unwrap();
+    let id = info["session_id"].as_str().unwrap().to_string();
+    for _ in 0..200 {
+        let ev = h.events(&id).await;
+        if ev.iter().any(|e| matches!(e.kind, EventKind::TurnFinished { .. })) {
+            return ev;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run did not end");
+}
+
+#[tokio::test]
+async fn schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win() {
+    let dir = tempfile::tempdir().unwrap();
+    let edit = |id: &str, path: &str| call(id, "core__edit", json!({"path": path, "new_string": "x"}));
+    let model = Model::scripted(vec![
+        edit("c1", "report.md"),
+        edit("c2", "private.md"),
+        call("c3", "core__shell", json!({"command": "true"})),
+        Message::assistant_text("done"),
+        edit("c4", "report2.md"),
+        Message::assistant_text("done"),
+    ]);
+    let h = harness_at(dir.path(), model.clone(), true);
+    let mut s = spec(&h, "nightly", "every:1h");
+    s["tools"] = json!(["core.read", "core.edit"]);
+    s["allow"] = json!([{"id": "edits", "match": "tool", "tool": "core.edit"}]);
+    s["deny"] = json!([{"id": "private", "match": "write", "path": "workspace/private.md"}]);
+    // Who may not answer approvals may not answer them in advance.
+    let weak = ClientCtx { scopes: vec![Scope::ManageSchedules, Scope::SendTurns], ..h.client.clone() };
+    assert_eq!(h.engine.handle(&weak, "schedule/create", s.clone()).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    h.call("schedule/create", s.clone()).await.unwrap();
+    assert_eq!(h.engine.handle(&weak, "schedule/update", s.clone()).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    h.engine.handle(&weak, "schedule/pause", json!({"name": "nightly"})).await.unwrap();
+    assert_eq!(h.engine.handle(&weak, "schedule/resume", json!({"name": "nightly"})).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    h.call("schedule/resume", json!({"name": "nightly"})).await.unwrap();
+    assert_eq!((schedules(&h).await[0].spec.allow.len(), schedules(&h).await[0].spec.deny.len()), (1, 1));
+
+    let ev = run_schedule(&h, "nightly").await;
+    let outs = finished_outputs(&ev);
+    assert_eq!(outs.iter().map(|o| o.0).collect::<Vec<_>>(), [ToolOutcome::Ok, ToolOutcome::Rejected, ToolOutcome::Error], "{outs:?}");
+    assert!(outs[1].1.contains("private") && outs[2].1.contains("Unknown tool"), "{outs:?}");
+    assert!(!ev.iter().any(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })));
+    let offered: Vec<String> = model.seen.lock().unwrap()[0].tools.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(offered, ["core__edit", "core__read"]);
+
+    // A rule the user adds later wins over what the schedule allows.
+    std::fs::write(dir.path().join("data/config.toml"), "[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.edit\"\n").unwrap();
+    let outs = finished_outputs(&run_schedule(&h, "nightly").await);
+    assert!(outs[0].0 == ToolOutcome::Rejected && outs[0].1.contains("mine"), "{outs:?}");
+
+    // It cannot go on in a session that has fewer limits.
+    h.create(json!({"name": "free"})).await;
+    s["name"] = json!("other");
+    s["resume"] = json!("free");
+    assert_eq!(h.call("schedule/create", s).await.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn an_agent_proposes_a_schedule_and_only_the_user_makes_it() {
+    let proposal = |name: &str, mode: &str| json!({"name": name, "when": "every:1h", "prompt": "write the report", "mode": mode});
+    for mode in ["manual", "auto", "dangerous"] {
+        let dir = tempfile::tempdir().unwrap();
+        // Were a reviewer asked, it would take one of these.
+        let model = Model::scripted(vec![
+            call("c1", "core__schedule", proposal("a", "manual")),
+            call("c2", "core__schedule", proposal("b", "manual")),
+            call("c3", "core__schedule", proposal("c", "manual")),
+            call("c4", "core__schedule", proposal("d", if mode == "manual" { "auto" } else { "dangerous" })),
+            Message::assistant_text("done"),
+        ]);
+        let mut h = harness_at(dir.path(), model.clone(), true);
+        // No rule helps either.
+        let id = h.create(json!({
+            "mode": mode,
+            "allow": [{"id": "all", "match": "tool", "tool": "*"}],
+            "deny": [{"id": "no-shell", "match": "tool", "tool": "core.shell"}],
+        })).await;
+        h.call("turn/send", json!({"session_id": id, "text": "do it every hour"})).await.unwrap();
+        let mut answers = ["reject", "allow_session", "allow_once"].into_iter();
+        loop {
+            let ev = h.until(20, |e| matches!(e.kind, EventKind::ApprovalRequested { .. } | EventKind::TurnFinished { .. })).await;
+            let EventKind::ApprovalRequested { request_id, tool, reason, summary, .. } = &ev.last().unwrap().kind else { break };
+            assert_eq!(tool, "core.schedule");
+            assert!(reason.contains("only you can approve") && reason.contains("manual mode") && summary.contains("write the report"), "{reason} / {summary}");
+            h.call("approval/respond", json!({"session_id": id, "request_id": request_id, "decision": answers.next().expect("asked too often")})).await.unwrap();
+        }
+        assert_eq!(answers.next(), None, "asked for each of the three in {mode} mode");
+        let outs = finished_outputs(&h.events(&id).await);
+        assert_eq!(outs[..3].iter().map(|o| o.0).collect::<Vec<_>>(), [ToolOutcome::Rejected, ToolOutcome::Ok, ToolOutcome::Ok], "{outs:?}");
+        assert!(outs[3].1.contains(if mode == "manual" { "looser mode" } else { "is not one of" }), "{outs:?}");
+        let made = schedules(&h).await;
+        assert_eq!(made.iter().map(|s| s.spec.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let s = &made[0].spec;
+        assert!(made[0].created_by.contains(&id) && s.mode == Mode::Manual, "{:?}", made[0]);
+        assert_eq!((s.allow.len(), s.deny.len()), (1, 1), "the session's rules");
+        let tools = s.tools.as_ref().unwrap();
+        assert!(tools.contains(&"core.read".to_string()) && !tools.contains(&"core.schedule".to_string()), "{tools:?}");
+    }
+    // Neither plan mode nor a subagent can ask at all.
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__agent", json!({"task": "plan it"})),
+        call("k1", "core__schedule", proposal("k", "manual")),
+        Message::assistant_text("no"),
+        Message::assistant_text("done"),
+        call("p1", "core__schedule", proposal("p", "manual")),
+        Message::assistant_text("done"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), true);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    assert!(model.saw("Unknown tool core__schedule"));
+    let id = h.create(json!({"mode": "plan"})).await;
+    assert_eq!(finished_outputs(&h.turn(&id, "go").await)[0].0, ToolOutcome::Rejected);
+    assert!(schedules(&h).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|r| match last_text(r).as_str() {
+        t if t.contains("delegate") && !answering_tool(r) => call("a1", "core__agent", json!({"task": "count"})),
+        t if t.contains("ask") && !answering_tool(r) => call("e1", "core__edit", json!({"path": "x.md", "new_string": "x"})),
+        _ => Message::assistant_text("done"),
+    });
+    let mut h = harness_at(dir.path(), model, true);
+    let session = json!({"workspace": h.ws.display().to_string(), "mode": "manual"});
+    let mut ids = vec![];
+    for name in ["ann", "bob"] {
+        let a = h.call("agent/create", json!({"name": name, "session": session})).await.unwrap();
+        ids.push(a["session_id"].as_str().unwrap().to_string());
+        h.call("events/subscribe", json!({"session_id": ids.last(), "from_seq": 1})).await.unwrap();
+    }
+    let (ann, bob) = (ids[0].clone(), ids[1].clone());
+    h.call("board/add", json!({"workspace": h.ws.display().to_string(), "title": "secret plan"})).await.unwrap();
+    h.call("turn/send", json!({"session_id": bob, "text": "ask"})).await.unwrap();
+    let asked = h.until(20, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    let EventKind::ApprovalRequested { request_id, .. } = &asked.last().unwrap().kind else { unreachable!() };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client = ClientCtx { client_id: "c_ann".into(), agent: Some("ann".into()), outbound: tx, ..h.client.clone() };
+    let engine = h.engine.clone();
+    let go = |m: &'static str, p: Value| {
+        let (engine, client) = (engine.clone(), client.clone());
+        async move { engine.handle(&client, m, p).await }
+    };
+    // Its own agent works, with the subagents it starts.
+    assert_eq!(go("agent/list", json!({})).await.unwrap()["agents"].as_array().unwrap().len(), 1);
+    go("events/subscribe", json!({"session_id": ann, "from_seq": 1})).await.unwrap();
+    go("turn/send", json!({"session_id": ann, "text": "delegate"})).await.unwrap();
+    let who = ann.clone();
+    h.until(20, move |e| e.session_id.0 == who && matches!(e.kind, EventKind::ApprovalRequested { .. } | EventKind::TurnFinished { .. })).await;
+    let mine = go("approval/list", json!({})).await.unwrap();
+    for a in mine["approvals"].as_array().unwrap() {
+        assert_ne!(a["session_id"], bob.as_str());
+        go("approval/respond", json!({"session_id": a["session_id"], "request_id": a["request_id"], "decision": "allow_once"})).await.unwrap();
+    }
+    for _ in 0..100 {
+        if go("session/list", json!({})).await.unwrap()["sessions"].as_array().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let seen = go("session/list", json!({})).await.unwrap();
+    assert_eq!(seen["sessions"].as_array().unwrap().len(), 2, "{seen}");
+    let team = go("agent/team", json!({})).await.unwrap().to_string();
+
+    // Lists say nothing of the others.
+    for text in [&seen.to_string(), &team, &mine.to_string()] {
+        assert!(!text.contains(&bob) && !text.contains("bob") && !text.contains("secret plan"), "{text}");
+    }
+    // What names the other looks like something that does not exist.
+    let folder = h.ws.display().to_string();
+    for (m, p) in [
+        ("session/get", json!({"session_id": bob})),
+        ("session/resume", json!({"session_id": bob})),
+        ("session/resume", json!({"name": "bob"})),
+        ("session/close", json!({"session_id": bob})),
+        ("session/delete", json!({"session_id": bob})),
+        ("events/read", json!({"session_id": bob, "from_seq": 1})),
+        ("events/subscribe", json!({"session_id": bob, "from_seq": 1})),
+        ("turn/send", json!({"session_id": bob, "text": "x"})),
+        ("turn/steer", json!({"session_id": bob, "text": "x"})),
+        ("turn/interrupt", json!({"session_id": bob})),
+        ("approval/respond", json!({"session_id": bob, "request_id": request_id, "decision": "allow_once"})),
+        ("message/send", json!({"to": bob, "text": "x"})),
+        ("message/send", json!({"to": ann, "from": bob, "text": "x"})),
+        ("mode/set", json!({"session_id": bob, "mode": "plan"})),
+        ("config/get", json!({"session_id": bob})),
+        ("scratch/list", json!({"session_id": bob})),
+        ("task/list", json!({"session_id": bob})),
+        ("timer/list", json!({"session_id": bob})),
+        ("agent/get", json!({"name": "bob"})),
+        ("agent/pause", json!({"name": "bob"})),
+        ("agent/delete", json!({"name": "bob"})),
+        ("agent/set_leader", json!({"name": "ann", "leader": {"agent": "bob"}})),
+    ] {
+        let e = go(m, p).await.unwrap_err();
+        assert_eq!(e.kind(), ErrorCode::NotFound, "{m}: {e}");
+    }
+    // What belongs to the user as a whole is refused.
+    for (m, p) in [
+        ("session/create", json!({"workspace": folder})),
+        ("session/fork", json!({"session_id": ann})),
+        ("agent/create", json!({"name": "new", "session": session})),
+        ("agent/pause_all", json!({})),
+        ("schedule/list", json!({})),
+        ("notice/list", json!({})),
+        ("artifact/list", json!({})),
+        ("board/list", json!({})),
+        ("memory/list", json!({"workspace": folder})),
+        ("mcp/list", json!({})),
+    ] {
+        let e = go(m, p).await.unwrap_err();
+        assert_eq!(e.kind(), ErrorCode::Forbidden, "{m}: {e}");
+    }
+    // Every method there is: none gives away the other agent.
+    for m in METHODS.iter().filter(|m| !matches!(m.name, "agent/delete" | "agent/stop" | "session/close" | "session/delete")) {
+        for p in [json!({}), json!({"session_id": bob}), json!({"name": "bob"}), json!({"workspace": folder})] {
+            let text = match engine.handle(&client, m.name, p).await {
+                Ok(v) => v.to_string(),
+                Err(e) => e.message,
+            };
+            assert!(!text.contains(&bob) && !text.contains("secret plan"), "{}: {text}", m.name);
+        }
+    }
+    h.call("approval/respond", json!({"session_id": bob, "request_id": request_id, "decision": "reject"})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(n) = rx.try_recv() {
+        assert!(!serde_json::to_string(&n).unwrap().contains(&bob), "{n:?}");
+    }
+    // Without the agent there is nothing left to see, and its name alone gives nothing back.
+    h.call("agent/delete", json!({"name": "ann"})).await.unwrap();
+    assert!(go("session/list", json!({})).await.unwrap()["sessions"].as_array().unwrap().is_empty());
+    assert_eq!(go("events/read", json!({"session_id": ann, "from_seq": 1})).await.unwrap_err().kind(), ErrorCode::NotFound);
 }

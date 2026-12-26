@@ -116,7 +116,7 @@ fn harness(steps: Vec<Message>, ask: bool, scopes: Vec<Scope>, enforcing: bool) 
         client_id: "c_test".into(),
         owner: "tester".into(),
         scopes,
-        sessions: None,
+        sessions: None, agent: None,
         capabilities: ClientCapabilities { approvals: true, client_tools: false, ui_formats: vec![] },
         outbound: tx,
     };

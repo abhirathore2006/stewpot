@@ -53,6 +53,7 @@ pub(crate) fn new_ctx(
     owner: String,
     scopes: Vec<Scope>,
     sessions: Option<Vec<SessionId>>,
+    agent: Option<String>,
 ) -> (ClientCtx, mpsc::UnboundedReceiver<Notification>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let approvals = stewpot_protocol::grants(&scopes, Scope::AnswerApprovals);
@@ -61,6 +62,7 @@ pub(crate) fn new_ctx(
         owner,
         scopes,
         sessions,
+        agent,
         capabilities: ClientCapabilities { approvals, client_tools: false, ui_formats: vec![] },
         outbound: tx,
     };
@@ -70,7 +72,7 @@ pub(crate) fn new_ctx(
 /// A copy of `ctx` with a fresh connection ID and notification channel, for a
 /// watcher that subscribes to one session.
 pub(crate) fn fork_ctx(ctx: &ClientCtx) -> (ClientCtx, mpsc::UnboundedReceiver<Notification>) {
-    new_ctx(ctx.owner.clone(), ctx.scopes.clone(), ctx.sessions.clone())
+    new_ctx(ctx.owner.clone(), ctx.scopes.clone(), ctx.sessions.clone(), ctx.agent.clone())
 }
 
 /// The event inside an `event` notification. Unknown event types are skipped.

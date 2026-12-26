@@ -15,6 +15,7 @@ use stewpot_protocol::{
     Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec,
 };
 
+use crate::limits::LimitsToml;
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
 /// Current config schema version (STB-9).
@@ -385,6 +386,9 @@ pub struct ConfigFile {
     /// Sandbox settings.
     #[serde(default)]
     pub sandbox: SandboxConfig,
+    /// What one command may use. Project config can only lower it.
+    #[serde(default)]
+    pub limits: LimitsToml,
     /// Where state is kept.
     #[serde(default)]
     pub storage: StorageToml,
@@ -499,6 +503,10 @@ pub struct LoadedConfig {
     pub network: Vec<String>,
     /// Extra writable roots.
     pub write_roots: Vec<String>,
+    /// What the user lets one command use.
+    pub limits: LimitsToml,
+    /// The most the administrator and the project let it use.
+    pub limit_caps: LimitsToml,
     /// Instruction texts with their origin label.
     pub instructions: Vec<(String, String)>,
     /// Subagents.
@@ -522,6 +530,11 @@ pub struct LoadedConfig {
 }
 
 impl LoadedConfig {
+    /// What one command may use in this session.
+    pub fn command_limits(&self) -> crate::sandbox::ResourceLimits {
+        self.limits.for_commands(&self.limit_caps)
+    }
+
     /// Add a hook, and say so when its event never happens here.
     pub(crate) fn add_hook(&mut self, h: HookDef, origin: &str) {
         let name = if h.name.is_empty() { &h.command } else { &h.name };
@@ -631,6 +644,7 @@ impl Loader<'_> {
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;
             out.review_all = rest.review_all;
+            (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
         }
         for s in sources {
@@ -705,6 +719,10 @@ impl Loader<'_> {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
         out.review_all |= cfg.review_all;
+        match layer {
+            policy::Layer::User => out.limits = cfg.limits,
+            _ => out.limit_caps.tighten(&cfg.limits),
+        }
         if weak && (cfg.reviewer_model.is_some() || cfg.reviewer_guidance.is_some()) {
             out.skipped.push(item("reviewer", "reviewer_model/reviewer_guidance", origin, Some("project config cannot choose or instruct the reviewer".into())));
         }
@@ -900,6 +918,29 @@ mod tests {
             assert!(out.review_all && out.allow.is_empty() && out.mcp_servers.is_empty() && out.mode.is_none());
         }
         assert_eq!(l.load(&[ConfigSource::User, ConfigSource::UserLimits]).deny.len(), 1, "once, not twice");
+    }
+
+    #[test]
+    fn only_the_user_raises_the_limits_of_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let write = |p: PathBuf, limits: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, format!("[limits]\n{limits}")).unwrap();
+        };
+        let system = dir.path().join("system.toml");
+        write(system.clone(), "processes = 900");
+        write(dir.path().join("config.toml"), "memory = \"3 GB\"\nprocesses = \"off\"");
+        write(e.workspace.join(".stewpot/config.toml"), "memory = \"off\"\ncpu = \"1m\"");
+        Trust::new(dir.path()).trust(&e.workspace).unwrap();
+        let load = |s: &[ConfigSource]| {
+            let l = Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(s).command_limits();
+            (l.memory_bytes.unwrap_or(0) >> 30, l.cpu_secs.unwrap_or(0), l.processes)
+        };
+        assert_eq!(load(&[ConfigSource::User, ConfigSource::Project]), (3, 60, Some(900)));
+        // Schedules, and sessions that name nothing: the administrator's limits hold for those too.
+        assert_eq!(load(&[ConfigSource::UserLimits]).0, 3);
+        assert!(load(&[]).2.unwrap() <= 900);
     }
 
     #[test]

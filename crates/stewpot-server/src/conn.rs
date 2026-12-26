@@ -165,6 +165,8 @@ pub struct Identity {
     pub scopes: Vec<Scope>,
     /// Session binding; `None` means every session of the owner.
     pub sessions: Option<Vec<SessionId>>,
+    /// Named agent it is bound to, if any.
+    pub agent: Option<String>,
 }
 
 /// How a connection authenticates.
@@ -474,6 +476,7 @@ fn initialize(
                 owner: info.owner.clone(),
                 scopes: info.scopes.clone(),
                 sessions: info.sessions.clone(),
+                agent: info.agent.clone(),
             };
             (id, Some(info))
         }
@@ -483,6 +486,7 @@ fn initialize(
         owner: identity.owner,
         scopes: identity.scopes,
         sessions: identity.sessions,
+        agent: identity.agent,
         capabilities: params.capabilities.clone(),
         outbound: notif_tx.clone(),
     };

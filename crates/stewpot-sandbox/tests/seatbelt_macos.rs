@@ -329,3 +329,22 @@ async fn other_programs_environment_stays_out_of_reach() {
         assert!(text.contains("call 49: nothing") && text.contains("call 38: nothing"), "{text}");
     }
 }
+
+/// The limits count what runs inside the sandbox.
+#[tokio::test]
+async fn a_sandboxed_command_over_its_limits_is_ended() {
+    let sb = SeatbeltSandbox::new();
+    let ws = tempfile::tempdir().unwrap();
+    let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+    p.limits.memory_bytes = Some(50 << 20);
+    let hold = "import os, time; os.setsid(); b = b'x' * (60 << 20); time.sleep(15)";
+    let memory = spec("/bin/sh", &["-c", &format!("python3 -c \"{hold}\" & wait")], ws.path());
+    let started = Instant::now();
+    let out = run(&sb, memory, &p).await;
+    assert_eq!(out.over, Some(stewpot_core::limits::Over::Memory(50 << 20)), "{out:?}");
+    p.limits = ResourceLimits { processes: Some(6), wall: Duration::from_secs(30), ..Default::default() };
+    let many = spec("/bin/sh", &["-c", "for i in 1 2 3 4 5 6 7 8; do sleep 15 & done; wait"], ws.path());
+    let out = run(&sb, many, &p).await;
+    assert_eq!(out.over, Some(stewpot_core::limits::Over::Processes(6)), "{out:?}");
+    assert!(started.elapsed() < Duration::from_secs(12), "nothing is left that keeps the output open");
+}

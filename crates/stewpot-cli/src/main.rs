@@ -494,6 +494,9 @@ enum TokenCmd {
         /// Restrict to these session IDs.
         #[arg(long, value_delimiter = ',')]
         sessions: Vec<String>,
+        /// Restrict to this named agent: its session and the subagents it starts.
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// List issued tokens.
     List,
@@ -791,7 +794,7 @@ fn token(common: &Common, cmd: TokenCmd) -> Result<std::process::ExitCode> {
     std::fs::create_dir_all(&cfg.data_dir)?;
     let issuer = stewpot_auth::TokenIssuer::open(&cfg.data_dir)?;
     match cmd {
-        TokenCmd::Issue { preset, scopes, owner, ttl, sessions } => {
+        TokenCmd::Issue { preset, scopes, owner, ttl, sessions, agent } => {
             let scopes: Vec<Scope> = if scopes.is_empty() {
                 match preset.as_str() {
                     "automation" => stewpot_auth::presets::automation(),
@@ -805,7 +808,7 @@ fn token(common: &Common, cmd: TokenCmd) -> Result<std::process::ExitCode> {
             };
             let owner = owner.unwrap_or_else(stewpot_server::current_user);
             let sessions = (!sessions.is_empty()).then(|| sessions.into_iter().map(stewpot_protocol::SessionId).collect());
-            let (tok, info) = issuer.issue(&owner, &scopes, Some(parse_ttl(&ttl)?), sessions, None)?;
+            let (tok, info) = issuer.issue(&owner, &scopes, Some(parse_ttl(&ttl)?), sessions, agent)?;
             eprintln!(
                 "token {} for {} with scopes [{}], expires in {ttl}. It is shown once:",
                 info.id,
@@ -817,11 +820,12 @@ fn token(common: &Common, cmd: TokenCmd) -> Result<std::process::ExitCode> {
         TokenCmd::List => {
             for t in issuer.list()? {
                 println!(
-                    "{}  {:<12} {}  exp {}{}",
+                    "{}  {:<12} {}  exp {}{}{}",
                     t.info.id,
                     t.info.owner,
                     t.info.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(","),
                     t.info.exp,
+                    t.info.agent.as_ref().map_or(String::new(), |a| format!("  agent {a}")),
                     if t.revoked { "  REVOKED" } else { "" }
                 );
             }

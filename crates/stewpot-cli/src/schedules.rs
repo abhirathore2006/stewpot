@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Result};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
-use stewpot_protocol::{Mode, ScheduleInfo, ScheduleListResult, ScheduleSpec};
+use stewpot_protocol::{MatcherSpec, Mode, RuleSpec, ScheduleInfo, ScheduleListResult, ScheduleSpec};
 
 use crate::tui::clean;
 use crate::{run, setup, Common};
@@ -90,6 +90,52 @@ struct How {
     /// What to do when the last run is still going.
     #[arg(long, value_enum)]
     overlap: Option<Overlap>,
+    /// The only tools runs may use, such as core.read,core.search. "all" lifts the limit.
+    #[arg(long, value_delimiter = ',')]
+    tools: Vec<String>,
+    /// What runs may do without asking: tool:NAME, command:PROGRAM [ARG…], read:PATH, write:PATH,
+    /// path:PATH or host:NAME. Repeat it for more; "none" removes the rules.
+    #[arg(long, value_name = "RULE")]
+    allow: Vec<String>,
+    /// What runs may never do, written like --allow. What you deny in config.toml holds anyway.
+    #[arg(long, value_name = "RULE")]
+    deny: Vec<String>,
+}
+
+fn rules(given: &[String]) -> Result<Vec<RuleSpec>> {
+    if given == ["none"] {
+        return Ok(vec![]);
+    }
+    let one = |(i, r): (usize, &String)| {
+        let (kind, what) = r.split_once(':').filter(|(_, w)| !w.trim().is_empty()).ok_or_else(|| anyhow!("{r:?} is not a rule; write one like command:cargo test"))?;
+        let what = what.trim().to_string();
+        let matcher = match kind {
+            "tool" => MatcherSpec::Tool { tool: what },
+            "command" => {
+                let mut words = what.split_whitespace().map(String::from);
+                MatcherSpec::Command { program: words.next().unwrap_or_default(), args: words.collect() }
+            }
+            "read" => MatcherSpec::Read { path: what },
+            "write" => MatcherSpec::Write { path: what },
+            "path" => MatcherSpec::Path { path: what },
+            "host" => MatcherSpec::Host { host: what },
+            _ => bail!("{kind:?} is not a kind of rule; use tool, command, read, write, path or host"),
+        };
+        Ok(RuleSpec { id: format!("schedule.{}", i + 1), matcher })
+    };
+    given.iter().enumerate().map(one).collect()
+}
+
+fn rule(r: &RuleSpec) -> String {
+    clean(&match &r.matcher {
+        MatcherSpec::Tool { tool } => format!("tool:{tool}"),
+        MatcherSpec::Command { program, args } => format!("command:{program} {}", args.join(" ")).trim_end().to_string(),
+        MatcherSpec::Read { path } => format!("read:{path}"),
+        MatcherSpec::Write { path } => format!("write:{path}"),
+        MatcherSpec::Path { path } => format!("path:{path}"),
+        MatcherSpec::Host { host } => format!("host:{host}"),
+        MatcherSpec::Mcp { server, tool } => format!("mcp:{server}/{tool}"),
+    })
 }
 
 #[derive(Args)]
@@ -212,6 +258,15 @@ impl How {
         if let Some(o) = self.overlap {
             spec.overlap = match o { Overlap::Skip => "skip", Overlap::Queue => "queue", Overlap::Replace => "replace" }.into();
         }
+        if !self.tools.is_empty() {
+            spec.tools = Some(self.tools).filter(|t| t != &["all"]);
+        }
+        if !self.allow.is_empty() {
+            spec.allow = rules(&self.allow)?;
+        }
+        if !self.deny.is_empty() {
+            spec.deny = rules(&self.deny)?;
+        }
         Ok(())
     }
 }
@@ -252,6 +307,14 @@ fn show(i: &ScheduleInfo) {
     println!("    session  {}", s.resume.as_ref().map_or("a new one each time".into(), |r| clean(r)));
     println!("    missed   {}", match s.missed.as_str() { "run_all" => "run for each time", "skip" => "left out", _ => "run once for all" });
     println!("    overlap  {}", match s.overlap.as_str() { "queue" => "wait for the last run", "replace" => "stop the last run", _ => "leave the new run out" });
+    if let Some(t) = &s.tools {
+        println!("    tools    {}", clean(&t.join(", ")));
+    }
+    for (what, rules) in [("allows  ", &s.allow), ("denies  ", &s.deny)] {
+        for r in rules {
+            println!("    {what} {}", rule(r));
+        }
+    }
     println!("    made by  {}", clean(&i.created_by));
     if i.history.is_empty() {
         println!("    has not run yet");
@@ -340,4 +403,21 @@ pub async fn main(common: &Common, cmd: ScheduleCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_written_as_they_are_shown() {
+        let given = ["tool:core.edit", "command:cargo test", "write:workspace/reports", "read:~/notes", "path:/srv", "host:*.example.com"].map(String::from);
+        let read = rules(&given).unwrap();
+        assert_eq!(read.iter().map(rule).collect::<Vec<_>>(), given);
+        assert_eq!(read[1].matcher, MatcherSpec::Command { program: "cargo".into(), args: vec!["test".into()] });
+        assert!(rules(&["none".into()]).unwrap().is_empty());
+        for bad in ["cargo test", "tool:", "shell:ls"] {
+            assert!(rules(&[bad.into()]).is_err(), "{bad}");
+        }
+    }
 }

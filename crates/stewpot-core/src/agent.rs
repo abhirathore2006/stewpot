@@ -1,7 +1,6 @@
 //! The agent loop: model steps, the policy pipeline for every tool call, approvals,
 //! the reviewer, execution, budgets and stuck detection.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
 use stewpot_protocol::{
-    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FlagState, Mode, ParentKind, Provenance,
+    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, Mode, ParentKind, Provenance,
     SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +18,7 @@ use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_
 use crate::eventlog::EventMeta;
 use crate::hooks::{self, Moment};
 use crate::interfaces::{CallPurpose, ModelCall};
+use crate::loops::{Circle, Seen, Watch};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
@@ -30,8 +30,6 @@ use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, Plan
 pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
 /// Default model steps per turn.
 pub const DEFAULT_MAX_STEPS: u32 = 200;
-/// Identical calls in a row that count as stuck (STB-4).
-pub const STUCK_REPEATS: usize = 3;
 /// Estimated context tokens that trigger compaction.
 pub const COMPACT_AT: u64 = 150_000;
 
@@ -284,6 +282,22 @@ pub fn tool_defs(s: &Session) -> Vec<ToolDef> {
     crate::toolsearch::shown(&lock(&s.live))
 }
 
+/// What the provider had in its cache after a call.
+#[derive(Clone, Debug)]
+pub struct Cached {
+    model: String,
+    tokens: u64,
+    at: Instant,
+}
+
+impl Cached {
+    /// Whether the next call should have found this in the cache and did not (MDL-5). Providers keep
+    /// it for five minutes, and what is below a few thousand tokens may not be kept at all.
+    fn lost(&self, model: &str, call: &stewpot_protocol::Usage, now: Instant) -> bool {
+        self.model == model && self.tokens >= 4096 && now - self.at < Duration::from_secs(270) && call.cache_read_tokens < self.tokens / 5 * 4
+    }
+}
+
 /// Outcome of one call, for the loop's bookkeeping.
 pub(crate) struct CallDone {
     signature: String,
@@ -295,6 +309,19 @@ pub(crate) struct CallDone {
     pub(crate) kind: Option<ToolKind>,
     /// The service stopped while the call waited for approval. It is asked again after the restart.
     postponed: bool,
+    /// The user or a rule refused it.
+    refused: bool,
+    /// How long the tool itself ran.
+    ran: Duration,
+    /// Files it changed: the path, and the hash of the content before and after.
+    changes: Vec<(String, String, String)>,
+}
+
+impl CallDone {
+    /// A call that ended before its tool ran.
+    fn unrun(signature: String, output: String) -> Self {
+        CallDone { signature, ok: false, output, kind: None, postponed: false, refused: false, ran: Duration::ZERO, changes: vec![] }
+    }
 }
 
 /// Who or what started a turn.
@@ -384,7 +411,7 @@ pub async fn run_turn(
     let max_steps = budgets.max_steps_per_turn.unwrap_or(DEFAULT_MAX_STEPS);
     let mut steps = 0u32;
     let mut schema_retries = 0u32;
-    let mut recent: VecDeque<String> = VecDeque::new();
+    let mut recent = Watch::default();
     // How often in a row, without a tool call in between, a hook had the agent go on.
     let mut continued = 0u32;
     let mut held_back = false;
@@ -510,17 +537,19 @@ pub async fn run_turn(
             }
         };
         steps += 1;
-        let total = {
+        let (total, cache_broken) = {
             let mut live = lock(&s.live);
             live.usage.add(&resp.usage);
-            live.usage
+            let broken = live.cached.as_ref().is_some_and(|c| c.lost(&resp.model, &resp.usage, Instant::now()));
+            live.cached = Some(Cached { model: resp.model.clone(), tokens: resp.usage.cache_read_tokens + resp.usage.cache_write_tokens, at: Instant::now() });
+            (live.usage, broken)
         };
         crate::agents::charge(&rt, &meta, &resp.usage);
         s.emit(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
         );
-        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, tmeta.clone());
+        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken }, tmeta.clone());
         let _ = s.log.sync();
         let own = ("post_model", json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), None);
         hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
@@ -563,7 +592,7 @@ pub async fn run_turn(
         continued = 0;
 
         let mut paused = false;
-        let mut stuck = false;
+        let mut stuck = None;
         let mut i = 0;
         while i < uses.len() {
             let stopped = lock(&s.live).hook_stop.clone();
@@ -592,12 +621,16 @@ pub async fn run_turn(
             });
             for (done, pause) in futures::future::join_all(calls).await {
                 postponed |= done.postponed;
-                recent.push_back(done.signature);
-                if recent.len() > STUCK_REPEATS {
-                    recent.pop_front();
-                }
-                if recent.len() == STUCK_REPEATS && recent.iter().all(|x| *x == recent[0]) {
-                    stuck = true;
+                let name = done.signature.split('|').next().unwrap_or_default();
+                let seen = Seen { signature: &done.signature, tool: name, ran: !done.refused, ok: done.ok, output: &done.output, took: done.ran, changes: &done.changes };
+                match recent.see(&seen).filter(|_| !done.postponed) {
+                    Some(Circle::Stop(why)) => stuck = Some(why),
+                    Some(Circle::Warn(why)) => s.queue(
+                        format!("[Stewpot: {why}. If you go on like this, the turn will be stopped. Try something else, say what keeps you from finishing, or if you are waiting for something, use a call that waits.]"),
+                        Provenance::System,
+                        None,
+                    ),
+                    None => {}
                 }
                 paused |= pause;
             }
@@ -612,8 +645,8 @@ pub async fn run_turn(
         if paused {
             break 'turn ("paused", Some("Paused after three rejected calls in a row. Tell me how you want to proceed.".into()), None);
         }
-        if stuck {
-            break 'turn ("stuck", Some("Stopped: the same call was repeated without progress.".into()), None);
+        if let Some(why) = stuck {
+            break 'turn ("stuck", Some(format!("Stopped, because this went in circles: {why}. Tell me how to go on.")), None);
         }
     };
 
@@ -936,6 +969,8 @@ async fn compact(
     }
     let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
     let after = (summary.len() / 4) as u64;
+    // The next request starts differently, as it should.
+    lock(&s.live).cached = None;
     s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary: summary.clone(), through_seq }, meta.clone());
     let subject = vec!["auto".to_string()];
     let after = Moment { shared: Some(("PostCompact", json!({"trigger": "auto", "compact_summary": summary}))), subject, ..Default::default() };
@@ -1016,7 +1051,7 @@ async fn handle_call(
     let Some(tool) = resolve_tool(s, name) else {
         s.emit(EventKind::ToolRequested { tool: name.into(), input: input.clone(), client_side: false }, meta.clone());
         let output = finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
-        return CallDone { signature: signature(name, &input), ok: false, output, kind: None, postponed: false };
+        return CallDone::unrun(signature(name, &input), output);
     };
     let spec = tool.spec();
     let sig = signature(&spec.name, &input);
@@ -1030,13 +1065,13 @@ async fn handle_call(
             s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
         }
         let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-        return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
+        return CallDone::unrun(sig, output);
     }
     let mut plan = match tool.plan(&input, &s.env) {
         Ok(p) => p,
         Err(e) => {
             let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
-            return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
+            return CallDone::unrun(sig, output);
         }
     };
 
@@ -1100,6 +1135,16 @@ async fn handle_call(
     }
     if let Some(hook) = changed {
         hook_says(s, &hook, "changed the input of a tool call before it was checked", &format!("{}: {input}", spec.name));
+    }
+    // An agent may ask for a schedule, but no mode, rule, reviewer or leader stands in for the user.
+    let mut only_user = None;
+    if spec.name == crate::schedule::TOOL && spec.kind == ToolKind::Builtin {
+        let (outcome, why) = match crate::schedule::question(s, &input) {
+            Ok(why) => (policy::HookOutcome::Ask(why.clone()), Some(why)),
+            Err(why) => (policy::HookOutcome::Reject(why), None),
+        };
+        only_user = why;
+        verdicts.push(policy::HookVerdict { name: spec.name.clone(), outcome });
     }
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
@@ -1180,6 +1225,7 @@ async fn handle_call(
                         break;
                     }
                     let reason = match p.reason() {
+                        Some(_) if only_user.is_some() => only_user.clone().unwrap_or_default(),
                         Some(why) if p.by_hook() => why.to_string(),
                         Some(why) => format!("the reviewer is unsure: {why}"),
                         None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
@@ -1189,7 +1235,7 @@ async fn handle_call(
                     let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
                     let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, p.by_hook()), cancel, keep).await;
                     let Ok(asked) = asked else {
-                        return CallDone { signature: sig, ok: false, output: String::new(), kind: None, postponed: true };
+                        return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
                     };
                     match asked {
                         Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
@@ -1234,13 +1280,13 @@ async fn handle_call(
                 s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
             }
             let output = finished(s, &meta, &spec.name, ToolOutcome::Rejected, format!("Rejected by policy ({by}): {}", r.reason), started);
-            return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
+            return CallDone { refused: true, ..CallDone::unrun(sig, output) };
         }
         _ => unreachable!("loop exits only on a final decision"),
     };
     if !token.authorizes(&action) {
         let output = finished(s, &meta, &spec.name, ToolOutcome::Error, "internal error: approval does not match the call".into(), started);
-        return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
+        return CallDone::unrun(sig, output);
     }
 
     // Checkpoint before edits (STB-3).
@@ -1263,6 +1309,8 @@ async fn handle_call(
     let ran = running.elapsed();
     let secrets = rt.cfg.secrets.known_values();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
+    let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
+    let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
     let output = deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
 
     let mut result = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id, "tool_result": output});
@@ -1291,7 +1339,7 @@ async fn handle_call(
     if let Some(why) = stop {
         lock(&s.live).hook_stop.get_or_insert(why);
     }
-    CallDone { signature: sig, ok, output, kind: Some(spec.kind), postponed: false }
+    CallDone { ok, kind: Some(spec.kind), ran, changes, ..CallDone::unrun(sig, output) }
 }
 
 /// The service stopped before anyone answered.

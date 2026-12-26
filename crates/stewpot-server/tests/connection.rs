@@ -18,7 +18,7 @@ fn trusted(scopes: Vec<Scope>) -> AuthMode {
     AuthMode::Trusted(Identity {
         owner: "alice".into(),
         scopes,
-        sessions: None,
+        sessions: None, agent: None,
     })
 }
 

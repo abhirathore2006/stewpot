@@ -152,6 +152,9 @@ pub struct ClientCtx {
     pub scopes: Vec<Scope>,
     /// Sessions the token is bound to; `None` means every session of the owner (CSEC-7).
     pub sessions: Option<Vec<SessionId>>,
+    /// Named agent the token is bound to. [`Engine::bound`] turns it into `sessions` for each
+    /// request, because the agent may start subagents, or be deleted (CSEC-7).
+    pub agent: Option<String>,
     /// What the client said it can do.
     pub capabilities: ClientCapabilities,
     /// Where notifications go.
@@ -161,7 +164,8 @@ pub struct ClientCtx {
 impl ClientCtx {
     /// True when the client may see this session at all.
     pub fn may_see(&self, owner: &str, id: &SessionId) -> bool {
-        owner == self.owner && self.sessions.as_ref().is_none_or(|s| s.contains(id))
+        // With an agent and no sessions, nobody has looked up yet what it may see: nothing.
+        owner == self.owner && (self.agent.is_none() || self.sessions.is_some()) && self.sessions.as_ref().is_none_or(|s| s.contains(id))
     }
 
     /// True when the client holds `scope`.
@@ -224,6 +228,7 @@ impl Engine {
                 return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
             }
         }
+        let client = &*self.bound(client);
         let done = match crate::repeat::key(method, &mut params)? {
             Some(key) => crate::repeat::once(&self.inner, client, method, key, params).await,
             None => crate::dispatch::dispatch(&self.inner, client, method, params).await,
@@ -235,6 +240,17 @@ impl Engine {
             }
             _ => done,
         }
+    }
+
+    /// The client with the sessions of the agent it is bound to: the agent's own, and those of the
+    /// subagents below it. Every request goes through here.
+    pub fn bound<'a>(&self, client: &'a ClientCtx) -> std::borrow::Cow<'a, ClientCtx> {
+        let Some(name) = &client.agent else { return std::borrow::Cow::Borrowed(client) };
+        let mut found = crate::agents::sessions_of(&self.inner, &client.owner, name);
+        if let Some(only) = &client.sessions {
+            found.retain(|s| only.contains(s));
+        }
+        std::borrow::Cow::Owned(ClientCtx { sessions: Some(found), ..client.clone() })
     }
 
     /// Drop a client's subscriptions when it disconnects.

@@ -208,6 +208,11 @@ impl Policy {
         self.allow.add(rule)
     }
 
+    /// Whether auto mode sends every call to the reviewer.
+    pub fn review_all(&self) -> bool {
+        self.review_all
+    }
+
     /// Whether auto mode sends every call to the reviewer, including read-only calls and calls an
     /// allow rule matches. Off by default (POL-15).
     pub fn set_review_all(&mut self, on: bool) {

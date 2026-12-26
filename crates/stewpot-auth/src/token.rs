@@ -72,7 +72,8 @@ pub struct TokenInfo {
     /// Sessions the token is bound to; `None` means every session of the owner.
     #[serde(default)]
     pub sessions: Option<Vec<SessionId>>,
-    /// Agent the token is bound to, if any.
+    /// Named agent the token is bound to, if any: its session and those of its subagents. The server
+    /// looks them up for each request.
     #[serde(default)]
     pub agent: Option<String>,
     /// Issued at, Unix seconds.

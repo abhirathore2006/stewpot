@@ -27,10 +27,12 @@ pub enum NetworkAccess {
 /// CPU, memory, time and output limits (SBX-6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceLimits {
-    /// CPU seconds.
+    /// Processor seconds of the command and all it starts.
     pub cpu_secs: Option<u64>,
-    /// Address-space bytes.
+    /// Bytes of memory of the command and all it starts.
     pub memory_bytes: Option<u64>,
+    /// Processes at once.
+    pub processes: Option<u64>,
     /// Wall-clock timeout.
     pub wall: Duration,
     /// Bytes of output kept.
@@ -42,6 +44,7 @@ impl Default for ResourceLimits {
         ResourceLimits {
             cpu_secs: None,
             memory_bytes: None,
+            processes: None,
             wall: Duration::from_secs(120),
             max_output: 256 * 1024,
         }
@@ -150,10 +153,12 @@ pub struct ExecOutput {
     pub timed_out: bool,
     /// True when cancelled.
     pub cancelled: bool,
+    /// The limit it went over, for which it was ended.
+    pub over: Option<crate::limits::Over>,
 }
 
 #[cfg(unix)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     // The child leads its own process group, so a negative PID reaches every descendant. 0 would
     // mean our own group, and 1 every process of the user.
     let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else { return };
@@ -258,26 +263,27 @@ pub(crate) async fn run_streams(
     #[cfg(unix)]
     {
         c.process_group(0);
-        let cpu = limits.cpu_secs;
-        let mem = limits.memory_bytes;
-        if cpu.is_some() || mem.is_some() {
-            // SAFETY: setrlimit is async-signal-safe and touches no Rust state.
-            unsafe {
-                c.pre_exec(move || {
-                    if let Some(s) = cpu {
-                        let r = libc::rlimit { rlim_cur: s as libc::rlim_t, rlim_max: s as libc::rlim_t };
-                        libc::setrlimit(libc::RLIMIT_CPU, &r);
+        // `watch` below ends a command that uses too much. This is for a process it lost sight of:
+        // one that left the group after its parent ended.
+        let cpu = limits.cpu_secs.map(|s| s.saturating_add(60));
+        // SAFETY: only system calls that are safe after a fork, on values that need no memory.
+        unsafe {
+            c.pre_exec(move || {
+                if let Some(s) = cpu {
+                    let r = libc::rlimit { rlim_cur: s as libc::rlim_t, rlim_max: s as libc::rlim_t };
+                    libc::setrlimit(libc::RLIMIT_CPU, &r);
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    // If memory runs out, the kernel ends this and not Stewpot.
+                    let f = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                    if f >= 0 {
+                        libc::write(f, c"500".as_ptr().cast(), 3);
+                        libc::close(f);
                     }
-                    #[cfg(target_os = "linux")]
-                    if let Some(b) = mem {
-                        let r = libc::rlimit { rlim_cur: b as libc::rlim_t, rlim_max: b as libc::rlim_t };
-                        libc::setrlimit(libc::RLIMIT_AS, &r);
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    let _ = mem;
-                    Ok(())
-                });
-            }
+                }
+                Ok(())
+            });
         }
     }
     let mut child = c.spawn()?;
@@ -321,7 +327,8 @@ pub(crate) async fn run_streams(
     let mut kept: Vec<u8> = Vec::new();
     let due = tokio::time::Instant::now() + limits.wall;
     let deadline = tokio::time::sleep_until(due);
-    tokio::pin!(deadline);
+    let watch = crate::limits::watch(pid, limits);
+    tokio::pin!(deadline, watch);
     let mut streams_done = false;
     let mut exited = None;
     let status = loop {
@@ -360,6 +367,11 @@ pub(crate) async fn run_streams(
                 kill_tree(pid);
                 let _ = child.wait().await;
                 out.timed_out = true;
+                break None;
+            }
+            over = &mut watch => {
+                let _ = child.wait().await;
+                out.over = Some(over);
                 break None;
             }
             _ = cancel.cancelled() => {

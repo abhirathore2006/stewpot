@@ -748,6 +748,7 @@ impl App {
             "core.memory_read" => ("Recall", compact(input)),
             "core.memory_write" => ("Remember", compact(input)),
             "core.timer" => ("Timer", compact(input)),
+            "core.schedule" => ("Schedule", format!("{}, {}", clean(text_of(input, "name")), clean(text_of(input, "when")))),
             _ => ("Use", format!("{} {}", clean(tool), compact(input))),
         }
     }

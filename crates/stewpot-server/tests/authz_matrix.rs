@@ -90,7 +90,7 @@ async fn trusted_matrix() {
         let id = Identity {
             owner: "alice".into(),
             scopes: vec![scope],
-            sessions: None,
+            sessions: None, agent: None,
         };
         let mut c = Client::spawn(engine.clone(), AuthMode::Trusted(id), cfg());
         check_scope(&mut c, scope, None).await;
