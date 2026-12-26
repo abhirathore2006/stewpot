@@ -3,6 +3,7 @@
 //! The CLI uses only the core's public API, the same API every SDK uses (P-1).
 
 mod agents;
+mod memory;
 mod run;
 mod setup;
 mod tui;
@@ -100,6 +101,11 @@ enum Cmd {
     Agents {
         #[command(subcommand)]
         cmd: agents::AgentCmd,
+    },
+    /// See and correct what the agents remember.
+    Memory {
+        #[command(subcommand)]
+        cmd: memory::MemoryCmd,
     },
     /// Print a session's events as NDJSON.
     Events {
@@ -446,6 +452,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Agents { cmd } => {
             agents::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Memory { cmd } => {
+            memory::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Doctor => doctor(&common),

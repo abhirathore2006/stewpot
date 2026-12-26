@@ -15,6 +15,7 @@ pub mod context;
 pub mod declarative;
 pub mod engine;
 pub mod eventlog;
+pub mod history;
 pub mod hooks;
 pub mod ids;
 pub mod import;

@@ -1050,6 +1050,57 @@ pub struct BoardRef {
     pub id: String,
 }
 
+// ------------------------------------------------------------------ memory
+
+/// Something the agents remember across sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryItem {
+    /// ID.
+    pub id: String,
+    /// `user`, `project` or `agent`.
+    pub scope: String,
+    /// Text.
+    pub text: String,
+    /// Who wrote it, and which untrusted content was in the context then.
+    pub origin: String,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+}
+
+/// `memory/list` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryListParams {
+    /// Workspace whose `project` memory is meant.
+    pub workspace: String,
+    /// Agent whose `agent` memory is meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Only entries with these words, best first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+/// `memory/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryListResult {
+    /// Entries.
+    pub entries: Vec<MemoryItem>,
+}
+
+/// Parameters naming one memory entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryRef {
+    /// Workspace whose `project` memory is meant.
+    pub workspace: String,
+    /// Agent whose `agent` memory is meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// `user`, `project` or `agent`.
+    pub scope: String,
+    /// ID.
+    pub id: String,
+}
+
 // ------------------------------------------------------------------ MCP servers
 
 /// One MCP server, as `mcp/list` shows it (MCP-33).
@@ -1118,6 +1169,9 @@ methods! {
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLeader = "agent/set_leader", Some(Scope::ManageConfig), AgentSetLeaderParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    MemoryList = "memory/list", Some(Scope::ReadEvents), MemoryListParams => MemoryListResult;
+    MemoryErase = "memory/erase", Some(Scope::ManageConfig), MemoryRef => Empty;
+    MemoryUndo = "memory/undo", Some(Scope::ManageConfig), MemoryRef => Empty;
     BoardList = "board/list", Some(Scope::ReadEvents), BoardListParams => BoardListResult;
     BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;
     BoardRelease = "board/release", Some(Scope::SendTurns), BoardRef => BoardTask;

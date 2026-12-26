@@ -1586,3 +1586,50 @@ async fn a_daily_budget_covers_workers_and_restarts() {
         assert_eq!(reason.as_deref(), Some(want));
     }
 }
+
+// ------------------------------------------------------------------ memory
+
+#[tokio::test]
+async fn an_agent_remembers_for_itself_and_the_user_can_correct_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = obedient("ok");
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    let plain = h.create(json!({})).await;
+    let add = |scope: &str, text: &str| json!({"op": "add", "scope": scope, "text": text});
+    assert!(h.order(&a, "core__memory_write", add("agent", "ann-only")).await.contains("Saved"));
+    assert!(h.order(&a, "core__memory_write", add("project", "for-everyone")).await.contains("Saved"));
+    assert!(h.order(&plain, "core__memory_write", add("agent", "x")).await.contains("only a named agent"));
+    let seen = h.order(&b, "core__memory_read", json!({"query": "ann-only for-everyone"})).await;
+    assert!(seen.contains("for-everyone") && !seen.contains("ann-only"), "{seen}");
+
+    let ws = h.ws.display().to_string();
+    let list = json!({"workspace": ws, "agent": "ann"});
+    let all = h.call("memory/list", list.clone()).await.unwrap();
+    let mine = all["entries"].as_array().unwrap().iter().find(|e| e["scope"] == "agent").unwrap().clone();
+    let one = json!({"workspace": ws, "agent": "ann", "scope": "agent", "id": mine["id"]});
+    h.order(&a, "core__memory_write", json!({"op": "delete", "scope": "agent", "id": mine["id"]})).await;
+    h.call("memory/undo", one.clone()).await.unwrap();
+    assert_eq!(h.call("memory/list", list.clone()).await.unwrap()["entries"].as_array().unwrap().len(), 2);
+    h.call("memory/erase", one.clone()).await.unwrap();
+    assert!(h.call("memory/undo", one).await.is_err());
+    assert_eq!(h.call("memory/list", list).await.unwrap()["entries"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn earlier_sessions_can_be_searched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("we chose postgres"), false);
+    let old = h.create(json!({"name": "planning"})).await;
+    h.turn(&old, "which database?").await;
+    let elsewhere = dir.path().join("other");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let other = h.create(json!({"workspace": elsewhere.display().to_string()})).await;
+    h.turn(&other, "database for the secret project?").await;
+    let new = h.create(json!({})).await;
+    let found = h.order(&new, "core__history", json!({"query": "Database"})).await;
+    assert!(found.contains("in session planning") && found.contains("we chose postgres"), "{found}");
+    assert!(!found.contains("secret project"), "{found}");
+    assert!(h.order(&new, "core__history", json!({"query": "kubernetes"})).await.contains("Nothing found"));
+}

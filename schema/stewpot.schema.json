@@ -2885,6 +2885,112 @@
       ],
       "type": "object"
     },
+    "MemoryItem": {
+      "description": "Something the agents remember across sessions.",
+      "properties": {
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "id": {
+          "description": "ID.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Who wrote it, and which untrusted content was in the context then.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "`user`, `project` or `agent`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "text",
+        "origin",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "MemoryListParams": {
+      "description": "`memory/list` parameters.",
+      "properties": {
+        "agent": {
+          "description": "Agent whose `agent` memory is meant.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Only entries with these words, best first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace whose `project` memory is meant.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "MemoryListResult": {
+      "description": "`memory/list` result.",
+      "properties": {
+        "entries": {
+          "description": "Entries.",
+          "items": {
+            "$ref": "#/$defs/MemoryItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    },
+    "MemoryRef": {
+      "description": "Parameters naming one memory entry.",
+      "properties": {
+        "agent": {
+          "description": "Agent whose `agent` memory is meant.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "ID.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "`user`, `project` or `agent`.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace whose `project` memory is meant.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "scope",
+        "id"
+      ],
+      "type": "object"
+    },
     "Message": {
       "description": "A message in the conversation.",
       "properties": {
@@ -5128,6 +5234,33 @@
         "$ref": "#/$defs/McpListResult"
       },
       "scope": "read_events"
+    },
+    "memory/erase": {
+      "params": {
+        "$ref": "#/$defs/MemoryRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "memory/list": {
+      "params": {
+        "$ref": "#/$defs/MemoryListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MemoryListResult"
+      },
+      "scope": "read_events"
+    },
+    "memory/undo": {
+      "params": {
+        "$ref": "#/$defs/MemoryRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
     },
     "message/send": {
       "params": {

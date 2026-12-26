@@ -130,7 +130,8 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Missing; the interface exists |
 | CLD-24 | **Agent versions and rollback** | Missing |
-| CLD-25, 26 | **Sessions that last for weeks**, and memory that can be reviewed and undone | Partial |
+| CLD-25 | **Sessions that last for weeks** | Partial |
+| CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged, memory behind the store |
 | CLD-49 | **Agents on different Stewpots working together**, over A2A | Partial. Others can call Stewpot; it cannot call them |
 
 ## Stage 3: only if it is needed

@@ -251,6 +251,35 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "board/list" | "board/add" | "board/release" | "board/remove" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
+        "memory/list" | "memory/erase" | "memory/undo" if client.sessions.is_some() => {
+            Err(RpcError::forbidden("this client is limited to some sessions"))
+        }
+        "memory/list" => {
+            let r: MemoryListParams = params(p)?;
+            let store = crate::plugins::store_for(&rt.cfg, &client.owner, std::path::Path::new(&r.workspace), r.agent.as_deref());
+            let failed = |e: anyhow::Error| RpcError::internal(e.to_string());
+            let mut found = vec![];
+            match &r.query {
+                Some(q) => found = store.search(q, 200).await.map_err(failed)?,
+                None => {
+                    for scope in ["user", "project"].into_iter().chain(r.agent.as_ref().map(|_| "agent")) {
+                        found.extend(store.list(scope).await.map_err(failed)?);
+                    }
+                }
+            }
+            let item = |e: crate::interfaces::MemoryEntry| MemoryItem { id: e.id, scope: e.scope, text: e.text, origin: e.origin, created_at: e.created_at };
+            ok(MemoryListResult { entries: found.into_iter().map(item).collect() })
+        }
+        "memory/erase" | "memory/undo" => {
+            let r: MemoryRef = params(p)?;
+            let store = crate::plugins::store_for(&rt.cfg, &client.owner, std::path::Path::new(&r.workspace), r.agent.as_deref());
+            let done = if method == "memory/undo" { store.undo(&r.scope, &r.id).await } else { store.erase(&r.scope, &r.id).await };
+            match done {
+                Ok(true) => ok(Empty {}),
+                Ok(false) => Err(RpcError::not_found(format!("nothing to change for {}/{}", r.scope, r.id))),
+                Err(e) => Err(RpcError::invalid_params(e.to_string())),
+            }
+        }
         "board/list" => {
             let r: BoardListParams = params(p)?;
             ok(BoardListResult { tasks: crate::board::list(rt, &client.owner, r.workspace.as_deref()) })

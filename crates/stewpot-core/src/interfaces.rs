@@ -15,7 +15,7 @@ use crate::tool::Tool;
 pub struct MemoryEntry {
     /// ID (file stem for the file store).
     pub id: String,
-    /// `user`, `project` or `session`.
+    /// `user`, `project`, `agent` or `session`.
     pub scope: String,
     /// Text.
     pub text: String,
@@ -36,6 +36,14 @@ pub trait MemoryStore: Send + Sync {
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MemoryEntry>>;
     /// Delete an entry.
     async fn delete(&self, scope: &str, id: &str) -> anyhow::Result<bool>;
+    /// Take back the last update or deletion of an entry. False when there is nothing to take back.
+    async fn undo(&self, _scope: &str, _id: &str) -> anyhow::Result<bool> {
+        anyhow::bail!("this memory store cannot undo")
+    }
+    /// Delete an entry and every older version of it.
+    async fn erase(&self, scope: &str, id: &str) -> anyhow::Result<bool> {
+        self.delete(scope, id).await
+    }
 }
 
 /// Compaction and retrieval (CTX-2).

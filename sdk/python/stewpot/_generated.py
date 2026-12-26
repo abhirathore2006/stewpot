@@ -1530,6 +1530,65 @@ class McpServerSpec(_McpServerSpecOptional):
     name: str
 
 
+class MemoryItem(TypedDict):
+    """Something the agents remember across sessions."""
+
+    #: ID.
+    id: str
+
+    #: `user`, `project` or `agent`.
+    scope: str
+
+    #: Text.
+    text: str
+
+    #: Who wrote it, and which untrusted content was in the context then.
+    origin: str
+
+    #: Creation time, RFC 3339.
+    created_at: str
+
+
+class _MemoryListParamsOptional(TypedDict, total=False):
+    #: Agent whose `agent` memory is meant.
+    agent: Optional[str]
+
+    #: Only entries with these words, best first.
+    query: Optional[str]
+
+
+class MemoryListParams(_MemoryListParamsOptional):
+    """`memory/list` parameters."""
+
+    #: Workspace whose `project` memory is meant.
+    workspace: str
+
+
+class MemoryListResult(TypedDict):
+    """`memory/list` result."""
+
+    #: Entries.
+    entries: List[MemoryItem]
+
+
+class _MemoryRefOptional(TypedDict, total=False):
+    #: Agent whose `agent` memory is meant.
+    agent: Optional[str]
+
+
+class MemoryRef(_MemoryRefOptional):
+    """Parameters naming one memory entry."""
+
+    #: Workspace whose `project` memory is meant.
+    workspace: str
+
+    #: `user`, `project` or `agent`.
+    scope: str
+
+    #: ID.
+    id: str
+
+
 class Message(TypedDict):
     """A message in the conversation."""
 
@@ -2546,6 +2605,9 @@ METHODS: Dict[str, MethodSpec] = {
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
+    "memory/erase": MethodSpec("MemoryRef", "Empty", "manage_config"),
+    "memory/list": MethodSpec("MemoryListParams", "MemoryListResult", "read_events"),
+    "memory/undo": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "message/send": MethodSpec("MessageSendParams", "MessageSendResult", "send_turns"),
     "mode/set": MethodSpec("ModeSetParams", "SessionInfo", "send_turns"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
@@ -2704,6 +2766,21 @@ class TypedRequests:
     async def request(
         self, method: Literal["mcp/list"], params: Optional[Empty] = None
     ) -> McpListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["memory/erase"], params: MemoryRef
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["memory/list"], params: MemoryListParams
+    ) -> MemoryListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["memory/undo"], params: MemoryRef
+    ) -> Empty: ...
 
     @overload
     async def request(

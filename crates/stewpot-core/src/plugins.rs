@@ -526,8 +526,7 @@ pub struct SessionEcosystem {
 pub async fn session_ecosystem(
     memory_root: &Path,
     custom_store: Option<Arc<dyn MemoryStore>>,
-    owner: &str,
-    session: &stewpot_protocol::SessionId,
+    meta: &crate::session::SessionMeta,
     env: &PlanEnv,
     flags: &[FlagState],
     cfg: &mut LoadedConfig,
@@ -561,11 +560,12 @@ pub async fn session_ecosystem(
 
     if on("memory") {
         let store: Arc<dyn MemoryStore> =
-            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, owner, &env.workspace, Some(session))));
+            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &env.workspace, Some(&meta.session_id)).with_agent(meta.agent.as_deref())));
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
         }
+        builtins.push(Arc::new(crate::history::HistoryTool));
         builtins.push(Arc::new(MemoryReadTool::new(store.clone())));
         builtins.push(Arc::new(MemoryWriteTool::new(store, link.clone())));
     }
@@ -603,10 +603,15 @@ impl crate::Engine {
     /// The memory store for an owner and workspace, for listing, editing and
     /// deleting memory (MEM-3). Uses the configured store when there is one.
     pub fn memory_store(&self, owner: &str, workspace: &Path) -> Arc<dyn MemoryStore> {
-        match &self.config().memory {
-            Some(m) => m.clone(),
-            None => Arc::new(FileMemoryStore::new(&self.config().memory_root(), owner, &crate::paths::normalize(workspace), None)),
-        }
+        store_for(self.config(), owner, workspace, None)
+    }
+}
+
+/// The memory of an owner outside a session: for a workspace and, if given, a named agent.
+pub(crate) fn store_for(cfg: &crate::EngineConfig, owner: &str, workspace: &Path, agent: Option<&str>) -> Arc<dyn MemoryStore> {
+    match &cfg.memory {
+        Some(m) => m.clone(),
+        None => Arc::new(FileMemoryStore::new(&cfg.memory_root(), owner, &crate::paths::normalize(workspace), None).with_agent(agent)),
     }
 }
 

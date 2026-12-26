@@ -591,7 +591,7 @@ pub async fn open_session(
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta.owner, &meta.session_id, &env, &flags, &mut cfg).await;
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &env, &flags, &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));

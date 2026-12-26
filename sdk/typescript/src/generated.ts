@@ -1116,6 +1116,48 @@ export interface McpServerSpec {
   url?: string | null;
 }
 
+/** Something the agents remember across sessions. */
+export interface MemoryItem {
+  /** ID. */
+  id: string;
+  /** `user`, `project` or `agent`. */
+  scope: string;
+  /** Text. */
+  text: string;
+  /** Who wrote it, and which untrusted content was in the context then. */
+  origin: string;
+  /** Creation time, RFC 3339. */
+  created_at: string;
+}
+
+/** `memory/list` parameters. */
+export interface MemoryListParams {
+  /** Workspace whose `project` memory is meant. */
+  workspace: string;
+  /** Agent whose `agent` memory is meant. */
+  agent?: string | null;
+  /** Only entries with these words, best first. */
+  query?: string | null;
+}
+
+/** `memory/list` result. */
+export interface MemoryListResult {
+  /** Entries. */
+  entries: MemoryItem[];
+}
+
+/** Parameters naming one memory entry. */
+export interface MemoryRef {
+  /** Workspace whose `project` memory is meant. */
+  workspace: string;
+  /** `user`, `project` or `agent`. */
+  scope: string;
+  /** ID. */
+  id: string;
+  /** Agent whose `agent` memory is meant. */
+  agent?: string | null;
+}
+
 /** A message in the conversation. */
 export interface Message {
   /** Author. */
@@ -1863,6 +1905,9 @@ export interface Methods {
   "flags/list": { params: Empty; result: FlagsListResult };
   "initialize": { params: InitializeParams; result: InitializeResult };
   "mcp/list": { params: Empty; result: McpListResult };
+  "memory/erase": { params: MemoryRef; result: Empty };
+  "memory/list": { params: MemoryListParams; result: MemoryListResult };
+  "memory/undo": { params: MemoryRef; result: Empty };
   "message/send": { params: MessageSendParams; result: MessageSendResult };
   "mode/set": { params: ModeSetParams; result: SessionInfo };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
@@ -1923,6 +1968,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "flags/list": "read_events",
   "initialize": null,
   "mcp/list": "read_events",
+  "memory/erase": "manage_config",
+  "memory/list": "read_events",
+  "memory/undo": "manage_config",
   "message/send": "send_turns",
   "mode/set": "send_turns",
   "policy/explain": "read_events",
