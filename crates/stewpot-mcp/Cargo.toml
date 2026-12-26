@@ -4,6 +4,7 @@ description = "Stewpot MCP client: stdio and Streamable HTTP transports, tool wr
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

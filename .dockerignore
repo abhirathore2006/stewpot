@@ -1,7 +1,7 @@
 *
 !Cargo.toml
 !Cargo.lock
-!LICENSE-PENDING.md
+!LICENSE
 !crates
 !xtask
 **/node_modules

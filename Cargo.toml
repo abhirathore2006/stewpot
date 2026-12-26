@@ -7,7 +7,7 @@ exclude = ["fuzz"]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-license-file = "LICENSE-PENDING.md"
+license = "Apache-2.0"
 repository = "https://github.com/abhirathore2006/stewpot"
 publish = false
 

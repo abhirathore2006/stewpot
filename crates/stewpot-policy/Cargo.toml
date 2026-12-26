@@ -4,6 +4,7 @@ description = "Pure policy engine for Stewpot: deny list, modes, decision pipeli
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 # VER-2: no runtime dependencies. This crate does no I/O, uses no async and forbids unsafe.

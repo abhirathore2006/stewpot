@@ -4,7 +4,7 @@ description = "The stewpot command: run agents, serve the protocol, manage trust
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

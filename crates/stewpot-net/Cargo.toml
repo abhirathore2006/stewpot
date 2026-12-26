@@ -4,6 +4,7 @@ description = "Stewpot's guard for requests to addresses that others can choose"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

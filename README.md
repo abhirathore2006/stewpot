@@ -482,4 +482,5 @@ python3 -m unittest discover -s sdk/python/tests
 
 ## Licence
 
-Not yet chosen; see `LICENSE-PENDING.md`.
+[Apache License 2.0](LICENSE). Unless you say otherwise, what you contribute is under the same licence,
+as its section 5 describes.
