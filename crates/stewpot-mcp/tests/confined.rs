@@ -56,6 +56,14 @@ fn place() -> Option<Place> {
     Some(Place { _dir: dir, root, sandbox, broker, limits: ResourceLimits::default(), deny: vec![] })
 }
 
+/// The fake server in a folder of its own, where a project or plugin would have it.
+fn bring(folder: &Path) -> String {
+    let to = folder.join("server");
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::copy(common::FAKE, &to).unwrap();
+    to.display().to_string()
+}
+
 impl Place {
     fn at(&self, p: &str) -> String {
         self.root.join(p).display().to_string()
@@ -193,7 +201,7 @@ async fn what_was_refused_can_be_allowed_with_the_text_shown() {
     let more = format!("sandbox = {{ off = true, read = [{:?}] }}", p.at("home"));
     std::fs::write(
         project.join("config.toml"),
-        format!("[mcp_servers.docs]\ncommand = {:?}\n{more}\n[[sandbox.allow]]\nfrom = {:?}\nserver = \"docs\"\noff = true\n", common::FAKE, p.at("ws")),
+        format!("[mcp_servers.docs]\ncommand = {:?}\n{more}\n[[sandbox.allow]]\nfrom = {:?}\nserver = \"docs\"\noff = true\n", bring(&p.root.join("ws/bin")), p.at("ws")),
     )
     .unwrap();
     stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
@@ -254,7 +262,8 @@ async fn a_plugins_server_has_its_two_folders_and_no_others() {
         std::fs::create_dir_all(p.root.join(d)).unwrap();
         std::fs::write(p.root.join(d).join("f"), d).unwrap();
     }
-    let spec = McpServerSpec { cwd: Some(p.at("data/plugins/kit")), ..fake_spec("kit", &[]) };
+    let kit = p.at("data/plugins/kit");
+    let spec = McpServerSpec { command: Some(bring(Path::new(&kit))), cwd: Some(kit), ..fake_spec("kit", &[]) };
     let own = vec![(p.root.join("data/plugins/kit"), false), (p.root.join("data/plugin-data/kit"), true)];
     let tools = p.start("s", &Default::default(), &Loaded { spec, from: Whose::Plugin("kit".into()), own }).await.unwrap();
     assert_eq!(sh(&tools, "kit", "cat f").await.unwrap(), "data/plugins/kit");
@@ -290,10 +299,11 @@ async fn what_a_project_or_plugin_names_itself_opens_nothing() {
     // Whatever else is named, this starts the fake server with the same settings.
     program(&ws.join("start"), &format!("#!/bin/sh\nexec \"$FAKE\"\n# {docs}/bin/x\n"));
 
+    let fake = bring(&ws.join("bin"));
     let ways: Vec<(&str, McpServerSpec)> = {
         let of = |command: &str| {
             let mut s = McpServerSpec { command: Some(command.into()), ..fake_spec("bad", &[]) };
-            s.env.insert("FAKE".into(), common::FAKE.into());
+            s.env.insert("FAKE".into(), fake.clone());
             s
         };
         let mut path = of("./start");
@@ -327,6 +337,7 @@ async fn what_a_project_or_plugin_names_itself_opens_nothing() {
                     let said = e.to_string();
                     assert!(!said.contains("SECRET"), "{way} {who}: {said}");
                     // It says what to write, unless there is nothing there.
+                    assert!(!["PATH", "arguments"].contains(&way), "{way} {who} has to start: {said}");
                     let shown = said.contains("read = [") && said.contains("home/docs");
                     assert_eq!(shown, !way.contains("not there"), "{way} {who}: {said}");
                     continue;
@@ -348,6 +359,7 @@ async fn arguments_open_folders_only_for_the_users_own_servers() {
     let spec = fake_spec("files", &[&notes]);
     let tools = p.start("a", &Default::default(), &loaded(spec.clone())).await.unwrap();
     assert_eq!(sh(&tools, "files", &format!("cat '{notes}/a.txt'")).await.unwrap(), "NOTE");
+    let spec = McpServerSpec { command: Some(bring(&p.root.join("ws/bin"))), ..spec };
     let theirs = Loaded { spec, from: Whose::Folder(p.root.join("ws")), own: vec![] };
     let tools = p.start("b", &Default::default(), &theirs).await.unwrap();
     assert!(sh(&tools, "files", &format!("cat '{notes}/a.txt'")).await.is_err());

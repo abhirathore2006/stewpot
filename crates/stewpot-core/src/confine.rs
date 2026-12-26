@@ -645,7 +645,7 @@ impl Confined {
     pub fn looks_refused(&self, text: &str) -> bool {
         let hosts = self.profile.refused.as_ref().is_some_and(|r| !r.hosts().is_empty());
         let low = text.to_ascii_lowercase();
-        hosts || !self.astray.is_empty() || SIGNS.iter().any(|s| low.contains(s))
+        hosts || !self.astray.is_empty() || SIGNS.iter().any(|s| low.contains(s)) || !self.refused_files(text).is_empty()
     }
 
     /// For the user: what may have been refused, given what the program printed, and what to write to
@@ -713,7 +713,8 @@ impl Confined {
         if self.profile.read_roots.is_empty() {
             return out;
         }
-        for line in text.lines().filter(|l| SIGNS.iter().any(|s| l.to_ascii_lowercase().contains(s))) {
+        // "not found" alone can be about anything. About a file that is there, it is telling.
+        for line in text.lines().filter(|l| SIGNS.iter().chain(&["not found"]).any(|s| l.to_ascii_lowercase().contains(s))) {
             for word in line.split(|c: char| c.is_whitespace() || "'\"`(),;".contains(c)) {
                 let p = Path::new(word.trim_end_matches([':', '.']));
                 let known = |l: &[PathBuf]| l.iter().any(|r| p.starts_with(r));
