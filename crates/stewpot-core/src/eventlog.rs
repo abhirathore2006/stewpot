@@ -112,6 +112,15 @@ pub fn read_events(store: &dyn Store, id: &SessionId) -> Result<Vec<Event>, LogE
     verify(&store.read_log(id)?)
 }
 
+/// The events before the first damaged one, for salvaging a session.
+pub fn read_undamaged(store: &dyn Store, id: &SessionId) -> Result<Vec<Event>, LogError> {
+    let lines = store.read_log(id)?;
+    match verify(&lines) {
+        Err(LogError::Corrupt { line, .. }) => verify(&lines[..line - 1]),
+        other => other,
+    }
+}
+
 /// Decode lines and check that each event's hash follows from the one before.
 fn verify(lines: &[String]) -> Result<Vec<Event>, LogError> {
     let mut out = Vec::with_capacity(lines.len());

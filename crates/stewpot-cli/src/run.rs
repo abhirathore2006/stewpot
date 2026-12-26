@@ -418,13 +418,45 @@ async fn drain_startup(c: &mut Client) {
 }
 
 /// `stewpot resume`.
-pub async fn resume(common: &Common, session: String, prompt: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+pub async fn resume(common: &Common, session: String, prompt: Option<String>, salvage: bool, opts: TurnOpts) -> Result<ExitCode> {
     let engine = setup::engine(common)?;
     let (ctx, rx) = setup::local_client(&engine, Scope::ALL.to_vec());
-    let looks_like_id = stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-');
-    let p = if looks_like_id { json!({"session_id": session}) } else { json!({"name": session}) };
-    let info = engine.handle(&ctx, "session/resume", p).await.map_err(|e| anyhow!("{}", e.message))?;
+    let call = |method: &'static str, p: Value| {
+        let (engine, ctx) = (&engine, &ctx);
+        async move { engine.handle(ctx, method, p).await.map_err(|e| anyhow!("{}", e.message)) }
+    };
+    let id = if stewpot_protocol::SessionId(session.clone()).is_well_formed() && session.contains('-') {
+        session
+    } else {
+        let here = (session == "last").then(std::env::current_dir).transpose()?;
+        let list = call("session/list", json!({"workspace": here.map(|d| d.display().to_string())})).await?;
+        // Newest first. Subagents' sessions are not ones a person started.
+        let found = list["sessions"].as_array().into_iter().flatten().find(|s| {
+            if session == "last" { s["parent"]["kind"] != "subagent" } else { s["name"] == session.as_str() }
+        });
+        match found {
+            Some(s) => s["session_id"].as_str().unwrap_or_default().to_string(),
+            None if session == "last" => bail!("no session in this folder yet; `stewpot sessions` lists the others"),
+            None => bail!("no session named {session}; `stewpot sessions` lists them"),
+        }
+    };
+    let info = if salvage {
+        call("session/fork", json!({"session_id": id, "salvage": true})).await?
+    } else {
+        call("session/resume", json!({"session_id": id})).await.map_err(|e| {
+            if e.to_string().contains("event log corrupt") { anyhow!("{e}\nContinue from the part before the damage with: stewpot resume {id} --salvage") } else { e }
+        })?
+    };
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
+    if !opts.json {
+        let name = info["name"].as_str().map(|n| format!(" ({n})")).unwrap_or_default();
+        eprintln!("resumed {id}{name} in {}", info["workspace"].as_str().unwrap_or_default());
+        let log = call("events/read", json!({"session_id": id})).await?;
+        let last_end = log["events"].as_array().into_iter().flatten().rfind(|e| e["type"] == "turn.finished");
+        if last_end.is_some_and(|e| matches!(e["reason"].as_str(), Some("error" | "shutdown" | "interrupted"))) {
+            eprintln!("The last turn did not finish. Say \"continue\" to go on from there.");
+        }
+    }
     let last = info["last_seq"].as_u64().unwrap_or(0);
     let c = Client { engine, ctx, rx, term: Term::new(), input: None, session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;

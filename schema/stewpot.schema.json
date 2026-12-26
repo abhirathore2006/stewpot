@@ -3424,6 +3424,11 @@
             "null"
           ]
         },
+        "salvage": {
+          "default": false,
+          "description": "Fork a session whose log is damaged, from the events before the damage. The damaged log\nis left as it is.",
+          "type": "boolean"
+        },
         "session_id": {
           "$ref": "#/$defs/SessionId",
           "description": "Session to fork."

@@ -56,6 +56,87 @@ pub struct SandboxConfig {
     pub write: Vec<String>,
 }
 
+/// Where state is kept. Read from the user's and the system's config only. Folders may start
+/// with `~/`; other relative paths are refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageToml {
+    /// Folder for sessions, schedules, timers and checkpoints, or `temporary` to keep them in
+    /// memory only: they are gone when the process ends.
+    #[serde(default)]
+    pub sessions: Option<String>,
+    /// Folder for scratchpads, or `temporary` for the system's temporary folder.
+    #[serde(default)]
+    pub scratch: Option<String>,
+    /// Folder for memory.
+    #[serde(default)]
+    pub memory: Option<String>,
+    /// Days to keep the scratchpad of a closed session.
+    #[serde(default)]
+    pub scratch_retention_days: Option<u32>,
+}
+
+/// A folder of this user's in the system's temporary folder, which other users may share.
+fn temporary_dir() -> PathBuf {
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let user = unsafe { libc::geteuid() }.to_string();
+    #[cfg(not(unix))]
+    let user = "user";
+    std::env::temp_dir().join(format!("stewpot-scratch-{user}"))
+}
+
+/// The value that asks for storage that does not outlive its use.
+pub const TEMPORARY: &str = "temporary";
+
+impl StorageToml {
+    /// The `[storage]` settings of the user's config over the system's.
+    pub fn load(data_dir: &Path, system_path: Option<&Path>) -> Result<StorageToml, String> {
+        let read = |p: &Path| match std::fs::read_to_string(p) {
+            Ok(text) => parse_config(&text, &p.display().to_string()).map(|c| c.storage),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StorageToml::default()),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        };
+        let system = system_path.map(read).transpose()?.unwrap_or_default();
+        let user = read(&data_dir.join("config.toml"))?;
+        Ok(StorageToml {
+            sessions: user.sessions.or(system.sessions),
+            scratch: user.scratch.or(system.scratch),
+            memory: user.memory.or(system.memory),
+            scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
+        })
+    }
+
+    /// Apply to an engine's configuration.
+    pub fn apply(&self, cfg: &mut crate::EngineConfig) -> Result<(), String> {
+        let home = cfg.home.clone();
+        let folder = |key: &str, v: &str| {
+            let p = match v.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None => PathBuf::from(v),
+            };
+            if p.is_absolute() { Ok(p) } else { Err(format!("storage.{key}: {v:?} is not an absolute path (or ~/...)")) }
+        };
+        match self.sessions.as_deref() {
+            None => {}
+            Some(TEMPORARY) => cfg.store = Some(std::sync::Arc::new(crate::store::MemStore::new())),
+            Some(v) => cfg.store = Some(std::sync::Arc::new(crate::store::FileStore::new(folder("sessions", v)?))),
+        }
+        match self.scratch.as_deref() {
+            None => {}
+            Some(TEMPORARY) => cfg.scratch_dir = temporary_dir(),
+            Some(v) => cfg.scratch_dir = folder("scratch", v)?,
+        }
+        if let Some(v) = &self.memory {
+            cfg.memory_dir = Some(folder("memory", v)?);
+        }
+        if let Some(d) = self.scratch_retention_days {
+            cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
+        }
+        Ok(())
+    }
+}
+
 /// One config file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +189,9 @@ pub struct ConfigFile {
     /// Sandbox settings.
     #[serde(default)]
     pub sandbox: SandboxConfig,
+    /// Where state is kept.
+    #[serde(default)]
+    pub storage: StorageToml,
     /// Subagent definitions (SUB-3).
     #[serde(default)]
     pub agents: BTreeMap<String, AgentDef>,
@@ -388,6 +472,9 @@ impl Loader<'_> {
                 out.skipped.push(item("model", &m, origin, Some("project config cannot choose the model".into())));
             }
         }
+        if weak && cfg.storage != StorageToml::default() {
+            out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
+        }
         out.review_all |= cfg.review_all;
         if weak && (cfg.reviewer_model.is_some() || cfg.reviewer_guidance.is_some()) {
             out.skipped.push(item("reviewer", "reviewer_model/reviewer_guidance", origin, Some("project config cannot choose or instruct the reviewer".into())));
@@ -589,5 +676,30 @@ mod tests {
         let e = env(dir.path());
         let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[]);
         assert!(out.model.is_none() && out.items.is_empty());
+    }
+
+    #[test]
+    fn storage_settings_layer_and_apply() {
+        let t = tempfile::tempdir().unwrap();
+        let system = t.path().join("system.toml");
+        std::fs::write(&system, "[storage]\nscratch = \"/srv/scratch\"\nmemory = \"/srv/memory\"\n").unwrap();
+        std::fs::write(t.path().join("config.toml"), "[storage]\nsessions = \"~/pots\"\nscratch = \"temporary\"\nscratch_retention_days = 2\n").unwrap();
+        let storage = StorageToml::load(t.path(), Some(&system)).unwrap();
+        let mut cfg = crate::EngineConfig::from_home();
+        cfg.home = "/home/u".into();
+        storage.apply(&mut cfg).unwrap();
+        assert_eq!(cfg.store.unwrap().local_paths(), [PathBuf::from("/home/u/pots")]);
+        assert!(cfg.scratch_dir.starts_with(std::env::temp_dir()), "the user's setting wins over the system's");
+        assert_eq!(cfg.memory_dir, Some("/srv/memory".into()));
+        assert_eq!(cfg.scratch_retention.as_secs(), 2 * 24 * 3600);
+
+        let mut cfg = crate::EngineConfig::from_home();
+        let bad = StorageToml { scratch: Some("here".into()), ..Default::default() };
+        assert!(bad.apply(&mut cfg).unwrap_err().contains("not an absolute path"));
+        let mem = StorageToml { sessions: Some(TEMPORARY.into()), ..Default::default() };
+        mem.apply(&mut cfg).unwrap();
+        assert_eq!(cfg.store.unwrap().name(), "memory");
+        std::fs::write(t.path().join("config.toml"), "[storage]\nscrtch = \"/x\"\n").unwrap();
+        assert!(StorageToml::load(t.path(), None).is_err(), "a typo is reported, not ignored");
     }
 }

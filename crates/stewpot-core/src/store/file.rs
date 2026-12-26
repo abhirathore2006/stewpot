@@ -94,6 +94,10 @@ impl Store for FileStore {
         "file"
     }
 
+    fn local_paths(&self) -> Vec<PathBuf> {
+        vec![self.root.clone()]
+    }
+
     fn open_log(&self, id: &SessionId) -> io::Result<Option<OpenedLog>> {
         let dir = self.session_dir(id)?;
         std::fs::create_dir_all(&dir)?;
@@ -136,7 +140,7 @@ impl Store for FileStore {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let done = opts.open(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| std::fs::rename(&tmp, &path));
+        let done = opts.open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_data())).and_then(|()| std::fs::rename(&tmp, &path));
         if done.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }

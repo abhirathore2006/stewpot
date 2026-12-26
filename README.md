@@ -91,6 +91,38 @@ A project's own config can turn `review_all` on, but cannot choose or instruct t
 `stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
 running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
 
+## Where things are kept, and resuming
+
+`stewpot resume` picks up the latest session in the current folder; `stewpot resume <name or ID>`
+any other, and `stewpot sessions` lists them. A session keeps its history, rules, timers and
+scratchpad.
+
+| What | Default | Setting in `~/.stewpot/config.toml` |
+| --- | --- | --- |
+| Sessions, schedules, timers, checkpoints | `~/.stewpot` | `sessions` |
+| Scratchpads | `~/.local/share/stewpot/scratch` | `scratch` |
+| Memory | `~/.stewpot/memory` | `memory` |
+
+```toml
+[storage]
+sessions = "/mnt/big-disk/stewpot"
+scratch = "temporary"        # the system's temporary folder
+scratch_retention_days = 7   # after a session is closed; default 14
+```
+
+`sessions = "temporary"` keeps sessions in memory only: they cannot be resumed. `--data-dir` and
+`--scratch-dir` override the defaults for one command, and `stewpot doctor` shows what is in use.
+
+When something goes wrong:
+
+- **Crash or power cut:** the log is complete up to the last finished step. A call that was running
+  is reported to the agent as "outcome unknown" instead of being run again. `stewpot service`
+  continues its unfinished turns by itself, and gives up after three crashes in a row.
+- **Scratchpad deleted:** the notes file comes back from the last finished turn, and the agent is
+  told that other scratch files are gone.
+- **Damaged log:** `stewpot resume <ID> --salvage` continues from the part before the damage, as a
+  new session.
+
 ## Safety model
 
 - **Modes.** `plan` (read-only tools only), `manual` (ask), `auto` (a reviewer model decides,

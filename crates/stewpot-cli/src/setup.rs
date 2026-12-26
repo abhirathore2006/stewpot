@@ -17,6 +17,9 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     if let Some(d) = &common.data_dir {
         cfg.data_dir = std::path::absolute(d)?;
     }
+    let system = cfg!(unix).then(|| std::path::Path::new("/etc/stewpot/config.toml"));
+    let storage = stewpot_core::config::StorageToml::load(&cfg.data_dir, system).map_err(anyhow::Error::msg)?;
+    storage.apply(&mut cfg).map_err(anyhow::Error::msg)?;
     if let Some(d) = &common.scratch_dir {
         cfg.scratch_dir = std::path::absolute(d)?;
     }

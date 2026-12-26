@@ -1315,6 +1315,11 @@ export interface SessionForkParams {
   session_id: SessionId;
   /** Fork after this event; defaults to the latest. */
   from_seq?: number | null;
+  /**
+   * Fork a session whose log is damaged, from the events before the damage. The damaged log
+   * is left as it is.
+   */
+  salvage?: boolean;
 }
 
 /**

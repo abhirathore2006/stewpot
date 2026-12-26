@@ -21,6 +21,9 @@ use crate::store::{self, Store};
 use crate::sandbox::{NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::tool::{expand_path_scope, PlanEnv, Tool};
 
+/// Largest notes file copied into the store.
+const MAX_SAVED_NOTES: usize = 256 * 1024;
+
 /// Store key of one of a session's records.
 pub(crate) fn record_key(id: &SessionId, name: &str) -> String {
     format!("sessions/{}/{name}", id.0)
@@ -58,9 +61,16 @@ pub struct SessionMeta {
     /// Closed.
     #[serde(default)]
     pub closed: bool,
-    /// The server stopped in the middle of a turn. A service continues it when it starts.
+    /// Scratchpad folder, kept for the life of the session (SCR-5).
     #[serde(default)]
-    pub continue_turn: bool,
+    pub scratch: Option<String>,
+    /// A turn the service was running has not finished: it is running now, or the service
+    /// stopped or crashed. The service continues it when it starts.
+    #[serde(default)]
+    pub unfinished: bool,
+    /// Crashes in a row while this session's turn was running.
+    #[serde(default)]
+    pub crashes: u32,
     /// Last durable sequence number seen when the meta was written.
     #[serde(default)]
     pub last_seq: u64,
@@ -344,6 +354,17 @@ impl Session {
         }
     }
 
+    /// Keep a copy of the scratchpad's notes with the session, in case the scratchpad is lost.
+    pub fn save_notes(&self) {
+        let Ok(notes) = std::fs::read(self.env.scratch.join(crate::scratch::NOTES_FILE)) else { return };
+        if notes.len() > MAX_SAVED_NOTES {
+            return;
+        }
+        if let Err(e) = self.store.put(&record_key(&self.id, crate::scratch::NOTES_FILE), &notes) {
+            tracing::error!(session = %self.id, "could not save the notes: {e}");
+        }
+    }
+
     /// Persist meta.
     pub fn save_meta(&self) {
         let mut m = lock(&self.meta);
@@ -440,8 +461,22 @@ pub async fn open_session(
     })?;
 
     let workspace = normalize(Path::new(&meta.workspace));
-    let scratch = rt.cfg.scratch_dir.join(&meta.session_id.0);
-    crate::scratch::ensure(&scratch).map_err(|e| RpcError::internal(format!("scratchpad: {e}")))?;
+    if !workspace.is_dir() {
+        return Err(RpcError::conflict(format!("the session's workspace {} no longer exists; put it back to resume", workspace.display())));
+    }
+    let mut scratch = rt.scratch_of(&meta);
+    let scratch_lost = matches!(kind, OpenKind::Resume { .. }) && !scratch.is_dir();
+    if crate::scratch::ensure(&scratch).is_err() {
+        // The old place may be gone for good, such as an unplugged disk. Move to the current one.
+        scratch = rt.cfg.scratch_dir.join(&meta.session_id.0);
+        crate::scratch::ensure(&scratch).map_err(|e| RpcError::internal(format!("scratchpad: {e}")))?;
+    }
+    if scratch_lost {
+        if let Ok(Some(notes)) = rt.store.get(&record_key(&meta.session_id, crate::scratch::NOTES_FILE)) {
+            let _ = std::fs::write(scratch.join(crate::scratch::NOTES_FILE), notes);
+        }
+    }
+    meta.scratch = Some(scratch.display().to_string());
     let env = PlanEnv { workspace: workspace.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone() };
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
@@ -452,6 +487,10 @@ pub async fn open_session(
         &crate::paths::to_policy_path(&rt.cfg.home),
         &crate::paths::to_policy_path(&rt.cfg.data_dir),
     );
+    for (i, d) in rt.state_dirs().iter().enumerate() {
+        let under = policy::PathPattern::Under(crate::paths::to_policy_path(d));
+        deny_rules.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));
+    }
     deny_rules.extend(rt.cfg.admin_deny.iter().cloned());
     deny_rules.extend(cfg.deny.iter().cloned());
     for r in &meta.params.deny {
@@ -522,7 +561,7 @@ pub async fn open_session(
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.data_dir, rt.cfg.memory.clone(), &meta.owner, &meta.session_id, &env, &flags, &mut cfg).await;
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta.owner, &meta.session_id, &env, &flags, &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));
@@ -609,6 +648,16 @@ pub async fn open_session(
                 EventMeta::default(),
             );
         }
+    }
+    if scratch_lost {
+        session.emit(
+            EventKind::InputAdded {
+                text: "[Stewpot: this session's scratchpad was deleted since it last ran. Its notes file was restored from \
+                       the last finished turn, if there was one; other scratch files are gone.]"
+                    .into(),
+            },
+            EventMeta::default().with_provenance(Provenance::System),
+        );
     }
     let _ = session.log.sync();
     session.save_meta();

@@ -354,6 +354,10 @@ pub struct SessionForkParams {
     /// Fork after this event; defaults to the latest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_seq: Option<u64>,
+    /// Fork a session whose log is damaged, from the events before the damage. The damaged log
+    /// is left as it is.
+    #[serde(default)]
+    pub salvage: bool,
 }
 
 /// `session/list` parameters (SID-12).

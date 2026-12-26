@@ -27,6 +27,14 @@ impl MemStore {
         Self::default()
     }
 
+    /// A separate copy of what is stored now, with nothing held open: what another process
+    /// would find if this one died at this moment.
+    pub fn snapshot(&self) -> Self {
+        let state = self.lock();
+        let copy = State { records: state.records.clone(), logs: state.logs.clone(), held: HashSet::new() };
+        MemStore { state: Arc::new(Mutex::new(copy)) }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }

@@ -30,6 +30,11 @@ pub trait Store: Send + Sync {
     /// Name, for `doctor` and logs.
     fn name(&self) -> &str;
 
+    /// Directories on this machine that hold the state. No tool may read or write them.
+    fn local_paths(&self) -> Vec<std::path::PathBuf> {
+        vec![]
+    }
+
     /// Open a session's log for writing. `None` when another writer has it open.
     ///
     /// The lines already in the log come back with the writer, so nothing can be written

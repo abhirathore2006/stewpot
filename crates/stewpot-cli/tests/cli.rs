@@ -182,3 +182,25 @@ fn service_answers_health_checks_and_stops_on_sigterm() {
     };
     assert!(status.success(), "{status}");
 }
+
+#[test]
+fn resume_picks_the_latest_session_in_this_folder() {
+    let f = Fixture::new(json!({"steps": [{"text": "answer"}]}));
+    // Sessions and scratchpads go where the user's config says.
+    let data = f.dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("config.toml"), format!("[storage]\nsessions = {:?}\n", f.dir.path().join("pots"))).unwrap();
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+    let none = f.cmd().arg("resume").current_dir(f.ws()).output().unwrap();
+    assert!(!none.status.success() && text(&none).contains("no session in this folder"), "{}", text(&none));
+    for name in ["first", "second"] {
+        let out = f.cmd().args(["run", "--name", name, "hello"]).current_dir(f.ws()).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_dir(f.dir.path().join("pots/sessions")).unwrap().count(), 2);
+    for (args, want) in [(vec!["resume", "last", "more"], "(second)"), (vec!["resume", "first", "more"], "(first)")] {
+        let out = f.cmd().args(&args).current_dir(f.ws()).output().unwrap();
+        assert!(out.status.success() && text(&out).contains(want) && text(&out).contains("answer"), "{}", text(&out));
+    }
+}

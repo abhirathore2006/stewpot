@@ -931,3 +931,129 @@ async fn a_stopped_service_continues_its_turns() {
     let log = h.call("events/read", json!({"session_id": id})).await.unwrap();
     assert_eq!(log["events"].as_array().unwrap().len(), events.len());
 }
+
+// ------------------------------------------------------------------ resuming
+
+/// A session keeps its scratchpad when the setting changes, and says so when it was deleted.
+#[tokio::test]
+async fn a_scratchpad_follows_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", json!({"path": "scratch:notes.md", "old_string": "The agent keeps", "new_string": "Remember the milk. The agent keeps"}))]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "note it").await;
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut cfg = engine_cfg(dir.path(), model.clone(), false);
+    cfg.scratch_dir = dir.path().join("elsewhere");
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    let read = json!({"session_id": id, "path": "notes.md"});
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    assert!(h.call("scratch/read", read.clone()).await.unwrap().to_string().contains("Remember the milk"));
+    let new = h.create(json!({})).await;
+    assert!(dir.path().join("elsewhere").join(&new).is_dir(), "new sessions use the new folder");
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // The system cleaned the folder up, as it may do with temporary ones.
+    std::fs::remove_dir_all(dir.path().join("scratch")).unwrap();
+    let mut h = harness_at(dir.path(), model, false);
+    h.engine = Engine::new(cfg).unwrap();
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    assert!(h.call("scratch/read", read).await.unwrap().to_string().contains("Remember the milk"));
+    let log = h.call("events/read", json!({"session_id": id})).await.unwrap().to_string();
+    assert_eq!(log.matches("scratchpad was deleted").count(), 1);
+}
+
+/// Wherever the state is kept, tools cannot read or change it, in any mode.
+#[tokio::test]
+async fn moved_state_folders_are_still_off_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("pots");
+    let memory = dir.path().join("recall");
+    let model = Model::scripted(vec![
+        call("c1", "core__edit", json!({"path": state.join("schedules.json"), "new_string": "{}"})),
+        call("c2", "core__shell", json!({"command": format!("cat {}/x", memory.display())})),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let mut cfg = engine_cfg(dir.path(), model, false);
+    cfg.store = Some(Arc::new(stewpot_core::store::FileStore::new(&state)));
+    cfg.memory_dir = Some(memory);
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    let id = h.create(json!({})).await;
+    assert!(state.join("sessions").join(&id).join("events.jsonl").exists());
+    let events = h.turn(&id, "go").await;
+    let out = finished_outputs(&events);
+    assert!(out.len() == 2 && out.iter().all(|(o, t)| *o == ToolOutcome::Rejected && t.contains("default.state")), "{out:?}");
+
+    cfg.scratch_dir = state.join("scratch");
+    assert!(Engine::new(cfg).err().unwrap().to_string().contains("must not be inside one another"));
+}
+
+/// The service continues a turn it crashed in, but gives up when that keeps happening.
+#[tokio::test]
+async fn a_crashed_turn_is_continued_a_few_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| call("c1", "core__shell", json!({"command": "sleep 5"})));
+    let mut store = stewpot_core::store::MemStore::new();
+    let mut id = String::new();
+    let mut engines = vec![];
+    for start in 0..5 {
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        let mut cfg = engine_cfg(dir.path(), model.clone(), true);
+        cfg.store = Some(Arc::new(store.clone()));
+        h.engine = Engine::new(cfg).unwrap();
+        if start == 0 {
+            // Dangerous mode would not survive the restart (SID-11), an allow rule does.
+            id = h.create(json!({"mode": "manual", "allow": [{"id": "all", "match": "tool", "tool": "*"}]})).await;
+            h.call("turn/send", json!({"session_id": id, "text": "do it"})).await.unwrap();
+        }
+        let running = |log: &str| log.matches("\"tool.started\"").count() == start + 1;
+        let mut log = String::new();
+        for _ in 0..if start < 3 { 100 } else { 15 } {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            log = stewpot_core::store::Store::read_log(&store, &SessionId(id.clone())).unwrap().join("\n");
+            if running(&log) {
+                break;
+            }
+        }
+        // Started once by the user and continued after two crashes; the third is the last.
+        assert_eq!(running(&log), start < 3, "start {start}: {log}");
+        assert_eq!(log.contains("3 times in a row"), start >= 3);
+        assert_eq!(log.matches("\"outcome\":\"unknown\"").count(), start.min(3), "each cut-off call is reported");
+        store = store.snapshot();
+        engines.push(h);
+    }
+    for h in engines {
+        h.engine.shutdown().await;
+    }
+}
+
+/// A damaged log cannot be resumed as it is, but the part before the damage can be continued.
+#[tokio::test]
+async fn a_damaged_session_can_be_salvaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![Message::assistant_text("the answer is 42"), Message::assistant_text("so it was")]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "what is it?").await;
+    h.turn(&id, "really?").await;
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let path = dir.path().join("data/sessions").join(&id).join("events.jsonl");
+    let damaged = std::fs::read_to_string(&path).unwrap().replace("really?", "tampered");
+    std::fs::write(&path, &damaged).unwrap();
+
+    let h = harness_at(dir.path(), model, false);
+    let err = h.call("session/resume", json!({"session_id": id})).await.unwrap_err();
+    assert!(err.message.contains("corrupt"), "{}", err.message);
+    let info = h.call("session/fork", json!({"session_id": id, "salvage": true})).await.unwrap();
+    let log = h.call("events/read", json!({"session_id": info["session_id"]})).await.unwrap().to_string();
+    assert!(log.contains("the answer is 42") && !log.contains("tampered"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged, "the damaged log is left alone");
+}

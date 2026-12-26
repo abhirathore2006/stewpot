@@ -263,8 +263,9 @@ pub async fn run_turn(
     }
 
     s.emit(EventKind::TurnStarted { text, output_schema: output_schema.clone() }, tmeta.clone().with_provenance(from.provenance));
-    // Cleared before any work, so a turn that crashes the server is not continued again and again.
-    if std::mem::take(&mut lock(&s.meta).continue_turn) {
+    // Only the service continues turns: one that a person ran and stopped stays stopped.
+    if rt.cfg.service {
+        lock(&s.meta).unfinished = true;
         s.save_meta();
     }
     {
@@ -457,7 +458,12 @@ pub async fn run_turn(
 
 fn finish(s: &Session, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>) {
     s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone());
-    lock(&s.meta).continue_turn = reason == "shutdown";
+    {
+        let mut m = lock(&s.meta);
+        m.unfinished &= reason == "shutdown";
+        m.crashes = 0;
+    }
+    s.save_notes();
     lock(&s.live).state = SessionState::Idle;
     *lock(&s.turn) = None;
     let _ = s.log.sync();

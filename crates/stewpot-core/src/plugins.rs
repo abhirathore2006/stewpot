@@ -524,7 +524,7 @@ pub struct SessionEcosystem {
 /// what loaded in `cfg` (and so in `config.loaded`). Gated by the `skills`,
 /// `memory` and `import.cross_harness` flags.
 pub async fn session_ecosystem(
-    data_dir: &Path,
+    memory_root: &Path,
     custom_store: Option<Arc<dyn MemoryStore>>,
     owner: &str,
     session: &stewpot_protocol::SessionId,
@@ -561,7 +561,7 @@ pub async fn session_ecosystem(
 
     if on("memory") {
         let store: Arc<dyn MemoryStore> =
-            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(data_dir, owner, &env.workspace, Some(session))));
+            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, owner, &env.workspace, Some(session))));
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
@@ -605,7 +605,7 @@ impl crate::Engine {
     pub fn memory_store(&self, owner: &str, workspace: &Path) -> Arc<dyn MemoryStore> {
         match &self.config().memory {
             Some(m) => m.clone(),
-            None => Arc::new(FileMemoryStore::new(&self.config().data_dir, owner, &crate::paths::normalize(workspace), None)),
+            None => Arc::new(FileMemoryStore::new(&self.config().memory_root(), owner, &crate::paths::normalize(workspace), None)),
         }
     }
 }

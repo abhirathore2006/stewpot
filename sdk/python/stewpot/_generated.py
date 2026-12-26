@@ -1786,6 +1786,10 @@ class _SessionForkParamsOptional(TypedDict, total=False):
     #: Fork after this event; defaults to the latest.
     from_seq: Optional[int]
 
+    #: Fork a session whose log is damaged, from the events before the damage. The damaged log
+    #: is left as it is.
+    salvage: bool
+
 
 class SessionForkParams(_SessionForkParamsOptional):
     """`session/fork` parameters."""

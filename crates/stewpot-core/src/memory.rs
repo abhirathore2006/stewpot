@@ -56,14 +56,14 @@ pub struct FileMemoryStore {
 }
 
 impl FileMemoryStore {
-    /// A store for one owner and workspace, under `<data_dir>/memory`. Without a
-    /// session the `session` scope is unavailable.
-    pub fn new(data_dir: &Path, owner: &str, workspace: &Path, session: Option<&SessionId>) -> Self {
+    /// A store for one owner and workspace, in the folder `root`. Without a session the
+    /// `session` scope is unavailable.
+    pub fn new(root: &Path, owner: &str, workspace: &Path, session: Option<&SessionId>) -> Self {
         let ws = crate::paths::to_policy_path(workspace);
         let base = workspace.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "root".into());
         let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(32).collect();
         FileMemoryStore {
-            owner_root: data_dir.join("memory").join(safe_component(owner)),
+            owner_root: root.join(safe_component(owner)),
             project_key: format!("{base}-{}", &crate::ids::sha256_hex(ws.as_bytes())[..12]),
             session: session.map(|s| s.0.clone()),
             write_lock: Mutex::new(()),

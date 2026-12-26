@@ -42,9 +42,9 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-17 | **Easy install** | Missing. Development image only | One small image and a Compose file, first-run setup, upgrades |
-| CLD-1 | **Replaceable storage** | Partial. Session logs, records, timers, schedules, checkpoints and locks go through one `Store` interface, with files as default and a shared test suite for backends | Access tokens and memory still use files directly |
+| CLD-1 | **Replaceable storage** | Partial. Session logs, records, timers, schedules, checkpoints and locks go through one `Store` interface, with files as default and a shared test suite for backends. The folders for sessions, scratchpads and memory can be set, or be temporary | Access tokens and memory still use files directly |
 | CLD-33 | **Postgres and S3-compatible backends** | Missing | Built on CLD-1; moving between backends without losing the hash chain |
-| CLD-34 | **Backup, restore and export** | Missing | One command each; a restore must not restart paused agents |
+| CLD-34 | **Backup, restore and export** | Partial. A damaged session can be continued from the part before the damage | Backup, restore and export, one command each; a restore must not restart paused agents |
 | CLD-18 | **Event format ready for growth** | Built. Events carry the writer number and their cause; the first event carries the owner and agent. The hash covers the stored text, so logs still verify after the format grows | |
 | CLD-15 | **Safe restarts** | Built. `/healthz` and `/readyz`; on SIGTERM the current step finishes, and the service continues the turn when it starts again | |
 | CLD-35 | **Sandbox that works inside a container** | Partial. Works in Docker only with security options loosened | A setup that is safe by default on common hosts, and a clear refusal when it is not |
@@ -59,7 +59,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-9 | **Approvals that wait for days** | Partial. Expire to "reject" after 5 minutes by default; held in memory | Saved, survive a restart, answerable from any client |
 | CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
 | CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session | Daily limits per agent; stop everything at once, subagents included |
-| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown" | Limit repeated recovery of a turn that keeps crashing |
+| CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row | Idempotency keys that survive a restart |
 
 ### Orchestration
 

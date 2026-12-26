@@ -28,7 +28,7 @@ pub struct Common {
     /// State directory (default ~/.stewpot).
     #[arg(long, global = true, env = "STEWPOT_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
-    /// Scratchpad root (default: the OS cache directory).
+    /// Scratchpad root (default: from config, or the user data folder).
     #[arg(long, global = true, env = "STEWPOT_SCRATCH_DIR")]
     pub scratch_dir: Option<PathBuf>,
     /// Replace the model with a scripted fake (testing).
@@ -45,10 +45,14 @@ enum Cmd {
     Run(run::RunArgs),
     /// Resume a session by ID or name.
     Resume {
-        /// Session ID or name.
+        /// Session ID or name, or `last` for the latest one in this folder (the default).
+        #[arg(default_value = "last")]
         session: String,
         /// Prompt to send after resuming.
         prompt: Option<String>,
+        /// If the session's log is damaged, continue from the part before the damage, as a new session.
+        #[arg(long)]
+        salvage: bool,
         #[command(flatten)]
         opts: run::TurnOpts,
     },
@@ -288,7 +292,7 @@ async fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
     let common = cli.common;
     match cli.cmd {
         Cmd::Run(args) => run::run(&common, args).await,
-        Cmd::Resume { session, prompt, opts } => run::resume(&common, session, prompt, opts).await,
+        Cmd::Resume { session, prompt, salvage, opts } => run::resume(&common, session, prompt, salvage, opts).await,
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Trust { path, list } => {
             let cfg = setup::engine_config(&common)?;
@@ -581,7 +585,12 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!("stewpot {}", env!("CARGO_PKG_VERSION"));
     println!("protocol {}", stewpot_protocol::PROTOCOL_VERSION);
     println!("data dir   {}", cfg.data_dir.display());
+    match &cfg.store {
+        None => println!("sessions   {}", cfg.data_dir.join("sessions").display()),
+        Some(s) => println!("sessions   {}", s.local_paths().first().map_or("in memory only: gone when the process ends".into(), |p| p.join("sessions").display().to_string())),
+    }
     println!("scratch    {}", cfg.scratch_dir.display());
+    println!("memory     {}", cfg.memory_root().display());
     println!();
     println!("{}", stewpot_sandbox::availability_report());
     println!();

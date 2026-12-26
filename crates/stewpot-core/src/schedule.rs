@@ -23,6 +23,7 @@ use stewpot_protocol::{
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::engine::ClientCtx;
+use crate::eventlog::EventMeta;
 use crate::ids::{now, parse_time};
 use crate::runtime::Runtime;
 use crate::session::lock;
@@ -572,25 +573,47 @@ async fn tick(rt: &Arc<Runtime>) {
     }
 }
 
-/// Continue turns the last shutdown cut short. Subagents are left alone: their parent continues
-/// and starts new ones if it still needs them.
+/// Crashes in a row after which a turn is given up on.
+const MAX_CRASHES: u32 = 3;
+
+/// Continue turns this service was running when it stopped or crashed. Subagents are left
+/// alone: their parent continues and starts new ones if it still needs them.
 async fn continue_turns(rt: &Arc<Runtime>) {
     let cut_short = |m: &crate::session::SessionMeta| {
-        m.continue_turn && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
+        m.unfinished && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
     };
     for m in rt.all_meta().into_iter().filter(cut_short) {
         let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
-        match crate::dispatch::live_session(rt, &client, &m.session_id).await {
-            Ok(s) => crate::extras::wake(
-                rt,
-                &s,
-                "restart".into(),
-                "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
-                 whose outcome is unknown may have run: check before you repeat anything that has side effects.]"
-                    .into(),
-            ),
-            Err(e) => tracing::warn!(session = %m.session_id, "could not continue after the restart: {}", e.message),
+        let s = match crate::dispatch::live_session(rt, &client, &m.session_id).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(session = %m.session_id, "could not continue after the restart: {}", e.message);
+                continue;
+            }
+        };
+        // Counted before any work and reset when a turn ends, so a turn that takes the service
+        // down with it is not continued forever.
+        let crashes = {
+            let mut m = lock(&s.meta);
+            m.crashes += 1;
+            m.unfinished = m.crashes < MAX_CRASHES;
+            m.crashes
+        };
+        s.save_meta();
+        if crashes >= MAX_CRASHES {
+            let message = format!("The service stopped {crashes} times in a row during this turn, so it will not be continued. Send a message to go on.");
+            tracing::error!(session = %s.id, "{message}");
+            s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
+            continue;
         }
+        crate::extras::wake(
+            rt,
+            &s,
+            "restart".into(),
+            "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
+             whose outcome is unknown may have run: check before you repeat anything that has side effects.]"
+                .into(),
+        );
     }
 }
 

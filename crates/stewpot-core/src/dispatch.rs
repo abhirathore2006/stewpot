@@ -184,14 +184,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "message/send" => ok(message_send(rt, client, params(p)?).await?),
         "scratch/list" => {
             let r: SessionRef = params(p)?;
-            check_visible(rt, client, &r.session_id)?;
-            let root = rt.cfg.scratch_dir.join(&r.session_id.0);
+            let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
             ok(ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root) })
         }
         "scratch/read" => {
             let r: ScratchReadParams = params(p)?;
-            check_visible(rt, client, &r.session_id)?;
-            let root = rt.cfg.scratch_dir.join(&r.session_id.0);
+            let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
             let path = crate::scratch::resolve(&root, &r.path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
             let bytes = std::fs::read(&path).map_err(|_| RpcError::not_found("no such scratch file"))?;
             ok(ScratchReadResult { content: String::from_utf8_lossy(&bytes).into_owned() })
@@ -338,7 +336,9 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         session_approved: vec![],
         client_tools: vec![],
         closed: false,
-        continue_turn: false,
+        scratch: None,
+        unfinished: false,
+        crashes: 0,
         last_seq: 0,
     };
     let _g = rt.open_lock.lock().await;
@@ -370,7 +370,12 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
 
 async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionForkParams) -> Result<SessionInfo, RpcError> {
     let parent = check_visible(rt, client, &p.session_id)?;
-    let events = rt.events(&p.session_id).map_err(|e| RpcError::internal(e.to_string()))?;
+    let events = if p.salvage {
+        crate::eventlog::read_undamaged(&*rt.store, &p.session_id)
+    } else {
+        rt.events(&p.session_id)
+    }
+    .map_err(|e| RpcError::internal(e.to_string()))?;
     let upto = p.from_seq.unwrap_or_else(|| events.last().map(|e| e.seq).unwrap_or(0));
     if upto > events.last().map(|e| e.seq).unwrap_or(0) {
         return Err(RpcError::invalid_params("from_seq is past the end of the log"));
@@ -391,11 +396,13 @@ async fn fork_from(
     meta.name = None;
     meta.created_at = now();
     meta.closed = false;
-    meta.continue_turn = false;
+    meta.scratch = None;
+    meta.unfinished = false;
+    meta.crashes = 0;
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
     // A fork gets a copy of the scratchpad (SCR-5).
-    let _ = crate::scratch::copy(&rt.cfg.scratch_dir.join(&parent.session_id.0), &rt.cfg.scratch_dir.join(&id.0));
+    let _ = crate::scratch::copy(&rt.scratch_of(parent), &rt.cfg.scratch_dir.join(&id.0));
     let _g = rt.open_lock.lock().await;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     for e in events.iter().filter(|e| e.seq <= upto) {

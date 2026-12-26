@@ -50,13 +50,30 @@ impl Runtime {
             std::fs::create_dir_all(d)?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                // Someone else may have made the folder first, for example in a shared /tmp.
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                if std::fs::metadata(d)?.uid() != unsafe { libc::geteuid() } {
+                    anyhow::bail!("{} belongs to another user", d.display());
+                }
                 let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
             }
         }
         cfg.data_dir = crate::paths::normalize(&cfg.data_dir);
         cfg.scratch_dir = crate::paths::normalize(&cfg.scratch_dir);
+        if let Some(d) = &cfg.memory_dir {
+            std::fs::create_dir_all(d)?;
+            cfg.memory_dir = Some(crate::paths::normalize(d));
+        }
         let store = cfg.store.clone().unwrap_or_else(|| Arc::new(FileStore::new(&cfg.data_dir)));
+        // Tools may write to scratchpads but never touch Stewpot's own state, so neither can
+        // contain the other.
+        let state = [vec![cfg.data_dir.clone()], store.local_paths(), cfg.memory_dir.iter().cloned().collect()].concat();
+        for d in state.iter().map(|d| crate::paths::normalize(d)) {
+            if d.starts_with(&cfg.scratch_dir) || cfg.scratch_dir.starts_with(&d) {
+                anyhow::bail!("the scratch folder {} and the state folder {} must not be inside one another", cfg.scratch_dir.display(), d.display());
+            }
+        }
         let rt = Arc::new(Runtime {
             cfg,
             store,
@@ -172,9 +189,27 @@ impl Runtime {
         }
     }
 
+    /// Folders holding Stewpot's own state besides `data_dir`.
+    pub fn state_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = self.store.local_paths();
+        dirs.extend(self.cfg.memory_dir.clone());
+        dirs.iter().map(|d| crate::paths::normalize(d)).filter(|d| !d.starts_with(&self.cfg.data_dir)).collect()
+    }
+
+    /// The scratchpad of a session: the folder it was given when it started. Sessions from
+    /// before that was recorded are looked for where scratchpads used to go.
+    pub fn scratch_of(&self, m: &SessionMeta) -> PathBuf {
+        if let Some(d) = &m.scratch {
+            return PathBuf::from(d);
+        }
+        let here = self.cfg.scratch_dir.join(&m.session_id.0);
+        let old = crate::engine::old_scratch_dir(&self.cfg.home).join(&m.session_id.0);
+        if !here.exists() && old.exists() { old } else { here }
+    }
+
     /// Remove scratchpads of sessions closed longer ago than the retention period (SCR-9, STB-11).
     fn cleanup_scratch(&self) {
-        let retention = std::time::Duration::from_secs(14 * 24 * 3600);
+        let retention = self.cfg.scratch_retention;
         let Ok(rd) = std::fs::read_dir(&self.cfg.scratch_dir) else { return };
         for e in rd.flatten() {
             let id = SessionId(e.file_name().to_string_lossy().into_owned());

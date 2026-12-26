@@ -28,8 +28,13 @@ use crate::tool::Tool;
 pub struct EngineConfig {
     /// State directory: sessions, tokens, audit (`~/.stewpot`).
     pub data_dir: PathBuf,
-    /// Scratchpad root, outside any workspace (SCR-1).
+    /// Scratchpad root, outside any workspace and outside `data_dir` (SCR-1). New sessions get
+    /// a folder here; a session keeps the folder it started with.
     pub scratch_dir: PathBuf,
+    /// How long the scratchpad of a closed session is kept (SCR-9).
+    pub scratch_retention: std::time::Duration,
+    /// Where memory is kept. `None` uses `memory` in `data_dir`.
+    pub memory_dir: Option<PathBuf>,
     /// Home directory, for `~/` expansion and default deny rules.
     pub home: PathBuf,
     /// Model providers.
@@ -65,14 +70,29 @@ pub struct EngineConfig {
     pub service: bool,
 }
 
+/// Where scratchpads go by default: a place the system does not clean, so they are still there
+/// when a session is resumed (SCR-5).
+fn default_scratch_dir(home: &std::path::Path) -> PathBuf {
+    // Not `Application Support` on a Mac: agents forget to quote the space in shell commands.
+    let base = if cfg!(target_os = "macos") { None } else { dirs::data_local_dir() };
+    base.unwrap_or_else(|| home.join(".local").join("share")).join("stewpot").join("scratch")
+}
+
+/// Where scratchpads went before sessions recorded their folder.
+pub(crate) fn old_scratch_dir(home: &std::path::Path) -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(|| home.join(".cache")).join("stewpot").join("scratch")
+}
+
 impl EngineConfig {
     /// Defaults rooted at the user's home directory.
     pub fn from_home() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let scratch = dirs::cache_dir().unwrap_or_else(|| home.join(".cache")).join("stewpot").join("scratch");
+        let scratch = default_scratch_dir(&home);
         EngineConfig {
             data_dir: home.join(".stewpot"),
             scratch_dir: scratch,
+            scratch_retention: std::time::Duration::from_secs(14 * 24 * 3600),
+            memory_dir: None,
             home,
             providers: ProviderRegistry::new(),
             sandbox: Arc::new(NoSandbox),
@@ -89,6 +109,13 @@ impl EngineConfig {
             shutdown_grace: std::time::Duration::ZERO,
             service: false,
         }
+    }
+}
+
+impl EngineConfig {
+    /// The folder memory is kept in.
+    pub fn memory_root(&self) -> PathBuf {
+        self.memory_dir.clone().unwrap_or_else(|| self.data_dir.join("memory"))
     }
 }
 
