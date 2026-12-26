@@ -136,6 +136,9 @@ details > summary { cursor: pointer; }
 .tickets { display: grid; gap: 1rem; max-width: 46rem; }
 .ticket pre { max-height: 16rem; overflow: auto; }
 
+/* One-line steps are cut to the width of the screen. A grid column would grow to fit them. */
+.session, .log, .ticket, .tickets, .stack { grid-template-columns: minmax(0, 1fr); }
+
 /* A session */
 #screen:has(.session) { padding-bottom: 0; }
 .session { display: grid; grid-template-rows: auto 1fr auto; min-height: calc(100vh - 1.75rem); min-height: calc(100dvh - 1.75rem); }

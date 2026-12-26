@@ -36,6 +36,21 @@ fn call(tool: &str, input: &serde_json::Value) -> String {
     short(&format!("{} {}", tool.trim_start_matches("core."), main.unwrap_or_default()))
 }
 
+/// What a turn is about when the harness started it by itself. Its text is written for the model.
+fn started_by(cause: Option<&str>, sender: &str) -> Option<String> {
+    let cause = cause?;
+    let what = match cause.split(':').next()? {
+        "message" if cause == "message:kept" => "messages that came in earlier",
+        "message" => return Some(format!("a message from {sender}")),
+        "restart" => "going on after a restart",
+        "agent" => "going on after a pause",
+        "timer" => "a timer it set",
+        "task" => "the result of a background task",
+        _ => return None,
+    };
+    Some(what.into())
+}
+
 /// What a session is doing, from the events of its latest turn.
 fn now(events: Vec<Event>) -> Now {
     let last = events.last().map(|e| e.ts.clone());
@@ -48,7 +63,7 @@ fn now(events: Vec<Event>) -> Now {
             EventKind::MessageReceived { from, .. } => sender = from,
             EventKind::TurnStarted { text, .. } => {
                 (calls, asked) = (BTreeMap::new(), vec![]);
-                n = Now { activity: Activity::Working, detail: if e.cause.is_some_and(|c| c.starts_with("message:")) { format!("a message from {sender}") } else { short(&text) }, since: Some(e.ts), ..Now::default() };
+                n = Now { activity: Activity::Working, detail: started_by(e.cause.as_deref(), &sender).unwrap_or_else(|| short(&text)), since: Some(e.ts), ..Now::default() };
             }
             EventKind::TurnFinished { .. } => {
                 // Subagents in the background go on after the turn.
@@ -163,4 +178,31 @@ pub(crate) async fn set_state(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_
         }
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_the_harness_starts_are_named_in_plain_words() {
+        let turn = |cause: Option<&str>| {
+            let event = |seq: u64, cause: Option<&str>, kind: serde_json::Value| {
+                let mut e = serde_json::json!({"session_id": "s", "seq": seq, "ts": "2026-01-01T00:00:00Z", "provenance": "system", "cause": cause});
+                e.as_object_mut().unwrap().extend(kind.as_object().unwrap().clone());
+                serde_json::from_value::<Event>(e).unwrap()
+            };
+            let received = serde_json::json!({"type": "message.received", "message_id": "m", "from": "ann", "text": "hi", "hops": 0});
+            let started = serde_json::json!({"type": "turn.started", "text": "[Stewpot: for the model]"});
+            now(vec![event(1, None, received), event(2, cause, started)]).detail
+        };
+        assert_eq!(turn(Some("message:msg_1")), "a message from ann");
+        assert_eq!(turn(Some("message:kept")), "messages that came in earlier");
+        for cause in ["restart", crate::context::WAITED, "agent:resumed", "timer:t1", "task:t1"] {
+            assert!(!turn(Some(cause)).contains("Stewpot"), "{cause}");
+        }
+        // What a person or a schedule asked is shown as it is.
+        assert_eq!(turn(None), "[Stewpot: for the model]");
+        assert_eq!(turn(Some("schedule:daily")), "[Stewpot: for the model]");
+    }
 }
