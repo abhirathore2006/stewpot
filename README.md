@@ -173,6 +173,7 @@ everything it needs. Put the address behind a proxy with HTTPS, on another host 
 
 ```sh
 stewpot service --web 127.0.0.1:7343 --artifacts 127.0.0.1:7400
+stewpot web login --open                     # signs in the browser on this computer
 stewpot web login                            # prints a link that signs one browser in; it works once, for 10 minutes
 stewpot web devices                          # who is signed in
 stewpot web revoke tok_…                     # or --all; open pages stop within seconds

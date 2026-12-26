@@ -892,7 +892,8 @@ fn hidden_line() -> Result<String> {
     done.map(|()| line)
 }
 
-fn open_browser(url: &str) {
+/// Whether the program that opens browsers could be started.
+fn open_browser(url: &str) -> bool {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {
@@ -901,7 +902,7 @@ fn open_browser(url: &str) {
         ("xdg-open", &[])
     };
     let quiet = std::process::Stdio::null;
-    let _ = std::process::Command::new(program).args(args).arg(url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn();
+    std::process::Command::new(program).args(args).arg(url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
 }
 
 fn doctor(common: &Common) -> Result<std::process::ExitCode> {

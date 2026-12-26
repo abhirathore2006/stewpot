@@ -9,7 +9,11 @@ use crate::{setup, Common};
 #[derive(Subcommand)]
 pub enum WebCmd {
     /// Print a link that signs one browser in. It works once, for ten minutes.
-    Login,
+    Login {
+        /// Open the link in this computer's browser and sign it in, without a click.
+        #[arg(long)]
+        open: bool,
+    },
     /// List the browsers that are signed in.
     Devices,
     /// Sign a browser out. Its open pages stop within seconds.
@@ -28,9 +32,18 @@ pub fn main(common: &Common, cmd: WebCmd) -> Result<()> {
     std::fs::create_dir_all(&data)?;
     let issuer = TokenIssuer::open(&data)?;
     match cmd {
-        WebCmd::Login => {
+        WebCmd::Login { open } => {
             let url = stewpot_auth::web_url(&data)?.context("the web app has not been started here yet; run: stewpot service --web 127.0.0.1:7343")?;
             let code = issuer.create_login_code(&stewpot_server::current_user())?;
+            if open {
+                // Only for a browser we open ourselves. A printed link asks for a click, so that a
+                // chat app or mail scanner that opens it does not use it up.
+                if !crate::open_browser(&format!("{url}/#code={code}&now=1")) {
+                    bail!("could not open a browser; run `stewpot web login` and open the link yourself");
+                }
+                println!("Opened {url} in your browser.");
+                return Ok(());
+            }
             eprintln!("Open this link in the browser you want to sign in. It works once, for {} minutes:\n", LOGIN_CODE_TTL.as_secs() / 60);
             // After the #, so it never reaches a server, a proxy or their logs.
             println!("{url}/#code={code}");

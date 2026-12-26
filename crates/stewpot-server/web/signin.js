@@ -17,7 +17,8 @@ function help(problem) {
 }
 
 async function start() {
-  code = new URLSearchParams(location.hash.slice(1)).get('code');
+  const link = new URLSearchParams(location.hash.slice(1));
+  code = link.get('code');
   // Out of the address bar and the history before anything else.
   if (location.hash) history.replaceState(null, '', '/');
   if (code) {
@@ -26,6 +27,8 @@ async function start() {
     $('device').value = deviceName();
     $('form').hidden = false;
     $('device').focus();
+    // Set by `stewpot web login --open`: the owner has already said yes in the terminal.
+    if (link.get('now') === '1') $('form').requestSubmit();
     return;
   }
   // Links from other sites arrive without the cookie, so a signed-in browser can land here.

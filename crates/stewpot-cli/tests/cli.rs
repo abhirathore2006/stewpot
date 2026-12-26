@@ -306,6 +306,39 @@ fn a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked() {
     assert!(web(&["devices"]).1.contains("no browser is signed in"));
 }
 
+/// A stand-in for the browser opener, so that the test opens nothing on the screen.
+#[cfg(unix)]
+#[test]
+fn login_can_open_the_browser_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(json!({"steps": []}));
+    let mut child = Running(f.cmd().args(["service", "--web", "127.0.0.1:0"]).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
+    lines.find(|l| l.contains("service running")).unwrap();
+    let bin = f.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let login = || f.cmd().args(["web", "login", "--open"]).env("PATH", &bin).stdin(Stdio::null()).output().unwrap();
+    assert!(!login().status.success(), "no program opens browsers here");
+    let opened = bin.join("url");
+    for name in ["open", "xdg-open"] {
+        let p = bin.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\necho \"$1\" > '{}'\n", opened.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let o = login();
+    assert!(o.status.success());
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("code="), "the code is not printed");
+    let mut url = String::new();
+    for _ in 0..100 {
+        url = std::fs::read_to_string(&opened).unwrap_or_default();
+        if url.ends_with('\n') {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(url.starts_with("http://127.0.0.1:") && url.contains("/#code=") && url.ends_with("&now=1\n"), "{url}");
+}
+
 #[test]
 fn published_pages_never_share_the_web_apps_address() {
     let f = Fixture::new(json!({"steps": []}));
