@@ -555,7 +555,12 @@ impl Conn {
             mcp_servers: self.mcp_servers(params),
             name: None,
         };
-        let info = create_session(&self.engine, &self.ctx, spec).await?;
+        // The operator allowed the editor's MCP servers, which takes more than the editor's own scopes.
+        let mut ctx = self.ctx.clone();
+        if !spec.mcp_servers.is_empty() {
+            ctx.scopes.push(Scope::Administer);
+        }
+        let info = create_session(&self.engine, &ctx, spec).await?;
         self.attach(&info, info.last_seq + 1).await?;
         Ok(json!({field::SESSION_ID: info.session_id, "modes": Self::modes(info.mode), "configOptions": self.config_options(&info)}))
     }

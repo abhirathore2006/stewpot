@@ -2439,3 +2439,29 @@ async fn only_the_user_answers_a_question() {
     let count = |f: fn(&EventKind) -> bool| events.iter().filter(|e| f(&e.kind)).count();
     assert_eq!(count(|k| matches!(k, EventKind::QuestionRequested { .. })), count(|k| matches!(k, EventKind::QuestionResolved { .. })));
 }
+
+#[tokio::test]
+async fn only_an_administrator_brings_mcp_servers_and_only_who_answers_brings_allow_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![call("c1", "core__edit", json!({"path": "scratch:notes.md", "old_string": "The agent keeps", "new_string": "Remember the milk. The agent keeps"}))]);
+    let mut h = harness_at(dir.path(), model, true);
+    let ws = h.ws.display().to_string();
+    let server = json!([{"name": "x", "command": "/usr/bin/true"}]);
+    let web = [Scope::ReadEvents, Scope::SendTurns, Scope::AnswerApprovals, Scope::ChangeMode, Scope::ManageConfig, Scope::ManageSchedules];
+    h.client.scopes = web.to_vec();
+    let session = json!({"workspace": ws, "mcp_servers": server});
+    let e = h.call("session/create", session.clone()).await.unwrap_err();
+    assert_eq!(e.kind(), stewpot_protocol::ErrorCode::Forbidden);
+    let e = h.call("agent/create", json!({"name": "a", "description": "d", "session": session})).await.unwrap_err();
+    assert_eq!(e.kind(), stewpot_protocol::ErrorCode::Forbidden);
+    assert_eq!(h.call("session/list", json!({})).await.unwrap()["sessions"], json!([]), "nothing was made");
+
+    let allow = json!({"workspace": ws, "allow": [{"id": "sh", "match": "tool", "tool": "core.shell"}]});
+    h.client.scopes = vec![Scope::ReadEvents, Scope::SendTurns];
+    let e = h.call("session/create", allow.clone()).await.unwrap_err();
+    assert_eq!(e.kind(), stewpot_protocol::ErrorCode::Forbidden, "{e:?}");
+    h.call("session/create", json!({"workspace": ws})).await.unwrap();
+
+    h.client.scopes = Scope::ALL.to_vec();
+    h.call("session/create", session).await.unwrap();
+}

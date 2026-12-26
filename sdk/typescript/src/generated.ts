@@ -1766,7 +1766,7 @@ export interface SessionCreateParams {
   acknowledge_no_sandbox?: boolean;
   /** Agent this session belongs to. */
   agent?: string | null;
-  /** Extra allow rules. */
+  /** Extra allow rules. They need the answer_approvals scope. */
   allow?: RuleSpec[];
   /** Budgets. */
   budgets?: Budgets;
@@ -1778,7 +1778,10 @@ export interface SessionCreateParams {
   flags?: FlagSetting[];
   /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
   idempotency_key?: string | null;
-  /** MCP servers to connect, by name from loaded config, plus inline definitions. */
+  /**
+   * MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
+   * one with a command is a program that runs as the user, outside the sandbox.
+   */
   mcp_servers?: McpServerSpec[];
   /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). */
   mode?: Mode | null;

@@ -267,7 +267,7 @@ pub struct SessionCreateParams {
     /// Extra deny rules.
     #[serde(default)]
     pub deny: Vec<RuleSpec>,
-    /// Extra allow rules.
+    /// Extra allow rules. They need the answer_approvals scope.
     #[serde(default)]
     pub allow: Vec<RuleSpec>,
     /// Flag settings (SDK session option).
@@ -282,7 +282,8 @@ pub struct SessionCreateParams {
     /// Agent this session belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// MCP servers to connect, by name from loaded config, plus inline definitions.
+    /// MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
+    /// one with a command is a program that runs as the user, outside the sandbox.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
     /// Acknowledge that no sandbox backend is available (SBX-7).

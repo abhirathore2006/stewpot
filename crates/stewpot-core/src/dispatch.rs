@@ -436,6 +436,16 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
 const MAX_KEY: usize = 200;
 
 async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
+    // Such a server is a program that runs as the user, outside the sandbox and before anyone is
+    // asked, or an address inside the network. Who may only send messages cannot bring one, nor can
+    // a signed-in browser. Servers from the user's own configuration need nothing.
+    if !p.mcp_servers.is_empty() && !client.has(Scope::Administer) {
+        return Err(RpcError::forbidden("bringing MCP servers needs the administer scope; add them to the configuration of the computer that runs Stewpot instead"));
+    }
+    // An allow rule answers approvals in advance.
+    if !p.allow.is_empty() && !client.has(Scope::AnswerApprovals) {
+        return Err(RpcError::forbidden("allow rules need the answer_approvals scope"));
+    }
     let ws = std::path::Path::new(&p.workspace);
     if !ws.is_absolute() {
         return Err(RpcError::invalid_params("workspace must be an absolute path"));

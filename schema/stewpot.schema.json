@@ -4635,7 +4635,7 @@
         },
         "allow": {
           "default": [],
-          "description": "Extra allow rules.",
+          "description": "Extra allow rules. They need the answer_approvals scope.",
           "items": {
             "$ref": "#/$defs/RuleSpec"
           },
@@ -4679,7 +4679,7 @@
         },
         "mcp_servers": {
           "default": [],
-          "description": "MCP servers to connect, by name from loaded config, plus inline definitions.",
+          "description": "MCP servers to connect besides those of the loaded configuration. Needs the administer scope:\none with a command is a program that runs as the user, outside the sandbox.",
           "items": {
             "$ref": "#/$defs/McpServerSpec"
           },
