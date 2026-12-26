@@ -50,6 +50,7 @@ PAGES = [
     ("Reference", [
         ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
+        ("copies.md", "Own copies", "docs/copies.md"),
         ("storage.md", "Postgres and S3", "docs/storage.md"),
         ("standards.md", "Standards", "docs/standards.md"),
         ("threat-model.md", "Threat model", "docs/threat-model.md"),

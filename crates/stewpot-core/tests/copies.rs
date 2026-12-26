@@ -688,6 +688,24 @@ async fn work_outlives_its_session() {
     assert_eq!(h.apply(&id, json!({})).await.files, ["a"]);
 }
 
+/// A file where a folder was, and the other way round.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_folders_change_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    h.write("file", "f\n");
+    h.write("folder/x", "x\n");
+    h.write("both/x", "x\n");
+    let (s, id, _) = h.copied(json!({})).await;
+    h.fine(&s, &["sh rm file && mkdir file && echo in > file/in; rm -r folder both && echo f > folder && echo f > both"]).await;
+    h.write("both/user", "u\n");
+    h.apply(&id, json!({})).await;
+    // The folder had to go first.
+    h.apply(&id, json!({})).await;
+    assert_eq!((h.read("file/in").unwrap().as_str(), h.read("folder").unwrap().as_str(), h.read("both/user").unwrap().as_str()), ("in\n", "f\n", "u\n"));
+    assert_eq!(seen(&h.diff(&id).await.changes), [("both", Replace, true)]);
+}
+
 /// Another person's copies do not exist for a client, and one limited to some sessions may only look.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_do_what() {

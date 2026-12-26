@@ -90,5 +90,7 @@ Both are `workspace.conflict` events in the log. It works between processes on o
 programs are noticed by the content of the file. Every lock ends with the process that holds it, so a session that dies blocks
 nobody.
 
-Limits: an edit of a file the session never read is not stopped, because the text it replaces has to match exactly. There are no
-separate copies to work in yet: sessions and subagents all work in the same folder.
+Limits: an edit of a file the session never read is not stopped, because the text it replaces has to match exactly.
+
+To keep agents out of each other's way altogether, give each its [own copy](copies.md). Everything on this page works in a copy
+too, for the files of the copy.

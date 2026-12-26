@@ -743,7 +743,7 @@ impl Copies {
                 // Folders that are empty now, unless the copy has them too.
                 let mut up = i.path.as_str();
                 while let Some((d, _)) = up.rsplit_once('/') {
-                    if mine.meta(d)?.is_some() || theirs.remove_dir(d).is_err() {
+                    if mine.meta(d)?.is_some_and(|m| m.kind == Kind::Dir) || theirs.remove_dir(d).is_err() {
                         break;
                     }
                     up = d;
@@ -949,7 +949,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
         let (rt2, m2) = (rt.clone(), m.clone());
         let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &m2.params.deny)).await?;
         let e = enter(rt, m, place, rules).await?;
-        out.id = Some(place.id.clone()).filter(|_| e.new);
+        out.id = e.new.then(|| place.id.clone());
     }
     Ok(out)
 }

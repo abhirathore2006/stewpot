@@ -22,7 +22,7 @@ code and its tests on 27 December 2026.
 | [MCP](#mcp) | 16 | 0 | 6 | 11 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 18 | 2 | 7 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 11 | 1 | 6 | 2 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 18 | 2 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 3 | 0 | 4 | 2 |
@@ -37,8 +37,8 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 0 | 5 |
-| **All 371** | **225** | **16** | **89** | **41** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 1 | 4 |
+| **All 371** | **226** | **16** | **90** | **39** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,10 +55,9 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
-| 2 | **No separate copies to work in** (SUB-5, CLD-55) | Agents in one folder notice each other's changes, but still get in each other's way | Medium |
-| 3 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 4 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 5 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 2 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
+| 3 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
+| 4 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -388,7 +387,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-2 | Built | `invariants::child_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::subagent_child_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
-| SUB-5 | Missing | Subagents share the folder. Changes to the same file are noticed: STB-7 |
+| SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
 | SUB-6 | Built | `longrun::subagent_returns_its_answer_to_the_parent` |
 | TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
 | TASK-2 | Partial | `longrun::background_subagent_reports_later`. Progress is never filled in |
@@ -489,7 +488,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-8 | Partial | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. An MCP server that dies later shows only in the next call to it |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open` |
-| STB-11 | Partial | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Programs left by a Stewpot that was killed are not looked for |
+| STB-11 | Partial | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs left by a Stewpot that was killed are not looked for |
 | STB-12 | Partial | `schema::document_has_every_method_and_event` and all others run on Linux and macOS. On Windows a failure is only reported |
 
 ## Feature flags and releases
@@ -641,7 +640,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-55 | Missing | There are no separate copies |
+| CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy, and only on the command line: nothing in the web page and the desktop app |
 | CLD-56 | Missing |  |
 | CLD-57 | Missing |  |
 | CLD-58 | Missing |  |
@@ -658,6 +657,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
+| copies | [crates/stewpot-core/tests/copies.rs](../crates/stewpot-core/tests/copies.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |
 | backup | [crates/stewpot-core/src/backup.rs](../crates/stewpot-core/src/backup.rs) |
