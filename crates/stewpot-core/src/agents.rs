@@ -46,7 +46,7 @@ fn load(rt: &Runtime) -> Vec<Record> {
 
 /// Change the records under the lock.
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Record>) -> Result<T, RpcError>) -> Result<T, RpcError> {
-    let _g = lock(&rt.longrun.agents);
+    let _g = store::wait_lock(&*rt.store, "agents").map_err(|e| RpcError::internal(e.to_string()))?;
     let mut all = load(rt);
     let out = f(&mut all)?;
     store::put_json(&*rt.store, KEY, &all).map_err(|e| RpcError::internal(format!("could not save agents: {e}")))?;
@@ -90,6 +90,7 @@ fn info(rt: &Arc<Runtime>, r: &Record) -> AgentInfo {
         session_id: r.session_id.clone(),
         working: live.is_some_and(|s| lock(&s.turn).is_some()),
         usage,
+        today: spent(rt, r),
         created_at: r.created_at.clone(),
     }
 }
@@ -195,6 +196,98 @@ pub(crate) fn lead(rt: &Arc<Runtime>, client: &ClientCtx, name: &str, leader: Op
         Ok(all[i].clone())
     })?;
     Ok(info(rt, &r))
+}
+
+pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentSetLimitsParams) -> Result<AgentInfo, RpcError> {
+    find(rt, client, &p.name)?;
+    let r = change(rt, |all| {
+        let i = position(all, &client.owner, &p.name)?;
+        (all[i].spec.peers, all[i].spec.daily) = (p.peers, p.daily);
+        Ok(all[i].clone())
+    })?;
+    Ok(info(rt, &r))
+}
+
+/// What the session is called on the task list: its agent, or else its own name or ID.
+pub(crate) fn name_of(rt: &Runtime, meta: &SessionMeta) -> String {
+    agent_of(rt, meta).map(|r| r.spec.name).or(meta.name.clone()).unwrap_or(meta.session_id.0.clone())
+}
+
+/// Whether agent `boss` is the leader of agent `worker`.
+pub(crate) fn leads(rt: &Runtime, owner: &str, boss: &str, worker: &str) -> bool {
+    let all = load(rt);
+    position(&all, owner, worker).is_ok_and(|i| all[i].spec.leader.as_ref().is_some_and(|l| l.agent == boss))
+}
+
+/// Check that the session's agent may write to `to`, a name.
+pub(crate) fn may_reach(rt: &Runtime, meta: &SessionMeta, to: &str) -> Result<(), String> {
+    match agent_of(rt, meta) {
+        Some(Record { spec: AgentSpec { name, peers: Some(peers), .. }, .. }) if to != name && !peers.iter().any(|p| p == to) => {
+            Err(format!("You may only write to: {}.", if peers.is_empty() { "nobody".into() } else { peers.join(", ") }))
+        }
+        _ => Ok(()),
+    }
+}
+
+// ------------------------------------------------------------------ daily budgets
+
+const SPEND: &str = "spend.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Spend {
+    day: String,
+    usage: Usage,
+    /// A call whose cost is not known.
+    #[serde(default)]
+    unpriced: bool,
+}
+
+type Ledger = std::collections::BTreeMap<String, Spend>;
+
+fn today() -> String {
+    now().chars().take(10).collect()
+}
+
+fn spend(rt: &Runtime, r: &Record) -> Option<Spend> {
+    let mut l: Ledger = store::get_json(&*rt.store, SPEND)?;
+    l.remove(&r.session_id.0).filter(|s| s.day == today())
+}
+
+fn spent(rt: &Runtime, r: &Record) -> Usage {
+    spend(rt, r).map(|s| s.usage).unwrap_or_default()
+}
+
+/// Add one model call to today's use of the session's agent.
+pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage) {
+    let Some(r) = agent_of(rt, meta) else { return };
+    let saved = store::wait_lock(&*rt.store, "spend").and_then(|_g| {
+        let mut l: Ledger = store::get_json(&*rt.store, SPEND).unwrap_or_default();
+        let day = today();
+        l.retain(|_, s| s.day == day);
+        let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false });
+        s.usage.add(call);
+        s.unpriced |= call.cost_usd.is_none() && call.total_tokens() > 0;
+        store::put_json(&*rt.store, SPEND, &l)
+    });
+    if let Err(e) = saved {
+        tracing::error!("could not record what {} used: {e}", r.spec.name);
+    }
+}
+
+/// The daily limit the session's agent has reached: its name, the limit and the use.
+pub(crate) fn over_today(rt: &Runtime, meta: &SessionMeta) -> Option<(&'static str, f64, f64)> {
+    let r = agent_of(rt, meta)?;
+    let b = r.spec.daily.as_ref()?;
+    let s = spend(rt, &r)?;
+    if let Some(m) = b.max_tokens.filter(|m| s.usage.total_tokens() >= *m) {
+        return Some(("daily tokens", m as f64, s.usage.total_tokens() as f64));
+    }
+    let cost = s.usage.cost_usd.unwrap_or(0.0);
+    match b.max_cost_usd {
+        Some(m) if s.unpriced => Some(("daily cost (this model has no known price; limit tokens instead)", m, cost)),
+        Some(m) if cost >= m => Some(("daily cost", m, cost)),
+        _ => None,
+    }
 }
 
 /// Cancel what the agent and everything it started is doing.

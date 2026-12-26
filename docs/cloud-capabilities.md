@@ -58,15 +58,15 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-11 | **Inbound webhooks** | Missing | Signatures checked, duplicates dropped, content treated as untrusted |
 | CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `approval/list` shows every open one | Requests of subagents and scripts across a restart; answering from the CLI (needs CLD-45) |
 | CLD-12 | **Notifications** | Missing | Finished, failed and approval needed, by signed webhook first |
-| CLD-14 | **Budgets over time and a kill switch** | Partial. Token, cost, time and step limits per session. `agent/pause_all` stops everything, subagents included | Daily limits per agent, shared by an agent and its workers |
+| CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`). `agent/pause_all` stops everything, subagents included | One budget for a leader and the agents it leads |
 | CLD-4 | **No blind repeats after a crash** | Partial. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row | Idempotency keys that survive a restart |
 
 ### Orchestration
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-36 | **Agents that message each other** | Partial. Between one owner's sessions, with hop and message limits | Ask and wait for the reply; address a named agent; save messages for one that is asleep; a list of allowed peers |
-| CLD-37 | **Shared task list** | Partial. A task belongs to the session that started it | Agents add, claim, finish and hand over tasks, with dependencies; only one agent can claim each |
+| CLD-36 | **Agents that message each other** | Mostly built. By name or session, with hop and message limits and a list of allowed peers. An agent can wait for the answer; two that would wait for each other are refused. Messages for a stopped or paused agent, or one open in another process, are kept | Waiting for an answer across processes; an idle agent in a process that is not the service sees kept messages at its next turn |
+| CLD-37 | **Shared task list** | Built. `core.board` and `board/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too | A view in the terminal interface (CLD-39) |
 | CLD-38 | **Ready-made patterns** | Partial. One agent can start subagents, up to 16, 3 levels deep | Fan out and collect, pipeline, reviewer, and lead with workers, from the SDKs and by agents |
 | CLD-39 | **One view of the whole team** | Partial. Child sessions record their parent | See who is doing what, waiting for whom, and the cost; pause or stop the whole tree |
 | CLD-40 | **Passing work by reference** | Missing | Agents share artifacts instead of pasting content. A message never grants permission |

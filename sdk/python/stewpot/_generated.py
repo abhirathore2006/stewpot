@@ -27,6 +27,9 @@ class AgentInfo(TypedDict):
     #: Tokens and cost so far.
     usage: Usage
 
+    #: The part of it used today (UTC), subagents included.
+    today: Usage
+
     #: Creation time, RFC 3339.
     created_at: str
 
@@ -69,12 +72,33 @@ class AgentSetLeaderParams(_AgentSetLeaderParamsOptional):
     name: str
 
 
+class _AgentSetLimitsParamsOptional(TypedDict, total=False):
+    #: See [`AgentSpec::daily`].
+    daily: Optional[DailyBudget]
+
+    #: See [`AgentSpec::peers`].
+    peers: Optional[List[str]]
+
+
+class AgentSetLimitsParams(_AgentSetLimitsParamsOptional):
+    """`agent/set_limits` parameters. Both settings are replaced."""
+
+    #: Agent to change.
+    name: str
+
+
 class _AgentSpecOptional(TypedDict, total=False):
+    #: Limits per day, shared with its subagents.
+    daily: Optional[DailyBudget]
+
     #: What it is for. The agent sees this too.
     description: str
 
     #: The agent that may decide on its approval requests, besides the user.
     leader: Optional[AgentLeader]
+
+    #: Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
+    peers: Optional[List[str]]
 
 
 class AgentSpec(_AgentSpecOptional):
@@ -158,6 +182,95 @@ class ApprovalRespondParams(TypedDict):
 
     #: Answer.
     decision: ApprovalDecision
+
+
+class _BoardAddParamsOptional(TypedDict, total=False):
+    #: Tasks that must be done first.
+    after: List[str]
+
+    #: Agent it is meant for. It is told when the task is ready.
+    assignee: Optional[str]
+
+    #: What the agent needs to know.
+    details: str
+
+
+class BoardAddParams(_BoardAddParamsOptional):
+    """`board/add` parameters."""
+
+    #: Workspace, absolute.
+    workspace: str
+
+    #: Title.
+    title: str
+
+
+class BoardListParams(TypedDict, total=False):
+    """`board/list` parameters."""
+
+    #: Only this workspace.
+    workspace: Optional[str]
+
+
+class BoardListResult(TypedDict):
+    """`board/list` result."""
+
+    #: Tasks, oldest first.
+    tasks: List[BoardTask]
+
+
+class BoardRef(TypedDict):
+    """Parameters naming one task on the list."""
+
+    #: Task ID.
+    id: str
+
+
+# State of a task on the shared list.
+BoardState = Literal[
+    "open",  # Nobody is working on it.
+    "claimed",  # An agent is working on it.
+    "done",  # Finished.
+]
+
+
+class _BoardTaskOptional(TypedDict, total=False):
+    #: Tasks that must be done first.
+    after: List[str]
+
+    #: Agent it is meant for.
+    assignee: Optional[str]
+
+    #: Agent working on it.
+    claimed_by: Optional[str]
+
+    #: What the agent needs to know.
+    details: str
+
+    #: Its result, once done.
+    result: Optional[str]
+
+
+class BoardTask(_BoardTaskOptional):
+    """A task on the list that named agents in one workspace share."""
+
+    #: ID, such as `t7`.
+    id: str
+
+    #: Title.
+    title: str
+
+    #: Workspace.
+    workspace: str
+
+    #: State.
+    state: BoardState
+
+    #: Agent that added it, or `user`.
+    created_by: str
+
+    #: Creation time, RFC 3339.
+    created_at: str
 
 
 class Budgets(TypedDict, total=False):
@@ -410,6 +523,16 @@ ContentBlock = Union[
     "ContentBlockThinking",
     "ContentBlockImage",
 ]
+
+
+class DailyBudget(TypedDict, total=False):
+    """Limits per UTC day."""
+
+    #: Estimated cost in US dollars. An agent whose model has no known price stops at once.
+    max_cost_usd: Optional[float]
+
+    #: Tokens.
+    max_tokens: Optional[int]
 
 
 # How a policy decision came out.
@@ -2408,9 +2531,14 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/pause_all": MethodSpec("Empty", "AgentListResult", "send_turns"),
     "agent/resume": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
     "agent/set_leader": MethodSpec("AgentSetLeaderParams", "AgentInfo", "manage_config"),
+    "agent/set_limits": MethodSpec("AgentSetLimitsParams", "AgentInfo", "manage_config"),
     "agent/stop": MethodSpec("AgentRef", "AgentInfo", "send_turns"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
+    "board/add": MethodSpec("BoardAddParams", "BoardTask", "send_turns"),
+    "board/list": MethodSpec("BoardListParams", "BoardListResult", "read_events"),
+    "board/release": MethodSpec("BoardRef", "BoardTask", "send_turns"),
+    "board/remove": MethodSpec("BoardRef", "Empty", "send_turns"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
@@ -2504,6 +2632,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["agent/set_limits"], params: AgentSetLimitsParams
+    ) -> AgentInfo: ...
+
+    @overload
+    async def request(
         self, method: Literal["agent/stop"], params: AgentRef
     ) -> AgentInfo: ...
 
@@ -2515,6 +2648,26 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["approval/respond"], params: ApprovalRespondParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/add"], params: BoardAddParams
+    ) -> BoardTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/list"], params: Optional[BoardListParams] = None
+    ) -> BoardListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/release"], params: BoardRef
+    ) -> BoardTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/remove"], params: BoardRef
     ) -> Empty: ...
 
     @overload

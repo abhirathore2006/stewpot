@@ -527,6 +527,7 @@ fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: Sessio
 
 /// One scheduler pass: work out what is due, advance next fire times, then fire.
 async fn tick(rt: &Arc<Runtime>) {
+    crate::messaging::hand_out(rt).await;
     let now_t = OffsetDateTime::now_utc();
     let mut due: Vec<(Stored, usize)> = vec![];
     {

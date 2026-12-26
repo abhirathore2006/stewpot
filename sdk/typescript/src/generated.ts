@@ -16,6 +16,8 @@ export interface AgentInfo {
   working: boolean;
   /** Tokens and cost so far. */
   usage: Usage;
+  /** The part of it used today (UTC), subagents included. */
+  today: Usage;
   /** Creation time, RFC 3339. */
   created_at: string;
 }
@@ -48,6 +50,16 @@ export interface AgentSetLeaderParams {
   leader?: AgentLeader | null;
 }
 
+/** `agent/set_limits` parameters. Both settings are replaced. */
+export interface AgentSetLimitsParams {
+  /** Agent to change. */
+  name: string;
+  /** See [`AgentSpec::daily`]. */
+  daily?: DailyBudget | null;
+  /** See [`AgentSpec::peers`]. */
+  peers?: string[] | null;
+}
+
 /** A long-running agent with a name. */
 export interface AgentSpec {
   /** Name: letters, digits, `-` and `_`. Its session has the same name. */
@@ -57,10 +69,14 @@ export interface AgentSpec {
    * are filled in.
    */
   session: SessionCreateParams;
+  /** Limits per day, shared with its subagents. */
+  daily?: DailyBudget | null;
   /** What it is for. The agent sees this too. */
   description?: string;
   /** The agent that may decide on its approval requests, besides the user. */
   leader?: AgentLeader | null;
+  /** Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's. */
+  peers?: string[] | null;
 }
 
 /** Whether an agent may work. */
@@ -113,6 +129,70 @@ export interface ApprovalRespondParams {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
+}
+
+/** `board/add` parameters. */
+export interface BoardAddParams {
+  /** Workspace, absolute. */
+  workspace: string;
+  /** Title. */
+  title: string;
+  /** Tasks that must be done first. */
+  after?: string[];
+  /** Agent it is meant for. It is told when the task is ready. */
+  assignee?: string | null;
+  /** What the agent needs to know. */
+  details?: string;
+}
+
+/** `board/list` parameters. */
+export interface BoardListParams {
+  /** Only this workspace. */
+  workspace?: string | null;
+}
+
+/** `board/list` result. */
+export interface BoardListResult {
+  /** Tasks, oldest first. */
+  tasks: BoardTask[];
+}
+
+/** Parameters naming one task on the list. */
+export interface BoardRef {
+  /** Task ID. */
+  id: string;
+}
+
+/** State of a task on the shared list. */
+export type BoardState =
+  | "open" // Nobody is working on it.
+  | "claimed" // An agent is working on it.
+  | "done"; // Finished.
+
+/** A task on the list that named agents in one workspace share. */
+export interface BoardTask {
+  /** ID, such as `t7`. */
+  id: string;
+  /** Title. */
+  title: string;
+  /** Workspace. */
+  workspace: string;
+  /** State. */
+  state: BoardState;
+  /** Agent that added it, or `user`. */
+  created_by: string;
+  /** Creation time, RFC 3339. */
+  created_at: string;
+  /** Tasks that must be done first. */
+  after?: string[];
+  /** Agent it is meant for. */
+  assignee?: string | null;
+  /** Agent working on it. */
+  claimed_by?: string | null;
+  /** What the agent needs to know. */
+  details?: string;
+  /** Its result, once done. */
+  result?: string | null;
 }
 
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
@@ -301,6 +381,14 @@ export type ContentBlock =
   | ContentBlockToolResult
   | ContentBlockThinking
   | ContentBlockImage;
+
+/** Limits per UTC day. */
+export interface DailyBudget {
+  /** Estimated cost in US dollars. An agent whose model has no known price stops at once. */
+  max_cost_usd?: number | null;
+  /** Tokens. */
+  max_tokens?: number | null;
+}
 
 /** How a policy decision came out. */
 export type DecisionKind =
@@ -1760,9 +1848,14 @@ export interface Methods {
   "agent/pause_all": { params: Empty; result: AgentListResult };
   "agent/resume": { params: AgentRef; result: AgentInfo };
   "agent/set_leader": { params: AgentSetLeaderParams; result: AgentInfo };
+  "agent/set_limits": { params: AgentSetLimitsParams; result: AgentInfo };
   "agent/stop": { params: AgentRef; result: AgentInfo };
   "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/respond": { params: ApprovalRespondParams; result: Empty };
+  "board/add": { params: BoardAddParams; result: BoardTask };
+  "board/list": { params: BoardListParams; result: BoardListResult };
+  "board/release": { params: BoardRef; result: BoardTask };
+  "board/remove": { params: BoardRef; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "events/read": { params: EventsReadParams; result: EventsReadResult };
@@ -1815,9 +1908,14 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/pause_all": "send_turns",
   "agent/resume": "send_turns",
   "agent/set_leader": "manage_config",
+  "agent/set_limits": "manage_config",
   "agent/stop": "send_turns",
   "approval/list": "read_events",
   "approval/respond": "answer_approvals",
+  "board/add": "send_turns",
+  "board/list": "read_events",
+  "board/release": "send_turns",
+  "board/remove": "send_turns",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "events/read": "read_events",

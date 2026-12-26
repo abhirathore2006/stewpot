@@ -126,6 +126,23 @@ Under `stewpot service`, an approval request waits up to 7 days (`--approval-wai
 checked against the current rules again, and the model is not asked twice. Clients list every open request with
 `approval/list`. A request made by a subagent is not kept across a restart.
 
+### Working together
+
+```sh
+stewpot agents add-task "design the parser"                       # prints its ID, such as t1
+stewpot agents add-task "build it" --after t1 --for builder       # builder is told when t1 is done
+stewpot agents tasks
+stewpot agents limits builder --daily-cost 5 --peer boss
+```
+
+Agents in one workspace share a task list (the `core.board` tool). Only one agent can claim a task, and it gets the results
+of the tasks it waited for. Agents write to each other by name with `core.message` and can wait for the answer. Messages for
+an agent that is stopped, paused or open in another process are kept for it.
+
+Daily limits count in UTC and include the agent's subagents. A limit is checked before each model call, so the last call can
+go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `limits` replaces all of an
+agent's limits, so repeat the ones you want to keep.
+
 ## The terminal interface
 
 `stewpot` on its own opens a session in the current folder; `stewpot run "<task>"` does one task and

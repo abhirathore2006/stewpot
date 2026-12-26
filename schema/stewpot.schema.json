@@ -19,6 +19,10 @@
           "$ref": "#/$defs/AgentState",
           "description": "State."
         },
+        "today": {
+          "$ref": "#/$defs/Usage",
+          "description": "The part of it used today (UTC), subagents included."
+        },
         "usage": {
           "$ref": "#/$defs/Usage",
           "description": "Tokens and cost so far."
@@ -34,6 +38,7 @@
         "session_id",
         "working",
         "usage",
+        "today",
         "created_at"
       ],
       "type": "object"
@@ -109,9 +114,54 @@
       ],
       "type": "object"
     },
+    "AgentSetLimitsParams": {
+      "description": "`agent/set_limits` parameters. Both settings are replaced.",
+      "properties": {
+        "daily": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DailyBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "See [`AgentSpec::daily`]."
+        },
+        "name": {
+          "description": "Agent to change.",
+          "type": "string"
+        },
+        "peers": {
+          "description": "See [`AgentSpec::peers`].",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "AgentSpec": {
       "description": "A long-running agent with a name.",
       "properties": {
+        "daily": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DailyBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits per day, shared with its subagents."
+        },
         "description": {
           "default": "",
           "description": "What it is for. The agent sees this too.",
@@ -131,6 +181,16 @@
         "name": {
           "description": "Name: letters, digits, `-` and `_`. Its session has the same name.",
           "type": "string"
+        },
+        "peers": {
+          "description": "Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "session": {
           "$ref": "#/$defs/SessionCreateParams",
@@ -282,6 +342,178 @@
         "session_id",
         "request_id",
         "decision"
+      ],
+      "type": "object"
+    },
+    "BoardAddParams": {
+      "description": "`board/add` parameters.",
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "Tasks that must be done first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assignee": {
+          "description": "Agent it is meant for. It is told when the task is ready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "details": {
+          "default": "",
+          "description": "What the agent needs to know.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "title"
+      ],
+      "type": "object"
+    },
+    "BoardListParams": {
+      "description": "`board/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only this workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BoardListResult": {
+      "description": "`board/list` result.",
+      "properties": {
+        "tasks": {
+          "description": "Tasks, oldest first.",
+          "items": {
+            "$ref": "#/$defs/BoardTask"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "BoardRef": {
+      "description": "Parameters naming one task on the list.",
+      "properties": {
+        "id": {
+          "description": "Task ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "BoardState": {
+      "description": "State of a task on the shared list.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Nobody is working on it.",
+          "type": "string"
+        },
+        {
+          "const": "claimed",
+          "description": "An agent is working on it.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardTask": {
+      "description": "A task on the list that named agents in one workspace share.",
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "Tasks that must be done first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assignee": {
+          "description": "Agent it is meant for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claimed_by": {
+          "description": "Agent working on it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "created_by": {
+          "description": "Agent that added it, or `user`.",
+          "type": "string"
+        },
+        "details": {
+          "default": "",
+          "description": "What the agent needs to know.",
+          "type": "string"
+        },
+        "id": {
+          "description": "ID, such as `t7`.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Its result, once done.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/BoardState",
+          "description": "State."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspace",
+        "state",
+        "created_by",
+        "created_at"
       ],
       "type": "object"
     },
@@ -754,6 +986,29 @@
           "type": "object"
         }
       ]
+    },
+    "DailyBudget": {
+      "description": "Limits per UTC day.",
+      "properties": {
+        "max_cost_usd": {
+          "description": "Estimated cost in US dollars. An agent whose model has no known price stops at once.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "description": "Tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "DecisionKind": {
       "description": "How a policy decision came out.",
@@ -4739,6 +4994,15 @@
       },
       "scope": "manage_config"
     },
+    "agent/set_limits": {
+      "params": {
+        "$ref": "#/$defs/AgentSetLimitsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "manage_config"
+    },
     "agent/stop": {
       "params": {
         "$ref": "#/$defs/AgentRef"
@@ -4765,6 +5029,42 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "answer_approvals"
+    },
+    "board/add": {
+      "params": {
+        "$ref": "#/$defs/BoardAddParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardTask"
+      },
+      "scope": "send_turns"
+    },
+    "board/list": {
+      "params": {
+        "$ref": "#/$defs/BoardListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardListResult"
+      },
+      "scope": "read_events"
+    },
+    "board/release": {
+      "params": {
+        "$ref": "#/$defs/BoardRef"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardTask"
+      },
+      "scope": "send_turns"
+    },
+    "board/remove": {
+      "params": {
+        "$ref": "#/$defs/BoardRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
     },
     "config/explain": {
       "params": {

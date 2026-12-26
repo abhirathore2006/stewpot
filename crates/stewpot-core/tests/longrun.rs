@@ -1384,3 +1384,205 @@ async fn time_the_service_was_down_counts_and_a_new_message_drops_the_call() {
     h.until(10, |e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")).await;
     assert!(model.saw("Not run: the harness stopped while this call was waiting") && !h.ws.join("new.txt").exists());
 }
+
+// ------------------------------------------------------------------ agents working together
+
+/// Follows orders of the form `do <tool> <json>` in the last message; otherwise says `reply`.
+fn obedient(reply: &'static str) -> Arc<Model> {
+    Model::routed(move |req| {
+        let last = req.messages.last().unwrap();
+        let text = last.content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
+        match text.lines().find_map(|l| l.strip_prefix("do ")).and_then(|l| l.split_once(' ')) {
+            Some((tool, input)) if !answering_tool(req) => call("o1", tool, serde_json::from_str(input).unwrap()),
+            _ => Message::assistant_text(reply),
+        }
+    })
+}
+
+impl H {
+    /// Have an agent make one call and return its output.
+    async fn order(&mut self, id: &str, tool: &str, input: Value) -> String {
+        let r = self.call("turn/send", json!({"session_id": id, "text": format!("do {tool} {input}")})).await.unwrap();
+        let turn = r["turn_id"].as_str().map(String::from);
+        let t = turn.clone();
+        // Messages start turns of their own, so look only at this one.
+        let mut events = self.until(20, move |e| e.turn_id == t && matches!(e.kind, EventKind::TurnFinished { .. })).await;
+        events.retain(|e| e.turn_id == turn);
+        finished_outputs(&events).last().unwrap_or_else(|| panic!("no call: {events:?}")).1.clone()
+    }
+
+    async fn until_idle(&self, id: &str) {
+        for _ in 0..200 {
+            let events = self.events(id).await;
+            let turns = |start: bool| events.iter().filter(|e| if start { matches!(e.kind, EventKind::TurnStarted { .. }) } else { matches!(e.kind, EventKind::TurnFinished { .. }) }).count();
+            if turns(true) == turns(false) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{id} never finished");
+    }
+
+    async fn eventually(&self, id: &str, what: impl Fn(&Event) -> bool) -> bool {
+        for _ in 0..200 {
+            if self.events(id).await.iter().any(&what) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+}
+
+fn free() -> Value {
+    json!({"mode": "dangerous"})
+}
+
+fn read(needle: &'static str) -> impl Fn(&Event) -> bool {
+    move |e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains(needle))
+}
+
+#[tokio::test]
+async fn an_agent_can_ask_another_and_wait_for_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("forty-two"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.agent("ben", free(), Value::Null).await.unwrap();
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": "how many?", "wait": true})).await;
+    assert!(out.contains("Answer:\nforty-two"), "{out}");
+}
+
+#[tokio::test]
+async fn a_wait_ends_when_the_other_agent_needs_an_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.agent("ben", json!({}), Value::Null).await.unwrap();
+    let ask = format!("\ndo core__edit {}", edit());
+    let r = h.call("turn/send", json!({"session_id": a, "text": format!("do core__message {}", json!({"to": "ben", "text": ask, "wait": true, "wait_seconds": 4}))})).await.unwrap();
+    let turn = r["turn_id"].as_str().map(String::from);
+    let events = h.until(20, move |e| e.turn_id == turn && matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ToolFinished { output, .. } if output.contains("needs the user's approval"))), "{events:?}");
+}
+
+#[tokio::test]
+async fn two_agents_cannot_wait_for_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("fine"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    // Ben is told to ask Ann back while Ann waits for him.
+    let back = format!("\ndo core__message {}", json!({"to": "ann", "text": "you first", "wait": true}));
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": back, "wait": true})).await;
+    assert!(out.contains("fine"), "{out}");
+    let of_ben = finished_outputs(&h.events(&b).await);
+    assert!(of_ben[0].1.contains("waiting for your answer"), "{of_ben:?}");
+}
+
+#[tokio::test]
+async fn messages_for_stopped_and_paused_agents_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    let c = h.agent("cat", free(), Value::Null).await.unwrap();
+    h.call("agent/stop", json!({"name": "ben"})).await.unwrap();
+    h.call("agent/pause", json!({"name": "cat"})).await.unwrap();
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": "for later", "wait": true})).await;
+    assert!(out.contains("is kept for ben"), "{out}");
+    let out = h.order(&a, "core__message", json!({"to": "cat", "text": "for cat", "wait": true})).await;
+    assert!(out.contains("is paused"), "{out}");
+    // Both survive a restart.
+    h.engine.shutdown().await;
+    drop(h);
+    let h = harness_at(dir.path(), obedient("ok"), false);
+    for (name, id, text) in [("ben", &b, "for later"), ("cat", &c, "for cat")] {
+        h.call("agent/resume", json!({"name": name})).await.unwrap();
+        assert!(h.eventually(id, read(text)).await, "{name} never read it");
+        assert_eq!(h.events(id).await.iter().filter(|e| read(text)(e)).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_only_writes_to_its_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    for n in ["ben", "cat"] {
+        h.agent(n, free(), Value::Null).await.unwrap();
+    }
+    h.call("agent/set_limits", json!({"name": "ann", "peers": ["ben"]})).await.unwrap();
+    assert!(h.order(&a, "core__message", json!({"to": "ben", "text": "hi"})).await.contains("delivered"));
+    assert!(h.order(&a, "core__message", json!({"to": "cat", "text": "hi"})).await.contains("only write to: ben"));
+    assert!(h.order(&a, "core__board", json!({"action": "add", "title": "x", "assignee": "cat"})).await.contains("only write to: ben"));
+}
+
+#[tokio::test]
+async fn tasks_are_claimed_finished_and_passed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    let ws = h.ws.display().to_string();
+    let t1 = h.call("board/add", json!({"workspace": ws, "title": "design"})).await.unwrap();
+    let t2 = h.call("board/add", json!({"workspace": ws, "title": "build", "after": [t1["id"]], "assignee": "ben"})).await.unwrap();
+    let (t1, t2) = (t1["id"].as_str().unwrap(), t2["id"].as_str().unwrap());
+    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t2})).await.contains("waits for t1"));
+    assert!(h.order(&a, "core__board", json!({"action": "claim", "id": t2})).await.contains("meant for ben"));
+    assert!(h.order(&a, "core__board", json!({"action": "claim", "id": t1})).await.contains("is yours"));
+    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t1})).await.contains("ann is already working"));
+    assert!(h.order(&b, "core__board", json!({"action": "release", "id": t1})).await.contains("not yours"));
+    h.order(&a, "core__board", json!({"action": "finish", "id": t1, "result": "use a queue"})).await;
+    // Finishing the first tells Ben, who gets its result with the claim.
+    assert!(h.eventually(&b, read("Task t2 is ready for you")).await);
+    h.until_idle(&b).await;
+    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t2})).await.contains("t1 gave: use a queue"));
+    let all = h.call("board/list", json!({})).await.unwrap();
+    assert_eq!((all["tasks"][0]["state"].as_str(), all["tasks"][1]["claimed_by"].as_str()), (Some("done"), Some("ben")));
+}
+
+#[tokio::test]
+async fn agents_in_two_processes_share_tasks_and_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut one = harness_at(dir.path(), obedient("ok"), true);
+    let mut two = harness_at(dir.path(), obedient("ok"), false);
+    let a = one.agent("ann", free(), Value::Null).await.unwrap();
+    let b = two.agent("ben", free(), Value::Null).await.unwrap();
+    for i in 1..=5 {
+        one.call("board/add", json!({"workspace": one.ws.display().to_string(), "title": format!("job {i}")})).await.unwrap();
+        let claim = json!({"action": "claim", "id": format!("t{i}")});
+        let (x, y) = tokio::join!(one.order(&a, "core__board", claim.clone()), two.order(&b, "core__board", claim));
+        assert!(x.contains("is yours") != y.contains("is yours"), "{x} / {y}");
+    }
+    let out = two.order(&b, "core__message", json!({"to": "ann", "text": "across"})).await;
+    assert!(out.contains("is kept for ann"), "{out}");
+    assert!(one.eventually(&a, read("across")).await);
+}
+
+#[tokio::test]
+async fn a_daily_budget_covers_workers_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    // Every model call uses 15 tokens: two by Ann, one by her subagent.
+    h.call("agent/set_limits", json!({"name": "ann", "daily": {"max_tokens": 45}})).await.unwrap();
+    let out = h.order(&a, "core__agent", json!({"task": "help"})).await;
+    let info = h.call("agent/get", json!({"name": "ann"})).await.unwrap();
+    assert_eq!(info["today"]["input_tokens"], 30, "{out} {info}");
+    h.engine.shutdown().await;
+    drop(h);
+    let h = harness_at(dir.path(), obedient("ok"), false);
+    for (limits, want) in [(None, "budget"), (Some(json!({"name": "ann"})), "end_turn")] {
+        if let Some(l) = limits {
+            h.call("agent/set_limits", l).await.unwrap();
+        }
+        let sent = h.call("turn/send", json!({"session_id": a, "text": "more"})).await.unwrap();
+        let of_turn = |e: &Event| e.turn_id.as_deref() == sent["turn_id"].as_str();
+        assert!(h.eventually(&a, |e| of_turn(e) && matches!(e.kind, EventKind::TurnFinished { .. })).await);
+        let reason = h.events(&a).await.into_iter().find_map(|e| match &e.kind {
+            EventKind::TurnFinished { reason, .. } if of_turn(&e) => Some(reason.clone()),
+            _ => None,
+        });
+        assert_eq!(reason.as_deref(), Some(want));
+    }
+}

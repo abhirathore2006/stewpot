@@ -598,6 +598,7 @@ pub async fn open_session(
     builtins.extend(eco.builtins);
     if meta.agent.is_some() && meta.parent.is_none() {
         builtins.push(Arc::new(crate::agents::DecideTool));
+        builtins.push(Arc::new(crate::board::BoardTool));
     }
     let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 

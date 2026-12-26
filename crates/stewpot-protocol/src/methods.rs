@@ -867,6 +867,36 @@ pub struct AgentSpec {
     /// The agent that may decide on its approval requests, besides the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leader: Option<AgentLeader>,
+    /// Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<String>>,
+    /// Limits per day, shared with its subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<DailyBudget>,
+}
+
+/// Limits per UTC day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DailyBudget {
+    /// Tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Estimated cost in US dollars. An agent whose model has no known price stops at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+}
+
+/// `agent/set_limits` parameters. Both settings are replaced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSetLimitsParams {
+    /// Agent to change.
+    pub name: String,
+    /// See [`AgentSpec::peers`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<String>>,
+    /// See [`AgentSpec::daily`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<DailyBudget>,
 }
 
 /// Who leads an agent, and how far that goes.
@@ -904,6 +934,8 @@ pub struct AgentInfo {
     pub working: bool,
     /// Tokens and cost so far.
     pub usage: crate::Usage,
+    /// The part of it used today (UTC), subagents included.
+    pub today: crate::Usage,
     /// Creation time, RFC 3339.
     pub created_at: String,
 }
@@ -930,6 +962,92 @@ pub struct AgentSetLeaderParams {
 pub struct AgentListResult {
     /// Agents the client may see.
     pub agents: Vec<AgentInfo>,
+}
+
+// ------------------------------------------------------------------ shared task list
+
+/// State of a task on the shared list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardState {
+    /// Nobody is working on it.
+    Open,
+    /// An agent is working on it.
+    Claimed,
+    /// Finished.
+    Done,
+}
+
+/// A task on the list that named agents in one workspace share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardTask {
+    /// ID, such as `t7`.
+    pub id: String,
+    /// Title.
+    pub title: String,
+    /// What the agent needs to know.
+    #[serde(default)]
+    pub details: String,
+    /// Workspace.
+    pub workspace: String,
+    /// State.
+    pub state: BoardState,
+    /// Tasks that must be done first.
+    #[serde(default)]
+    pub after: Vec<String>,
+    /// Agent it is meant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// Agent working on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    /// Its result, once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Agent that added it, or `user`.
+    pub created_by: String,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+}
+
+/// `board/add` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardAddParams {
+    /// Workspace, absolute.
+    pub workspace: String,
+    /// Title.
+    pub title: String,
+    /// What the agent needs to know.
+    #[serde(default)]
+    pub details: String,
+    /// Tasks that must be done first.
+    #[serde(default)]
+    pub after: Vec<String>,
+    /// Agent it is meant for. It is told when the task is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+}
+
+/// `board/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardListParams {
+    /// Only this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// `board/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardListResult {
+    /// Tasks, oldest first.
+    pub tasks: Vec<BoardTask>,
+}
+
+/// Parameters naming one task on the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardRef {
+    /// Task ID.
+    pub id: String,
 }
 
 // ------------------------------------------------------------------ MCP servers
@@ -999,6 +1117,11 @@ methods! {
     AgentList = "agent/list", Some(Scope::ReadEvents), Empty => AgentListResult;
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLeader = "agent/set_leader", Some(Scope::ManageConfig), AgentSetLeaderParams => AgentInfo;
+    AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    BoardList = "board/list", Some(Scope::ReadEvents), BoardListParams => BoardListResult;
+    BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;
+    BoardRelease = "board/release", Some(Scope::SendTurns), BoardRef => BoardTask;
+    BoardRemove = "board/remove", Some(Scope::SendTurns), BoardRef => Empty;
     AgentPause = "agent/pause", Some(Scope::SendTurns), AgentRef => AgentInfo;
     AgentResume = "agent/resume", Some(Scope::SendTurns), AgentRef => AgentInfo;
     AgentStop = "agent/stop", Some(Scope::SendTurns), AgentRef => AgentInfo;

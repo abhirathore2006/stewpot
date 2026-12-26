@@ -29,6 +29,43 @@ pub enum AgentCmd {
         #[arg(long, requires = "leader")]
         destructive: bool,
     },
+    /// Set an agent's limits. What you leave out is lifted.
+    Limits {
+        /// Agent.
+        name: String,
+        /// Most it may spend per day (UTC) in US dollars, subagents included.
+        #[arg(long)]
+        daily_cost: Option<f64>,
+        /// Most tokens per day (UTC), subagents included.
+        #[arg(long)]
+        daily_tokens: Option<u64>,
+        /// An agent it may write to or give tasks to (repeatable). Without any, all of yours.
+        #[arg(long = "peer")]
+        peers: Vec<String>,
+    },
+    /// Show the task list the agents share.
+    Tasks {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a task to the list of the agents in a workspace.
+    AddTask {
+        /// Title.
+        title: String,
+        /// What the agent needs to know.
+        #[arg(long, default_value = "")]
+        details: String,
+        /// Agent to do it.
+        #[arg(long = "for")]
+        assignee: Option<String>,
+        /// Task that must be done first (repeatable).
+        #[arg(long)]
+        after: Vec<String>,
+        /// Workspace (default: the current directory).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
     /// Stop an agent's work, and that of its subagents, until it is resumed. Messages are kept.
     Pause {
         /// Agent, or leave out with --all.
@@ -133,6 +170,18 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Lead { name, leader, destructive } => {
             ("agent/set_leader", json!({"name": name, "leader": leader.map(|l| json!({"agent": l, "destructive": destructive}))}))
         }
+        AgentCmd::Limits { name, daily_cost, daily_tokens, peers } => {
+            let daily = (daily_cost.is_some() || daily_tokens.is_some()).then(|| json!({"max_cost_usd": daily_cost, "max_tokens": daily_tokens}));
+            ("agent/set_limits", json!({"name": name, "daily": daily, "peers": (!peers.is_empty()).then_some(peers)}))
+        }
+        AgentCmd::Tasks { json } => {
+            as_json = json;
+            ("board/list", json!({}))
+        }
+        AgentCmd::AddTask { title, details, assignee, after, workspace } => {
+            let ws = std::path::absolute(workspace.unwrap_or(std::env::current_dir()?))?;
+            ("board/add", json!({"workspace": ws.display().to_string(), "title": title, "details": details, "assignee": assignee, "after": after}))
+        }
         AgentCmd::Pause { name: Some(name), .. } => ("agent/pause", json!({"name": name})),
         AgentCmd::Pause { name: None, .. } => ("agent/pause_all", json!({})),
         AgentCmd::Resume { name } => ("agent/resume", json!({"name": name})),
@@ -140,7 +189,18 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Delete { name } => ("agent/delete", json!({"name": name})),
     };
     let r: Value = engine.handle(&client, method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
-    if let Some(list) = r.get("agents") {
+    if let Some(list) = r.get("tasks") {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(list)?);
+        } else {
+            for t in serde_json::from_value::<Vec<stewpot_protocol::BoardTask>>(list.clone())? {
+                let who = t.claimed_by.or(t.assignee).unwrap_or_default();
+                println!("{:<5} {:<8} {who:<16} {}", t.id, format!("{:?}", t.state).to_lowercase(), t.title);
+            }
+        }
+    } else if let Some(id) = r.get("created_by").and(r["id"].as_str()) {
+        println!("added {id}");
+    } else if let Some(list) = r.get("agents") {
         if as_json {
             println!("{}", serde_json::to_string_pretty(list)?);
         } else {

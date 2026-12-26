@@ -75,6 +75,8 @@ pub fn recover(s: &Session) {
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
     let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
     let mut turn_open: Option<String> = None;
+    // Messages that arrived but that no turn has read, such as those of a paused agent.
+    let mut unread: Vec<String> = vec![];
     let mut live = lock(&s.live);
     for e in &events {
         match &e.kind {
@@ -84,6 +86,15 @@ pub fn recover(s: &Session) {
                 turn_open = e.turn_id.clone();
             }
             EventKind::TurnFinished { .. } => turn_open = None,
+            EventKind::MessageReceived { message_id, from, text, .. } => {
+                lock(&s.seen_messages).insert(message_id.clone());
+                unread.push(crate::extras::as_input(from, text));
+            }
+            EventKind::InputAdded { text } => {
+                if let Some(i) = unread.iter().position(|u| u == text) {
+                    unread.remove(i);
+                }
+            }
             EventKind::ToolRequested { tool, .. } => {
                 live.loaded.insert(tool.clone());
                 if let Some(c) = e.call_id.as_ref().filter(|c| !waiting.contains(c) && open.iter().all(|(id, _, _)| id != *c)) {
@@ -102,6 +113,7 @@ pub fn recover(s: &Session) {
         }
     }
     drop(live);
+    lock(&s.inbox).extend(unread.into_iter().map(|t| (t, Provenance::OtherSession)));
     for (call, tool, turn) in open {
         s.emit(
             EventKind::ToolFinished {
@@ -309,10 +321,11 @@ pub async fn run_turn(
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
         // Budgets (CTX-5).
-        if let Some(b) = check_budgets(&s, &budgets, steps, max_steps, started) {
+        if let Some(b) = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::agents::over_today(&rt, &meta)) {
             s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
             break 'turn ("budget", Some(format!("Stopped: the {} budget was reached.", b.0)), None);
         }
+        crate::messaging::collect(&rt, &s);
         // Step boundary: deliver queued input (PROTO-6, MSG-2, TASK-4, TMR-5).
         let queued: Vec<_> = lock(&s.inbox).drain(..).collect();
         for (text, prov) in queued {
@@ -392,6 +405,7 @@ pub async fn run_turn(
             live.usage.add(&resp.usage);
             live.usage
         };
+        crate::agents::charge(&rt, &meta, &resp.usage);
         s.emit(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
@@ -605,6 +619,8 @@ async fn compact(
     let req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
     let (tx, _rx) = mpsc::unbounded_channel();
     let Ok(resp) = chain.complete(&req, &tx, cancel).await else { return false };
+    let session = lock(&s.meta).clone();
+    crate::agents::charge(rt, &session, &resp.usage);
     let mut summary = resp.message.text();
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
@@ -765,6 +781,8 @@ async fn handle_call(
                                 live.usage.add(&call);
                                 live.usage
                             };
+                            let session = lock(&s.meta).clone();
+                            crate::agents::charge(rt, &session, &call);
                             s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
                         }
                         review.verdict

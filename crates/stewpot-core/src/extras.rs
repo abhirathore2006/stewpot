@@ -62,8 +62,8 @@ pub struct LongRun {
     pub(crate) sent: Mutex<HashMap<SessionId, u32>>,
     /// Subagents started per session (SUB-4 fan-out).
     pub(crate) children: Mutex<HashMap<SessionId, u32>>,
-    /// Held while the named agents are changed.
-    pub(crate) agents: Mutex<()>,
+    /// Sessions waiting for an answer from another one.
+    pub(crate) asking: Mutex<HashMap<SessionId, SessionId>>,
     /// Scheduler state.
     pub(crate) scheduler: crate::schedule::SchedulerState,
 }
@@ -170,8 +170,13 @@ pub fn deliver_message(to: &Session, message_id: &str, from: &str, text: &str, h
         EventKind::MessageReceived { message_id: message_id.into(), from: from.into(), text: text.into(), hops },
         EventMeta::default().with_provenance(Provenance::OtherSession),
     );
-    lock(&to.inbox).push_back((format!("Message from {from}:\n{text}"), Provenance::OtherSession));
+    lock(&to.inbox).push_back((as_input(from, text), Provenance::OtherSession));
     true
+}
+
+/// A message as its recipient reads it.
+pub(crate) fn as_input(from: &str, text: &str) -> String {
+    format!("Message from {from}:\n{text}")
 }
 
 /// Deliver a message and wake the recipient if it is idle (AON-3).
@@ -240,6 +245,7 @@ pub async fn schedule_run_now(rt: &Arc<Runtime>, c: &ClientCtx, name: &str) -> R
 /// Called when a session has been opened (created or resumed): restores its timers (TMR-6).
 pub fn on_open(rt: &Arc<Runtime>, s: &Arc<Session>) {
     crate::timers::restore(rt, s);
+    crate::messaging::collect(rt, s);
 }
 
 /// Called when a session closes: stops its timers (they stay on disk and resume

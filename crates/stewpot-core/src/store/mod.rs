@@ -98,6 +98,18 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &
     })
 }
 
+/// Take a named lock, waiting a little for whoever holds it, in this process or another. Hold it
+/// only for a quick change.
+pub(crate) fn wait_lock(store: &dyn Store, name: &str) -> io::Result<Box<dyn StoreLock>> {
+    for _ in 0..500 {
+        if let Some(l) = store.try_lock(name)? {
+            return Ok(l);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, format!("{name} is locked by another process")))
+}
+
 /// Write a JSON record.
 pub(crate) fn put_json<T: serde::Serialize + ?Sized>(store: &dyn Store, key: &str, value: &T) -> io::Result<()> {
     store.put(key, &serde_json::to_vec_pretty(value)?)

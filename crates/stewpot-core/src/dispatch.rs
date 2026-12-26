@@ -247,6 +247,32 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: AgentSetLeaderParams = params(p)?;
             ok(crate::agents::lead(rt, client, &r.name, r.leader)?)
         }
+        "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
+        "board/list" | "board/add" | "board/release" | "board/remove" if client.sessions.is_some() => {
+            Err(RpcError::forbidden("this client is limited to some sessions"))
+        }
+        "board/list" => {
+            let r: BoardListParams = params(p)?;
+            ok(BoardListResult { tasks: crate::board::list(rt, &client.owner, r.workspace.as_deref()) })
+        }
+        "board/add" => {
+            let mut r: BoardAddParams = params(p)?;
+            // Agents look under the folder's real path.
+            r.workspace = crate::paths::normalize(std::path::Path::new(&r.workspace)).display().to_string();
+            if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
+                return Err(RpcError::not_found(format!("there is no agent {a}")));
+            }
+            let (t, start) = crate::board::add(rt, &client.owner, "user", r)?;
+            if start {
+                crate::board::tell(rt, &client.owner, "user", 0, &t).await;
+            }
+            ok(t)
+        }
+        "board/release" => ok(crate::board::release(rt, &client.owner, None, &params::<BoardRef>(p)?.id, None, |_| true)?),
+        "board/remove" => {
+            crate::board::remove(rt, &client.owner, &params::<BoardRef>(p)?.id)?;
+            ok(Empty {})
+        }
         "agent/pause" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Paused).await?),
         "agent/resume" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Active).await?),
         "agent/stop" => ok(crate::agents::set_state(rt, client, &params::<AgentRef>(p)?.name, AgentState::Stopped).await?),
@@ -625,7 +651,7 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
 }
 
 async fn message_send(rt: &Arc<Runtime>, client: &ClientCtx, p: MessageSendParams) -> Result<MessageSendResult, RpcError> {
-    let to = live_session(rt, client, &p.to).await?;
+    let to = check_visible(rt, client, &p.to)?;
     let from = match &p.from {
         Some(f) => {
             check_visible(rt, client, f)?;
@@ -634,6 +660,6 @@ async fn message_send(rt: &Arc<Runtime>, client: &ClientCtx, p: MessageSendParam
         None => format!("client:{}", client.client_id),
     };
     let message_id = p.message_id.unwrap_or_else(|| new_id("msg"));
-    crate::extras::deliver_and_wake(rt, &to, &message_id, &from, &p.text, 0);
+    crate::messaging::post(rt, &to.owner, &to, &message_id, &from, &p.text, 0).await.map_err(RpcError::conflict)?;
     Ok(MessageSendResult { message_id })
 }
