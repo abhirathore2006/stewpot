@@ -66,6 +66,7 @@ impl Runtime {
             cfg.memory_dir = Some(crate::paths::normalize(d));
         }
         let store = cfg.open_store();
+        cfg.secrets = Arc::new(crate::secrets::Known { broker: cfg.secrets, providers: cfg.providers.clone() });
         // Tools may write to scratchpads but never touch Stewpot's own state, so neither can
         // contain the other.
         let state = [vec![cfg.data_dir.clone()], store.local_paths(), cfg.memory_dir.iter().cloned().collect()].concat();

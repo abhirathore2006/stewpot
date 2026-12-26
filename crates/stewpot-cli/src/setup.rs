@@ -100,9 +100,15 @@ impl stewpot_core::secrets::SecretsBroker for Secrets {
 /// hold one.
 fn keys(data_dir: &std::path::Path) -> Vec<String> {
     let stored = ["anthropic", "openai"].into_iter().filter_map(|p| stewpot_auth::model_key(data_dir, p).ok().flatten()).map(|k| k.key);
-    let named = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?.to_uppercase(), v.into_string().ok()?)));
-    let secret = named.filter(|(k, v)| v.len() >= 8 && ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| k.contains(w))).map(|(_, v)| v);
+    let named = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+    let secret = named.filter(|(k, v)| v.len() >= 8 && holds_a_key(k)).map(|(_, v)| v);
     stored.chain(secret).collect()
+}
+
+/// Whether a variable of this name looks like it holds a secret.
+pub fn holds_a_key(name: &str) -> bool {
+    let name = name.to_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| name.contains(w))
 }
 
 /// A fully wired engine. Each session chooses its own reviewer model for auto mode.

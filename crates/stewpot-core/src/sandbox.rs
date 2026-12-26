@@ -170,12 +170,7 @@ pub async fn run_command(
     cancel: &CancellationToken,
     chunks: Option<mpsc::UnboundedSender<String>>,
 ) -> std::io::Result<ExecOutput> {
-    let sink = |_, bytes: &[u8]| {
-        if let Some(tx) = &chunks {
-            let _ = tx.send(String::from_utf8_lossy(bytes).into_owned());
-        }
-    };
-    run_streams(cmd, limits, cancel, None, &|| Duration::ZERO, sink).await
+    run_command_waiting(cmd, limits, cancel, chunks, &|| Duration::ZERO).await
 }
 
 /// [`run_command`], where the time `waited` tells does not count.
@@ -186,12 +181,38 @@ pub(crate) async fn run_command_waiting(
     chunks: Option<mpsc::UnboundedSender<String>>,
     waited: &(dyn Fn() -> Duration + Send + Sync),
 ) -> std::io::Result<ExecOutput> {
-    let sink = |_, bytes: &[u8]| {
-        if let Some(tx) = &chunks {
-            let _ = tx.send(String::from_utf8_lossy(bytes).into_owned());
+    let Some(tx) = chunks else { return run_streams(cmd, limits, cancel, None, waited, |_, _| {}).await };
+    // Of stdout and stderr, the start of a character whose rest has not come yet.
+    let mut cut = [vec![], vec![]];
+    let sink = |is_err: bool, bytes: &[u8]| {
+        let text = whole(&mut cut[usize::from(is_err)], bytes);
+        if !text.is_empty() {
+            let _ = tx.send(text);
         }
     };
-    run_streams(cmd, limits, cancel, None, waited, sink).await
+    let out = run_streams(cmd, limits, cancel, None, waited, sink).await;
+    for rest in cut.iter().filter(|c| !c.is_empty()) {
+        let _ = tx.send(String::from_utf8_lossy(rest).into_owned());
+    }
+    out
+}
+
+/// Text from bytes that may end within a character. What is cut off waits in `cut`.
+fn whole(cut: &mut Vec<u8>, bytes: &[u8]) -> String {
+    cut.extend_from_slice(bytes);
+    let from = cut.len().saturating_sub(3);
+    // The last character start in reach, if the character it begins is not complete.
+    let end = (from..cut.len()).rev().find(|&i| cut[i] & 0xC0 != 0x80).filter(|&i| {
+        let len = match cut[i] {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        i + len > cut.len()
+    });
+    let rest = cut.split_off(end.unwrap_or(cut.len()));
+    String::from_utf8_lossy(&std::mem::replace(cut, rest)).into_owned()
 }
 
 /// Like [`run_command`], giving each piece of output to `sink` with whether it came from stderr.
@@ -384,5 +405,19 @@ mod tests {
             .await
             .unwrap();
         assert!(out.output.contains("unset"));
+    }
+
+    #[test]
+    fn characters_cut_in_two_are_put_together() {
+        let text = "aé日本🍲 end";
+        for size in 1..7 {
+            let mut cut = vec![];
+            let out: String = text.as_bytes().chunks(size).map(|b| whole(&mut cut, b)).collect();
+            assert_eq!((out.as_str(), cut.len()), (text, 0), "pieces of {size}");
+        }
+        let mut cut = vec![];
+        assert_eq!(whole(&mut cut, &[b'a', 0xFF, b'b']), "a\u{FFFD}b", "what is no text does not wait");
+        assert_eq!(whole(&mut cut, &[0xE6, 0x97]), "");
+        assert_eq!(cut.len(), 2);
     }
 }

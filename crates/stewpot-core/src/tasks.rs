@@ -68,7 +68,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
         return Err(ToolError::Failed("background tasks are not available here".into()));
     };
     let (rt, s) = (h.rt.clone(), h.session.clone());
-    let short: String = command.chars().take(80).collect();
+    let short: String = crate::secrets::redact(command, &rt.cfg.secrets.known_values()).chars().take(80).collect();
     let (task_id, token) = register(&rt, &s, TaskKind::Shell, format!("$ {short}"));
     // The task outlives the call: it gets its own cancellation (task/cancel), no
     // streamed output, and the background time limit.

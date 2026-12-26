@@ -307,6 +307,10 @@ impl ModelProvider for OpenAiProvider {
         &self.id
     }
 
+    fn secrets(&self) -> Vec<String> {
+        self.api_key.iter().cloned().collect()
+    }
+
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let body = self.build_body(req);
         let secret = self.api_key.as_deref();

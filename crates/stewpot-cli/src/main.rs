@@ -1186,7 +1186,14 @@ fn open_browser(url: &str) -> bool {
         ("xdg-open", &[])
     };
     let quiet = std::process::Stdio::null;
-    std::process::Command::new(program).args(args).arg(url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
+    let mut c = std::process::Command::new(program);
+    // The browser it may start has no use for keys.
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(setup::holds_a_key) {
+            c.env_remove(&name);
+        }
+    }
+    c.args(args).arg(url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
 }
 
 fn doctor(common: &Common) -> Result<std::process::ExitCode> {

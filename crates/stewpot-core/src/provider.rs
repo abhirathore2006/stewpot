@@ -134,6 +134,11 @@ pub trait ModelProvider: Send + Sync {
     /// Provider ID, such as `anthropic`, `openai` or `fake`.
     fn id(&self) -> &str;
 
+    /// The keys it holds, so that they can be hidden wherever they turn up.
+    fn secrets(&self) -> Vec<String> {
+        vec![]
+    }
+
     /// Run one request, streaming fragments to `deltas`, and return the full reply.
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError>;
 }
@@ -184,6 +189,11 @@ impl ProviderRegistry {
         }
         let p = self.default_provider.as_ref()?;
         Some((self.providers.get(p)?.clone(), spec.to_string()))
+    }
+
+    /// The keys the providers hold.
+    pub fn secrets(&self) -> Vec<String> {
+        self.providers.values().flat_map(|p| p.secrets()).collect()
     }
 
     /// Provider IDs.

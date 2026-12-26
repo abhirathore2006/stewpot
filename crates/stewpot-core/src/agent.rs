@@ -22,7 +22,7 @@ use crate::interfaces::{CallPurpose, ModelCall};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
-use crate::secrets::redact;
+use crate::secrets::{redact, Cleaner};
 use crate::session::{lock, IntoProtocol, Session};
 use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
@@ -466,14 +466,26 @@ pub async fn run_turn(
         let clock = CallClock::start();
         let fwd = tokio::spawn(async move {
             let mut first = None;
-            while let Some(d) = drx.recv().await {
+            let mut last = false;
+            let mut cleaner = Cleaner::new(&s2.secrets.known_values());
+            let show = |text: String, thinking| {
+                if !text.is_empty() {
+                    s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
+                }
+            };
+            while let Some(d) = next_piece(&mut drx, &mut cleaner, |t| show(t, last)).await {
                 first.get_or_insert_with(Instant::now);
                 let (text, thinking) = match d {
                     StreamDelta::Text(t) => (t, false),
                     StreamDelta::Thinking(t) => (t, true),
                 };
-                s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
+                if thinking != last {
+                    show(cleaner.finish(), last);
+                    last = thinking;
+                }
+                show(cleaner.push(&text), thinking);
             }
+            show(cleaner.finish(), last);
             first
         });
         let resp = chain.complete(&req, &dtx, &cancel).await;
@@ -1408,6 +1420,20 @@ async fn client_call(
     }
 }
 
+/// How long a stream pauses before a few characters that were kept back are shown.
+const QUIET: Duration = Duration::from_millis(150);
+
+/// The next piece of a stream. When none comes for a moment, `show` gets what may be shown by then.
+async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Cleaner, show: impl Fn(String)) -> Option<T> {
+    if cleaner.waits() {
+        match tokio::time::timeout(QUIET, from.recv()).await {
+            Ok(piece) => return piece,
+            Err(_) => show(cleaner.pause()),
+        }
+    }
+    from.recv().await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute(
     rt: &Arc<Runtime>,
@@ -1425,9 +1451,16 @@ async fn execute(
     let s2 = s.clone();
     let m2 = meta.clone();
     let fwd = tokio::spawn(async move {
-        while let Some(chunk) = orx.recv().await {
-            s2.emit(EventKind::ToolOutputChunk { chunk }, m2.clone());
+        let mut cleaner = Cleaner::new(&s2.secrets.known_values());
+        let show = |chunk: String| {
+            if !chunk.is_empty() {
+                s2.emit(EventKind::ToolOutputChunk { chunk }, m2.clone());
+            }
+        };
+        while let Some(chunk) = next_piece(&mut orx, &mut cleaner, show).await {
+            show(cleaner.push(&chunk));
         }
+        show(cleaner.finish());
     });
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();

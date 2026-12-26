@@ -256,10 +256,10 @@ impl Tool for MessageTool {
         Ok(CallPlan { summary: format!("message to {to}: {text}"), effect: Some(Effect::Mutating), ..Default::default() })
     }
 
-    async fn run(&self, input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
+    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("messaging is not available here".into()))?;
         let to = input.get("to").and_then(Value::as_str).unwrap_or_default();
-        let text = input.get("text").and_then(Value::as_str).unwrap_or_default();
+        let text = &crate::secrets::redact(input.get("text").and_then(Value::as_str).unwrap_or_default(), &ctx.secrets.known_values());
         let owner = lock(&h.session.meta).owner.clone();
         let Some(target) = resolve(&h.rt, &owner, to) else {
             return Ok(ToolResult::error(format!("No session {to} that you can see.")));

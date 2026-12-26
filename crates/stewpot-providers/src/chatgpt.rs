@@ -686,6 +686,10 @@ impl ModelProvider for ChatGptProvider {
         "chatgpt"
     }
 
+    fn secrets(&self) -> Vec<String> {
+        self.files.load().and_then(|a| a.tokens).map_or(vec![], |t| vec![t.access_token, t.refresh_token])
+    }
+
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let token = self.token().await?;
         let sent = self.client.post(format!("{}/responses", self.at.api)).bearer_auth(&token).json(&build_body(req)).send().await;

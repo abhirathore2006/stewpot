@@ -399,6 +399,10 @@ impl ModelProvider for AnthropicProvider {
         "anthropic"
     }
 
+    fn secrets(&self) -> Vec<String> {
+        vec![self.api_key.clone()]
+    }
+
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let body = build_body(req);
         let secret = Some(self.api_key.as_str());

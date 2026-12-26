@@ -221,6 +221,8 @@ pub struct Session {
     pub log: EventLog,
     /// Where telemetry goes.
     pub telemetry: Vec<Arc<dyn crate::interfaces::TelemetrySink>>,
+    /// What must not turn up in events.
+    pub secrets: Arc<dyn crate::secrets::SecretsBroker>,
     /// Planning environment.
     pub env: PlanEnv,
     /// Persisted meta.
@@ -416,7 +418,8 @@ impl Session {
     }
 
     /// Append an event, logging failures instead of failing the caller.
-    pub fn emit(&self, kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
+    pub fn emit(&self, mut kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
+        crate::secrets::redact_event(&mut kind, || self.secrets.known_values());
         match self.log.append(kind, meta) {
             Ok(e) => {
                 if !e.ephemeral {
@@ -447,7 +450,11 @@ impl Session {
         self.enqueue(text, from, None, true);
     }
 
-    fn enqueue(&self, text: String, from: Provenance, client: Option<String>, event: bool) {
+    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool) {
+        // Here and not when it is logged: after a crash the two are compared.
+        if from != Provenance::User {
+            text = crate::secrets::redact(&text, &self.secrets.known_values());
+        }
         let mut inbox = lock(&self.inbox);
         inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false });
         if inbox.back().is_some_and(Input::lasting) {
@@ -749,6 +756,7 @@ pub async fn open_session(
         id: meta.session_id.clone(),
         store: rt.store.clone(),
         telemetry: rt.cfg.telemetry.clone(),
+        secrets: rt.cfg.secrets.clone(),
         env,
         live: Mutex::new(Live {
             policy: pol,
