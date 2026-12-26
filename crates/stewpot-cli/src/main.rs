@@ -401,6 +401,12 @@ fn log_file(common: &Common) -> Option<std::fs::File> {
 }
 
 fn main() -> std::process::ExitCode {
+    // Windows gives the first thread 1 MB of stack, which is too little; elsewhere it has 8 MB.
+    let run = std::thread::Builder::new().stack_size(8 << 20).spawn(start).expect("a thread to run in");
+    run.join().unwrap_or(std::process::ExitCode::from(101))
+}
+
+fn start() -> std::process::ExitCode {
     let cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_new(&cli.common.log).unwrap_or_else(|_| "warn".into());
     let cmd = match cli.cmd {
