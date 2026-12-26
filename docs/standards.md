@@ -78,15 +78,25 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-5 | `input_required` becomes a question | Partial | A result that only asks to come back is followed (`http_stateless_revision`). **Elicitation is missing**: it is not declared, so servers may not ask, and one that does ends the call with an error (`maps_results`) |
 | MCP-6 | Extensions as separate modules | Missing | No extension is declared. A result of an extension is refused (`http_stateless_revision`) |
 | MCP-7 | The policy sees every call | Built | `wrapped_tools_map_annotations_by_trust`; in `stewpot-policy`: `rules_match_mcp_servers_and_tools` |
-| MCP-8 | Authorization | **Missing** | No OAuth. A fixed header can be configured, but it is in the configuration, not in the secrets broker |
+| MCP-8 | Authorization | Built, not yet tried with a real service | `signs_in_uses_the_token_and_signs_out` (discovery, PKCE with S256, `resource`, state, revocation), `answers_that_are_not_ours_are_not_used` (state, `iss`), `metadata_that_does_not_fit_is_refused` (issuer, resource, no redirects), `stewpot_is_known_in_the_order_of_the_spec` (registration), `tokens_are_renewed_once_and_not_lost`, `a_missing_permission_is_asked_for_at_the_next_sign_in`; in `stewpot-cli`: `signs_in_to_an_mcp_server`. Differences below |
 | MCP-9 | Trace context in `_meta` | Built for `traceparent`, when telemetry is on | `http_stateless_revision`; in `stewpot-core`: `tools_get_the_trace_of_their_call`. `tracestate` and `baggage` are not sent |
 | MCP-10 | Entries have transport, tool filter and trust | Built | `wrapped_tools_map_annotations_by_trust`, `validates_specs` |
 | MCP-11 to 13 | Tasks extension: handles in the event log, polling, input and cancellation | **Missing** | Not declared, so servers answer without a task |
 | MCP-14 | One task abstraction | Partial | Background commands and subagents share it (`stewpot-core`: `background_subagent_reports_later`, `background_shell_task_reports_at_next_turn`). MCP tasks have a place in it but do not exist |
 | MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
 
-The large ones, in the order they would help most: authorization (MCP-8), elicitation (MCP-5), Tasks (MCP-11 to 13), Skills
-(MCP-15, 16).
+The large ones, in the order they would help most: elicitation (MCP-5), Tasks (MCP-11 to 13), Skills (MCP-15, 16).
+
+How sign-in (MCP-8) differs from the specification, or narrows it:
+
+- A request that lacks a permission fails with a message to the user. It is not sent again by itself after signing in again.
+- Stewpot hosts no client metadata document, because it has no public address yet. A user can give the address of their own.
+  Without one, it uses the deprecated dynamic registration, and registers anew at each sign-in.
+- The `resource` in a server's metadata may also be a folder above the server's address on the same origin, as the official
+  libraries allow. RFC 9728 wants it to be the same as the address the metadata was looked up for.
+- Metadata that has moved is not followed: every redirect is refused. Addresses inside the network need `--allow-internal`.
+- Servers from before protected resource metadata (revision 2025-03-26) cannot be signed in to.
+- `private_key_jwt`, client credentials and the authorization extensions are not supported.
 
 Also:
 

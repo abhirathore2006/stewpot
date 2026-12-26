@@ -8,6 +8,7 @@
 //! - [`TokenIssuer::create_login_code`] and [`TokenIssuer::sign_in`] sign a browser in
 //!   with a one-time link; each [`Device`] can be revoked.
 //! - [`set_model_key`] keeps a key for a model provider.
+//! - [`McpSignIn`] is the user's sign-in to one MCP server.
 //! - [`set_remote`] keeps this computer's sign-ins to Stewpot on other computers.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
 //!
@@ -21,6 +22,7 @@ mod error;
 mod files;
 mod headers;
 mod keys;
+mod mcp;
 pub mod presets;
 mod ratelimit;
 mod remotes;
@@ -30,6 +32,7 @@ mod web;
 pub use error::AuthError;
 pub use headers::{check_host, check_host_with, check_origin};
 pub use keys::{model_key, set_model_key, ModelKey};
+pub use mcp::{forget_mcp_sign_in, lock_mcp_sign_in, mcp_sign_in, mcp_sign_ins, save_mcp_sign_in, McpClientId, McpSignIn, McpTokens};
 pub use ratelimit::{RateLimiter, TokenBucket};
 pub use remotes::{remotes, set_remote, RemoteLogin};
 pub use token::{

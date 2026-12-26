@@ -50,6 +50,8 @@ pub struct BrokerConfig {
     pub max_restart_attempts: u32,
     /// An instance that ran this long before crashing starts its backoff afresh.
     pub stable_after: Duration,
+    /// Whose sign-ins those in `client` are. Sessions of others go without. `None`: everyone's.
+    pub sign_ins_of: Option<String>,
     /// Client settings.
     pub client: ClientOptions,
 }
@@ -63,6 +65,7 @@ impl Default for BrokerConfig {
             restart_max_backoff: Duration::from_secs(60),
             max_restart_attempts: 5,
             stable_after: Duration::from_secs(60),
+            sign_ins_of: None,
             client: ClientOptions::default(),
         }
     }
@@ -589,6 +592,10 @@ impl McpBroker {
             hash: spec_hash(&expanded),
             session: per_session.then(|| session.clone()),
         };
+        let mut config = self.inner.config.clone();
+        if config.sign_ins_of.as_deref().is_some_and(|o| o != owner) {
+            config.client.sign_ins = None;
+        }
         let inst = {
             let mut map = lock(&self.inner.instances);
             // A changed configuration leaves the old instance behind; once it is
@@ -602,7 +609,7 @@ impl McpBroker {
                         scope: opts.scope.clone().unwrap_or_else(|| if per_session { "session" } else { "user" }.into()),
                         spec: expanded.clone(),
                         per_session,
-                        config: self.inner.config.clone(),
+                        config,
                         events: self.inner.events.clone(),
                         semaphore: Semaphore::new(self.inner.config.max_concurrency.max(1)),
                         start_lock: tokio::sync::Mutex::new(()),

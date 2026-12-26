@@ -5,6 +5,8 @@
 //! - [`revision`]: protocol revision negotiation. Tries the stateless 2026-07-28
 //!   revision (best effort) and falls back to the 2025-11-25 handshake (MCP-1,
 //!   MCP-3). Never advertises Roots, Sampling or Logging (MCP-4).
+//! - [`sign_in`]: the user signs in to a server over HTTP, and its tokens are used and
+//!   renewed (MCP-8).
 //! - [`tools`]: server tools wrapped as [`stewpot_core::tool::Tool`]s named
 //!   `mcp.<server>.<tool>`, with annotations treated as untrusted hints (TOOL-7).
 //! - [`McpBroker`]: shared instances with reference counts, idle shutdown, crash
@@ -19,6 +21,7 @@ pub mod error;
 mod headers;
 mod jsonrpc;
 pub mod revision;
+pub mod sign_in;
 pub mod tools;
 mod transport;
 
@@ -28,5 +31,6 @@ pub use error::McpError;
 #[cfg(fuzzing)]
 pub use jsonrpc::fuzz_message;
 pub use revision::Negotiated;
+pub use sign_in::SignIns;
 pub use tools::{CallTarget, McpTool, RemoteTool, ToolAnnotations, WrapOptions};
 pub use transport::CloseReason;

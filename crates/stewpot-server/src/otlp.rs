@@ -24,12 +24,13 @@ use serde_json::{json, Map, Value};
 use stewpot_core::interfaces::{CallPurpose, ModelCall, TelemetrySink};
 use stewpot_core::secrets::{redact, SecretsBroker};
 use stewpot_core::store::{self, FileStore, Store};
+use stewpot_net::{cause, guarded};
 use stewpot_protocol::{ApprovalDecision, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 
-use crate::webhook::{cause, guarded, retry_after};
+use crate::webhook::retry_after;
 
 const SETTINGS: &str = "telemetry.json";
 /// How often spans are sent, and metrics.

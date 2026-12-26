@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::McpError;
 use crate::jsonrpc;
 use crate::revision::{self, Negotiated};
+use crate::sign_in::SignIns;
 use crate::tools::{CallTarget, RemoteTool};
 use crate::transport::http::HttpTransport;
 use crate::transport::stdio::StdioTransport;
@@ -40,6 +41,8 @@ pub struct ClientOptions {
     /// Extra environment variable names a stdio server may inherit, on top of
     /// the core's default allowlist (SEC-3).
     pub env_allow: Vec<String>,
+    /// Where the user's sign-ins to servers over HTTP are kept (MCP-8). Without it, none is used.
+    pub sign_ins: Option<SignIns>,
     /// `clientInfo.name`.
     pub client_name: String,
     /// `clientInfo.version`.
@@ -53,6 +56,7 @@ impl Default for ClientOptions {
             discover_timeout: Duration::from_secs(10),
             try_stateless: true,
             env_allow: Vec::new(),
+            sign_ins: None,
             client_name: "stewpot".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -109,7 +113,7 @@ impl McpClient {
                 }
                 Ok(Arc::new(StdioTransport::spawn(cmd, &spec.args, server_env(spec, &opts.env_allow), spec.cwd.as_deref())?))
             }
-            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(url, &spec.headers)?)),
+            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(&spec.name, url, &spec.headers, opts.sign_ins.clone())?)),
             (Some(_), Some(_)) => Err(McpError::InvalidSpec(format!("server {} sets both command and url", spec.name))),
             (None, None) => Err(McpError::InvalidSpec(format!("server {} sets neither command nor url", spec.name))),
         }

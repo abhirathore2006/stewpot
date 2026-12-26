@@ -78,6 +78,23 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
     Ok(reg)
 }
 
+/// Secrets that tools may ask for, and all those that must not show up in what sessions keep: the
+/// tokens of MCP servers too, which no tool can ask for.
+struct Secrets {
+    env: stewpot_core::secrets::EnvSecrets,
+    sign_ins: stewpot_mcp::SignIns,
+}
+
+impl stewpot_core::secrets::SecretsBroker for Secrets {
+    fn get(&self, name: &str) -> Option<String> {
+        self.env.get(name)
+    }
+
+    fn known_values(&self) -> Vec<String> {
+        [self.env.known_values(), self.sign_ins.secrets()].concat()
+    }
+}
+
 /// Keys that must not leave with telemetry: stored model keys, and variables that look like they
 /// hold one.
 fn keys(data_dir: &std::path::Path) -> Vec<String> {
@@ -108,12 +125,18 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     if sandbox_required() && !cfg.sandbox.is_enforcing() {
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
     }
+    let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
+    cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone() });
     if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir) {
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
     }
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
-    cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(Default::default())));
+    cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(stewpot_mcp::BrokerConfig {
+        sign_ins_of: Some(stewpot_server::current_user()),
+        client: stewpot_mcp::ClientOptions { sign_ins: Some(sign_ins), ..Default::default() },
+        ..Default::default()
+    })));
     Engine::new(cfg)
 }
 

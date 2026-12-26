@@ -6,6 +6,7 @@ mod agents;
 mod artifacts;
 mod backup;
 mod connect;
+mod mcp;
 mod memory;
 mod notices;
 mod remote;
@@ -146,6 +147,11 @@ enum Cmd {
     Notices {
         #[command(subcommand)]
         cmd: notices::NoticeCmd,
+    },
+    /// List MCP servers, and sign in to those that need it.
+    Mcp {
+        #[command(subcommand)]
+        cmd: mcp::McpCmd,
     },
     /// Send traces and metrics to an OpenTelemetry collector of yours. Off until you turn it on.
     Telemetry {
@@ -660,6 +666,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Notices { cmd } => {
             notices::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Mcp { cmd } => {
+            mcp::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Telemetry { cmd } => {

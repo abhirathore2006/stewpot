@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -22,6 +22,7 @@ use crate::error::McpError;
 use crate::headers::{self, ParamHeader};
 use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES};
 use crate::revision::STATELESS_REVISION;
+use crate::sign_in::{self, SignIns};
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const VERSION_HEADER: &str = "mcp-protocol-version";
@@ -46,6 +47,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// A Streamable HTTP connection.
 pub(crate) struct HttpTransport {
+    server: String,
+    /// Not used when the configuration has an `Authorization` header of its own.
+    sign_ins: Option<SignIns>,
+    /// The token last sent, to hide it in what comes back.
+    sent: Mutex<Option<String>>,
     http: reqwest::Client,
     url: String,
     /// Sent with every request.
@@ -58,8 +64,8 @@ pub(crate) struct HttpTransport {
 }
 
 impl HttpTransport {
-    /// A transport for `url` that also sends `headers`.
-    pub(crate) fn new(url: &str, headers: &BTreeMap<String, String>) -> Result<Self, McpError> {
+    /// A transport for `url` that also sends `headers`, and the user's token for it if there is one.
+    pub(crate) fn new(server: &str, url: &str, headers: &BTreeMap<String, String>, sign_ins: Option<SignIns>) -> Result<Self, McpError> {
         let parsed = reqwest::Url::parse(url).map_err(|e| McpError::InvalidSpec(format!("bad url {url}: {e}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(McpError::InvalidSpec(format!("url scheme must be http or https: {url}")));
@@ -73,13 +79,19 @@ impl HttpTransport {
                 given.insert(name, HeaderValue::from_bytes(v.as_bytes()).map_err(|_| bad())?);
             }
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
+        let mut http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none());
+        if stewpot_net::is_loopback(&parsed) {
+            // A proxy would get what is meant for this computer, tokens included.
+            http = http.no_proxy();
+        }
+        let http = http
             .build()
             .map_err(|e| McpError::Transport(e.to_string()))?;
         let (closed_tx, _) = watch::channel(None);
         Ok(HttpTransport {
+            server: server.to_string(),
+            sign_ins: sign_ins.filter(|_| !given.contains_key(AUTHORIZATION)),
+            sent: Mutex::new(None),
             http,
             url: url.to_string(),
             given,
@@ -123,6 +135,62 @@ impl HttpTransport {
         });
     }
 
+    fn sign_in(&self, why: impl Into<String>) -> McpError {
+        McpError::SignIn { server: self.server.clone(), why: why.into() }
+    }
+
+    /// Add the user's token, and return it if there is one.
+    async fn authorize(&self, headers: &mut HeaderMap, refused: Option<&str>) -> Result<Option<String>, McpError> {
+        let Some(s) = &self.sign_ins else { return Ok(None) };
+        let token = s.token(&self.url, refused).await.map_err(|why| self.sign_in(why))?;
+        if let Some(t) = &token {
+            let mut v = HeaderValue::from_str(&format!("Bearer {t}")).map_err(|_| self.sign_in("the token cannot be sent"))?;
+            v.set_sensitive(true);
+            headers.insert(AUTHORIZATION, v);
+            *lock(&self.sent) = Some(t.clone());
+        }
+        Ok(token)
+    }
+
+    /// What the server sent, without our token.
+    fn hide(&self, text: String) -> String {
+        match lock(&self.sent).as_deref() {
+            Some(t) if text.contains(t) => text.replace(t, "[REDACTED]"),
+            _ => text,
+        }
+    }
+
+    /// Send, with a new token if the server turns the first one down.
+    async fn send(&self, mut headers: HeaderMap, msg: &Value) -> Result<reqwest::Response, McpError> {
+        let mut refused: Option<String> = None;
+        loop {
+            let token = self.authorize(&mut headers, refused.as_deref()).await?;
+            let resp = self
+                .http
+                .post(&self.url)
+                .headers(headers.clone())
+                .json(msg)
+                .send()
+                .await
+                .map_err(|e| McpError::Transport(e.without_url().to_string()))?;
+            let Some(sign_ins) = &self.sign_ins else { return Ok(resp) };
+            match resp.status().as_u16() {
+                401 if token.is_some() && refused.is_none() => refused = token,
+                401 => return Err(self.sign_in(if token.is_some() { "the server does not accept the sign-in any more" } else { "the server needs a sign-in" })),
+                403 if token.is_some() => {
+                    let c = sign_in::challenge(resp.headers()).unwrap_or_default();
+                    if c.get("error").map(String::as_str) != Some("insufficient_scope") {
+                        return Ok(resp);
+                    }
+                    let more = c.get("scope").map(String::as_str).unwrap_or_default();
+                    sign_ins.missing(&self.url, more).await.map_err(|why| self.sign_in(why))?;
+                    return Err(self.sign_in("the sign-in does not allow this; signing in again asks for the missing permission"));
+                }
+                _ => return Ok(resp),
+            }
+        }
+    }
+
     /// POST one message and check the status.
     async fn post(&self, msg: &Value) -> Result<reqwest::Response, McpError> {
         if let Some(r) = self.closed_tx.borrow().as_ref() {
@@ -135,14 +203,7 @@ impl HttpTransport {
             let params = tool.and_then(|t| lock(&self.params).get(t).cloned()).unwrap_or_default();
             headers::add(&mut headers, msg, &params);
         }
-        let resp = self
-            .http
-            .post(&self.url)
-            .headers(headers)
-            .json(msg)
-            .send()
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?;
+        let resp = self.send(headers, msg).await?;
         if let Some(sid) = resp.headers().get(SESSION_HEADER).and_then(|v| v.to_str().ok()).filter(|_| !self.stateless()) {
             // Session IDs must be visible ASCII; anything else is ignored.
             if !sid.is_empty() && sid.len() <= 1024 && sid.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
@@ -159,15 +220,16 @@ impl HttpTransport {
         }
         if !status.is_success() {
             let body = read_capped(resp, 64 * 1024, true).await.unwrap_or_default();
+            let body = self.hide(String::from_utf8_lossy(&body).into_owned());
             // 2026-07-28 sends its errors with 400 or 404, and the error says more than the status.
-            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
                 if v.pointer("/error/code").is_some_and(Value::is_i64) {
                     jsonrpc::into_result(v)?;
                 }
             }
             return Err(McpError::Http {
                 status: status.as_u16(),
-                body: jsonrpc::truncate(String::from_utf8_lossy(&body).trim(), 500),
+                body: jsonrpc::truncate(body.trim(), 500),
             });
         }
         Ok(resp)
@@ -283,7 +345,7 @@ impl Transport for HttpTransport {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| McpError::Transport(e.to_string()))?;
                 for data in parser.push(&chunk)? {
-                    let Ok(v) = serde_json::from_str::<Value>(&data) else {
+                    let Ok(v) = serde_json::from_str::<Value>(&self.hide(data)) else {
                         tracing::debug!("MCP server sent a non-JSON event");
                         continue;
                     };
@@ -295,7 +357,7 @@ impl Transport for HttpTransport {
             Err(McpError::Protocol("event stream ended without a response".into()))
         } else {
             let body = read_capped(resp, MAX_MESSAGE_BYTES, false).await?;
-            let v: Value = serde_json::from_slice(&body)
+            let v: Value = serde_json::from_str(&self.hide(String::from_utf8_lossy(&body).into_owned()))
                 .map_err(|e| McpError::Protocol(format!("response is not JSON: {e}")))?;
             self.scan(v, id)
                 .await
@@ -340,8 +402,12 @@ impl Transport for HttpTransport {
         let sid = lock(&self.session_id).clone();
         if sid.is_some() && self.closed_tx.borrow().is_none() {
             // Best effort: tell the server the session is over.
-            let req = self.http.delete(&self.url).headers(self.headers()).timeout(Duration::from_secs(2));
-            let _ = req.send().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut headers = self.headers();
+                let _ = self.authorize(&mut headers, None).await;
+                self.http.delete(&self.url).headers(headers).send().await
+            })
+            .await;
         }
         self.mark_closed(true, "shut down");
     }
@@ -363,10 +429,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_urls() {
-        assert!(HttpTransport::new("file:///etc/passwd", &BTreeMap::new()).is_err());
-        assert!(HttpTransport::new("not a url", &BTreeMap::new()).is_err());
+        assert!(HttpTransport::new("s", "file:///etc/passwd", &BTreeMap::new(), None).is_err());
+        assert!(HttpTransport::new("s", "not a url", &BTreeMap::new(), None).is_err());
         let given = [("AcCePt", "text/plain"), ("Mcp-Session-Id", "mine"), ("Host", "elsewhere"), ("Mcp-Name", "x"), ("Mcp-Param-A", "x"), ("X-Tenant", "a")];
-        let t = HttpTransport::new("http://127.0.0.1:1/mcp", &given.map(|(k, v)| (k.to_string(), v.to_string())).into()).unwrap();
+        let t = HttpTransport::new("s", "http://127.0.0.1:1/mcp", &given.map(|(k, v)| (k.to_string(), v.to_string())).into(), None).unwrap();
         let sent = t.headers();
         assert_eq!((sent[ACCEPT].to_str().unwrap(), sent["x-tenant"].to_str().unwrap()), ("application/json, text/event-stream", "a"));
         assert!(sent.get(SESSION_HEADER).is_none() && sent.get("host").is_none() && sent.keys().all(|k| !k.as_str().starts_with("mcp-")));

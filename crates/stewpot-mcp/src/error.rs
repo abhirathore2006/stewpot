@@ -23,6 +23,14 @@ pub enum McpError {
         /// Start of the body, for diagnostics.
         body: String,
     },
+    /// The user has to sign in, or to sign in again.
+    #[error("{why}. The user can sign in with: stewpot mcp login {server}")]
+    SignIn {
+        /// Server name.
+        server: String,
+        /// What is wrong, without anything the server said.
+        why: String,
+    },
     /// The server broke the protocol (malformed message, missing fields).
     #[error("MCP protocol error: {0}")]
     Protocol(String),

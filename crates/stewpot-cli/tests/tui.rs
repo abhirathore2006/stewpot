@@ -191,3 +191,123 @@ fn works_on_another_computer_through_a_restart() {
     assert_eq!(t.exit(), 0);
     assert!(t.text().contains("stewpot --remote=pot resume"), "{}", t.text());
 }
+
+/// An MCP server and its sign-in service, both on this computer. It repeats the token it gets.
+fn protected_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(vec![]));
+    let (b, seen) = (base.clone(), log.clone());
+    std::thread::spawn(move || {
+        for sock in l.incoming() {
+            let mut sock = sock.unwrap();
+            let (mut buf, mut chunk) = (vec![], [0u8; 8192]);
+            let text = loop {
+                let n = sock.read(&mut chunk).unwrap_or(0);
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if n == 0 { break text } else { continue }
+                };
+                let len = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0usize);
+                if n == 0 || body.len() >= len {
+                    break text;
+                }
+            };
+            seen.lock().unwrap().push(text.clone());
+            let line = text.lines().next().unwrap_or_default();
+            let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
+            let signed_in = text.contains("Bearer mcp-token-hush");
+            let (status, reply) = match line.split(' ').nth(1).unwrap_or_default() {
+                "/.well-known/oauth-protected-resource/mcp" => (200, json!({"resource": format!("{b}/mcp"), "authorization_servers": [b], "scopes_supported": ["docs"]})),
+                "/.well-known/oauth-authorization-server" => (200, json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token"),
+                    "revocation_endpoint": format!("{b}/revoke"), "registration_endpoint": format!("{b}/register"), "code_challenge_methods_supported": ["S256"]})),
+                "/register" => (201, json!({"client_id": "c1"})),
+                "/token" => (200, json!({"access_token": "mcp-token-hush", "refresh_token": "mcp-refresh-hush", "token_type": "Bearer", "expires_in": 3600})),
+                "/revoke" => (200, json!({})),
+                "/mcp" if signed_in => {
+                    let ask: Value = serde_json::from_str(body).unwrap_or_default();
+                    let result = match ask["method"].as_str().unwrap_or_default() {
+                        "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
+                        "tools/list" => json!({"resultType": "complete", "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}),
+                        _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("found it, and you sent {}", text.lines().find(|l| l.contains("Bearer")).unwrap())}]}),
+                    };
+                    (200, json!({"jsonrpc": "2.0", "id": ask["id"], "result": result}))
+                }
+                "/mcp" => (401, json!({})),
+                _ => (404, json!({})),
+            };
+            let reply = reply.to_string();
+            let _ = write!(sock, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    (base, log)
+}
+
+/// Every file below `dir` that contains `needle`.
+fn files_with(dir: &std::path::Path, needle: &str) -> Vec<String> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.file_type().unwrap().is_dir() {
+            out.extend(files_with(&e.path(), needle));
+        } else if std::fs::read(e.path()).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes())) {
+            out.push(e.path().display().to_string());
+        }
+    }
+    out
+}
+
+#[test]
+fn signs_in_to_an_mcp_server() {
+    let (base, log) = protected_server();
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = format!("[[allow]]\nid = \"look\"\nmatch = \"mcp\"\nserver = \"docs\"\ntool = \"look\"\n[mcp_servers.docs]\nurl = \"{base}/mcp\"\n");
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+        c.arg("--data-dir").arg(&data).arg("--scratch-dir").arg(data.join("../scratch")).args(args).current_dir(data.parent().unwrap());
+        let o = c.stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string())
+    };
+    // Nobody at a terminal, as in a command that an agent runs: nothing even starts.
+    let (ok, said) = run(&["mcp", "login", "docs"]);
+    assert!(!ok && said.contains("needs you at a terminal"), "{said}");
+    assert!(!run(&["mcp", "login", "docs", "--remote=pot"]).0);
+    assert!(log.lock().unwrap().is_empty());
+
+    let mut t = start_in(dir, json!({"steps": [{"text": "", "tool_calls": [{"name": "mcp.docs.look", "input": {}}]}, {"text": "done"}]}), &["mcp", "login", "docs", "--no-browser"]);
+    let shown = t.wait("code_challenge_method=S256&scope=docs");
+    assert!(shown.contains(&format!("Server:          docs at {base}/mcp")) && shown.contains("Asks to allow:   docs"), "{shown}");
+    let from = shown.find(&format!("{base}/authorize?")).unwrap();
+    let url: String = shown[from..].split("\n\n").next().unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+    let part = |k: &str| url.split(['?', '&']).find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).unwrap().to_string();
+    let back = part("redirect_uri").replace("%3A", ":").replace("%2F", "/");
+    let host = back.trim_start_matches("http://").trim_end_matches("/callback").to_string();
+    let mut b = std::net::TcpStream::connect(&host).unwrap();
+    write!(b, "GET /callback?code=x&state={} HTTP/1.1\r\nHost: {host}\r\n\r\n", part("state")).unwrap();
+    let mut page = String::new();
+    b.read_to_string(&mut page).unwrap();
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("no-store"), "{page}");
+    assert_eq!(t.exit(), 0);
+    let end = t.text();
+    assert!(end.contains("Signed in to docs") && end.contains("Tools it offers: 1.") && !end.contains("hush"), "{end}");
+
+    let (_, said) = run(&["mcp", "list"]);
+    assert!(said.contains("docs") && said.contains(&format!("signed in through {base}, may use: docs, renewed by itself")) && !said.contains("hush"), "{said}");
+    // A session uses it. The token is in the request and nowhere else.
+    let script = t.dir.path().join("script.json").display().to_string();
+    let (ok, said) = run(&["--fake-model", &script, "--log", "trace", "run", "--json", "look"]);
+    assert!(ok && said.contains("found it") && said.contains("[REDACTED]") && !said.contains("hush"), "{said}");
+    let kept = files_with(t.dir.path(), "hush");
+    assert!(kept.len() == 1 && kept[0].contains("/data/auth/mcp/"), "{kept:?}");
+    let backup = t.dir.path().join("b.tar").display().to_string();
+    assert!(run(&["backup", &backup]).0);
+    assert_eq!(files_with(t.dir.path(), "hush").len(), 1);
+
+    let (ok, said) = run(&["mcp", "logout", "docs"]);
+    assert!(ok && said.contains("Signed out of docs."), "{said}");
+    assert!(files_with(t.dir.path(), "hush").is_empty());
+    assert!(log.lock().unwrap().iter().any(|r| r.starts_with("POST /revoke") && r.contains("token=mcp-refresh-hush")));
+}

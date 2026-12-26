@@ -1,0 +1,243 @@
+//! `stewpot mcp`: which MCP servers there are, and signing in to them.
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Result};
+use clap::{Args, Subcommand};
+use stewpot_core::config::Loader;
+use stewpot_core::tool::PlanEnv;
+use stewpot_mcp::sign_in::{prepare, sign_out, PrepareError, SignInOptions};
+use stewpot_mcp::{ClientOptions, McpClient, SignIns};
+use stewpot_protocol::{ConfigSource, McpServerSpec};
+
+use crate::tui::clean;
+use crate::{setup, Common};
+
+#[derive(Subcommand)]
+pub enum McpCmd {
+    /// List the MCP servers that sessions in this folder use, and whether you are signed in.
+    List {
+        /// Project folder (default: the current directory).
+        #[arg(long, short = 'C')]
+        workspace: Option<PathBuf>,
+    },
+    /// Sign in to an MCP server in your browser, or sign in again to allow more.
+    ///
+    /// Run it in a terminal on the computer that runs Stewpot. Agents cannot read the sign-in.
+    Login(LoginArgs),
+    /// Sign out of an MCP server.
+    Logout {
+        /// Its name, as `stewpot mcp list` shows it, or its address.
+        server: String,
+        /// Project folder (default: the current directory).
+        #[arg(long, short = 'C')]
+        workspace: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+pub struct LoginArgs {
+    /// Its name, as `stewpot mcp list` shows it.
+    server: String,
+    /// Project folder (default: the current directory).
+    #[arg(long, short = 'C')]
+    workspace: Option<PathBuf>,
+    /// Ask for this permission too. Can be repeated.
+    #[arg(long, value_name = "SCOPE")]
+    scope: Vec<String>,
+    /// ID you got by registering Stewpot at the sign-in service yourself.
+    #[arg(long, value_name = "ID")]
+    client_id: Option<String>,
+    /// That registration has a secret too. It is asked for and not shown.
+    #[arg(long)]
+    client_secret: bool,
+    /// Address of a client metadata document that you host for Stewpot, for services that read them.
+    #[arg(long, value_name = "URL")]
+    client_document: Option<String>,
+    /// Port on this computer for the answer, if your registration names one (default: any free one).
+    #[arg(long)]
+    port: Option<u16>,
+    /// Allow a server or sign-in service on this computer or inside your network.
+    #[arg(long)]
+    allow_internal: bool,
+    /// Print the address instead of opening a browser.
+    #[arg(long)]
+    no_browser: bool,
+    /// The browser is on another computer: paste the address it ends at.
+    #[arg(long)]
+    paste: bool,
+}
+
+fn servers(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, Vec<McpServerSpec>)> {
+    let cfg = setup::engine_config(common)?;
+    let ws = match workspace {
+        Some(p) => std::path::absolute(p)?,
+        None => std::env::current_dir()?,
+    };
+    let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
+    let system = cfg!(unix).then(|| PathBuf::from("/etc/stewpot/config.toml"));
+    let loaded = Loader { data_dir: &cfg.data_dir, system_path: system, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
+    Ok((cfg.data_dir, loaded.mcp_servers))
+}
+
+/// The address a sign-in is kept under, as the sign-in itself writes it.
+fn same(kept: &str, url: &str) -> bool {
+    kept.trim_end_matches('/') == url.split('#').next().unwrap_or_default().trim_end_matches('/')
+}
+
+fn minutes(until: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    match until.saturating_sub(now) / 60 {
+        m @ 0..=119 => format!("{m} min"),
+        m @ 120..=2879 => format!("{} h", m / 60),
+        m => format!("{} days", m / 1440),
+    }
+}
+
+fn list(common: &Common, workspace: Option<PathBuf>) -> Result<()> {
+    let (dir, servers) = servers(common, workspace)?;
+    if servers.is_empty() {
+        println!("No MCP servers are configured for this folder.");
+    }
+    let mut kept = stewpot_auth::mcp_sign_ins(&dir);
+    for s in &servers {
+        let Some(url) = &s.url else {
+            println!("{:<20} runs {}", clean(&s.name), clean(s.command.as_deref().unwrap_or("nothing")));
+            continue;
+        };
+        println!("{:<20} {}", clean(&s.name), clean(url));
+        if let Some(i) = kept.iter().position(|k| same(&k.server, url)) {
+            println!("{:<20} {}", "", state(&kept.remove(i)));
+        }
+    }
+    for k in kept {
+        println!("{:<20} {}\n{:<20} {}", "(not used here)", clean(&k.server), "", state(&k));
+    }
+    Ok(())
+}
+
+fn state(s: &stewpot_auth::McpSignIn) -> String {
+    let Some(t) = &s.tokens else { return "the sign-in has ended; sign in again".into() };
+    let mut line = format!("signed in through {}", clean(&s.issuer));
+    if !t.scopes.is_empty() {
+        line += &format!(", may use: {}", clean(&t.scopes.join(" ")));
+    }
+    match (&t.refresh, t.expires_at) {
+        (None, Some(at)) => line += &format!(", for {} more", minutes(at)),
+        (Some(_), _) => line += ", renewed by itself",
+        (None, None) => {}
+    }
+    if !s.missing.is_empty() {
+        line += &format!("; it also wanted {}: sign in again to allow that", clean(&s.missing.join(" ")));
+    }
+    line
+}
+
+async fn login(common: &Common, a: LoginArgs) -> Result<()> {
+    // Only a person starts a sign-in. Commands that agents run have no terminal.
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        bail!("signing in needs you at a terminal; run it there yourself");
+    }
+    let (dir, servers) = servers(common, a.workspace)?;
+    let spec = servers.into_iter().find(|s| s.name == a.server).ok_or_else(|| anyhow!("there is no MCP server {:?} here; `stewpot mcp list` shows them", a.server))?;
+    let Some(url) = spec.url.clone() else { bail!("{} is a program on this computer. It gets what it needs from `env` in its configuration", clean(&spec.name)) };
+    if spec.headers.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
+        bail!("{} has an Authorization header in its configuration, which is used instead of a sign-in", clean(&spec.name));
+    }
+    let mut opts = SignInOptions {
+        allow_internal: a.allow_internal,
+        client_id: a.client_id,
+        client_secret: None,
+        client_document: a.client_document,
+        port: a.port,
+        scopes: a.scope,
+    };
+    let secret = || -> Result<String> {
+        eprint!("Client secret, not shown: ");
+        let v = crate::hidden_line();
+        eprintln!();
+        Ok(v?.trim().to_string())
+    };
+    if a.client_secret {
+        if opts.client_id.is_none() {
+            bail!("--client-secret goes with --client-id");
+        }
+        opts.client_secret = Some(secret()?).filter(|s| !s.is_empty());
+    }
+    let mut got = prepare(&dir, &url, opts.clone()).await;
+    if let Err(PrepareError::NeedsClientId { issuer }) = &got {
+        println!("{} does not let programs register themselves.", clean(issuer));
+        println!("Register Stewpot there as a native app with the redirect address http://127.0.0.1/callback, and enter the client ID you get.");
+        print!("Client ID: ");
+        std::io::stdout().flush()?;
+        let mut id = String::new();
+        std::io::stdin().read_line(&mut id)?;
+        opts.client_id = Some(id.trim().to_string()).filter(|i| !i.is_empty());
+        if opts.client_id.is_none() {
+            bail!("no ID given; nothing was changed");
+        }
+        opts.client_secret = Some(secret()?).filter(|s| !s.is_empty());
+        got = prepare(&dir, &url, opts).await;
+    }
+    let p = match got {
+        Ok(p) => p,
+        Err(PrepareError::Failed(e)) => bail!("{}", clean(&e)),
+        Err(PrepareError::NeedsClientId { .. }) => bail!("the sign-in service needs a client ID"),
+    };
+    println!("Server:          {} at {}", clean(&spec.name), clean(&url));
+    println!("Sign-in service: {}", clean(p.issuer()));
+    println!("Asks to allow:   {}", if p.scopes().is_empty() { "whatever the service decides".into() } else { clean(&p.scopes().join(" ")) });
+    println!("\nContinue in your browser, and stop there if any of this is not what you expect:\n\n{}\n", p.url());
+    let entry = if a.paste {
+        println!("At the end the browser shows an address it cannot open, starting with http://127.0.0.1.");
+        eprint!("Paste it here (it is not shown): ");
+        let line = crate::hidden_line();
+        eprintln!();
+        p.finish_with(&line?).await
+    } else {
+        if !a.no_browser {
+            crate::open_browser(p.url());
+        }
+        p.finish(Duration::from_secs(600)).await
+    };
+    let entry = entry.map_err(|e| anyhow!("{}", clean(&e)))?;
+    println!("Signed in to {}. Agents cannot read the sign-in.", clean(&spec.name));
+    if entry.tokens.as_ref().is_some_and(|t| t.refresh.is_none()) {
+        println!("The service gave no way to renew it, so you will have to sign in again when it ends.");
+    }
+    let client = McpClient::connect(&spec, ClientOptions { sign_ins: Some(SignIns::new(&dir)), ..Default::default() }).await;
+    let tools = match &client {
+        Ok(c) => c.list_tools().await,
+        Err(e) => Err(e.clone()),
+    };
+    match tools {
+        Ok(t) => println!("Tools it offers: {}. New sessions can use them.", t.len()),
+        Err(e) => println!("But the server did not answer as expected: {}", clean(&e.to_string())),
+    }
+    if let Ok(c) = client {
+        c.shutdown().await;
+    }
+    Ok(())
+}
+
+async fn logout(common: &Common, server: &str, workspace: Option<PathBuf>) -> Result<()> {
+    let (dir, servers) = servers(common, workspace)?;
+    let url = servers.iter().find(|s| s.name == server).and_then(|s| s.url.clone()).unwrap_or_else(|| server.to_string());
+    let kept = stewpot_auth::mcp_sign_ins(&dir).into_iter().find(|k| same(&k.server, &url));
+    let Some(kept) = kept else { bail!("you are not signed in to {}", clean(server)) };
+    match sign_out(&dir, &kept.server).await.map_err(|e| anyhow!("{}", clean(&e)))? {
+        Some(true) => println!("Signed out of {}.", clean(server)),
+        _ => println!("Signed out here, but {} did not confirm it. You may be able to remove Stewpot in your account there.", clean(&kept.issuer)),
+    }
+    Ok(())
+}
+
+pub async fn main(common: &Common, cmd: McpCmd) -> Result<()> {
+    match cmd {
+        McpCmd::List { workspace } => list(common, workspace),
+        McpCmd::Login(a) => login(common, a).await,
+        McpCmd::Logout { server, workspace } => logout(common, &server, workspace).await,
+    }
+}

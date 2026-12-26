@@ -141,7 +141,7 @@ fn is_older(e: &McpError) -> Result<(), McpError> {
             }
             Err(McpError::UnsupportedVersion(truncate(&all.join(", "), 200)))
         }
-        McpError::Rpc { code: HEADER_MISMATCH | MISSING_CAPABILITY, .. } => Err(e.clone()),
+        McpError::Rpc { code: HEADER_MISMATCH | MISSING_CAPABILITY, .. } | McpError::SignIn { .. } => Err(e.clone()),
         _ => Ok(()),
     }
 }

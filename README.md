@@ -36,6 +36,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot service [--ws addr] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
+| `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
 | `stewpot telemetry send-to <address>` | Send traces and metrics to an [OpenTelemetry collector](docs/telemetry.md) of yours. Off by default, and without prompts or output. |
 
 ### Using a plan you already pay for
@@ -364,7 +365,8 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-core` | The engine: event log, agent loop, sessions, tools, config, hooks, checkpoints |
 | `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy |
 | `crates/stewpot-providers` | Anthropic, OpenAI-compatible, ChatGPT plan and scripted fake model providers |
-| `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP) and shared-instance broker |
+| `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP, sign-in) and shared-instance broker |
+| `crates/stewpot-net` | Guard for requests to addresses that others can choose |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
 | `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, and AG-UI (HTTP) adapters over the public engine API |
@@ -396,7 +398,7 @@ tools, the model sees a search tool instead of the whole catalogue.
 
 Not built yet:
 
-- **MCP:** sign-in to remote servers, input requests during a call, long-running tasks, server skills,
+- **MCP:** input requests during a call, long-running tasks, server skills,
   MCP Apps, file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** incoming webhooks, and notices while the web app is closed (Web Push).

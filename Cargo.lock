@@ -2102,16 +2102,28 @@ dependencies = [
  "hex",
  "jsonschema",
  "libc",
+ "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "stewpot-auth",
  "stewpot-core",
+ "stewpot-net",
  "stewpot-protocol",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "stewpot-net"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "tokio",
 ]
 
 [[package]]
@@ -2184,6 +2196,7 @@ dependencies = [
  "sha2",
  "stewpot-auth",
  "stewpot-core",
+ "stewpot-net",
  "stewpot-protocol",
  "tempfile",
  "thiserror 2.0.24",

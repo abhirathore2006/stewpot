@@ -20,6 +20,7 @@ stewpot-providers = { path = "crates/stewpot-providers" }
 stewpot-sandbox = { path = "crates/stewpot-sandbox" }
 stewpot-server = { path = "crates/stewpot-server" }
 stewpot-mcp = { path = "crates/stewpot-mcp" }
+stewpot-net = { path = "crates/stewpot-net" }
 stewpot-cli = { path = "crates/stewpot-cli" }
 stewpot-adapters = { path = "crates/stewpot-adapters" }
 stewpot = { path = "crates/stewpot" }
