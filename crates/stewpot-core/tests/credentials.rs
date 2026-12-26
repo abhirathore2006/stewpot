@@ -79,6 +79,15 @@ struct H {
     dir: tempfile::TempDir,
 }
 
+/// A command that takes this many seconds, in the shell of this system.
+fn pause(seconds: u32) -> String {
+    if cfg!(windows) {
+        format!("ping -n {} 127.0.0.1 >NUL", seconds + 1)
+    } else {
+        format!("sleep {seconds}")
+    }
+}
+
 fn shell(command: &str) -> Message {
     Message { role: Role::Assistant, content: vec![ContentBlock::ToolUse { id: "c1".into(), name: "core.shell".into(), input: json!({"command": command, "timeout_ms": 2000}) }] }
 }
@@ -208,7 +217,7 @@ async fn a_session_that_names_none_gets_none() {
 
 #[tokio::test]
 async fn the_first_use_asks_and_each_use_is_recorded_without_the_value() {
-    let mut h = plain(vec![shell("sleep 1"), shell("sleep 1")], true);
+    let mut h = plain(vec![shell(&pause(1)), shell(&pause(1))], true);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     let gate = h.start(&id).await.unwrap();
     // Two at once: one question. As from the proxy, on another runtime.
@@ -253,7 +262,7 @@ async fn the_first_use_asks_and_each_use_is_recorded_without_the_value() {
 
 #[tokio::test]
 async fn a_refusal_holds_for_the_command_and_the_next_one_asks_again() {
-    let mut h = plain(vec![shell("sleep 1"), shell("sleep 1")], true);
+    let mut h = plain(vec![shell(&pause(1)), shell(&pause(1))], true);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     let gate = h.start(&id).await.unwrap();
     let first = tokio::spawn(async move { (gate.open("id1", a_use()).await.is_err(), gate.open("id1", a_use()).await.is_err()) });
@@ -268,7 +277,7 @@ async fn a_refusal_holds_for_the_command_and_the_next_one_asks_again() {
 
 #[tokio::test]
 async fn time_spent_asking_is_not_the_commands() {
-    let mut h = harness(vec![shell("sleep 3; echo made it")], true, Scope::ALL.to_vec(), true);
+    let mut h = harness(vec![shell(&format!("{} && echo made it", pause(3)))], true, Scope::ALL.to_vec(), true);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     let gate = h.start(&id).await.unwrap();
     let used = tokio::spawn(async move { gate.open("id1", a_use()).await.is_ok() });
@@ -285,7 +294,7 @@ async fn time_spent_asking_is_not_the_commands() {
 
 #[tokio::test]
 async fn removing_one_ends_its_use_and_a_new_one_of_that_name_is_another() {
-    let mut h = plain(vec![shell("sleep 1")], false);
+    let mut h = plain(vec![shell(&pause(1))], false);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     let gate = h.start(&id).await.unwrap();
     assert!(gate.open("id1", a_use()).await.is_ok());

@@ -336,7 +336,8 @@ async fn an_event_is_data_and_cannot_loosen_approve_or_choose() {
 async fn a_hook_that_refuses_the_prompt_refuses_the_event_too() {
     let dir = tempfile::tempdir().unwrap();
     let s = open(dir.path());
-    std::fs::write(dir.path().join("data/config.toml"), "[[hooks]]\nevent = \"UserPromptSubmit\"\ncommand = \"echo no >&2; exit 2\"\n").unwrap();
+    let refuse = if cfg!(windows) { "echo no 1>&2 & exit 2" } else { "echo no >&2; exit 2" };
+    std::fs::write(dir.path().join("data/config.toml"), format!("[[hooks]]\nevent = \"UserPromptSubmit\"\ncommand = \"{refuse}\"\n")).unwrap();
     let addr = s.listen().await;
     let (path, secret) = s.add("repo", WebhookSource::Github, s.run_in(Manual), 60);
     assert_eq!(post(addr, &path, &github(&secret, "d1", "issues", "{}"), "{}").await.0, 202);

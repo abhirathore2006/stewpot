@@ -2428,8 +2428,7 @@ async fn only_the_user_answers_a_question() {
     // One log that ends in the middle of a question, as after a crash.
     question(&mut h, &id).await;
     let copy = tempfile::tempdir().unwrap();
-    let ok = std::process::Command::new("cp").arg("-R").arg(dir.path().join("data")).arg(copy.path()).status().unwrap();
-    assert!(ok.success());
+    copy_without_locks(&dir.path().join("data"), &copy.path().join("data"));
     let model = Model::scripted(vec![]);
     let mut cfg = notice_cfg(copy.path(), model.clone(), &to);
     cfg.extra_tools = vec![Arc::new(Asks)];
@@ -2579,5 +2578,18 @@ async fn schedules_need_what_starting_a_session_needs() {
     h.client.sessions = Some(vec![]);
     for (m, p) in [("schedule/list", json!({})), ("schedule/create", spec(&h, "new", "every:1h")), ("schedule/run", json!({"name": "mine"})), ("schedule/delete", json!({"name": "mine"}))] {
         forbidden(h.call(m, p).await);
+    }
+}
+
+/// Copy a data folder that is in use. Windows lets nobody else read a locked file.
+fn copy_without_locks(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(|e| e.unwrap()) {
+        let (path, target) = (e.path(), to.join(e.file_name()));
+        if path.is_dir() {
+            copy_without_locks(&path, &target);
+        } else if path.extension().is_none_or(|x| x != "lock") {
+            std::fs::copy(&path, &target).unwrap();
+        }
     }
 }
