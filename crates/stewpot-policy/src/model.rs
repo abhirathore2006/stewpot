@@ -274,6 +274,11 @@ impl AllowList {
         Ok(())
     }
 
+    /// The list with every rule changed.
+    pub(crate) fn each(self, change: impl Fn(Rule) -> Rule) -> Self {
+        AllowList { rules: self.rules.into_iter().map(change).collect() }
+    }
+
     /// A rule that allows the action, if the rules cover everything it does.
     ///
     /// A deny rule fires when any part of an action matches; an allow rule must not. A

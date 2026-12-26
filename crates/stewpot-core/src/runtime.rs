@@ -43,6 +43,8 @@ pub struct Runtime {
     shared: Mutex<HashMap<PathBuf, Arc<crate::shared::Shared>>>,
     /// Where that is kept.
     snapshots: PathBuf,
+    /// Own copies of projects that sessions work in.
+    pub(crate) copies: crate::copies::Copies,
     /// Calls with an idempotency key.
     pub(crate) calls: crate::repeat::Calls,
 }
@@ -91,6 +93,7 @@ impl Runtime {
         let rt = Arc::new(Runtime {
             shared: Default::default(),
             snapshots,
+            copies: crate::copies::Copies::new(&cfg),
             cfg,
             store,
             stopping: CancellationToken::new(),
@@ -102,6 +105,8 @@ impl Runtime {
         });
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
+        let weak = Arc::downgrade(&rt);
+        std::thread::spawn(move || crate::copies::clean(&weak));
         crate::repeat::clean(&rt);
         crate::schedule::start(&rt);
         Ok(rt)

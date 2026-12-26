@@ -219,6 +219,14 @@ impl Policy {
         self.review_all = on;
     }
 
+    /// The same policy for work in another folder. `change` says what an allow rule becomes there; deny
+    /// rules stay as they are.
+    pub fn in_folder(mut self, workspace: impl Into<String>, change: impl Fn(Rule) -> Rule) -> Policy {
+        self.workspace = workspace.into();
+        self.allow = self.allow.each(change);
+        self
+    }
+
     /// Policy for a child session. It keeps every deny rule, may add more, inherits the
     /// allow rules without adding any, and its mode is never less strict than this one (SUB-2).
     pub fn derive_child(&self, requested: Mode, extra_deny: Vec<Rule>) -> Policy {

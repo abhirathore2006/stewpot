@@ -187,6 +187,7 @@ fn denied(rules: &[policy::Rule]) -> Vec<(PathBuf, bool)> {
     let own = |id: &str| id == "default.stewpot" || id.starts_with("default.state");
     rules
         .iter()
+        .filter(|r| crate::copies::guards(r).is_none())
         .filter_map(|r| match &r.matcher {
             policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) => match p {
                 policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => {
@@ -501,6 +502,7 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
     let (mut p, astray) = profile(around, &grant, h.extra.own.clone(), vec![], &ground);
     p.read_roots.clear();
     p.write_roots.extend(command.write_roots);
+    crate::copies::protect(&mut p, around.deny);
     p.network = match (p.network, command.network) {
         (NetworkAccess::Any, _) | (_, NetworkAccess::Any) => NetworkAccess::Any,
         (NetworkAccess::Hosts(a), NetworkAccess::Hosts(b)) => NetworkAccess::Hosts(a.into_iter().chain(b).collect()),
@@ -556,7 +558,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         n if n.is_empty() => NetworkAccess::None,
         n => NetworkAccess::Hosts(n.clone()),
     };
-    let profile = SandboxProfile {
+    let mut profile = SandboxProfile {
         read_roots,
         write_roots,
         deny_paths: deny.into_iter().map(|d| d.0).collect(),
@@ -566,6 +568,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         refused: Some(Refused::default()),
         limits: ResourceLimits::default(),
     };
+    crate::copies::protect(&mut profile, around.deny);
     (profile, astray)
 }
 

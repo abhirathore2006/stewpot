@@ -690,6 +690,159 @@ ContentBlock = Union[
 ]
 
 
+class _CopyApplyParamsOptional(TypedDict, total=False):
+    #: Only these files. Empty means all.
+    files: List[str]
+
+    #: Files to replace although they were changed in the source since the copy was made. Each has
+    #: to be named.
+    overwrite: List[str]
+
+    #: Only say what would happen.
+    preview: bool
+
+
+class CopyApplyParams(_CopyApplyParamsOptional):
+    """`copy/apply` parameters."""
+
+    #: Copy ID.
+    copy_id: str
+
+
+class _CopyApplyResultOptional(TypedDict, total=False):
+    #: What is not covered.
+    left_out: List[LeftOut]
+
+    #: Folder with the files of the source as they were before, when any was replaced or removed.
+    replaced: Optional[str]
+
+
+class CopyApplyResult(_CopyApplyResultOptional):
+    """`copy/apply` result."""
+
+    #: Files brought back. Empty for a preview.
+    files: List[str]
+
+    #: What was done with each file, or would be.
+    changes: List[CopyChange]
+
+
+class _CopyChangeOptional(TypedDict, total=False):
+    #: Why it is left as it is, if it is.
+    conflict: Optional[str]
+
+    #: From the source as it is now to the copy, as a unified diff; or what kind of change it is,
+    #: when there is no text to show.
+    diff: Optional[str]
+
+
+class CopyChange(_CopyChangeOptional):
+    """One file that differs between a copy and its source."""
+
+    #: The file, relative to the folder.
+    path: str
+
+    #: What happens to it in the source when it is brought back.
+    action: RewindAction
+
+
+class _CopyDiffParamsOptional(TypedDict, total=False):
+    #: Only these files. Empty means all.
+    files: List[str]
+
+
+class CopyDiffParams(_CopyDiffParamsOptional):
+    """`copy/diff` parameters."""
+
+    #: Copy ID.
+    copy_id: str
+
+
+class _CopyDiffResultOptional(TypedDict, total=False):
+    #: What is not covered: it is not in the copy, or is not brought back.
+    left_out: List[LeftOut]
+
+
+class CopyDiffResult(_CopyDiffResultOptional):
+    """`copy/diff` result."""
+
+    #: The copy.
+    copy: CopyInfo
+
+    #: Files that differ.
+    changes: List[CopyChange]
+
+
+class _CopyDiscardParamsOptional(TypedDict, total=False):
+    #: Also when it holds work that was not brought back, which is then gone.
+    unmerged: bool
+
+
+class CopyDiscardParams(_CopyDiscardParamsOptional):
+    """`copy/discard` parameters."""
+
+    #: Copy ID.
+    copy_id: str
+
+
+class _CopyInfoOptional(TypedDict, total=False):
+    #: Why nobody can tell what changed, if so.
+    problem: Optional[str]
+
+
+class CopyInfo(_CopyInfoOptional):
+    """An own copy of a workspace, in which a session or subagent works."""
+
+    #: Copy ID.
+    copy_id: str
+
+    #: The folder of the copy.
+    path: str
+
+    #: The folder it is a copy of, to which its changes go. For a subagent of a session that works
+    #: in a copy, that copy.
+    source: str
+
+    #: The session it was made for.
+    session_id: SessionId
+
+    #: Creation time, RFC 3339.
+    created_at: str
+
+    #: Files that differ and are not in the source.
+    changed: int
+
+    #: Discarding it would lose something: such files, commits, or parts nobody can look into.
+    unmerged: bool
+
+    #: Commits were made in it. They are not brought back, only files are.
+    commits: bool
+
+
+class CopyListParams(TypedDict, total=False):
+    """`copy/list` parameters."""
+
+    #: Only copies of this folder.
+    workspace: Optional[str]
+
+
+class CopyListResult(TypedDict):
+    """`copy/list` result."""
+
+    #: Copies, oldest first.
+    copies: List[CopyInfo]
+
+
+class CopyRef(TypedDict):
+    """Names an own copy of a workspace."""
+
+    #: Copy ID.
+    copy_id: str
+
+    #: Its folder.
+    path: str
+
+
 class DailyBudget(TypedDict, total=False):
     """Limits per UTC day."""
 
@@ -1369,6 +1522,55 @@ class EventWorkspaceConflict(EventBase, _EventWorkspaceConflictOptional):
     detail: str
 
 
+class _EventCopyCreatedOptional(TypedDict, total=False):
+    #: What is not in it.
+    left_out: List[LeftOut]
+
+
+class EventCopyCreated(EventBase, _EventCopyCreatedOptional):
+    """The session works in an own copy of its workspace (SUB-5)."""
+
+    type: Literal["copy.created"]
+
+    #: Copy ID.
+    copy_id: str
+
+    #: Its folder.
+    path: str
+
+    #: The folder it is a copy of.
+    source: str
+
+
+class _EventCopyAppliedOptional(TypedDict, total=False):
+    #: Files left as they are.
+    conflicts: List[str]
+
+
+class EventCopyApplied(EventBase, _EventCopyAppliedOptional):
+    """Changes in a copy were brought back into its source."""
+
+    type: Literal["copy.applied"]
+
+    #: Copy ID.
+    copy_id: str
+
+    #: Files brought back.
+    files: List[str]
+
+
+class EventCopyDiscarded(EventBase):
+    """A copy was discarded."""
+
+    type: Literal["copy.discarded"]
+
+    #: Copy ID.
+    copy_id: str
+
+    #: It held work that was not brought back.
+    unmerged: bool
+
+
 class EventBudgetExceeded(EventBase):
     """A budget was reached (CTX-5)."""
 
@@ -1516,6 +1718,9 @@ Event = Union[
     "EventCheckpointCreated",
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
+    "EventCopyCreated",
+    "EventCopyApplied",
+    "EventCopyDiscarded",
     "EventBudgetExceeded",
     "EventTaskUpdated",
     "EventMessageReceived",
@@ -1793,7 +1998,7 @@ class InitializeResult(_InitializeResultOptional):
 
 
 class LeftOut(TypedDict):
-    """Something a checkpoint or a rewind does not cover."""
+    """Something a checkpoint, a rewind or a copy does not cover."""
 
     #: The file or folder.
     path: str
@@ -2594,6 +2799,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Human-readable name.
     name: Optional[str]
 
+    #: Work in an own copy of the workspace, which `copy/apply` brings back. Without it the
+    #: configuration decides, and by default the session works in the workspace itself.
+    own_copy: Optional[bool]
+
     #: In auto mode, send every call to the reviewer, including read-only calls and calls an
     #: allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     review_all: bool
@@ -2623,6 +2832,10 @@ class _SessionForkParamsOptional(TypedDict, total=False):
     #: Fork after this event; defaults to the latest.
     from_seq: Optional[int]
 
+    #: Give the fork an own copy of the folder the session works in. Without it both work in the
+    #: same one.
+    own_copy: bool
+
     #: Fork a session whose log is damaged, from the events before the damage. The damaged log
     #: is left as it is.
     salvage: bool
@@ -2645,6 +2858,9 @@ SessionId = str
 class _SessionInfoOptional(TypedDict, total=False):
     #: Agent this session belongs to, if any.
     agent: Optional[str]
+
+    #: The own copy of the workspace it works in, if it has one.
+    copy: Optional[CopyRef]
 
     #: Optional human-readable name (SID-12).
     name: Optional[str]
@@ -3174,6 +3390,9 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "copy.created",
+    "copy.applied",
+    "copy.discarded",
     "budget.exceeded",
     "task.updated",
     "message.received",
@@ -3215,6 +3434,9 @@ EventType = Literal[
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "copy.created",
+    "copy.applied",
+    "copy.discarded",
     "budget.exceeded",
     "task.updated",
     "message.received",
@@ -3260,6 +3482,10 @@ METHODS: Dict[str, MethodSpec] = {
     "board/remove": MethodSpec("BoardRef", "Empty", "send_turns"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
+    "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
+    "copy/diff": MethodSpec("CopyDiffParams", "CopyDiffResult", "read_events"),
+    "copy/discard": MethodSpec("CopyDiscardParams", "Empty", "manage_config"),
+    "copy/list": MethodSpec("CopyListParams", "CopyListResult", "read_events"),
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
@@ -3438,6 +3664,26 @@ class TypedRequests:
     async def request(
         self, method: Literal["config/get"], params: SessionRef
     ) -> ConfigGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["copy/apply"], params: CopyApplyParams
+    ) -> CopyApplyResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["copy/diff"], params: CopyDiffParams
+    ) -> CopyDiffResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["copy/discard"], params: CopyDiscardParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["copy/list"], params: Optional[CopyListParams] = None
+    ) -> CopyListResult: ...
 
     @overload
     async def request(

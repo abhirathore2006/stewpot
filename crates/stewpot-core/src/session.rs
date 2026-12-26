@@ -20,6 +20,7 @@ use crate::paths::normalize;
 use crate::runtime::Runtime;
 use crate::store::{self, Store};
 use crate::sandbox::{NetworkAccess, ResourceLimits, SandboxProfile};
+use crate::copies::InCopy;
 use crate::tool::{expand_path_scope, PlanEnv, Tool};
 
 /// Largest notes file copied into the store.
@@ -75,6 +76,9 @@ pub struct SessionMeta {
     /// Last durable sequence number seen when the meta was written.
     #[serde(default)]
     pub last_seq: u64,
+    /// The own copy of the workspace it works in, if it has one. `workspace` stays the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<InCopy>,
 }
 
 impl SessionMeta {
@@ -101,6 +105,7 @@ impl SessionMeta {
             parent: self.parent.clone(),
             created_at: self.created_at.clone(),
             last_seq,
+            copy: self.copy.as_ref().map(InCopy::for_clients),
         }
     }
 }
@@ -262,6 +267,8 @@ pub struct Session {
     pub(crate) around_tasks: Mutex<HashMap<String, crate::checkpoint::Around>>,
     /// Held while a checkpoint is written.
     pub(crate) recording: Mutex<()>,
+    /// Keeps the copy it works in from being removed, until the session is closed.
+    pub(crate) copy: Mutex<Option<std::fs::File>>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -371,7 +378,7 @@ impl Session {
             }
         }
         let mut deny_paths = vec![];
-        for r in &live.deny_rules {
+        for r in live.deny_rules.iter().filter(|r| crate::copies::guards(r).is_none()) {
             if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
                 match p {
                     policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => deny_paths.push(PathBuf::from(d)),
@@ -407,7 +414,7 @@ impl Session {
         } else {
             NetworkAccess::Hosts(allowed_hosts)
         };
-        SandboxProfile {
+        let mut profile = SandboxProfile {
             read_roots: vec![],
             write_roots,
             deny_paths,
@@ -420,7 +427,9 @@ impl Session {
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
                 ..self.cfg.command_limits()
             },
-        }
+        };
+        crate::copies::protect(&mut profile, &live.deny_rules);
+        profile
     }
 
     /// Current description.
@@ -611,6 +620,21 @@ pub enum OpenKind {
     },
 }
 
+/// The deny rules of a session in `env.workspace`: built-in (SEC-8), those of the administrator
+/// (SDK-19), of the configuration, and of the session.
+pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_protocol::RuleSpec], env: &PlanEnv) -> Vec<policy::Rule> {
+    let path = crate::paths::to_policy_path;
+    let mut out: Vec<policy::Rule> = policy::default_deny(&path(&rt.cfg.home), &path(&rt.cfg.data_dir));
+    for (i, d) in rt.state_dirs().iter().enumerate() {
+        let under = policy::PathPattern::Under(path(d));
+        out.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));
+    }
+    out.extend(rt.cfg.admin_deny.iter().cloned());
+    out.extend(cfg.deny.iter().cloned());
+    out.extend(session.iter().map(|r| rule_from_spec(r, policy::Layer::Session, env)));
+    out
+}
+
 /// Open a session: build policy, tools and prompt from its meta, and append
 /// `session.started`.
 pub async fn open_session(
@@ -627,7 +651,8 @@ pub async fn open_session(
         other => RpcError::internal(other.to_string()),
     })?;
 
-    let workspace = normalize(Path::new(&meta.workspace));
+    let project = normalize(Path::new(&meta.workspace));
+    let workspace = &project;
     if !workspace.is_dir() {
         return Err(RpcError::conflict(format!("the session's workspace {} no longer exists; put it back to resume", workspace.display())));
     }
@@ -644,38 +669,39 @@ pub async fn open_session(
         }
     }
     meta.scratch = Some(scratch.display().to_string());
-    let env = PlanEnv { workspace: workspace.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone() };
+    // Configuration, trust and rules are those of the project, also for a session in a copy of it.
+    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone() };
 
-    let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
+    let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
 
-    // Policy: built-in default deny (SEC-8), admin rules (SDK-19), config, session.
-    let mut deny_rules: Vec<policy::Rule> = policy::default_deny(
-        &crate::paths::to_policy_path(&rt.cfg.home),
-        &crate::paths::to_policy_path(&rt.cfg.data_dir),
-    );
-    for (i, d) in rt.state_dirs().iter().enumerate() {
-        let under = policy::PathPattern::Under(crate::paths::to_policy_path(d));
-        deny_rules.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));
+    let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
+    let (mut env, mut entered) = (at_project.clone(), None);
+    if let Some(place) = &meta.copy {
+        let e = crate::copies::enter(rt, &meta, place, deny_rules.clone()).await.map_err(RpcError::conflict)?;
+        deny_rules = crate::copies::rules(deny_rules, &e.place, &project);
+        env.workspace = PathBuf::from(&e.place.path);
+        meta.copy = Some(e.place.clone());
+        entered = Some(e);
     }
-    deny_rules.extend(rt.cfg.admin_deny.iter().cloned());
-    deny_rules.extend(cfg.deny.iter().cloned());
-    for r in &meta.params.deny {
-        deny_rules.push(rule_from_spec(r, policy::Layer::Session, &env));
-    }
-    let mut pol = policy::Policy::new(crate::paths::to_policy_path(&workspace));
+    // An allow rule for the project says the same about its copy, and nothing about the project.
+    let here = |r: policy::Rule| match &meta.copy {
+        Some(place) => crate::copies::instead(r, Path::new(&place.path), &project),
+        None => r,
+    };
+    let mut pol = policy::Policy::new(crate::paths::to_policy_path(&env.workspace));
     for r in &deny_rules {
         pol.add_deny(r.clone());
     }
     for r in cfg.allow.iter().cloned() {
-        let _ = pol.add_allow(r);
+        let _ = pol.add_allow(here(r));
     }
     if meta.agent.is_some() && meta.parent.is_none() {
         // Naming a leader is the user's permission for it to answer; each answer is checked in `agents`.
         let _ = pol.add_allow(policy::Rule::new("leader-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
     }
     for r in &meta.params.allow {
-        let _ = pol.add_allow(rule_from_spec(r, policy::Layer::Session, &env));
+        let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, &at_project)));
     }
 
     pol.set_review_all(cfg.review_all || meta.params.review_all);
@@ -763,7 +789,7 @@ pub async fn open_session(
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &env, &flags, &mut cfg).await;
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));
@@ -776,6 +802,9 @@ pub async fn open_session(
     if stewpot_protocol::flags::is_on(&flags, "schedules") && meta.parent.as_ref().is_none_or(|p| p.kind != stewpot_protocol::ParentKind::Subagent) {
         builtins.push(Arc::new(crate::schedule::ScheduleTool));
     }
+    if stewpot_protocol::flags::is_on(&flags, "subagents") {
+        builtins.push(Arc::new(crate::copies::CopyTool::new(rt, &meta)));
+    }
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
     }
@@ -786,8 +815,16 @@ pub async fn open_session(
     prompt.push_str(&crate::toolsearch::notice(&tools).unwrap_or_default());
 
     prompt.push_str(&crate::credentials::notice(rt, &meta.params.credentials));
+    prompt.push_str(&meta.copy.as_ref().map(crate::copies::notice).unwrap_or_default());
 
     let resumed = matches!(kind, OpenKind::Resume { .. });
+    // What to say about the copy, and whether it replaces one that is gone.
+    // One for a new session is made before this.
+    let copied = entered.as_ref().filter(|e| e.new || !resumed && e.of == meta.session_id).map(|e| {
+        let source = e.place.of.first().cloned().unwrap_or_default();
+        let left_out = crate::copies::short(e.left_out.clone());
+        (EventKind::CopyCreated { copy_id: e.place.id.clone(), path: e.place.path.clone(), source, left_out }, e.new)
+    });
     let session = Arc::new(Session {
         id: meta.session_id.clone(),
         store: rt.store.clone(),
@@ -825,6 +862,7 @@ pub async fn open_session(
         seen: Default::default(),
         around_tasks: Default::default(),
         recording: Default::default(),
+        copy: Mutex::new(entered.map(|e| e.held)),
         meta: Mutex::new(meta.clone()),
         log,
     });
@@ -873,6 +911,20 @@ pub async fn open_session(
             session.emit(
                 EventKind::ModeChanged { from: Mode::Dangerous, to: Mode::Manual, origin: Origin::Config },
                 EventMeta::default(),
+            );
+        }
+    }
+    if let Some((made, again)) = copied {
+        session.emit(made, EventMeta::default());
+        if again {
+            session.emit(
+                EventKind::InputAdded {
+                    text: "[Stewpot: the copy of the project this session worked in was removed since it last ran, because it held \
+                           nothing that was not brought back, or because somebody discarded it. You are in a new copy of the \
+                           project as it is now; look at files again before you rely on what you remember of them.]"
+                        .into(),
+                },
+                EventMeta::default().with_provenance(Provenance::System),
             );
         }
     }

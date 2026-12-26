@@ -149,7 +149,8 @@ fn info(s: &SessionInfo, backend: &Backend) -> Info {
         session: s.session_id.0.clone(),
         name: s.name.clone(),
         model: s.model.clone(),
-        workspace: s.workspace.clone(),
+        workspace: s.copy.as_ref().map_or(&s.workspace, |c| &c.path).clone(),
+        copy_of: s.copy.as_ref().map(|_| s.workspace.clone()),
         sandbox: String::new(),
         // Paths there have nothing to do with the home folder here.
         home: if remote.is_some() { None } else { dirs::home_dir() }.map(|h| h.display().to_string()).unwrap_or_default(),
@@ -294,7 +295,7 @@ impl Ui {
                     self.app.error("Stop this turn first (esc), then switch.");
                     return Ok(());
                 }
-                let r = self.call("session/list", json!({"workspace": self.app.info.workspace})).await?;
+                let r = self.call("session/list", json!({"workspace": self.app.info.project()})).await?;
                 let items: Vec<_> = r["sessions"]
                     .as_array()
                     .into_iter()

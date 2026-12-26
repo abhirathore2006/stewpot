@@ -555,6 +555,38 @@ pub enum EventKind {
         /// What happened, for people.
         detail: String,
     },
+    /// The session works in an own copy of its workspace (SUB-5).
+    #[serde(rename = "copy.created")]
+    CopyCreated {
+        /// Copy ID.
+        copy_id: String,
+        /// Its folder.
+        path: String,
+        /// The folder it is a copy of.
+        source: String,
+        /// What is not in it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<LeftOut>,
+    },
+    /// Changes in a copy were brought back into its source.
+    #[serde(rename = "copy.applied")]
+    CopyApplied {
+        /// Copy ID.
+        copy_id: String,
+        /// Files brought back.
+        files: Vec<String>,
+        /// Files left as they are.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<String>,
+    },
+    /// A copy was discarded.
+    #[serde(rename = "copy.discarded")]
+    CopyDiscarded {
+        /// Copy ID.
+        copy_id: String,
+        /// It held work that was not brought back.
+        unmerged: bool,
+    },
     /// A budget was reached (CTX-5).
     #[serde(rename = "budget.exceeded")]
     BudgetExceeded {
@@ -670,6 +702,9 @@ impl EventKind {
             EventKind::CheckpointCreated { .. } => "checkpoint.created",
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
+            EventKind::CopyCreated { .. } => "copy.created",
+            EventKind::CopyApplied { .. } => "copy.applied",
+            EventKind::CopyDiscarded { .. } => "copy.discarded",
             EventKind::BudgetExceeded { .. } => "budget.exceeded",
             EventKind::TaskUpdated { .. } => "task.updated",
             EventKind::MessageReceived { .. } => "message.received",
@@ -737,6 +772,9 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "copy.created",
+    "copy.applied",
+    "copy.discarded",
     "budget.exceeded",
     "task.updated",
     "message.received",

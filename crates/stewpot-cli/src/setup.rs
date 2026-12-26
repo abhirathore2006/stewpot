@@ -31,6 +31,9 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     if let Some(d) = &common.scratch_dir {
         cfg.scratch_dir = std::path::absolute(d)?;
     }
+    if let Some(d) = &common.copies_dir {
+        cfg.copies_dir = std::path::absolute(d)?;
+    }
     Ok(cfg)
 }
 

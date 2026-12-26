@@ -87,6 +87,9 @@ pub struct StorageToml {
     /// Folder for memory.
     #[serde(default)]
     pub memory: Option<String>,
+    /// Folder for the own copies of projects that sessions and subagents work in.
+    #[serde(default)]
+    pub copies: Option<String>,
     /// Days to keep the scratchpad of a closed session.
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
@@ -199,6 +202,7 @@ impl StorageToml {
             sessions: user.sessions.or(system.sessions),
             scratch: user.scratch.or(system.scratch),
             memory: user.memory.or(system.memory),
+            copies: user.copies.or(system.copies),
             scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
             state: user.state.or(system.state),
             large: user.large.or(system.large),
@@ -247,6 +251,9 @@ impl StorageToml {
         }
         if let Some(v) = &self.memory {
             cfg.memory_dir = Some(folder("memory", v)?);
+        }
+        if let Some(v) = &self.copies {
+            cfg.copies_dir = folder("copies", v)?;
         }
         if let Some(d) = self.scratch_retention_days {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
@@ -369,6 +376,9 @@ pub struct ConfigFile {
     /// Default mode.
     #[serde(default)]
     pub mode: Option<Mode>,
+    /// New sessions work in an own copy of the project, unless they say otherwise (CLD-55).
+    #[serde(default)]
+    pub own_copy: bool,
     /// Budgets.
     #[serde(default)]
     pub budgets: Option<Budgets>,
@@ -461,6 +471,9 @@ pub struct AgentDef {
     /// Mode; never looser than the parent's.
     #[serde(default)]
     pub mode: Option<Mode>,
+    /// It works in an own copy of the project, unless the call says otherwise (SUB-5).
+    #[serde(default)]
+    pub own_copy: bool,
 }
 
 /// Parse one config file with precise errors (STB-9).
@@ -495,6 +508,8 @@ pub struct LoadedConfig {
     pub fallback_models: Vec<String>,
     /// Mode.
     pub mode: Option<Mode>,
+    /// New sessions work in an own copy.
+    pub own_copy: bool,
     /// Budgets.
     pub budgets: Option<Budgets>,
     /// Flag settings with their sources.
@@ -731,6 +746,7 @@ impl Loader<'_> {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
         out.review_all |= cfg.review_all;
+        out.own_copy |= cfg.own_copy;
         match layer {
             policy::Layer::User => out.limits = cfg.limits,
             _ => out.limit_caps.tighten(&cfg.limits),

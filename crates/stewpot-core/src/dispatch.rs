@@ -64,6 +64,18 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             }
             ok(s.info())
         }
+        "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "copy/list" => ok(CopyListResult { copies: crate::copies::copies(rt, client, params::<CopyListParams>(p)?.workspace).await? }),
+        "copy/diff" => {
+            let r: CopyDiffParams = params(p)?;
+            ok(crate::copies::differences(rt, client, &r.copy_id, r.files).await?)
+        }
+        "copy/apply" => ok(crate::copies::bring_back(rt, client, params(p)?).await?),
+        "copy/discard" => {
+            let r: CopyDiscardParams = params(p)?;
+            crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
+            ok(Empty {})
+        }
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
@@ -441,6 +453,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         // A client that may not loosen the mode does not get a looser one from config either.
         p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
         p.model = p.model.or(cfg.model);
+        p.own_copy = p.own_copy.or(Some(cfg.own_copy));
         if let Some(b) = cfg.budgets {
             p.budgets.fill_from(&b);
         }
@@ -464,6 +477,31 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
+    let workspace = crate::paths::normalize(ws);
+    let copy = (p.own_copy == Some(true)).then(|| rt.copies.place(&workspace, None));
+    let id = new_session_id();
+    let mut meta = SessionMeta {
+        session_id: id.clone(),
+        owner: client.owner.clone(),
+        name: p.name.clone(),
+        agent: p.agent.clone(),
+        workspace: workspace.display().to_string(),
+        created_at: now(),
+        model: String::new(),
+        mode,
+        parent: None,
+        params: p.clone(),
+        session_approved: vec![],
+        client_tools: vec![],
+        closed: false,
+        scratch: None,
+        unfinished: false,
+        crashes: 0,
+        last_seq: 0,
+        copy,
+    };
+    // Before the lock: a large project takes a while.
+    let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
     // Held until the session is saved, so of two equal requests only one creates a session.
     let _g = rt.open_lock.lock().await;
     if let Some(key) = &p.idempotency_key {
@@ -477,32 +515,13 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
             return Err(RpcError::conflict(format!("a session named {name} already exists")));
         }
     }
-    let model = p
+    meta.model = p
         .model
         .clone()
         .or_else(|| rt.cfg.providers.default_model())
         .ok_or_else(|| RpcError::invalid_params("no model given and no default model configured"))?;
-    let id = new_session_id();
-    let meta = SessionMeta {
-        session_id: id.clone(),
-        owner: client.owner.clone(),
-        name: p.name.clone(),
-        agent: p.agent.clone(),
-        workspace: crate::paths::normalize(ws).display().to_string(),
-        created_at: now(),
-        model,
-        mode,
-        parent: None,
-        params: p,
-        session_approved: vec![],
-        client_tools: vec![],
-        closed: false,
-        scratch: None,
-        unfinished: false,
-        crashes: 0,
-        last_seq: 0,
-    };
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
+    prepared.taken();
     lock(&rt.sessions).insert(id, s.clone());
     Ok(s.info())
 }
@@ -540,7 +559,7 @@ async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionForkParam
     if upto > events.last().map(|e| e.seq).unwrap_or(0) {
         return Err(RpcError::invalid_params("from_seq is past the end of the log"));
     }
-    fork_from(rt, client, &parent, &events, upto).await
+    fork_from(rt, client, &parent, &events, upto, p.own_copy).await
 }
 
 async fn fork_from(
@@ -549,6 +568,7 @@ async fn fork_from(
     parent: &SessionMeta,
     events: &[Event],
     upto: u64,
+    own_copy: bool,
 ) -> Result<SessionInfo, RpcError> {
     let id = new_session_id();
     let mut meta = parent.clone();
@@ -565,10 +585,20 @@ async fn fork_from(
     meta.crashes = 0;
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
+    let mut prepared = None;
+    if own_copy {
+        let from = meta.copy.as_ref().map_or(meta.workspace.clone(), |c| c.path.clone());
+        meta.copy = Some(rt.copies.place(&crate::paths::normalize(std::path::Path::new(&from)), meta.copy.as_ref()));
+        meta.params.own_copy = Some(true);
+        prepared = Some(crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?);
+    }
     // A fork gets a copy of the scratchpad (SCR-5).
     let _ = crate::scratch::copy(&rt.scratch_of(parent), &rt.cfg.scratch_dir.join(&id.0));
     let _g = rt.open_lock.lock().await;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
+    if let Some(p) = prepared {
+        p.taken();
+    }
     for e in events.iter().filter(|e| e.seq <= upto) {
         if matches!(e.kind, EventKind::SessionStarted { .. } | EventKind::ConfigLoaded { .. }) {
             continue;
@@ -605,7 +635,7 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     s.emit(restored.clone(), EventMeta::default());
     let parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
     let events = rt.events(&owner).map_err(|e| RpcError::internal(e.to_string()))?;
-    let info = fork_from(rt, client, &parent, &events, seq).await?;
+    let info = fork_from(rt, client, &parent, &events, seq, false).await?;
     if let Some(fork) = rt.live(&info.session_id) {
         fork.emit(restored, EventMeta::default());
     }
@@ -661,6 +691,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     }
     crate::extras::on_close(rt, id);
     lock(&rt.sessions).remove(id);
+    lock(&s.copy).take();
     Ok(())
 }
 
@@ -700,6 +731,9 @@ async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -
         let scratch = rt.scratch_of(&meta);
         if scratch == rt.cfg.scratch_dir.join(&i.0) {
             let _ = std::fs::remove_dir_all(scratch);
+        }
+        if let Some(place) = meta.copy {
+            crate::copies::left(rt, place).await;
         }
     }
     tracing::info!(session = %id, client = %client.client_id, "deleted a session");

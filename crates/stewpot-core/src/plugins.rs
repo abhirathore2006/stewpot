@@ -706,7 +706,6 @@ pub async fn session_ecosystem(
     memory_root: &Path,
     custom_store: Option<Arc<dyn MemoryStore>>,
     meta: &crate::session::SessionMeta,
-    env: &PlanEnv,
     flags: &[FlagState],
     cfg: &mut LoadedConfig,
 ) -> SessionEcosystem {
@@ -742,7 +741,7 @@ pub async fn session_ecosystem(
         let subagent = meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent);
         let agent = meta.agent.as_deref().filter(|_| !subagent);
         let store: Arc<dyn MemoryStore> =
-            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &env.workspace, Some(&meta.session_id)).with_agent(agent)));
+            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent)));
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
