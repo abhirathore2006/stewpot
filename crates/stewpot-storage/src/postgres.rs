@@ -42,6 +42,9 @@ use crate::{cause, is_here, wait, Secret, PATIENCE};
 const VERSION: i32 = 1;
 /// How long the database may take for one statement.
 const ANSWER: Duration = Duration::from_secs(30);
+/// The same for reading, which can bring a long log over a slow line. If the other side is gone,
+/// the system notices that much earlier, because it asks for signs of life.
+const READING: Duration = Duration::from_secs(300);
 /// How long a log may be held by a connection that is just ending.
 const HELD: Duration = Duration::from_millis(500);
 /// Lines written in one statement.
@@ -94,6 +97,8 @@ struct Held {
 
 struct Link {
     client: Client,
+    /// Appends to a log. Prepared once, so that an event is a single round trip.
+    append: tokio_postgres::Statement,
     /// Process of the database behind this connection, and when it started.
     server: (i32, String),
 }
@@ -158,6 +163,8 @@ impl PostgresStore {
             .application_name("stewpot")
             .connect_timeout(Duration::from_secs(5))
             .keepalives_idle(Duration::from_secs(20))
+            .keepalives_interval(Duration::from_secs(5))
+            .keepalives_retries(3)
             .ssl_mode(if tls.is_some() { tokio_postgres::config::SslMode::Require } else { tokio_postgres::config::SslMode::Disable });
         Ok(PostgresStore(Arc::new(Inner {
             host: at.host.clone(),
@@ -266,7 +273,7 @@ impl Inner {
     }
 
     /// Open a connection and set it up.
-    async fn connect(&self) -> Done<Link> {
+    async fn connect(&self) -> Done<(Client, (i32, String))> {
         let mut config = self.config.clone();
         // Not needed for a socket that knows its user, so a missing one is only an error if asked for.
         let password = self.password.read();
@@ -320,13 +327,13 @@ impl Inner {
         // An answer means that it is on disk. A dead client is noticed soon, which frees its locks.
         client
             .batch_execute(
-                "SET search_path = pg_catalog; SET client_min_messages = warning; SET statement_timeout = '25s'; SET lock_timeout = '10s'; \
+                "SET search_path = pg_catalog; SET client_min_messages = warning; SET statement_timeout = '5min'; SET lock_timeout = '10s'; \
                  SET idle_session_timeout = 0; SET idle_in_transaction_session_timeout = '30s'; \
                  SET tcp_keepalives_idle = 20; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; SET tcp_user_timeout = '30s'; \
                  SELECT set_config('synchronous_commit', 'on', false) WHERE current_setting('synchronous_commit') <> 'remote_apply'",
             )
             .await?;
-        Ok(Link { client, server: (r.get(3), r.get(4)) })
+        Ok((client, (r.get(3), r.get(4))))
     }
 
     /// Make the tables, if they are not there.
@@ -370,11 +377,19 @@ impl Inner {
             }
             st.before = Some(l.server);
         }
-        let link = self.connect().await?;
+        let (client, server) = self.connect().await?;
         if !st.ready {
-            self.prepare(&link.client).await?;
+            self.prepare(&client).await?;
             st.ready = true;
         }
+        let s = &self.schema;
+        let append = client
+            .prepare(&format!(
+                "WITH w AS (UPDATE {s}.holders SET last = last + $4 WHERE name = $1 AND token = $2 AND last = $3 RETURNING 1) \
+                 INSERT INTO {s}.logs (session, seq, line) SELECT $5, $3 + u.n, u.line FROM w, unnest($6::text[]) WITH ORDINALITY u(line, n)"
+            ))
+            .await?;
+        let link = Link { client, append, server };
         if let Some((pid, start)) = &st.before {
             // It may not have noticed yet that nobody is there any more.
             let q = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start::text = $2";
@@ -436,8 +451,8 @@ impl Inner {
     }
 
     /// Do `op`, on a new connection if this one is lost, until it is done or [`PATIENCE`] is over.
-    /// `op` learns whether it may have been done already.
-    async fn run<T>(&self, st: &mut State, key: &str, op: impl AsyncFn(&Client, bool) -> Done<T>) -> io::Result<T> {
+    /// `op` learns whether it may have been done already, and gets `limit` for one try.
+    async fn run<T>(&self, st: &mut State, key: &str, limit: Duration, op: impl AsyncFn(&Client, bool) -> Done<T>) -> io::Result<T> {
         let until = self.patience();
         let mut again = false;
         loop {
@@ -446,7 +461,7 @@ impl Inner {
                 Ok(()) => {
                     Self::may(st, key)?;
                     let Some(l) = &st.link else { continue };
-                    let done = timeout(ANSWER, op(&l.client, again)).await.unwrap_or_else(|_| Err(Fail::Away("no answer in time".into())));
+                    let done = timeout(limit, op(&l.client, again)).await.unwrap_or_else(|_| Err(Fail::Away("no answer in time".into())));
                     match done {
                         Ok(v) => {
                             self.set_fault(None);
@@ -505,7 +520,7 @@ impl Inner {
         }
         let new = token();
         let took = self
-            .run(st, "", async |c, _| {
+            .run(st, "", ANSWER, async |c, _| {
                 let until = Instant::now() + patience;
                 while !c.query_one("SELECT pg_try_advisory_lock($1)", &[&self.lock_number(name)]).await?.get::<_, bool>(0) {
                     if Instant::now() >= until {
@@ -583,7 +598,6 @@ impl Log {
     /// Write `lines` after the last entry.
     async fn write(&mut self, lines: &[String]) -> io::Result<()> {
         let inner = &self.lock.0;
-        let s = &inner.schema;
         let mut st = inner.state.lock().await;
         let until = inner.patience();
         let n = lines.len() as i64;
@@ -613,11 +627,7 @@ impl Log {
                             }
                         }
                     }
-                    let q = format!(
-                        "WITH w AS (UPDATE {s}.holders SET last = last + $4 WHERE name = $1 AND token = $2 AND last = $3 RETURNING 1) \
-                         INSERT INTO {s}.logs (session, seq, line) SELECT $5, $3 + u.n, u.line FROM w, unnest($6::text[]) WITH ORDINALITY u(line, n)"
-                    );
-                    let sent = timeout(ANSWER, l.client.execute(&q, &[&self.lock.1, mine, &self.last, &n, &self.session, &lines])).await;
+                    let sent = timeout(ANSWER, l.client.execute(&l.append, &[&self.lock.1, mine, &self.last, &n, &self.session, &lines])).await;
                     sent.map_err(|_| Fail::Away("no answer in time".into())).and_then(|r| r.map_err(Fail::from))
                 }
             };
@@ -726,7 +736,7 @@ impl Store for PostgresStore {
         let q = format!("SELECT line FROM {}.logs WHERE session = $1 ORDER BY seq", self.0.schema);
         wait(|| async {
             let mut st = self.0.state.lock().await;
-            self.0.run(&mut st, "", async |c, _| Ok(c.query(&q, &[&id.0]).await?.iter().map(|r| r.get(0)).collect())).await
+            self.0.run(&mut st, "", READING, async |c, _| Ok(c.query(&q, &[&id.0]).await?.iter().map(|r| r.get(0)).collect())).await
         })
     }
 
@@ -744,7 +754,7 @@ impl Store for PostgresStore {
             }
             let done = {
                 let mut st = self.0.state.lock().await;
-                self.0.run(&mut st, "", async |c, _| Ok(c.execute(&q, &[&name, &id.0, &from, &to]).await?)).await
+                self.0.run(&mut st, "", ANSWER, async |c, _| Ok(c.execute(&q, &[&name, &id.0, &from, &to]).await?)).await
             };
             self.0.release(&name).await;
             done.map(|_| true)
@@ -756,7 +766,7 @@ impl Store for PostgresStore {
         let q = format!("SELECT value FROM {}.records WHERE key = $1", self.0.schema);
         wait(|| async {
             let mut st = self.0.state.lock().await;
-            self.0.run(&mut st, key, async |c, _| Ok(c.query_opt(&q, &[&key]).await?.map(|r| r.get(0)))).await
+            self.0.run(&mut st, key, READING, async |c, _| Ok(c.query_opt(&q, &[&key]).await?.map(|r| r.get(0)))).await
         })
     }
 
@@ -765,8 +775,10 @@ impl Store for PostgresStore {
         let q = format!("INSERT INTO {}.records (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2", self.0.schema);
         wait(|| async {
             let mut st = self.0.state.lock().await;
+            // Enough for a slow line: 50 kB a second.
+            let limit = ANSWER + Duration::from_secs(bytes.len() as u64 / 50_000);
             // Doing it twice is the same as once.
-            self.0.run(&mut st, key, async |c, _| Ok(c.execute(&q, &[&key, &bytes]).await?)).await.map(drop)
+            self.0.run(&mut st, key, limit, async |c, _| Ok(c.execute(&q, &[&key, &bytes]).await?)).await.map(drop)
         })
     }
 
@@ -776,7 +788,7 @@ impl Store for PostgresStore {
         wait(|| async {
             let mut st = self.0.state.lock().await;
             self.0
-                .run(&mut st, key, async |c, again| match c.execute(&q, &[&key]).await? {
+                .run(&mut st, key, ANSWER, async |c, again| match c.execute(&q, &[&key]).await? {
                     // Ours may have been the one that deleted it. Whoever deletes something to claim
                     // it must not be told that it was gone, nor that it is theirs.
                     0 if again => Err(Fail::Refused(io::Error::other(format!("the connection was lost while {key} was deleted; it is gone now")))),
@@ -793,7 +805,7 @@ impl Store for PostgresStore {
         let q = format!("SELECT split_part(substr(key, length($1::text) + 1), '/', 1) FROM {s}.records WHERE key >= $1::text AND key < $2 {logs}");
         let mut names: Vec<String> = wait(|| async {
             let mut st = self.0.state.lock().await;
-            self.0.run(&mut st, "", async |c, _| Ok(c.query(&q, &[&from, &to]).await?.iter().map(|r| r.get(0)).collect())).await
+            self.0.run(&mut st, "", READING, async |c, _| Ok(c.query(&q, &[&from, &to]).await?.iter().map(|r| r.get(0)).collect())).await
         })?;
         names.sort();
         names.dedup();
@@ -812,7 +824,7 @@ impl Store for PostgresStore {
         );
         let mut all: Vec<(String, Vec<u8>)> = wait(|| async {
             let mut st = self.0.state.lock().await;
-            self.0.run(&mut st, "", async |c, _| Ok(c.query(&q, &[&from, &to, &name]).await?.iter().map(|r| (r.get(0), r.get(1))).collect())).await
+            self.0.run(&mut st, "", READING, async |c, _| Ok(c.query(&q, &[&from, &to, &name]).await?.iter().map(|r| (r.get(0), r.get(1))).collect())).await
         })?;
         all.sort();
         Ok(all)
@@ -827,7 +839,7 @@ impl Store for PostgresStore {
         wait(|| async {
             let mut st = self.0.state.lock().await;
             self.0
-                .run(&mut st, "", async |c, _| {
+                .run(&mut st, "", READING, async |c, _| {
                     let bad = c.query(&q, &[]).await?;
                     let mut out: Vec<String> = bad.iter().map(|r| format!("session {} should have {} entries, and has {}", r.get::<_, String>(0), r.get::<_, i64>(1), r.get::<_, i64>(2))).collect();
                     for (name, why) in [("fsync", "a power cut can lose what was saved"), ("full_page_writes", "a power cut can damage the database")] {

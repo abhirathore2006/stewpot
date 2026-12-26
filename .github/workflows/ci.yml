@@ -110,7 +110,9 @@ jobs:
           echo "STEWPOT_TEST_POSTGRES_CA=$RUNNER_TEMP/ca.pem" >> "$GITHUB_ENV"
           curl -fsS --retry 10 --retry-all-errors --aws-sigv4 aws:amz:us-east-1:s3 --user "$STEWPOT_S3_ACCESS_KEY_ID:$STEWPOT_S3_SECRET_ACCESS_KEY" -X PUT http://localhost:7070/stewpot
       - run: cargo test -p stewpot-storage --locked -- --nocapture
-      - run: cargo test -p stewpot-cli --test storage --locked -- --nocapture
+      - name: The command, there and back
+        if: success() || failure()
+        run: cargo test -p stewpot-cli --test storage --locked -- --nocapture
       - name: What the servers said
         if: failure()
         run: docker logs --tail 100 stewpot-postgres; docker logs --tail 50 stewpot-s3

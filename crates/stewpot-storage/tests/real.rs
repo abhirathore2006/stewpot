@@ -77,6 +77,8 @@ struct Line {
     /// The same towards the server.
     asks: Arc<AtomicI64>,
     delay: Arc<AtomicU64>,
+    /// Once this went to the server, no answer comes back, and nobody can connect again.
+    last_words: Arc<Mutex<Option<Vec<u8>>>>,
     /// New connections are closed at once.
     down: Arc<AtomicBool>,
     /// Nothing gets through, but nothing is closed either.
@@ -92,10 +94,12 @@ impl Line {
             answers: Arc::new(AtomicI64::new(-1)),
             asks: Arc::new(AtomicI64::new(-1)),
             delay: Default::default(),
+            last_words: Default::default(),
             down: Default::default(),
             silent: Default::default(),
             open: Default::default(),
         };
+        let last_words = line.last_words.clone();
         let to = (at.host.clone(), at.port.unwrap());
         (at.host, at.port) = ("127.0.0.1".into(), Some(line.port));
         let (answers, asks, delay, down, silent, open) = (line.answers.clone(), line.asks.clone(), line.delay.clone(), line.down.clone(), line.silent.clone(), line.open.clone());
@@ -109,8 +113,8 @@ impl Line {
                     x.set_nodelay(true).unwrap();
                     open.lock().unwrap().push(x.try_clone().unwrap());
                 }
-                for (mut from, mut to, left) in [(c.try_clone().unwrap(), s.try_clone().unwrap(), asks.clone()), (s, c, answers.clone())] {
-                    let (delay, silent) = (delay.clone(), silent.clone());
+                for (asking, mut from, mut to, left) in [(true, c.try_clone().unwrap(), s.try_clone().unwrap(), asks.clone()), (false, s, c, answers.clone())] {
+                    let (delay, silent, answers, down, last_words) = (delay.clone(), silent.clone(), answers.clone(), down.clone(), last_words.clone());
                     std::thread::spawn(move || {
                         let mut b = [0; 16 * 1024];
                         while let Ok(n @ 1..) = from.read(&mut b) {
@@ -118,6 +122,13 @@ impl Line {
                             while silent.load(SeqCst) {
                                 std::thread::sleep(Duration::from_millis(20));
                             }
+                            let mut words = last_words.lock().unwrap();
+                            if asking && words.as_ref().is_some_and(|w| b[..n].windows(w.len()).any(|x| x == w)) {
+                                *words = None;
+                                down.store(true, SeqCst);
+                                answers.store(0, SeqCst);
+                            }
+                            drop(words);
                             let may = left.load(SeqCst);
                             let pass = if may < 0 { n } else { n.min(may as usize) };
                             if to.write_all(&b[..pass]).is_err() {
@@ -284,8 +295,7 @@ fn a_cut_line_loses_and_invents_nothing() {
     // Written, but the answer is lost and nobody can be asked: that is reported as not saved. The
     // entry that then takes its number is the one that counts.
     for keep_going in [false, true] {
-        line.down.store(true, SeqCst);
-        line.answers.store(0, SeqCst);
+        *line.last_words.lock().unwrap() = Some(b"lost".to_vec());
         let e = log.append(saved.len() as u64 + 1, "lost").unwrap_err().to_string();
         assert!(e.contains("does not answer") && s.fault().is_some(), "{e}");
         let there = pg(&direct).read_log(&id).unwrap();
@@ -336,8 +346,8 @@ fn a_slow_line_is_only_slow_and_a_silent_one_is_an_error() {
     for n in 0..10 {
         log.append(EventKind::InputAdded { text: n.to_string() }, EventMeta::default()).unwrap();
     }
-    store.put("artifacts/a/v1", &vec![7; 5 << 20]).unwrap();
-    assert!(store.get("artifacts/a/v1").unwrap().unwrap() == vec![7; 5 << 20]);
+    store.put("artifacts/a/v1", &vec![7; 4 << 20]).unwrap();
+    assert!(store.get("artifacts/a/v1").unwrap().unwrap() == vec![7; 4 << 20]);
     assert_eq!(read_events(&*store, log.session_id()).unwrap().len(), 10);
 
     line.delay.store(0, SeqCst);

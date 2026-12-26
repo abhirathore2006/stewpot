@@ -91,7 +91,7 @@ rest of that file stays as it is.
 - An event counts as saved once the database has it on disk. If the connection breaks before the answer comes, Stewpot
   connects again and looks, so an event is neither lost nor written twice.
 - After about 10 seconds without a connection the step fails, the turn stops, and commands say that the storage does not
-  answer. A connection that is open but silent takes up to a minute. When the storage is back, the next message goes on
+  answer. A connection that is open but silent takes longer, up to five minutes for a long log. When the storage is back, the next message goes on
   in the same session. The health check reports `store unavailable` meanwhile.
 - If another Stewpot took a session over in the meantime, the first one can no longer write to it. If another service took
   over, the first one refuses all changes, and its health check fails until you restart it.
