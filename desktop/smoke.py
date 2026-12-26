@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the desktop app for real: its window against a real service with a scripted model, and then
 against a hostile page that takes the place of a Stewpot. On Linux it needs a display, a session bus,
-xdotool and dunst:
+openbox, wmctrl, xdotool and dunst:
 
     xvfb-run -a dbus-run-session -- desktop/smoke.py <stewpot-desktop> <stewpot>
 
@@ -113,6 +113,7 @@ def main(tmp):
     pot = lambda *a: run(POT, *a, env=env)
     note = lambda n: (notes / n).read_text() if (notes / n).exists() else ""
     if LINUX:
+        start(["openbox"], env, stderr=subprocess.DEVNULL)
         start(["dunst"], env, stderr=subprocess.DEVNULL)
 
     folder = home / ("Library/Application Support" if sys.platform == "darwin" else ".config") / "io.github.abhirathore2006.stewpot"
@@ -131,19 +132,22 @@ def main(tmp):
     pot("schedules", "add", "report", "Look.", "--every", "9h", "--workspace", tmp / "ws")
     if LINUX:
         w = wait("the window", lambda: windows("^Stewpot$"))
+        time.sleep(2)
         shot("team")
-        # Closed, so nobody looks at it. The app stays.
-        run("xdotool", "windowclose", w[0])
+        # Closed as its button does, so nobody looks at it. The app stays.
+        run("wmctrl", "-i", "-c", hex(int(w[0])))
         wait("the window to go", lambda: not windows("^Stewpot$"))
     time.sleep(4)
     pot("schedules", "run", "report")
     if LINUX:
+        assert app.poll() is None, "closing the window ended the app"
         wait("the news", lambda: "has finished" in note("told"))
+        run("dunstctl", "close-all", env=env)
     pot("schedules", "run", "report")
     wait("the count", lambda: note("title") == "(1) Stewpot")
     if LINUX:
         wait("the news", lambda: "needs your permission" in note("told"))
-        wait("the notice", lambda: "needs your permission" in run("dunstctl", "history", env=env) + run("dunstctl", "count", "displayed", env=env) or run("dunstctl", "count", "displayed", env=env).strip() != "0")
+        wait("the notice", lambda: run("dunstctl", "count", "displayed", env=env).strip() != "0")
         run("dunstctl", "action", env=env)
         wait("a click on the notice to bring the window back", lambda: windows("Stewpot$"))
         time.sleep(1)

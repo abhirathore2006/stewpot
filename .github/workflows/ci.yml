@@ -139,7 +139,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev bubblewrap xvfb dbus xdotool dunst imagemagick
+          sudo apt-get install -y libwebkit2gtk-4.1-dev bubblewrap xvfb dbus openbox wmctrl xdotool dunst imagemagick
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo build -p stewpot-cli --locked
       - working-directory: desktop
