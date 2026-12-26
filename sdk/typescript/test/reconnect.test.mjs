@@ -148,11 +148,30 @@ test("a turn whose acceptance was lost is not started twice", { skip, timeout: 6
   assert.deepEqual(started, ["first", "second"]);
 });
 
+test("a changing call whose answer was lost happens once", { skip, timeout: 60_000 }, async (t) => {
+  const p = await Pot.start(t, [{ text: "one" }]);
+  const client = await p.connect();
+  const session = await client.session.create({ workspace: p.ws });
+  p.relay.deaf = true;
+  const fork = client.request("session/fork", { session_id: session.id });
+  setTimeout(() => ((p.relay.deaf = false), p.relay.cut()), 300);
+  const copy = await fork;
+  const all = (await client.session.list()).sessions.map((s) => s.session_id);
+  assert.deepEqual(all.sort(), [session.id, copy.session_id].sort());
+  // A key of one's own works too, and stands for one thing only.
+  const again = { session_id: session.id, idempotency_key: "mine" };
+  const own = await client.request("session/fork", again);
+  assert.equal((await client.request("session/fork", again)).session_id, own.session_id);
+  await assert.rejects(client.request("session/fork", { ...again, session_id: own.session_id }), (e) => e.code === "conflict");
+});
+
 test("a call that is not safe to repeat says that its outcome is unknown", { skip, timeout: 60_000 }, async (t) => {
   const p = await Pot.start(t, [{ text: "one" }]);
   const client = await p.connect();
   const session = await client.session.create({ workspace: p.ws });
   p.relay.deaf = true;
+  // As with a service from before the keys.
+  client.info.keyed_methods = [];
   const fork = client.request("session/fork", { session_id: session.id });
   const list = client.session.list();
   setTimeout(() => ((p.relay.deaf = false), p.relay.cut()), 300);

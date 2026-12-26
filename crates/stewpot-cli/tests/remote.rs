@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +22,9 @@ struct Relay {
     refuse: Arc<AtomicBool>,
     /// Lose what the service says.
     deaf: Arc<AtomicBool>,
+    /// Lose what the service says after this many pieces, of the next connection only. 0: nothing.
+    lose_after: Arc<AtomicUsize>,
+    lost: Arc<AtomicUsize>,
 }
 
 impl Relay {
@@ -45,9 +48,20 @@ impl Relay {
     }
     fn pass(&self, mut from: TcpStream, mut to: TcpStream, answers: bool) {
         let deaf = self.deaf.clone();
+        let mut left = answers.then_some(self.lose_after.clone()).map(|l| l.swap(0, Ordering::SeqCst)).filter(|n| *n > 0);
+        let lost = self.lost.clone();
         std::thread::spawn(move || {
             let mut b = [0; 8192];
             while let Ok(n @ 1..) = from.read(&mut b) {
+                match &mut left {
+                    Some(0) => {
+                        // The answer is gone, and so is the link.
+                        lost.fetch_add(1, Ordering::SeqCst);
+                        break;
+                    }
+                    Some(n) => *n -= 1,
+                    None => {}
+                }
                 if !(answers && deaf.load(Ordering::SeqCst)) && to.write_all(&b[..n]).is_err() {
                     break;
                 }
@@ -332,6 +346,22 @@ fn a_message_whose_answer_was_lost_is_not_run_twice() {
     let list = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(list.lines().count(), 1, "{list}");
     assert_eq!(count(&p.events(list.split_whitespace().next().unwrap()), "turn.started"), 1);
+}
+
+#[test]
+fn a_change_whose_answer_was_lost_happens_once() {
+    let p = Pot::new(json!({"steps": [{"text": "one"}, {"text": "two"}]}));
+    p.connect();
+    let go = |args: &[&str]| { let o = p.here().arg("--remote").args(args).output().unwrap(); assert!(o.status.success(), "{}", text(&o)); text(&o) };
+    go(&["schedules", "add", "nightly", "say it", "--every", "9h"]);
+    // The connection is made, in two pieces. What comes next is the answer.
+    p.relay.lose_after.store(2, Ordering::SeqCst);
+    let said = go(&["schedules", "run", "nightly"]);
+    assert_eq!(p.relay.lost.load(Ordering::SeqCst), 1, "the answer was lost");
+    let list = go(&["sessions"]);
+    assert_eq!(list.lines().count(), 1, "one run: {list}");
+    let session = list.split_whitespace().next().unwrap();
+    assert!(said.contains(session), "{said}");
 }
 
 #[test]

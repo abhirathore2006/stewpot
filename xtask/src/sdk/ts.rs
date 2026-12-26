@@ -140,10 +140,12 @@ pub fn render(m: &Model) -> Result<String> {
     let _ = writeln!(out, "/** An event's `type` tag. */");
     let _ = writeln!(out, "export type EventType = {}[\"type\"];\n", m.event);
 
+    let _ = writeln!(out, "/** A key under which a call happens once, however often it is sent (PROTO-12). */");
+    let _ = writeln!(out, "export interface IdempotencyKey {{\n  idempotency_key?: string;\n}}\n");
     let _ = writeln!(out, "/** Parameter and result types of every method. */");
     let _ = writeln!(out, "export interface Methods {{");
     for me in &m.methods {
-        let _ = writeln!(out, "  {}: {{ params: {}; result: {} }};", lit(&me.name), me.params, me.result);
+        let _ = writeln!(out, "  {}: {{ params: {}{}; result: {} }};", lit(&me.name), me.params, if me.keyed { " & IdempotencyKey" } else { "" }, me.result);
     }
     let _ = writeln!(out, "}}\n");
     let _ = writeln!(out, "/** A method name. */");

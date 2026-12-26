@@ -208,11 +208,12 @@ impl Engine {
                 .map(|m| m.name.to_string())
                 .collect(),
             client_id: client.client_id.clone(),
+            keyed_methods: stewpot_protocol::KEYED.iter().map(|m| m.to_string()).collect(),
         })
     }
 
     /// Handle one request. Checks the method's scope, then dispatches.
-    pub async fn handle(&self, client: &ClientCtx, method: &str, params: Value) -> Result<Value, RpcError> {
+    pub async fn handle(&self, client: &ClientCtx, method: &str, mut params: Value) -> Result<Value, RpcError> {
         let info = method_info(method)
             .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}")))?;
         if let Some(scope) = info.scope {
@@ -220,7 +221,10 @@ impl Engine {
                 return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
             }
         }
-        crate::dispatch::dispatch(&self.inner, client, method, params).await
+        match crate::repeat::key(method, &mut params)? {
+            Some(key) => crate::repeat::once(&self.inner, client, method, key, params).await,
+            None => crate::dispatch::dispatch(&self.inner, client, method, params).await,
+        }
     }
 
     /// Drop a client's subscriptions when it disconnects.

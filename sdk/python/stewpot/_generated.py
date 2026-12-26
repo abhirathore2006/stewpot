@@ -1721,7 +1721,13 @@ class InitializeParams(_InitializeParamsOptional):
     client: ClientInfo
 
 
-class InitializeResult(TypedDict):
+class _InitializeResultOptional(TypedDict, total=False):
+    #: Methods that take an `idempotency_key` next to their parameters. Sent again with the same
+    #: key and parameters, such a call is not done twice, for 24 hours and through restarts.
+    keyed_methods: List[str]
+
+
+class InitializeResult(_InitializeResultOptional):
     """`initialize` result."""
 
     #: Negotiated protocol version.

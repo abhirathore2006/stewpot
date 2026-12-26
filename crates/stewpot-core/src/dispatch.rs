@@ -406,9 +406,6 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     Ok(())
 }
 
-/// Longest idempotency key kept.
-const MAX_KEY: usize = 200;
-
 async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
     // Such a server is a program that runs as the user, outside the sandbox and before anyone is
     // asked, or an address inside the network. Who may only send messages cannot bring one, nor can
@@ -456,7 +453,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
             "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
         ));
     }
-    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > MAX_KEY) {
+    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
     // Held until the session is saved, so of two equal requests only one creates a session.
@@ -705,7 +702,7 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
         return Err(RpcError::conflict("this agent is paused; resume it first"));
     }
     let s = live_session(rt, client, &p.session_id).await?;
-    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > MAX_KEY) {
+    if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
     let turn_id = new_id("turn");

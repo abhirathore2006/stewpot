@@ -1274,6 +1274,11 @@ export interface InitializeResult {
   methods: string[];
   /** Client ID assigned to this connection. */
   client_id: string;
+  /**
+   * Methods that take an `idempotency_key` next to their parameters. Sent again with the same
+   * key and parameters, such a call is not done twice, for 24 hours and through restarts.
+   */
+  keyed_methods?: string[];
 }
 
 /** `mcp/list` result. */
@@ -2259,10 +2264,15 @@ export const EVENT_TYPES = [
 /** An event's `type` tag. */
 export type EventType = Event["type"];
 
+/** A key under which a call happens once, however often it is sent (PROTO-12). */
+export interface IdempotencyKey {
+  idempotency_key?: string;
+}
+
 /** Parameter and result types of every method. */
 export interface Methods {
-  "agent/create": { params: AgentSpec; result: AgentInfo };
-  "agent/delete": { params: AgentRef; result: Empty };
+  "agent/create": { params: AgentSpec & IdempotencyKey; result: AgentInfo };
+  "agent/delete": { params: AgentRef & IdempotencyKey; result: Empty };
   "agent/get": { params: AgentRef; result: AgentInfo };
   "agent/list": { params: Empty; result: AgentListResult };
   "agent/pause": { params: AgentStateParams; result: AgentInfo };
@@ -2273,16 +2283,16 @@ export interface Methods {
   "agent/stop": { params: AgentStateParams; result: AgentInfo };
   "agent/team": { params: Empty; result: TeamListResult };
   "approval/list": { params: Empty; result: ApprovalListResult };
-  "approval/respond": { params: ApprovalRespondParams; result: Empty };
-  "artifact/delete": { params: ArtifactRef; result: Empty };
+  "approval/respond": { params: ApprovalRespondParams & IdempotencyKey; result: Empty };
+  "artifact/delete": { params: ArtifactRef & IdempotencyKey; result: Empty };
   "artifact/list": { params: ArtifactListParams; result: ArtifactListResult };
-  "artifact/publish": { params: ArtifactPublishParams; result: ArtifactInfo };
+  "artifact/publish": { params: ArtifactPublishParams & IdempotencyKey; result: ArtifactInfo };
   "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
   "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
-  "board/add": { params: BoardAddParams; result: BoardTask };
+  "board/add": { params: BoardAddParams & IdempotencyKey; result: BoardTask };
   "board/list": { params: BoardListParams; result: BoardListResult };
-  "board/release": { params: BoardRef; result: BoardTask };
-  "board/remove": { params: BoardRef; result: Empty };
+  "board/release": { params: BoardRef & IdempotencyKey; result: BoardTask };
+  "board/remove": { params: BoardRef & IdempotencyKey; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "events/read": { params: EventsReadParams; result: EventsReadResult };
@@ -2290,44 +2300,44 @@ export interface Methods {
   "flags/list": { params: Empty; result: FlagsListResult };
   "initialize": { params: InitializeParams; result: InitializeResult };
   "mcp/list": { params: Empty; result: McpListResult };
-  "memory/erase": { params: MemoryRef; result: Empty };
+  "memory/erase": { params: MemoryRef & IdempotencyKey; result: Empty };
   "memory/list": { params: MemoryListParams; result: MemoryListResult };
-  "memory/undo": { params: MemoryRef; result: Empty };
-  "message/send": { params: MessageSendParams; result: MessageSendResult };
+  "memory/undo": { params: MemoryRef & IdempotencyKey; result: Empty };
+  "message/send": { params: MessageSendParams & IdempotencyKey; result: MessageSendResult };
   "mode/set": { params: ModeSetParams; result: SessionInfo };
   "notice/list": { params: Empty; result: NoticeListResult };
   "notice/set": { params: NoticeSetParams; result: NoticeSetResult };
   "notice/test": { params: Empty; result: Empty };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
-  "question/respond": { params: QuestionRespondParams; result: Empty };
-  "schedule/create": { params: ScheduleSpec; result: ScheduleInfo };
-  "schedule/delete": { params: ScheduleRef; result: Empty };
+  "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
+  "schedule/create": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
+  "schedule/delete": { params: ScheduleRef & IdempotencyKey; result: Empty };
   "schedule/list": { params: Empty; result: ScheduleListResult };
-  "schedule/run": { params: ScheduleRef; result: SessionInfo };
-  "schedule/update": { params: ScheduleSpec; result: ScheduleInfo };
+  "schedule/run": { params: ScheduleRef & IdempotencyKey; result: SessionInfo };
+  "schedule/update": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "scratch/list": { params: SessionRef; result: ScratchListResult };
   "scratch/read": { params: ScratchReadParams; result: ScratchReadResult };
   "session/close": { params: SessionRef; result: Empty };
   "session/create": { params: SessionCreateParams; result: SessionInfo };
-  "session/delete": { params: SessionRef; result: Empty };
-  "session/fork": { params: SessionForkParams; result: SessionInfo };
+  "session/delete": { params: SessionRef & IdempotencyKey; result: Empty };
+  "session/fork": { params: SessionForkParams & IdempotencyKey; result: SessionInfo };
   "session/get": { params: SessionRef; result: SessionInfo };
   "session/list": { params: SessionListParams; result: SessionListResult };
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
-  "session/rewind": { params: SessionRewindParams; result: SessionRewindResult };
+  "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
-  "task/cancel": { params: TaskRef; result: Empty };
+  "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
-  "timer/cancel": { params: TimerCancelParams; result: Empty };
+  "timer/cancel": { params: TimerCancelParams & IdempotencyKey; result: Empty };
   "timer/list": { params: SessionRef; result: TimerListResult };
   "tool/list": { params: SessionRef; result: ToolListResult };
   "tool/register": { params: ToolRegisterParams; result: Empty };
-  "tool/result": { params: ToolResultParams; result: Empty };
+  "tool/result": { params: ToolResultParams & IdempotencyKey; result: Empty };
   "turn/interrupt": { params: SessionRef; result: Empty };
   "turn/send": { params: TurnSendParams; result: TurnSendResult };
-  "turn/steer": { params: TurnSteerParams; result: Empty };
+  "turn/steer": { params: TurnSteerParams & IdempotencyKey; result: Empty };
 }
 
 /** A method name. */

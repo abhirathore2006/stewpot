@@ -27,7 +27,7 @@ BEGUN = 60.0
 
 #: Calls that may be sent twice: they change nothing, or a second one finds the work done.
 REPEATABLE = frozenset([
-    "turn/send", "session/create", "session/resume", "session/close", "turn/interrupt", "approval/respond",
+    "session/resume", "session/close", "session/set_model", "turn/interrupt", "approval/respond",
     "question/respond", "mode/set", "tool/register", "tool/result", "agent/set_leader", "agent/set_limits",
     "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
 ])
@@ -129,12 +129,18 @@ class LinkConnection:
     async def request(self, method: str, params: Any = None) -> Any:
         """Call a method, through lost connections and restarts of the service."""
         p: Dict[str, Any] = dict(params or {})
-        if method in ("turn/send", "session/create") and not p.get("idempotency_key"):
-            p["idempotency_key"] = str(uuid.uuid4())
         until = time.monotonic() + self._give_up
         sent = False
         while True:
             up = await self._connection(until, sent)
+            # An older service does not know the key, and would do it twice.
+            info = self.info or {}
+            keyed = method in ("turn/send", "session/create") or method in (info.get("keyed_methods") or ())
+            again = keyed or method in REPEATABLE or (method in METHODS and METHODS[method].scope == "read_events")
+            if sent and not again:
+                raise _unknown_outcome()
+            if keyed and not p.get("idempotency_key"):
+                p["idempotency_key"] = str(uuid.uuid4())
             try:
                 if method == "events/subscribe":
                     return await self._subscribe(up, p)
@@ -148,7 +154,7 @@ class LinkConnection:
                 sent = sent or e.sent
                 if not e.sent:
                     await asyncio.sleep(0.1)
-                elif method not in REPEATABLE and not (method in METHODS and METHODS[method].scope == "read_events"):
+                elif not again:
                     raise _unknown_outcome() from None
             except StewpotError as e:
                 wait = self._pause(method, e, until)

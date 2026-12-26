@@ -69,12 +69,21 @@ macro_rules! methods {
                     "params": gen.subschema_for::<$params>(),
                     "result": gen.subschema_for::<$result>(),
                     "scope": $scope.map(|s: Scope| s.as_str()),
+                    "keyed": KEYED.contains(&$name),
                 }));
             )*
             out
         }
     };
 }
+
+/// Methods that take an `idempotency_key` next to their parameters: the same call under the same
+/// key happens once (PROTO-12). `turn/send` and `session/create` have it among their parameters.
+pub const KEYED: &[&str] = &[
+    "session/fork", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
+    "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/run", "agent/create", "agent/delete",
+    "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
+];
 
 /// Look up a method by name.
 pub fn method_info(name: &str) -> Option<&'static MethodInfo> {
@@ -147,6 +156,10 @@ pub struct InitializeResult {
     pub methods: Vec<String>,
     /// Client ID assigned to this connection.
     pub client_id: String,
+    /// Methods that take an `idempotency_key` next to their parameters. Sent again with the same
+    /// key and parameters, such a call is not done twice, for 24 hours and through restarts.
+    #[serde(default)]
+    pub keyed_methods: Vec<String>,
 }
 
 // ------------------------------------------------------------------ sessions

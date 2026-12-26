@@ -796,7 +796,10 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
         loop {
             match weak.upgrade() {
                 Some(rt) if rt.stopping.is_cancelled() => return,
-                Some(rt) => tick(&rt).await,
+                Some(rt) => {
+                    crate::repeat::clean(&rt);
+                    tick(&rt).await
+                }
                 None => return,
             }
             tokio::time::sleep(TICK).await;

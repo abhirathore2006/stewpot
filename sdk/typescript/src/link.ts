@@ -27,7 +27,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Calls that may be sent twice: they change nothing, or a second one finds the work done. */
 const REPEATABLE: ReadonlySet<string> = new Set<MethodName>([
-  "turn/send", "session/create", "session/resume", "session/close", "turn/interrupt", "approval/respond", "question/respond", "mode/set",
+  "session/resume", "session/close", "session/set_model", "turn/interrupt", "approval/respond", "question/respond", "mode/set",
   "tool/register", "tool/result", "agent/set_leader", "agent/set_limits", "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
 ]);
 
@@ -131,11 +131,15 @@ export class LinkConnection implements Connection {
   /** Call a method, through lost connections and restarts of the service. */
   async request(method: string, params: unknown): Promise<unknown> {
     const p = { ...(params as Record<string, unknown> | undefined) };
-    if ((method === "turn/send" || method === "session/create") && !p.idempotency_key) p.idempotency_key = randomUUID();
     const until = Date.now() + this.giveUp;
     let sent = false;
     for (;;) {
       const up = await this.connection(until, sent);
+      // An older service does not know the key, and would do it twice.
+      const keyed = method === "turn/send" || method === "session/create" || !!this.info?.keyed_methods?.includes(method);
+      const again = keyed || REPEATABLE.has(method) || method === "events/subscribe" || METHOD_SCOPES[method as MethodName] === "read_events";
+      if (sent && !again) throw unknownOutcome();
+      if (keyed && !p.idempotency_key) p.idempotency_key = randomUUID();
       try {
         if (method === "events/subscribe") return await this.subscribe(up, p);
         const v = await this.send(up, method, p);
@@ -150,7 +154,7 @@ export class LinkConnection implements Connection {
             await sleep(100);
             continue;
           }
-          if (REPEATABLE.has(method) || method === "events/subscribe" || METHOD_SCOPES[method as MethodName] === "read_events") continue;
+          if (again) continue;
           throw unknownOutcome();
         }
         const wait = this.pause(method, e, until);

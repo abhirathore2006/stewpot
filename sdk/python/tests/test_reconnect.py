@@ -167,10 +167,26 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         started = [e["text"] for e in await self.stored(session) if e["type"] == "turn.started"]
         self.assertEqual(started, ["first", "second"])
 
+    async def test_a_changing_call_whose_answer_was_lost_happens_once(self):
+        await self.pot([{"text": "one"}])
+        client = await self.connect()
+        session = await client.session.create(workspace=str(self.ws))
+        copy, _ = await asyncio.gather(client.request("session/fork", {"session_id": session.id}), self.lose_answers())
+        listed = [s["session_id"] for s in (await client.session.list())["sessions"]]
+        self.assertEqual(sorted(listed), sorted([session.id, copy["session_id"]]))
+        # A key of one's own works too, and stands for one thing only.
+        again = {"session_id": session.id, "idempotency_key": "mine"}
+        own = await client.request("session/fork", again)
+        self.assertEqual((await client.request("session/fork", again))["session_id"], own["session_id"])
+        with self.assertRaises(StewpotError) as e:
+            await client.request("session/fork", {**again, "session_id": own["session_id"]})
+        self.assertEqual(e.exception.code, "conflict")
+
     async def test_a_call_not_safe_to_repeat_says_its_outcome_is_unknown(self):
         await self.pot([{"text": "one"}])
         client = await self.connect()
         session = await client.session.create(workspace=str(self.ws))
+        client.info["keyed_methods"] = []  # As with a service from before the keys.
         fork, listed, _ = await asyncio.gather(
             client.request("session/fork", {"session_id": session.id}), client.session.list(), self.lose_answers(),
             return_exceptions=True)

@@ -431,6 +431,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
+| `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 

@@ -121,6 +121,8 @@ pub struct MethodDef {
     pub params: String,
     pub result: String,
     pub scope: Option<String>,
+    /// Takes an `idempotency_key` next to its parameters.
+    pub keyed: bool,
 }
 
 /// Everything the renderers need.
@@ -463,7 +465,7 @@ fn parse_def(name: &str, v: &Value) -> Result<Def> {
 fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
     let at = format!("methods/{name}");
     let o = obj(v, &at)?;
-    check_keys(o, &["params", "result", "scope"], &at)?;
+    check_keys(o, &["params", "result", "scope", "keyed"], &at)?;
     let get_ref = |k: &str| -> Result<String> {
         match parse_ty(o.get(k).ok_or_else(|| anyhow!("{at}: missing {k}"))?, &format!("{at}/{k}"))? {
             Ty::Ref(r) => Ok(r),
@@ -475,7 +477,7 @@ fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
         Some(Value::String(s)) => Some(s.clone()),
         Some(other) => bail!("{at}/scope: expected a string or null, found {other}"),
     };
-    Ok(MethodDef { name: name.to_owned(), params: get_ref("params")?, result: get_ref("result")?, scope })
+    Ok(MethodDef { name: name.to_owned(), params: get_ref("params")?, result: get_ref("result")?, scope, keyed: o.get("keyed") == Some(&Value::Bool(true)) })
 }
 
 /// Parse the whole schema document.

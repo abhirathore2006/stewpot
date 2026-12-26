@@ -39,6 +39,8 @@ pub struct Runtime {
     pub open_lock: tokio::sync::Mutex<()>,
     /// Background tasks, timers, message budgets and the scheduler.
     pub longrun: crate::extras::LongRun,
+    /// Calls with an idempotency key.
+    pub(crate) calls: crate::repeat::Calls,
 }
 
 impl Runtime {
@@ -83,8 +85,10 @@ impl Runtime {
             subs: Mutex::new(HashMap::new()),
             open_lock: tokio::sync::Mutex::new(()),
             longrun: Default::default(),
+            calls: Default::default(),
         });
         rt.cleanup_scratch();
+        crate::repeat::clean(&rt);
         crate::schedule::start(&rt);
         Ok(rt)
     }

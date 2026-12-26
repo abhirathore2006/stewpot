@@ -192,6 +192,8 @@ struct State {
     subs: HashMap<String, Sub>,
     /// Turns that are in the log for sure.
     begun: VecDeque<String>,
+    /// Methods for which the service there takes an idempotency key.
+    keyed: HashSet<String>,
 }
 
 struct Inner {
@@ -215,7 +217,7 @@ fn repeatable(method: &str) -> bool {
     method_info(method).is_some_and(|m| m.scope == Some(Scope::ReadEvents))
         || matches!(
             method,
-            "turn/send" | "session/create" | "session/resume" | "session/close" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set"
+            "session/resume" | "session/close" | "session/set_model" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set"
                 | "schedule/update" | "agent/set_leader" | "agent/set_limits" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish"
         )
 }
@@ -227,7 +229,7 @@ fn unknown_outcome() -> RpcError {
 impl Remote {
     /// Connect. Notifications, also those of the link itself, go to `out`.
     pub async fn open(name: &str, login: RemoteLogin, patience: Option<Duration>, give_up: Option<Duration>, out: mpsc::UnboundedSender<Notification>) -> Result<Remote> {
-        let state = State { phase: Phase::Down, next_id: 1, waiting: HashMap::new(), subs: HashMap::new(), begun: VecDeque::new() };
+        let state = State { phase: Phase::Down, next_id: 1, waiting: HashMap::new(), subs: HashMap::new(), begun: VecDeque::new(), keyed: HashSet::new() };
         let inner = Arc::new(Inner { name: name.into(), login, patience, give_up, out, state: Mutex::new(state), changed: watch::channel(()).0 });
         let socket = match inner.connect().await {
             Ok(s) => s,
@@ -253,13 +255,19 @@ impl Remote {
     /// Call a method, through lost links and restarts of the service.
     pub async fn call(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
         let me = &self.0;
-        if matches!(method, "turn/send" | "session/create") && params["idempotency_key"].is_null() {
-            params["idempotency_key"] = json!(uuid::Uuid::now_v7().to_string());
-        }
+        let own = matches!(method, "turn/send" | "session/create");
         let until = me.patience.map(|p| Instant::now() + p);
         let mut sent = false;
         loop {
             me.wait_up(until, sent).await?;
+            // An older service does not know the key, and would do it twice.
+            let keyed = own || me.lock().keyed.contains(method);
+            if sent && !keyed && !repeatable(method) {
+                return Err(unknown_outcome());
+            }
+            if keyed && params["idempotency_key"].is_null() {
+                params["idempotency_key"] = json!(uuid::Uuid::now_v7().to_string());
+            }
             let Some(answer) = me.send(method, &params) else { continue };
             sent = true;
             match answer.await {
@@ -284,7 +292,7 @@ impl Remote {
                     me.wait_up(until, true).await?;
                     return Ok(json!({}));
                 }
-                Err(_) if repeatable(method) => {}
+                Err(_) if keyed || repeatable(method) => {}
                 Err(_) => return Err(unknown_outcome()),
             }
         }
@@ -409,6 +417,7 @@ impl Inner {
                     continue;
                 }
                 if v["error"].is_null() {
+                    self.lock().keyed = serde_json::from_value(v["result"]["keyed_methods"].clone()).unwrap_or_default();
                     return Ok(ws);
                 }
                 let why = format!("{}: {}", a.authority, v["error"]["message"].as_str().unwrap_or_default());
