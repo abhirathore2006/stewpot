@@ -464,6 +464,14 @@ Not built yet:
 
 ## Development
 
+Turn the pre-commit check on once per copy. It stops secrets, key files, files over 1 MB and
+unresolved conflicts, and needs [Gitleaks](https://github.com/gitleaks/gitleaks)
+(`brew install gitleaks`). CI scans the whole history again.
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

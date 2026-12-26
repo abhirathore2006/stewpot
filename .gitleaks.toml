@@ -1,0 +1,36 @@
+# Secret scan, in the pre-commit hook (.githooks/pre-commit) and in CI.
+title = "stewpot"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "stewpot-token"
+description = "A Stewpot access token"
+regex = '''stp_[A-Za-z0-9_-]{40,}\.[A-Za-z0-9_-]{43}'''
+keywords = ["stp_"]
+
+[[rules]]
+id = "openrouter-key"
+description = "An OpenRouter key"
+regex = '''sk-or-v1-[A-Za-z0-9]{40,}'''
+keywords = ["sk-or-"]
+
+[[rules]]
+id = "webhook-secret"
+description = "A Standard Webhooks signing secret"
+regex = '''whsec_[A-Za-z0-9+/]{32,}={0,2}'''
+keywords = ["whsec_"]
+
+# Made-up values of the tests and examples of published specifications: the exact values, never a
+# file, so that a real secret in the same place is still found.
+[[allowlists]]
+description = "Made-up values"
+regexTarget = "match"
+regexes = [
+  '''AKIAABCDEFGHIJKLMNOP''',
+  '''bWU6bWFkZS91cCtzZWNyZXQ''',
+  '''sk-abcdef123\b''',
+  '''whsec_C2FVsBQIhrscChlQIMV\+b5sSYspob7oD''',
+  '''whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw''',
+]
