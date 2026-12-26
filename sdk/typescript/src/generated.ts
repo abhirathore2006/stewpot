@@ -951,13 +951,21 @@ export interface EventContextCompacted extends EventBase {
   through_seq: number;
 }
 
-/** Files were snapshotted before an edit (STB-3). */
+/**
+ * The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
+ * that names its files this comes before the change; for a command, a hook or a server's tool
+ * it comes after, with what turned out to have changed.
+ */
 export interface EventCheckpointCreated extends EventBase {
   type: "checkpoint.created";
-  /** Checkpoint ID. */
+  /** Checkpoint ID. Empty when nothing could be kept; `not_kept` says why. */
   checkpoint_id: string;
   /** Files captured. */
   files: string[];
+  /** How many more files were captured than `files` names. */
+  more?: number;
+  /** What the call changed too, but a rewind cannot bring back. */
+  not_kept?: LeftOut[];
 }
 
 /** Files and conversation were rewound to a checkpoint. */
@@ -967,6 +975,26 @@ export interface EventCheckpointRestored extends EventBase {
   checkpoint_id: string;
   /** Files restored. */
   files: string[];
+  /** Files left as they are, because someone else changed them after the agent did. */
+  conflicts?: string[];
+  /** Checkpoint that undoes this rewind. */
+  undo?: string | null;
+}
+
+/** Two sessions, or a session and something outside Stewpot, changed the same file (STB-7). */
+export interface EventWorkspaceConflict extends EventBase {
+  type: "workspace.conflict";
+  /** The file. */
+  path: string;
+  /**
+   * The call was stopped before it could overwrite the other change. When false, the file
+   * was already replaced.
+   */
+  prevented: boolean;
+  /** What happened, for people. */
+  detail: string;
+  /** The other session, when it is known. */
+  other?: SessionId | null;
 }
 
 /** A budget was reached (CTX-5). */
@@ -1083,6 +1111,7 @@ export type Event =
   | EventContextCompacted
   | EventCheckpointCreated
   | EventCheckpointRestored
+  | EventWorkspaceConflict
   | EventBudgetExceeded
   | EventTaskUpdated
   | EventMessageReceived
@@ -1283,6 +1312,14 @@ export interface InitializeResult {
    * key and parameters, such a call is not done twice, for 24 hours and through restarts.
    */
   keyed_methods?: string[];
+}
+
+/** Something a checkpoint or a rewind does not cover. */
+export interface LeftOut {
+  /** The file or folder. */
+  path: string;
+  /** Why. */
+  why: string;
 }
 
 /** `mcp/list` result. */
@@ -1605,6 +1642,22 @@ export interface Response {
   id?: RequestId | null;
   /** Result on success. */
   result?: unknown;
+}
+
+/** What a rewind does with a file. */
+export type RewindAction =
+  | "create" // Was deleted, and comes back.
+  | "replace" // Gets its earlier content, link target or permissions back.
+  | "remove"; // Was not there, and goes away.
+
+/** One file in a rewind. */
+export interface RewindChange {
+  /** The file or folder. */
+  path: string;
+  /** What brings it back to the checkpoint. */
+  action: RewindAction;
+  /** Why it is left as it is, if it is. */
+  conflict?: string | null;
 }
 
 /** Who wrote a message. */
@@ -1960,8 +2013,15 @@ export interface SessionResumeParams {
 export interface SessionRewindParams {
   /** Session. */
   session_id: SessionId;
-  /** Checkpoint to restore. */
+  /** Checkpoint to restore: one of this session, or of a session it was forked from. */
   checkpoint_id: string;
+  /**
+   * Files to restore although someone else changed them after the agent did. Each has to be
+   * named; their present content is kept in the `undo` checkpoint.
+   */
+  overwrite?: string[];
+  /** Only say what would happen. Changes no file and starts no session. */
+  preview?: boolean;
 }
 
 /**
@@ -1969,10 +2029,19 @@ export interface SessionRewindParams {
  * continues in a fork taken just before the checkpoint.
  */
 export interface SessionRewindResult {
-  /** Files restored. */
+  /** Files restored. Empty for a preview. */
   files: string[];
-  /** The fork holding the rewound conversation. */
+  /** The fork holding the rewound conversation; for a preview, the session itself. */
   session: SessionInfo;
+  /** What was done with each file, or would be. */
+  changes?: RewindChange[];
+  /**
+   * What a rewind does not cover: changes that were not kept, and parts of the folder nobody
+   * looks into. When this is not empty, the folder may differ from how it was.
+   */
+  left_out?: LeftOut[];
+  /** Checkpoint that undoes this rewind, when it changed a file. */
+  undo?: string | null;
 }
 
 /** `session/set_model` parameters. */
@@ -2288,6 +2357,7 @@ export const EVENT_TYPES = [
   "context.compacted",
   "checkpoint.created",
   "checkpoint.restored",
+  "workspace.conflict",
   "budget.exceeded",
   "task.updated",
   "message.received",

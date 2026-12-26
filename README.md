@@ -29,6 +29,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | --- | --- |
 | `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. |
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
+| `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
@@ -472,6 +473,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/capabilities.md` | Each requirement with its state and the test that shows it |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
+| `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |

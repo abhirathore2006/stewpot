@@ -31,7 +31,7 @@ const MAX_LISTED: usize = 200;
 /// Size of one record with file contents.
 const PART: usize = 16 << 20;
 /// Content one session keeps for rewinding. Beyond it the oldest goes.
-const MAX_KEPT: u64 = 512 << 20;
+const MAX_KEPT: u64 = if cfg!(test) { 1000 } else { 512 << 20 };
 /// How long to wait for another session that writes the same file.
 const PATIENCE: Duration = Duration::from_secs(10);
 const SUMMARY: &str = "summary.json";
@@ -426,8 +426,12 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
         return Ok(Guard::default());
     }
     let (rt, s, meta, spec, plan) = (rt.clone(), s.clone(), meta.clone(), spec.clone(), plan.clone());
+    let (s2, meta2) = (s.clone(), meta.clone());
     let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, open, waits, reads)).await;
-    done.unwrap_or_else(|| Ok(Guard::default()))
+    done.unwrap_or_else(|| {
+        failed(&s2, &meta2, &io::Error::other("an internal error"));
+        Ok(Guard::default())
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -691,8 +695,11 @@ pub(crate) async fn rewind(rt: &Arc<Runtime>, s: &Arc<Session>, id: String, over
     aside(move || rewind_now(&rt, &s, &id, &overwrite, preview)).await.unwrap_or_else(|| Err(RewindError::Failed("the rewind failed".into())))
 }
 
+/// Checkpoints and the sessions they belong to, oldest first.
+type Records = Vec<(SessionId, Manifest)>;
+
 /// The checkpoint, and every later one that belongs to this line of the conversation.
-fn chain(rt: &Runtime, s: &Session, id: &str) -> Result<(SessionId, Manifest, Vec<(SessionId, Manifest)>), RewindError> {
+fn chain(rt: &Runtime, s: &Session, id: &str) -> Result<(SessionId, Manifest, Records), RewindError> {
     let mut out = vec![];
     let (mut session, mut upto) = (s.id.clone(), u64::MAX);
     let mut parent = lock(&s.meta).parent.clone();
@@ -902,4 +909,28 @@ fn put_back(root: &Root, step: &Step, content: Option<&Vec<u8>>) -> Result<(), S
         }
     })();
     done.map_err(|e: io::Error| format!("it could not be restored: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_contents_make_room() {
+        let store = crate::store::MemStore::new();
+        let cps = Checkpoints::new(&store, &crate::ids::new_session_id());
+        let empty = |id: &str| Manifest { checkpoint_id: id.into(), seq: 1, entries: vec![], end: Some(1), time: 0, not_kept: vec![], skipped: vec![], dropped: false };
+        let content = vec![b'x'; 400];
+        let before = State::File { hash: crate::ids::sha256_hex(&content), mode: 0o644, size: 400 };
+        for id in ["cp_1", "cp_2", "cp_3"] {
+            let c = Change { path: "a".into(), before: before.clone(), after: Some(State::Absent), content: Some(content.clone()), unsure: None };
+            cps.create(Path::new("/w"), &[c], empty(id)).unwrap();
+        }
+        let kept = |id: &str| {
+            let m = cps.manifest(id).unwrap();
+            (m.dropped, cps.content(id, &m.entries[0]).unwrap().is_some())
+        };
+        assert_eq!((kept("cp_1"), kept("cp_2"), kept("cp_3")), ((true, false), (false, true), (false, true)));
+        assert!(cps.manifest("../../etc").is_none());
+    }
 }

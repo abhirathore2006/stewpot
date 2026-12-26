@@ -516,7 +516,7 @@ pub enum EventKind {
     /// it comes after, with what turned out to have changed.
     #[serde(rename = "checkpoint.created")]
     CheckpointCreated {
-        /// Checkpoint ID.
+        /// Checkpoint ID. Empty when nothing could be kept; `not_kept` says why.
         checkpoint_id: String,
         /// Files captured.
         files: Vec<String>,

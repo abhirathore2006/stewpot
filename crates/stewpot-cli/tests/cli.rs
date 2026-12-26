@@ -689,3 +689,36 @@ fn telemetry_goes_where_the_user_says_and_without_content() {
     assert!(say(&["off"], "").1.contains("Telemetry is off."));
     assert!(!f.dir.path().join("data/auth/telemetry.json").exists());
 }
+
+/// The user sees what a rewind would do, decides, and can undo it (STB-3).
+#[cfg(unix)]
+#[test]
+fn rewind_shows_asks_and_can_be_undone() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo agent > README.md; echo agent > new; echo agent > theirs"}}]},
+        {"text": "done"}
+    ]}));
+    let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::write(f.ws().join("theirs"), "the user's\n").unwrap();
+    let rewind = |args: &[&str]| {
+        let o = f.cmd().arg("rewind").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let read = |p: &str| std::fs::read_to_string(f.ws().join(p)).ok();
+    let (ok, list) = rewind(&[]);
+    assert!(ok && list.contains("README.md"), "{list}");
+    let cp = list.split_whitespace().next().unwrap().to_string();
+    let id = list.split("stewpot rewind ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+
+    let (ok, said) = rewind(&[&id, &cp]);
+    assert!(!ok && said.contains("would be restored: README.md") && said.contains("would be removed: new") && said.contains("left as it is: theirs"), "{said}");
+    assert_eq!(read("README.md").unwrap(), "agent\n", "nobody said yes");
+    let (ok, said) = rewind(&[&id, &cp, "--yes"]);
+    assert!(ok, "{said}");
+    assert_eq!((read("README.md").unwrap().as_str(), read("new"), read("theirs").unwrap().as_str()), ("hello from the pot\n", None, "the user's\n"));
+    let undo = said.split("Undo this with: stewpot rewind ").nth(1).unwrap().split_whitespace().nth(1).unwrap().to_string();
+    let (ok, said) = rewind(&[&id, &undo, "--yes"]);
+    assert!(ok, "{said}");
+    assert_eq!((read("README.md").unwrap().as_str(), read("new").unwrap().as_str()), ("agent\n", "agent\n"));
+}

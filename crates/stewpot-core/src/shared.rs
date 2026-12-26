@@ -33,6 +33,8 @@ const MAX_FILES: usize = 20_000;
 const MAX_TOTAL: u64 = 256 << 20;
 /// Longest look at a folder. What was not reached is left out; the next look gets further.
 const MAX_LOOK: Duration = Duration::from_secs(5);
+/// Threads that read the files of a folder nobody looked at before.
+const READERS: usize = 4;
 /// With less free space than this, no content is kept.
 const LOW_DISK: u64 = 1 << 30;
 /// A file that changed this shortly before it was read is read again the next time: a second
@@ -387,6 +389,7 @@ impl Shared {
                 continue;
             }
             list.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let mut to_read = vec![];
             for (name, meta) in list {
                 let Some(name) = name else {
                     let p = if dir.is_empty() { "?".into() } else { format!("{dir}/?") };
@@ -423,14 +426,8 @@ impl Shared {
                         match known {
                             Some(s) => s.clone(),
                             None => {
-                                let at = now_ns();
-                                let (state, meta, bytes) = look_at(root, &path, &meta, MAX_FILE);
-                                if let (State::File { hash, .. }, Some(b), true) = (&state, &bytes, room) {
-                                    // Without it the change is still seen, and named as not kept.
-                                    let _ = self.keep(hash, b);
-                                }
-                                let sig = matches!(state, State::File { .. }).then_some((meta.sig, at));
-                                Seen { state, sig }
+                                to_read.push((path, meta));
+                                continue;
                             }
                         }
                     }
@@ -438,8 +435,28 @@ impl Shared {
                 };
                 out.files.insert(path, seen);
             }
+            let read = |part: &[(String, Meta)]| part.iter().map(|(p, m)| (p.clone(), self.read(root, p, m, room))).collect::<Vec<_>>();
+            if to_read.len() < 2 * READERS {
+                out.files.extend(read(&to_read));
+                continue;
+            }
+            std::thread::scope(|s| {
+                let parts: Vec<_> = to_read.chunks(to_read.len().div_ceil(READERS)).map(|c| s.spawn(move || read(c))).collect();
+                parts.into_iter().for_each(|p| out.files.extend(p.join().unwrap_or_else(|e| std::panic::resume_unwind(e))));
+            });
         }
         Ok(out)
+    }
+
+    fn read(&self, root: &Root, path: &str, meta: &Meta, keep: bool) -> Seen {
+        let at = now_ns();
+        let (state, meta, bytes) = look_at(root, path, meta, MAX_FILE);
+        if let (State::File { hash, .. }, Some(b), true) = (&state, &bytes, keep) {
+            // Without it the change is still seen, and named as not kept.
+            let _ = self.keep(hash, b);
+        }
+        let sig = matches!(state, State::File { .. }).then_some((meta.sig, at));
+        Seen { state, sig }
     }
 
     /// Say that a call starts, before the first look.
@@ -587,7 +604,7 @@ pub(crate) fn clean(all: &Path) {
         rest.push((used, busy, size, dir));
     }
     let mut sum: u64 = rest.iter().map(|r| r.2).sum();
-    rest.sort_by(|a, b| b.0.cmp(&a.0));
+    rest.sort_by_key(|r| std::cmp::Reverse(r.0));
     for (used, busy, size, dir) in rest {
         if sum > MAX_ALL && !busy && used > Duration::from_secs(3600) {
             sum -= size;
@@ -658,6 +675,8 @@ mod tests {
         assert_eq!(p.changes(&look_now(&s, &ws)).len(), 1);
     }
 
+    // Not on Windows: a locked file cannot be read there, and a folder cannot be opened.
+    #[cfg(unix)]
     #[test]
     fn marks_and_locks_end_with_their_holder() {
         let (_t, _ws, s) = setup();
@@ -685,6 +704,8 @@ mod tests {
         assert!(s.hold(&one, Duration::ZERO).unwrap().is_some());
     }
 
+    // Not on Windows: a locked file cannot be read there, and a folder cannot be opened.
+    #[cfg(unix)]
     #[test]
     fn cleaning_keeps_what_is_used() {
         let (t, ws, s) = setup();

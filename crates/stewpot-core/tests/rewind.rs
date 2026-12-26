@@ -576,6 +576,25 @@ async fn old_checkpoints_can_still_be_restored() {
     assert_eq!((h.read("a").unwrap().as_str(), h.read("n")), ("0\n", None));
 }
 
+/// A tool that says it only reads runs in the client, so what it does to the files is looked at.
+#[tokio::test]
+async fn tools_of_a_client_are_covered() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = at(t.path());
+    h.write("a", "old\n");
+    let id = h.create(json!({})).await;
+    let spec = json!({"name": "app.write", "description": "writes", "kind": "client", "input_schema": {"type": "object"}, "capabilities": {"effect": "read_only"}});
+    h.call("tool/register", json!({"session_id": id, "spec": spec})).await.unwrap();
+    h.send(&id, &[r#"{"tool": "app__write", "input": {}}"#]).await;
+    let e = h.until(&id, |k| matches!(k, EventKind::ToolRequested { client_side: true, .. })).await;
+    h.write("a", "client\n");
+    let call = e.last().unwrap().call_id.clone().unwrap();
+    h.call("tool/result", json!({"session_id": id, "call_id": call, "output": "ok"})).await.unwrap();
+    let e = h.until(&id, |k| matches!(k, EventKind::TurnFinished { .. })).await;
+    let r = h.rewind(&id, &checkpoints(&e)[0].0, json!({})).await;
+    assert_eq!((conflicts(&r), h.read("a").unwrap().as_str()), (vec![], "old\n"));
+}
+
 #[tokio::test]
 async fn scratch_files_are_in_no_checkpoint() {
     let t = tempfile::tempdir().unwrap();
@@ -593,7 +612,9 @@ async fn scratch_files_are_in_no_checkpoint() {
 #[ignore]
 async fn measure_a_folder() {
     let ws = std::env::var("STEWPOT_MEASURE").expect("STEWPOT_MEASURE names a folder");
-    let commands = ["sh touch .measured; rm .measured"; 21];
+    // Different ones, because a model that repeats itself is stopped.
+    let commands: Vec<String> = (0..21).map(|i| format!("sh touch .measured{i}; rm .measured{i}")).collect();
+    let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     for checkpoints in [false, true, true] {
         let t = tempfile::tempdir().unwrap();
         let mut h = at(t.path());

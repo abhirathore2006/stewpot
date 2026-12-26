@@ -2406,16 +2406,29 @@
           "type": "object"
         },
         {
-          "description": "Files were snapshotted before an edit (STB-3).",
+          "description": "The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool\nthat names its files this comes before the change; for a command, a hook or a server's tool\nit comes after, with what turned out to have changed.",
           "properties": {
             "checkpoint_id": {
-              "description": "Checkpoint ID.",
+              "description": "Checkpoint ID. Empty when nothing could be kept; `not_kept` says why.",
               "type": "string"
             },
             "files": {
               "description": "Files captured.",
               "items": {
                 "type": "string"
+              },
+              "type": "array"
+            },
+            "more": {
+              "description": "How many more files were captured than `files` names.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "not_kept": {
+              "description": "What the call changed too, but a rewind cannot bring back.",
+              "items": {
+                "$ref": "#/$defs/LeftOut"
               },
               "type": "array"
             },
@@ -2438,6 +2451,13 @@
               "description": "Checkpoint ID.",
               "type": "string"
             },
+            "conflicts": {
+              "description": "Files left as they are, because someone else changed them after the agent did.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "files": {
               "description": "Files restored.",
               "items": {
@@ -2448,12 +2468,58 @@
             "type": {
               "const": "checkpoint.restored",
               "type": "string"
+            },
+            "undo": {
+              "description": "Checkpoint that undoes this rewind.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
             "type",
             "checkpoint_id",
             "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Two sessions, or a session and something outside Stewpot, changed the same file (STB-7).",
+          "properties": {
+            "detail": {
+              "description": "What happened, for people.",
+              "type": "string"
+            },
+            "other": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The other session, when it is known."
+            },
+            "path": {
+              "description": "The file.",
+              "type": "string"
+            },
+            "prevented": {
+              "description": "The call was stopped before it could overwrite the other change. When false, the file\nwas already replaced.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "workspace.conflict",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path",
+            "prevented",
+            "detail"
           ],
           "type": "object"
         },
@@ -3289,6 +3355,24 @@
         "flags",
         "methods",
         "client_id"
+      ],
+      "type": "object"
+    },
+    "LeftOut": {
+      "description": "Something a checkpoint or a rewind does not cover.",
+      "properties": {
+        "path": {
+          "description": "The file or folder.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "why"
       ],
       "type": "object"
     },
@@ -4228,6 +4312,51 @@
       ],
       "type": "object"
     },
+    "RewindAction": {
+      "description": "What a rewind does with a file.",
+      "oneOf": [
+        {
+          "const": "create",
+          "description": "Was deleted, and comes back.",
+          "type": "string"
+        },
+        {
+          "const": "replace",
+          "description": "Gets its earlier content, link target or permissions back.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "Was not there, and goes away.",
+          "type": "string"
+        }
+      ]
+    },
+    "RewindChange": {
+      "description": "One file in a rewind.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RewindAction",
+          "description": "What brings it back to the checkpoint."
+        },
+        "conflict": {
+          "description": "Why it is left as it is, if it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file or folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "Who wrote a message.",
       "oneOf": [
@@ -5092,8 +5221,20 @@
       "description": "`session/rewind` parameters (STB-3).",
       "properties": {
         "checkpoint_id": {
-          "description": "Checkpoint to restore.",
+          "description": "Checkpoint to restore: one of this session, or of a session it was forked from.",
           "type": "string"
+        },
+        "overwrite": {
+          "description": "Files to restore although someone else changed them after the agent did. Each has to be\nnamed; their present content is kept in the `undo` checkpoint.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "default": false,
+          "description": "Only say what would happen. Changes no file and starts no session.",
+          "type": "boolean"
         },
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -5109,16 +5250,39 @@
     "SessionRewindResult": {
       "description": "`session/rewind` result: files are restored in place and the conversation\ncontinues in a fork taken just before the checkpoint.",
       "properties": {
+        "changes": {
+          "default": [],
+          "description": "What was done with each file, or would be.",
+          "items": {
+            "$ref": "#/$defs/RewindChange"
+          },
+          "type": "array"
+        },
         "files": {
-          "description": "Files restored.",
+          "description": "Files restored. Empty for a preview.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "left_out": {
+          "default": [],
+          "description": "What a rewind does not cover: changes that were not kept, and parts of the folder nobody\nlooks into. When this is not empty, the folder may differ from how it was.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
         "session": {
           "$ref": "#/$defs/SessionInfo",
-          "description": "The fork holding the rewound conversation."
+          "description": "The fork holding the rewound conversation; for a preview, the session itself."
+        },
+        "undo": {
+          "description": "Checkpoint that undoes this rewind, when it changed a file.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -5942,6 +6106,7 @@
     "context.compacted",
     "checkpoint.created",
     "checkpoint.restored",
+    "workspace.conflict",
     "budget.exceeded",
     "task.updated",
     "message.received",

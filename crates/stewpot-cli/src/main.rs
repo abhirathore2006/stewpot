@@ -12,6 +12,7 @@ mod mcp;
 mod memory;
 mod notices;
 mod remote;
+mod rewind;
 mod run;
 mod schedules;
 mod setup;
@@ -236,6 +237,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Go back to how the files and the conversation were before a call of the agent.
+    ///
+    /// Without a checkpoint it lists them. With one it first shows what would happen, and asks.
+    /// A file that someone else changed after the agent did is left as it is. The conversation goes
+    /// on in a new session; the old one stays, and so does a way to undo the rewind.
+    Rewind(rewind::RewindArgs),
     /// Print a session's events as NDJSON.
     Events {
         /// Session ID.
@@ -572,7 +579,7 @@ fn start() -> std::process::ExitCode {
 async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -632,6 +639,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Rewind(a) => rewind::rewind(&common, a).await,
         Cmd::Events { session, from } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let r = backend
