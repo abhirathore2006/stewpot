@@ -175,7 +175,7 @@ What each asks for: [requirements.md](requirements.md#tool-system).
 | TOOL-3 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | TOOL-4 | Built | `engine::edits_checkpoint_and_rewind` |
 | TOOL-5 | Built | `invariants::capability_check_rejects_out_of_scope_calls`, `ecosystem::declarative_tools_run_argv_through_policy` |
-| TOOL-6 | Built | Command tools: `ecosystem::project_tools_cannot_widen_the_sandbox`. Local MCP servers: `confined::a_server_reaches_nothing_it_was_not_given`, `confined::only_named_hosts_are_reached_and_a_refused_one_is_named`, `confined::what_was_refused_can_be_allowed_with_the_text_shown`. Hooks: `cli::hooks_run_in_the_sandbox_and_only_the_user_opens_it`. There are no WASM tools |
+| TOOL-6 | Built | Command tools: `ecosystem::project_tools_cannot_widen_the_sandbox`. Local MCP servers: `confined::a_server_reaches_nothing_it_was_not_given`, `confined::what_a_project_or_plugin_names_itself_opens_nothing`, `confined::only_named_hosts_are_reached_and_a_refused_one_is_named`, `confined::what_was_refused_can_be_allowed_with_the_text_shown`. Hooks: `cli::hooks_run_in_the_sandbox_and_only_the_user_opens_it`. There are no WASM tools |
 | TOOL-7 | Built | `mcp-tools::annotations_only_tighten`, `mcp-client::wrapped_tools_map_annotations_by_trust` |
 | TOOL-8 | Built | `engine::plan_mode_rejects_edits_and_hides_mutating_tools`, `longrun::a_subagent_can_be_described_in_the_configuration` |
 | TOOL-9 | Built | `engine::parallel_safe_calls_run_together`, `longrun::edits_of_one_file_are_not_lost` |

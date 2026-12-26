@@ -270,7 +270,7 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
     let limits = s.cfg.command_limits();
     let deny = lock(&s.live).deny_rules.clone();
     let owner = lock(&s.meta).owner.clone();
-    let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };
+    let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };
     let command = s.profile_for(&crate::tools::ShellTool.spec());
     let tmp = s.env.scratch.join("tmp");
     How { limits, sandbox: crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command).map(|c| (c, tmp)) }
@@ -321,6 +321,13 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
                 Some(m) => format!("{}\n{help}", cut(&m, 1000)),
                 None => format!("{}\n{help}", cut(said.trim(), 500)),
             });
+        }
+    }
+    if let (HookOutcome::Reject(why), Some((sandbox, _))) = (&mut run.verdict, &how.sandbox) {
+        // Some shells end with 2, which means to reject, when they cannot write a file.
+        let low = why.to_ascii_lowercase();
+        if ["read-only file system", "operation not permitted"].iter().any(|s| low.contains(s)) {
+            *why = format!("{}\n{}", cut(why, 1000), sandbox.help(why));
         }
     }
     if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {

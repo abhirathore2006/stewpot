@@ -171,7 +171,8 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
                 rules.push(subpath(&f)?);
             }
         }
-        if let Some(prog) = resolve_program(cmd) {
+        // Of a server (`refused`), somebody else may have named the program, so that opens nothing.
+        if let Some(prog) = resolve_program(cmd).filter(|_| profile.refused.is_none()) {
             for f in rule_forms(&prog)? {
                 rules.push(literal(&f)?);
             }

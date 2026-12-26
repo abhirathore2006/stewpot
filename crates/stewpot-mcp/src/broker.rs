@@ -397,7 +397,7 @@ impl Instance {
                 if !matches!(e, McpError::Timeout | McpError::Rpc { .. }) || sandbox.looks_refused(&e.to_string()) =>
             {
                 let why = e.to_string();
-                McpError::Confined { help: sandbox.help(&why), why }
+                McpError::Confined { help: sandbox.help_ended(&why), why }
             }
             e => e,
         }

@@ -595,7 +595,9 @@ fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
     std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();
     let (a, b) = run();
     let said = |e: &Value| e["message"].as_str().unwrap_or_default().to_string();
-    assert_eq!((&a["outcome"], &b["outcome"]), (&json!("failed"), &json!("failed")), "{a} {b}");
+    // `dash` ends with 2 when it cannot write a file, which means to reject. The user is told either way.
+    assert!(a["outcome"] == "failed" || a["outcome"] == "reject", "{a}");
+    assert_eq!(b["outcome"], "failed", "{b}");
     assert!(said(&a).contains("runs in Stewpot's sandbox") && said(&a).contains("sandbox = {"), "{a}");
     assert!(said(&b).contains("[[sandbox.allow]]\nfrom = ") && said(&b).contains("hook = \"theirs\""), "{b}");
     assert!(!b.to_string().contains("STEWPOT-KEY"), "{b}");

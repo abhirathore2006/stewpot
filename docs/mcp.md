@@ -40,8 +40,9 @@ network = ["registry.npmjs.org", "api.github.com"]     # the first one to downlo
 `stewpot mcp list` shows what each may use. When the sandbox refuses something, the error says what was refused, as far as that
 can be known, and which lines to write to allow it. They work from the next session on.
 
-- For a server in your own configuration, files and folders that exist and are among its `args` are readable too. For a script,
-  that includes the project it is part of.
+- For a server in your own configuration, the program, the files and the folders you name in `command`, `args`, `cwd` and `PATH` are
+  readable too. For a script, that includes the project it is part of. Links that lie in the session's folder, or in one that the
+  server can write, are not followed out of it.
 - `${workspace}` in `args`, `env`, `cwd`, `read` and `write` stands for the session's folder. Each session then has a server of its
   own.
 - A server works in its own folder, one of a project in the project's, unless `cwd` says otherwise.
@@ -64,6 +65,15 @@ network = ["docs.example.com"]
 
 A client needs the `administer` scope to bring a server at all, and can then also say what it may use, in `sandbox`. An editor
 connected over ACP cannot.
+
+What such a server names itself opens nothing: not its `PATH`, not a `command` with a path, not its `args`, nor links and `#!` lines
+in its files. A program called by its bare name, such as `npx`, is looked up in Stewpot's own `PATH`, and the folders it is installed
+in are readable. If a server needs something else to start, the error names it. That holds for a client too: it has to list
+in `sandbox.read` what lies elsewhere.
+
+**A grant goes by where the server is from and by its name, not by its content.** After a `git pull` or an update of the plugin, a server
+of the same name with another command has the same grant, also `off = true`. So give single hosts and folders, avoid `off = true` and
+`["*"]` for a server you do not control, or copy its entry into your own `config.toml`.
 
 **What does not work, or not fully**
 

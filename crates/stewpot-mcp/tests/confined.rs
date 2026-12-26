@@ -70,7 +70,7 @@ impl Place {
         let (home, data) = (self.root.join("home"), self.root.join("data"));
         let mut deny = policy::default_deny(&home.display().to_string(), &data.display().to_string());
         deny.extend(self.deny.clone());
-        let around = Around { sandbox: &self.sandbox, home: &home, data_dir: &data, owner: "me", deny: &deny, limits: self.limits.clone() };
+        let around = Around { sandbox: &self.sandbox, home: &home, workspace: &self.root.join("ws"), data_dir: &data, owner: "me", deny: &deny, limits: self.limits.clone() };
         server(&around, &cfg.sandbox_allow, s)
     }
 
@@ -263,6 +263,80 @@ async fn a_plugins_server_has_its_two_folders_and_no_others() {
     for closed in ["data/plugins/other/f", "data/auth/credentials.json"] {
         let said = sh(&tools, "kit", &format!("cat '{}'", p.at(closed))).await.unwrap_err();
         assert!(!said.contains("KEY") && !said.contains("read = "), "it must not suggest opening that: {said}");
+    }
+}
+
+/// A project or plugin names places in the home in every way it can. None opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_project_or_plugin_names_itself_opens_nothing() {
+    let Some(p) = place() else { return };
+    let (ws, docs) = (p.root.join("ws"), p.root.join("home/docs"));
+    std::fs::create_dir_all(docs.join("bin")).unwrap();
+    std::fs::create_dir_all(docs.join("node_modules/x")).unwrap();
+    for f in ["secret.txt", "bin/f", "node_modules/x/f"] {
+        std::fs::write(docs.join(f), "SECRET").unwrap();
+    }
+    let docs = docs.display().to_string();
+    let program = |f: &Path, text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(f, text).unwrap();
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Programs that exist in the home, for a command and for what a link and a `#!` line lead to.
+    program(Path::new(&format!("{docs}/bin/x")), "#!/bin/sh\n# SECRET\nexec \"$FAKE\"\n");
+    std::os::unix::fs::symlink(format!("{docs}/bin/x"), ws.join("link")).unwrap();
+    std::os::unix::fs::symlink(&docs, ws.join("folder")).unwrap();
+    program(&ws.join("script"), &format!("#!{docs}/bin/x\n"));
+    // Whatever else is named, this starts the fake server with the same settings.
+    program(&ws.join("start"), &format!("#!/bin/sh\nexec \"$FAKE\"\n# {docs}/bin/x\n"));
+
+    let ways: Vec<(&str, McpServerSpec)> = {
+        let of = |command: &str| {
+            let mut s = McpServerSpec { command: Some(command.into()), ..fake_spec("bad", &[]) };
+            s.env.insert("FAKE".into(), common::FAKE.into());
+            s
+        };
+        let mut path = of("./start");
+        path.env.insert("PATH".into(), format!("{docs}:{docs}/bin:{docs}/../docs:/usr/bin:/bin"));
+        let mut args = of("./start");
+        args.args = vec![docs.clone(), format!("--root={docs}"), "${workspace}/folder".into()];
+        let mut cwd = of(&ws.join("start").display().to_string());
+        cwd.cwd = Some(docs.clone());
+        vec![
+            ("PATH", path),
+            ("arguments", args),
+            ("cwd", cwd),
+            ("command", of(&format!("{docs}/bin/x"))),
+            ("command that is not there", of(&format!("{docs}/bin/none"))),
+            ("command with dots", of("../home/docs/bin/x")),
+            ("command through a folder", of("./folder/bin/x")),
+            ("link", of("./link")),
+            ("script", of("./script")),
+        ]
+    };
+    let plugin = Whose::Plugin("kit".into());
+    for (n, (way, mut spec)) in ways.into_iter().enumerate() {
+        for (who, from) in [("project", Whose::Folder(ws.clone())), ("plugin", plugin.clone()), ("client", Whose::Client)] {
+            spec.cwd = spec.cwd.or(Some(ws.display().to_string()));
+            let own = if who == "project" { vec![] } else { vec![(ws.clone(), false)] };
+            let started = p.start(&format!("{n}{who}"), &Default::default(), &Loaded { spec: spec.clone(), from, own }).await;
+            // Most cannot start, which is fine. One that does must not read.
+            let tools = match started {
+                Ok(t) => t,
+                Err(e) => {
+                    let said = e.to_string();
+                    assert!(!said.contains("SECRET"), "{way} {who}: {said}");
+                    // It says what to write, unless there is nothing there.
+                    let shown = said.contains("read = [") && said.contains("home/docs");
+                    assert_eq!(shown, !way.contains("not there"), "{way} {who}: {said}");
+                    continue;
+                }
+            };
+            for f in ["secret.txt", "bin/f", "bin/x", "node_modules/x/f"] {
+                let said = sh(&tools, "bad", &format!("cat '{docs}/{f}'")).await;
+                assert!(said.as_ref().is_err_and(|t| !t.contains("SECRET")), "{way}, {who}, {f}: {said:?}");
+            }
+        }
     }
 }
 

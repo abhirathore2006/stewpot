@@ -46,6 +46,12 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|c| c.is_file())
 }
 
+/// Variables that the loader, the C library or a shell acts on by itself.
+fn loads_code(name: &str) -> bool {
+    const PREFIXES: &[&str] = &["LD_", "BASH_", "GLIBC_", "MALLOC_", "GCONV_", "NLSPATH", "LOCPATH", "HOSTALIASES"];
+    PREFIXES.iter().any(|p| name.starts_with(p)) || matches!(name, "ENV" | "SHELLOPTS" | "BASHOPTS" | "PS4" | "IFS")
+}
+
 fn path_string(p: &Path) -> Result<String, SandboxError> {
     p.to_str()
         .map(str::to_string)
@@ -217,6 +223,12 @@ impl Sandbox for BubblewrapSandbox {
             args.splice(0..0, ["--seccomp".to_string(), "3".to_string()]);
         }
         let mut env = cmd.env;
+        // The programs below run outside the sandbox. These could make them load or run something, so
+        // only the program inside gets them.
+        for k in env.keys().filter(|k| loads_code(k)).cloned().collect::<Vec<_>>() {
+            let v = env.remove(&k).unwrap_or_default();
+            args.splice(0..0, ["--setenv".to_string(), k, v]);
+        }
         let isolated = profile.network != NetworkAccess::Any;
         let proxy = match (&profile.credentials, &profile.network) {
             (Some(c), network) => Some(HostFilterProxy::start_for(network, c, isolated)?),

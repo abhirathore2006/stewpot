@@ -84,7 +84,7 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
     let mut deny = stewpot_core::policy::default_deny(&cfg.home.display().to_string(), &cfg.data_dir.display().to_string());
     deny.extend(loaded.deny.iter().cloned());
     let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
-    let around = Around { sandbox: &sandbox, home: &cfg.home, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };
+    let around = Around { sandbox: &sandbox, home: &cfg.home, workspace: &env.workspace, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };
     let servers = loaded.mcp_servers.iter().map(|s| {
         let reach = match confine::server(&around, &loaded.sandbox_allow, s).sandbox {
             Some(c) => format!("In the sandbox. {}", c.reach()),

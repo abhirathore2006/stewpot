@@ -723,6 +723,7 @@ pub async fn open_session(
             let around = Around {
                 sandbox: &rt.cfg.sandbox,
                 home: &env.home,
+                workspace: &env.workspace,
                 data_dir: &rt.cfg.data_dir,
                 owner: &meta.owner,
                 deny: &deny_rules,

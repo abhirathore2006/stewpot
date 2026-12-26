@@ -214,6 +214,26 @@ async fn read_roots_limit_reads() {
     assert!(!out.output.contains("THEIRS"));
 }
 
+/// The environment comes from whoever wrote the server. It must not reach the programs that build the
+/// sandbox, which run outside it: `LD_PRELOAD` would run code in them.
+#[tokio::test]
+async fn the_environment_cannot_load_code_outside_the_sandbox() {
+    let ws = tempfile::tempdir().unwrap();
+    let Some(sb) = sandbox().await else { return };
+    for network in [NetworkAccess::None, NetworkAccess::Hosts(vec!["a.test".into()]), NetworkAccess::Any] {
+        let mut cmd = spec("sh", &["-c", "echo inside=$LD_AUDIT,$LD_LIBRARY_PATH,$KEPT"], ws.path());
+        for (k, v) in [("LD_PRELOAD", "/nowhere/evil.so"), ("LD_AUDIT", "/nowhere/audit.so"), ("LD_LIBRARY_PATH", "/x"), ("BASH_ENV", "/x"), ("BASH_FUNC_exec%%", "() { :; }"), ("KEPT", "yes")] {
+            cmd.env.insert(k.into(), v.into());
+        }
+        let wrapped = sb.wrap(cmd.clone(), &profile(vec![], network.clone())).unwrap();
+        let bad: Vec<_> = wrapped.env.keys().filter(|k| k.starts_with("LD_") || k.starts_with("BASH_")).collect();
+        assert!(bad.is_empty(), "{network:?}: {bad:?}");
+        // The program itself still gets them.
+        let out = run(&sb, cmd, &profile(vec![], network)).await;
+        assert!(out.output.contains("inside=/nowhere/audit.so,/x,yes"), "{}", out.output);
+    }
+}
+
 /// Something open inside a denied folder, with something denied inside that.
 #[tokio::test]
 async fn exceptions_open_only_their_own_place() {

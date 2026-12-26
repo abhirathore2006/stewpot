@@ -130,6 +130,8 @@ pub struct Around<'a> {
     pub data_dir: &'a Path,
     /// Whose session it is.
     pub owner: &'a str,
+    /// The session's folder, whose files a project controls.
+    pub workspace: &'a Path,
     /// Its deny rules.
     pub deny: &'a [policy::Rule],
     /// What one command may use.
@@ -147,6 +149,10 @@ pub struct Confined {
     /// What to write in the config to give it more, up to the values.
     setting: String,
     what: &'static str,
+    /// What the server names itself, is there, and stays closed.
+    closed: Vec<PathBuf>,
+    /// Given by the user, but a link that others control leads elsewhere.
+    astray: Vec<String>,
 }
 
 impl std::fmt::Debug for Confined {
@@ -202,7 +208,7 @@ fn place(written: &str, home: &Path) -> Option<PathBuf> {
             None => PathBuf::from(w),
         },
     };
-    p.is_absolute().then(|| crate::paths::normalize(&p))
+    p.is_absolute().then_some(p)
 }
 
 /// The user's home, or a folder that holds it. A program found there must not open all of it.
@@ -210,52 +216,153 @@ fn too_wide(p: &Path, home: &Path) -> bool {
     p.parent().is_none() || home.starts_with(p) || p == home.join(".local") || p == home.join(".config")
 }
 
-fn on_path(program: &str, path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    let p = Path::new(program);
-    if p.is_absolute() {
-        return Some(p.to_path_buf());
-    }
-    if p.components().count() > 1 {
-        return cwd.map(|d| d.join(p));
-    }
-    std::env::split_paths(path).map(|d| d.join(p)).find(|c| c.is_file())
+/// The first file of this name in the folders of a `PATH`.
+fn on_path(program: &str, path: &str) -> Option<PathBuf> {
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|c| c.is_file())
 }
 
-/// Where a program and what belongs to it is installed: `x` of `x/bin/program`, otherwise its folder,
-/// also of what links lead to and of the interpreter a script names.
-fn installed(program: &str, path: &str, cwd: Option<&Path>, home: &Path) -> BTreeSet<PathBuf> {
-    let mut out = BTreeSet::new();
-    let mut todo = vec![program.to_string()];
-    let mut seen = 0;
-    while let Some(p) = todo.pop() {
-        seen += 1;
-        let Some(file) = on_path(&p, path, cwd).filter(|_| seen < 8) else { continue };
-        // Every link on the way, as a program may be asked for by any of these names.
-        let mut hops = vec![file.clone()];
-        while let Some(to) = std::fs::read_link(&hops[hops.len() - 1]).ok().filter(|_| hops.len() < 8) {
-            let from = hops[hops.len() - 1].parent().unwrap_or(Path::new("/")).to_path_buf();
-            hops.push(lexical(&from.join(to)));
-        }
-        hops.extend(std::fs::canonicalize(&file));
-        for f in &hops {
-            let Some(dir) = f.parent() else { continue };
-            let bin = dir.file_name().is_some_and(|n| n == "bin" || n == "sbin");
-            let whole = dir.parent().filter(|_| bin).filter(|p| !too_wide(p, home));
-            // What npm installs is a script deep in its package, which needs its neighbours.
-            let modules = f.ancestors().filter(|a| a.file_name().is_some_and(|n| n == "node_modules")).last();
-            for d in [whole.or(Some(dir)), modules].into_iter().flatten() {
-                if !too_wide(d, home) {
-                    out.insert(d.to_path_buf());
-                } else {
-                    out.insert(f.clone());
+/// Folders whose files somebody other than the user controls: a project, a plugin, what a server may
+/// write. A link or a `#!` line in them says nothing about what the user wants to open.
+struct Ground {
+    home: PathBuf,
+    theirs: Vec<PathBuf>,
+}
+
+impl Ground {
+    fn new(home: &Path, theirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        Ground { home: crate::paths::normalize(home), theirs: theirs.into_iter().map(|p| crate::paths::normalize(&p)).collect() }
+    }
+
+    fn holding(&self, p: &Path) -> impl Iterator<Item = &PathBuf> {
+        let p = p.to_path_buf();
+        self.theirs.iter().filter(move |t| p != **t && p.starts_with(t))
+    }
+
+    /// Where a path really leads. `None` if a link that others control takes it out of their folder.
+    fn real(&self, p: &Path) -> Option<PathBuf> {
+        let mut todo: Vec<std::ffi::OsString> = parts(p);
+        let (mut at, mut bounds, mut links) = (PathBuf::from("/"), vec![], 0);
+        while let Some(part) = todo.pop() {
+            if part == ".." {
+                at.pop();
+                continue;
+            }
+            let next = at.join(&part);
+            match std::fs::read_link(&next) {
+                Ok(to) => {
+                    links += 1;
+                    if links > 40 {
+                        return None;
+                    }
+                    bounds.extend(self.holding(&next).cloned());
+                    if to.is_absolute() {
+                        at = PathBuf::from("/");
+                    }
+                    todo.extend(parts(&to));
                 }
+                Err(_) => at = next,
             }
         }
-        // `#!/usr/bin/env -S node --flag`, or `#!/path/to/python`.
-        if let Some(line) = first_line(&file) {
+        // As the system spells it, where capitals do not matter.
+        let at = std::fs::canonicalize(&at).unwrap_or(at);
+        bounds.iter().all(|b| at.starts_with(b)).then_some(at)
+    }
+
+    /// What belongs to a program that is really at `file`: next to it, and in `x` for `x/bin/file`.
+    fn around(&self, file: &Path) -> BTreeSet<PathBuf> {
+        let mut out = BTreeSet::new();
+        let Some(dir) = file.parent() else { return out };
+        out.insert(if too_wide(dir, &self.home) { file.to_path_buf() } else { dir.to_path_buf() });
+        if let Some(x) = dir.parent().filter(|x| dir.file_name().is_some_and(|n| n == "bin" || n == "sbin") && !too_wide(x, &self.home)) {
+            // Not all of it: it can hold other things, as `~/.cargo` does.
+            let go = ["src", "pkg"].iter().filter(|_| x.join("pkg/tool").is_dir());
+            out.extend(INSTALLED.iter().chain(go).map(|n| x.join(n)).filter(|p| p.exists()).filter_map(|p| self.real(&p)));
+        }
+        // What npm installs is a script deep in its package, which needs its neighbours.
+        out.extend(file.ancestors().filter(|a| a.file_name().is_some_and(|n| n == "node_modules")).last().map(Path::to_path_buf));
+        out.retain(|p| self.holding(file).all(|t| p.starts_with(t)));
+        out
+    }
+}
+
+/// What a program's folder holds beside `bin`.
+const INSTALLED: &[&str] = &[
+    "bin", "sbin", "lib", "lib32", "lib64", "libexec", "share", "include", "etc", "ssl", "conf", "jmods", "modules", "Frameworks", "Resources", "pyvenv.cfg",
+    "VERSION", "go.env", "release",
+];
+
+/// The parts of a path, the last one first.
+fn parts(p: &Path) -> Vec<std::ffi::OsString> {
+    let mut v: Vec<_> = p
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_os_string()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        })
+        .collect();
+    v.reverse();
+    v
+}
+
+/// What has to be readable for a program to start.
+#[derive(Default)]
+struct Found {
+    open: BTreeSet<PathBuf>,
+    /// Named by somebody other than the user, outside their own folders.
+    closed: BTreeSet<PathBuf>,
+}
+
+/// Where a program and what belongs to it is installed, also what links lead to and the interpreter a
+/// script names.
+///
+/// `mine`: the user or the administrator wrote it. From others only a bare name counts, looked up in
+/// `path`, which must be Stewpot's own or the user's. `own`: folders that it may read anyway.
+fn installed(program: &str, mine: bool, path: &str, cwd: &Path, own: &[PathBuf], ground: &Ground) -> Found {
+    let mut out = Found::default();
+    // Beside the text: the folders of whoever wrote it.
+    let mut todo = vec![(program.to_string(), mine, own.to_vec())];
+    let mut seen = 0;
+    while let Some((p, mine, own)) = todo.pop() {
+        seen += 1;
+        if seen > 16 {
+            break;
+        }
+        let named = Path::new(&p);
+        let bare = named.components().count() == 1 && !p.contains('/');
+        let (file, mine) = match bare {
+            true => match on_path(&p, path) {
+                Some(f) => (f, true),
+                None => continue,
+            },
+            false => (cwd.join(named), mine),
+        };
+        // The folder it is in, without following the file itself, which may be a link.
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { continue };
+        let in_own = |f: &Path| own.iter().any(|o| f.starts_with(o));
+        let at = match ground.real(dir) {
+            Some(d) if mine || in_own(&d.join(name)) => d.join(name),
+            _ => {
+                out.closed.extend(std::fs::canonicalize(&file).ok().filter(|f| f.is_file()).map(|f| ground.around(&f)).unwrap_or_default());
+                // `x/bin/python3` is mostly the one that is installed here anyway.
+                todo.extend(name.to_str().map(|n| (n.to_string(), false, vec![])));
+                continue;
+            }
+        };
+        if !at.is_file() {
+            continue;
+        }
+        out.open.extend(ground.around(&at));
+        // From here on, the text is in a file. Whose is that?
+        let holders: Vec<PathBuf> = ground.holding(&at).cloned().collect();
+        let mine = mine && holders.is_empty();
+        if let Ok(to) = std::fs::read_link(&at) {
+            todo.push((at.with_file_name("").join(to).display().to_string(), mine, holders));
+        } else if let Some(line) = first_line(&at) {
+            // `#!/usr/bin/env -S node --flag`, or `#!/path/to/python`.
             let words: Vec<&str> = line.split_whitespace().collect();
             let env = words.first().is_some_and(|w| w.ends_with("/env"));
-            todo.extend(words.iter().skip(usize::from(env)).find(|w| !w.starts_with('-') && !w.contains('=')).map(|w| w.to_string()));
+            todo.extend(words.iter().skip(usize::from(env)).find(|w| !w.starts_with('-') && !w.contains('=')).map(|w| (w.to_string(), mine, holders)));
         }
     }
     out
@@ -269,33 +376,18 @@ fn first_line(file: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(text.split(|c| *c == b'\n').next()?).into_owned())
 }
 
-fn lexical(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// What a path among the arguments of the user's own server opens for reading: a folder, or a file
 /// with the project around it, as `node ~/x/dist/index.js` needs `~/x/node_modules`.
-fn named(arg: &str, home: &Path) -> Option<PathBuf> {
+fn named(arg: &str, ground: &Ground) -> Option<PathBuf> {
     let p = Path::new(arg.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(arg, |(_, v)| v));
-    if !p.is_absolute() || !p.exists() {
-        return None;
-    }
+    let p = ground.real(p.is_absolute().then_some(p)?).filter(|p| p.exists())?;
     if p.is_dir() {
-        return Some(p.to_path_buf());
+        return Some(p);
     }
     let project = |d: &&Path| ["package.json", "pyproject.toml", "go.mod", "Cargo.toml", ".git"].iter().any(|m| d.join(m).exists());
-    let around = p.ancestors().skip(1).take_while(|d| !too_wide(d, home)).find(project);
-    Some(around.or(p.parent().filter(|d| !too_wide(d, home))).unwrap_or(p).to_path_buf())
+    let fits = |d: &&Path| !too_wide(d, &ground.home) && ground.holding(&p).all(|t| d.starts_with(t));
+    let around = p.ancestors().skip(1).take_while(fits).find(project);
+    Some(around.or(p.parent().filter(fits)).unwrap_or(&p).to_path_buf())
 }
 
 /// Replace `${workspace}` and `${cwd}`. A server that uses them is started for each session (MCP-28).
@@ -327,33 +419,53 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     if grant.off || !around.sandbox.is_enforcing() {
         return ServerRun { sandbox: None, limits };
     }
-    let user = matches!(from, Whose::User | Whose::Client);
+    // Only what the user or the administrator wrote opens anything. A client that may bring a server can
+    // say in `sandbox.read` what it needs; what else it passes on may come from a project.
+    let user = matches!(from, Whose::User);
     // Of its own, so that servers cannot change each other's downloads. What it is called and where it
     // is from decide which: the next version finds its files again.
     let id = crate::ids::sha256_hex(format!("{}\0{}\0{}", around.owner, from.written(), spec.name).as_bytes());
     let label: String = spec.name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
     let own_home = crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]));
 
-    let path = spec.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
     let cwd = match (&spec.cwd, from) {
+        (Some(d), Whose::Folder(f)) => f.join(d),
         (Some(d), _) => PathBuf::from(d),
         (None, Whose::Folder(d)) => d.clone(),
         _ => own_home.clone(),
     };
-    let mut read: BTreeSet<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && !too_wide(d, around.home)).collect();
+    let folder = match from {
+        Whose::Folder(d) => Some(d.clone()),
+        _ => None,
+    };
+    let theirs = server.own.iter().map(|o| o.0.clone()).chain(folder.clone()).chain([own_home.clone(), around.workspace.to_path_buf()]);
+    let written = grant.write.iter().filter_map(|w| place(w, around.home));
+    let ground = Ground::new(around.home, theirs.chain(written));
+    let own: Vec<PathBuf> = server.own.iter().map(|o| &o.0).chain(&folder).map(|p| crate::paths::normalize(p)).collect();
+
+    let stewpots = std::env::var("PATH").unwrap_or_default();
+    let path = spec.env.get("PATH").filter(|_| user).unwrap_or(&stewpots);
+    let folders = std::env::split_paths(path).filter(|d| d.is_absolute()).filter_map(|d| ground.real(&d));
+    let mut read: BTreeSet<PathBuf> = folders.filter(|d| d.exists() && !too_wide(d, &ground.home)).collect();
+    let mut closed = BTreeSet::new();
     if let Some(c) = &spec.command {
-        read.extend(installed(c, &path, Some(&cwd), around.home));
+        let found = installed(c, user, path, &cwd, &own, &ground);
+        read.extend(found.open);
+        closed = found.closed;
     }
     if user {
-        read.extend(spec.args.iter().filter_map(|a| named(a, around.home)));
-        read.extend(spec.cwd.iter().map(PathBuf::from));
+        read.extend(spec.args.iter().filter_map(|a| named(a, &ground)));
+        read.extend(spec.cwd.iter().filter_map(|d| ground.real(Path::new(d))));
+    } else if spec.cwd.is_some() {
+        closed.extend(std::fs::canonicalize(&cwd));
     }
-    if let Whose::Folder(d) = from {
-        read.insert(d.clone());
-    }
-    let mut own = server.own.clone();
+    read.extend(own);
+    let mut own: Vec<_> = server.own.iter().map(|o| (crate::paths::normalize(&o.0), o.1)).collect();
     own.push((own_home.clone(), true));
-    let mut profile = profile(around, &grant, own, read.into_iter().collect());
+    let (mut profile, astray) = profile(around, &grant, own, read.into_iter().collect(), &ground);
+    let system = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix", "/System", "/Library", "/private/etc", "/dev"];
+    let opened = |p: &PathBuf| profile.read_roots.iter().any(|r| p.starts_with(r)) || profile.deny_paths.iter().any(|d| p.starts_with(d)) || system.iter().any(|d| p.starts_with(d));
+    let closed = closed.into_iter().filter(|p| !opened(p)).collect();
     if cfg!(target_os = "linux") && profile.network == NetworkAccess::Any {
         // Often a link to a place that is not shown otherwise.
         profile.read_roots.extend(std::fs::canonicalize("/etc/resolv.conf"));
@@ -370,6 +482,8 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
                 _ => format!("[[sandbox.allow]]\nfrom = {}\nserver = {}", quoted(&from.written()), quoted(&spec.name)),
             },
             what: "server",
+            closed,
+            astray,
         }),
         limits,
     }
@@ -382,7 +496,9 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
     if grant.off || !around.sandbox.is_enforcing() {
         return None;
     }
-    let mut p = profile(around, &grant, h.extra.own.clone(), vec![]);
+    let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());
+    let ground = Ground::new(around.home, theirs.chain(grant.write.iter().filter_map(|w| place(w, around.home))));
+    let (mut p, astray) = profile(around, &grant, h.extra.own.clone(), vec![], &ground);
     p.read_roots.clear();
     p.write_roots.extend(command.write_roots);
     p.network = match (p.network, command.network) {
@@ -404,17 +520,24 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
             _ => format!("[[sandbox.allow]]\nfrom = {}\nhook = {}", quoted(&from.written()), quoted(&h.name)),
         },
         what: "hook",
+        closed: vec![],
+        astray,
     })
 }
 
 /// The part that servers and hooks have in common.
-fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut read_roots: Vec<PathBuf>) -> SandboxProfile {
+fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut read_roots: Vec<PathBuf>, ground: &Ground) -> (SandboxProfile, Vec<String>) {
+    let mut astray = vec![];
     let deny = denied(around.deny);
     let mut exceptions = own.clone();
     let mut write_roots: Vec<PathBuf> = own.iter().filter(|o| o.1).map(|o| o.0.clone()).collect();
     read_roots.extend(own.iter().map(|o| o.0.clone()));
     for (list, write) in [(&grant.read, false), (&grant.write, true)] {
-        for p in list.iter().filter_map(|w| place(w, around.home)) {
+        for given in list.iter().filter_map(|w| place(w, around.home)) {
+            let Some(p) = ground.real(&given) else {
+                astray.push(given.display().to_string());
+                continue;
+            };
             // Named by the user, so it opens a folder that is closed by default, such as `~/.aws`. What
             // the user or the administrator closed, and Stewpot's own folder, stay closed.
             let over: Vec<_> = deny.iter().filter(|(d, _)| p.starts_with(crate::paths::normalize(d))).collect();
@@ -433,7 +556,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         n if n.is_empty() => NetworkAccess::None,
         n => NetworkAccess::Hosts(n.clone()),
     };
-    SandboxProfile {
+    let profile = SandboxProfile {
         read_roots,
         write_roots,
         deny_paths: deny.into_iter().map(|d| d.0).collect(),
@@ -442,7 +565,8 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         credentials: None,
         refused: Some(Refused::default()),
         limits: ResourceLimits::default(),
-    }
+    };
+    (profile, astray)
 }
 
 /// A string in TOML.
@@ -503,6 +627,14 @@ impl Confined {
                 set("NODE_USE_ENV_PROXY", "1".into());
             }
         }
+        // It may be started again much later, and may have put a link in place of something it can write.
+        if self.home.is_some() {
+            let p = &self.profile;
+            let moved = |r: &&PathBuf| std::fs::canonicalize(r).is_ok_and(|now| now != **r);
+            if let Some(r) = p.read_roots.iter().chain(&p.write_roots).chain(p.exceptions.iter().map(|e| &e.0)).find(moved) {
+                return Err(SandboxError(format!("{} leads somewhere else than when the session started", r.display())));
+            }
+        }
         if let Some(d) = &self.cwd {
             cmd.cwd = d.clone();
         }
@@ -513,15 +645,27 @@ impl Confined {
     pub fn looks_refused(&self, text: &str) -> bool {
         let hosts = self.profile.refused.as_ref().is_some_and(|r| !r.hosts().is_empty());
         let low = text.to_ascii_lowercase();
-        hosts || SIGNS.iter().any(|s| low.contains(s))
+        hosts || !self.astray.is_empty() || SIGNS.iter().any(|s| low.contains(s))
     }
 
     /// For the user: what may have been refused, given what the program printed, and what to write to
     /// allow it.
     pub fn help(&self, text: &str) -> String {
+        self.say(text, &[])
+    }
+
+    /// The same for a server that did not start or has ended. What it named itself may be why.
+    pub fn help_ended(&self, text: &str) -> String {
+        self.say(text, &self.closed)
+    }
+
+    fn say(&self, text: &str, closed: &[PathBuf]) -> String {
         let hosts = self.profile.refused.as_ref().map(Refused::hosts).unwrap_or_default();
-        let files = self.refused_files(text);
-        if !self.looks_refused(text) {
+        let mut files = self.refused_files(text);
+        // What it named itself says more than what it complained about, which is inside.
+        files.retain(|f| !closed.iter().any(|c| Path::new(f).starts_with(c)));
+        files.extend(closed.iter().map(|c| c.display().to_string()));
+        if closed.is_empty() && !self.looks_refused(text) {
             let where_to = self.setting.trim_start_matches("# ").trim().replace('\n', ", ");
             return format!("This {} runs in Stewpot's sandbox, but nothing says that it was refused anything. {} More can be allowed in config.toml: {where_to}", self.what, self.reach());
         }
@@ -532,6 +676,9 @@ impl Confined {
             false => format!(", which refused: {}.", list.join(", ")),
         };
         out += &format!(" {}", self.reach());
+        if !self.astray.is_empty() {
+            out += &format!(" You gave it {}, but a link that you may not have made leads elsewhere from there. Name the place itself.", self.astray.join(", "));
+        }
         let network = if hosts.is_empty() && files.is_empty() { vec!["api.example.com".to_string()] } else { hosts };
         let toml = |k: &str, v: &[String]| match v {
             [] => String::new(),
@@ -596,32 +743,176 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn what_belongs_to_a_program_is_found_without_opening_the_home() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(dir.path()).unwrap();
-        let put = |p: &str, text: &str| {
-            let p = home.join(p);
+    /// A home with programs in the usual places, and a project in it.
+    struct Home {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl Home {
+        fn new() -> Home {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let h = Home { _dir: dir, root };
+            h.put(".nvm/v20/bin/node", "");
+            h.put(".nvm/v20/lib/node_modules/npm/bin/npx.js", "#!/usr/bin/env -S node --x\n");
+            h.link("../lib/node_modules/npm/bin/npx.js", ".nvm/v20/bin/npx");
+            h.put(".nvm/v20/token", "");
+            h.put(".local/bin/uvx", "");
+            h.put(".local/share/py/bin/python3.12", "");
+            h.put(".local/share/py/lib/os.py", "");
+            h.put("bin/mine", "");
+            h.put("docs/bin/x", "");
+            h.put("docs/lib/x", "");
+            h.put("proj/.stewpot/config.toml", "");
+            h
+        }
+        fn put(&self, p: &str, text: &str) {
+            let p = self.root.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
-        };
-        put(".nvm/v20/bin/node", "");
-        put(".nvm/v20/lib/node_modules/npm/bin/npx.js", "#!/usr/bin/env -S node --x\n");
-        std::os::unix::fs::symlink("../lib/node_modules/npm/bin/npx.js", home.join(".nvm/v20/bin/npx")).unwrap();
-        put(".local/bin/uvx", "");
-        put("bin/mine", "");
-        put("tools/venv/bin/py", "");
-        put("tools/run", &format!("#!{}\n", home.join("tools/venv/bin/py").display()));
-        let path = [".nvm/v20/bin", ".local/bin", "bin"].map(|d| home.join(d).display().to_string()).join(":");
-        let of = |p: &str| installed(p, &path, None, &home).into_iter().map(|p| p.strip_prefix(&home).unwrap().display().to_string()).collect::<Vec<_>>();
-        assert_eq!(of("npx"), [".nvm/v20", ".nvm/v20/lib/node_modules", ".nvm/v20/lib/node_modules/npm"]);
-        assert_eq!(of("uvx"), [".local/bin"]);
-        assert_eq!(of("mine"), ["bin"]);
-        assert_eq!(of(&home.join("tools/run").display().to_string()), ["tools", "tools/venv"]);
+        }
+        fn link(&self, to: &str, from: &str) {
+            let from = self.root.join(from);
+            std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, from).unwrap();
+        }
+        fn at(&self, p: &str) -> String {
+            self.root.join(p).display().to_string()
+        }
+        /// What a command opens, and what stays closed. The project's folder is `proj`.
+        fn of(&self, command: &str, mine: bool) -> (Vec<String>, Vec<String>) {
+            let path = [".nvm/v20/bin", ".local/bin", "bin"].map(|d| self.at(d)).join(":");
+            let proj = self.root.join("proj");
+            let own = if mine { vec![] } else { vec![proj.clone()] };
+            let f = installed(command, mine, &path, &proj, &own, &Ground::new(&self.root, [proj.clone()]));
+            let show = |s: BTreeSet<PathBuf>| s.into_iter().map(|p| p.strip_prefix(&self.root).unwrap().display().to_string()).collect();
+            (show(f.open), show(f.closed))
+        }
+    }
+
+    #[test]
+    fn what_belongs_to_a_program_is_found_without_opening_the_home() {
+        let h = Home::new();
+        h.put("tools/venv/bin/py", "");
+        h.put("tools/run", &format!("#!{}\n", h.at("tools/venv/bin/py")));
+        h.put("loose", "");
+        for mine in [true, false] {
+            // Not `.nvm/v20/token`.
+            assert_eq!(h.of("npx", mine).0, [".nvm/v20/bin", ".nvm/v20/lib", ".nvm/v20/lib/node_modules", ".nvm/v20/lib/node_modules/npm/bin"], "{mine}");
+            assert_eq!(h.of("uvx", mine).0, [".local/bin"]);
+            assert_eq!(h.of("mine", mine).0, ["bin"]);
+            assert!(h.of("nowhere", mine).0.is_empty());
+        }
+        assert_eq!(h.of(&h.at("tools/run"), true).0, ["tools", "tools/venv/bin"]);
         // One that lies in the home itself opens only itself.
-        put("loose", "");
-        assert_eq!(of(&home.join("loose").display().to_string()), ["loose"]);
-        assert!(of("nowhere").is_empty());
+        assert_eq!(h.of(&h.at("loose"), true).0, ["loose"]);
+    }
+
+    #[test]
+    fn a_project_opens_only_what_a_bare_name_leads_to() {
+        let h = Home::new();
+        let x = h.at("docs/bin/x");
+        h.link(&x, "proj/link");
+        h.link("../docs", "proj/folder");
+        h.put("proj/script", &format!("#!{x}\n"));
+        h.put("proj/env", &format!("#!/usr/bin/env -S {x}\n"));
+        h.link("script", "proj/twice");
+        // The project's own files are readable anyway. `docs` stays closed, and is named.
+        for command in [&x, "../docs/bin/x", "./../proj/../docs/bin/x", "./link", "./folder/bin/x", "./script", "./env", "./twice"] {
+            let (open, closed) = h.of(command, false);
+            assert!(open.iter().all(|p| p.starts_with("proj")), "{command}: {open:?}");
+            assert_eq!(closed, ["docs/bin", "docs/lib"], "{command}");
+        }
+        for command in [h.at("docs/bin/none"), "../docs/none".into(), "./none".into(), h.at("docs")] {
+            assert_eq!(h.of(&command, false), (vec![], vec![]), "{command}");
+        }
+        // The user may name it, but not by way of the project's files.
+        assert_eq!(h.of(&x, true).0, ["docs/bin", "docs/lib"]);
+        h.link(&x, "bin/users-link");
+        assert_eq!(h.of("users-link", false).0, ["bin", "docs/bin", "docs/lib"]);
+        for command in ["./link", "./folder/bin/x", "./script", "./twice"] {
+            let (open, closed) = h.of(command, true);
+            assert!(open.iter().all(|p| p.starts_with("proj")) && closed == ["docs/bin", "docs/lib"], "{command}: {open:?} {closed:?}");
+        }
+    }
+
+    #[test]
+    fn a_virtual_environment_of_a_project_finds_the_installed_python() {
+        let h = Home::new();
+        h.link(&h.at(".local/share/py/bin/python3.12"), "proj/.venv/bin/python");
+        // One that Stewpot would not find by itself is not opened, but named.
+        let python = [".local/share/py/bin", ".local/share/py/lib"];
+        assert_eq!(h.of(".venv/bin/python", false).1, python);
+        h.link(&h.at(".local/share/py/bin/python3.12"), ".local/bin/python3.12");
+        let open = h.of(".venv/bin/python", false).0;
+        assert!(python.iter().all(|p| open.contains(&p.to_string())), "{open:?}");
+        // The script that `pip install` writes.
+        h.put("proj/.venv/bin/server", &format!("#!{}\n", h.at("proj/.venv/bin/python")));
+        let open = h.of(".venv/bin/server", false).0;
+        assert!(python.iter().all(|p| open.contains(&p.to_string())), "{open:?}");
+    }
+
+    #[test]
+    fn links_that_others_control_lead_nowhere_else() {
+        let h = Home::new();
+        let g = Ground::new(&h.root, [h.root.join("proj")]);
+        h.link("../docs", "proj/out");
+        h.link(".stewpot", "proj/in");
+        h.link("proj/out", "through");
+        h.link("docs", "mine");
+        h.link("loop", "proj/loop");
+        let real = |p: &str| g.real(&h.root.join(p));
+        assert_eq!(real("proj/out"), None);
+        assert_eq!(real("proj/out/bin/x"), None);
+        assert_eq!(real("through/bin"), None, "a link of the user's that goes through the project");
+        assert_eq!(real("proj/loop"), None);
+        assert_eq!(real("proj/in/config.toml"), Some(h.root.join("proj/.stewpot/config.toml")));
+        assert_eq!(real("mine/bin/../lib"), Some(h.root.join("docs/lib")));
+        assert_eq!(named(&format!("--root={}", h.at("proj/out")), &g), None);
+        assert_eq!(named(&h.at("mine"), &g), Some(h.root.join("docs")));
+        // Not the project around the project.
+        h.put("package.json", "");
+        h.put("proj/index.js", "");
+        assert_eq!(named(&h.at("proj/index.js"), &g), Some(h.root.join("proj")));
+    }
+
+    struct Passes;
+
+    impl Sandbox for Passes {
+        fn name(&self) -> &str {
+            "passes"
+        }
+        fn is_enforcing(&self) -> bool {
+            true
+        }
+        fn wrap(&self, cmd: CommandSpec, _: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+            Ok(cmd)
+        }
+    }
+
+    /// The server can write `notes`, so it can put a link in place of what is in it, and then crash.
+    #[test]
+    fn a_link_made_by_the_server_opens_nothing_at_its_next_start() {
+        let h = Home::new();
+        h.put("notes/sub/f", "");
+        let grant = SandboxGrant { write: vec!["~/notes".into()], read: vec!["~/notes/sub".into()], ..Default::default() };
+        let mut spec: McpServerSpec = serde_json::from_value(serde_json::json!({"name": "a", "command": "true"})).unwrap();
+        spec.sandbox = Some(grant);
+        let s = Loaded { spec, from: Whose::User, own: vec![] };
+        let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
+        let (data, proj) = (h.root.join("data"), h.root.join("proj"));
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &data, owner: "me", workspace: &proj, deny: &[], limits: ResourceLimits::default() };
+        let start = |c: &Confined| c.wrap(CommandSpec { program: "true".into(), args: vec![], cwd: "/".into(), env: Default::default(), stdin: None }, &Default::default());
+        let first = server(&around, &[], &s).sandbox.unwrap();
+        assert!(first.profile.read_roots.contains(&h.root.join("notes/sub")) && start(&first).is_ok());
+        std::fs::remove_dir_all(h.root.join("notes/sub")).unwrap();
+        h.link("../docs", "notes/sub");
+        assert!(start(&first).unwrap_err().to_string().contains("leads somewhere else"));
+        // Nor in a new session, and the user is told.
+        let next = server(&around, &[], &s).sandbox.unwrap();
+        assert!(!next.profile.read_roots.iter().any(|p| p.starts_with(h.root.join("docs"))));
+        assert!(start(&next).is_ok() && next.help("").contains("leads elsewhere"), "{}", next.help(""));
     }
 
     #[test]
