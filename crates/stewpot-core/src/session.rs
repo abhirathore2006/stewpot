@@ -128,6 +128,10 @@ pub struct Live {
     pub waited: std::time::Duration,
     /// Outside tools found by a search or already used, shown to the model (TOOL-12).
     pub loaded: std::collections::BTreeSet<String>,
+    /// Hooks for its start have not run since it was opened; true when it was resumed.
+    pub fresh: Option<bool>,
+    /// A hook wants the turn to end, and what to tell the user.
+    pub hook_stop: Option<String>,
 }
 
 /// An approval request nobody has answered yet.
@@ -184,6 +188,9 @@ pub struct Input {
     pub client: Option<String>,
     /// Last event in the log when it arrived.
     after: u64,
+    /// The prompt hooks let it through.
+    #[serde(skip)]
+    pub(crate) vetted: bool,
 }
 
 impl Input {
@@ -424,7 +431,7 @@ impl Session {
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq() });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), vetted: false });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -468,7 +475,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|text| Input { text, from: Provenance::OtherSession, client: None, after }));
+        inbox.extend(messages.into_iter().map(|text| Input { text, from: Provenance::OtherSession, client: None, after, vetted: false }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }
@@ -664,6 +671,17 @@ pub async fn open_session(
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: u, origin: "session".into(), note: Some("unknown flag".into()) });
     }
 
+    // Nothing of another harness runs when imports are off.
+    if !stewpot_protocol::flags::is_on(&flags, "import.cross_harness") {
+        cfg.hooks.retain(|h| {
+            let imported = h.extra.origin.starts_with("import:");
+            if imported {
+                cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "hook".into(), name: h.name.clone(), origin: h.extra.origin.clone(), note: Some("import.cross_harness is off".into()) });
+            }
+            !imported
+        });
+    }
+
     // Tools.
     let mut custom: Vec<Arc<dyn Tool>> = rt.cfg.extra_tools.clone();
     for spec in &meta.client_tools {
@@ -723,6 +741,8 @@ pub async fn open_session(
             waiting_since: None,
             waited: Default::default(),
             loaded: Default::default(),
+            fresh: Some(resumed),
+            hook_stop: None,
         }),
         cfg,
         flags: flags.clone(),

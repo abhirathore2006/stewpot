@@ -168,6 +168,24 @@ pub async fn run_command(
     cancel: &CancellationToken,
     chunks: Option<mpsc::UnboundedSender<String>>,
 ) -> std::io::Result<ExecOutput> {
+    let sink = |_, bytes: &[u8]| {
+        if let Some(tx) = &chunks {
+            let _ = tx.send(String::from_utf8_lossy(bytes).into_owned());
+        }
+    };
+    run_streams(cmd, limits, cancel, None, sink).await
+}
+
+/// Like [`run_command`], giving each piece of output to `sink` with whether it came from stderr.
+/// With `linger`, a process left in the background that keeps the output open is waited for only
+/// that long after the command itself ended, and then the call counts as timed out.
+pub(crate) async fn run_streams(
+    cmd: &CommandSpec,
+    limits: &ResourceLimits,
+    cancel: &CancellationToken,
+    linger: Option<Duration>,
+    mut sink: impl FnMut(bool, &[u8]),
+) -> std::io::Result<ExecOutput> {
     let mut c = tokio::process::Command::new(&cmd.program);
     c.args(&cmd.args)
         .current_dir(&cmd.cwd)
@@ -211,11 +229,12 @@ pub async fn run_command(
         });
     }
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+    let (tx, mut rx) = mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+    for (is_err, stream) in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
                    child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)]
         .into_iter()
-        .flatten()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i == 1, s?)))
     {
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -225,7 +244,7 @@ pub async fn run_command(
                 match s.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
+                        if tx.send((is_err, buf[..n].to_vec())).is_err() {
                             break;
                         }
                     }
@@ -240,23 +259,33 @@ pub async fn run_command(
     let deadline = tokio::time::sleep(limits.wall);
     tokio::pin!(deadline);
     let mut streams_done = false;
+    let mut exited = None;
     let status = loop {
         tokio::select! {
             chunk = rx.recv(), if !streams_done => match chunk {
-                Some(bytes) => {
+                Some((is_err, bytes)) => {
                     out.total_bytes += bytes.len();
-                    if let Some(tx) = &chunks {
-                        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
-                    }
+                    sink(is_err, &bytes);
                     let room = limits.max_output.saturating_sub(kept.len());
                     if room < bytes.len() {
                         out.truncated = true;
                     }
                     kept.extend_from_slice(&bytes[..room.min(bytes.len())]);
                 }
+                None if exited.is_some() => break exited.flatten(),
                 None => streams_done = true,
             },
-            st = child.wait(), if streams_done => break st.ok().and_then(|s| s.code()),
+            st = child.wait(), if exited.is_none() && (streams_done || linger.is_some()) => {
+                let code = st.ok().and_then(|s| s.code());
+                if streams_done {
+                    break code;
+                }
+                exited = Some(code);
+                let end = tokio::time::Instant::now() + linger.unwrap_or_default();
+                if end < deadline.deadline() {
+                    deadline.as_mut().reset(end);
+                }
+            }
             _ = &mut deadline => {
                 kill_tree(pid);
                 let _ = child.wait().await;

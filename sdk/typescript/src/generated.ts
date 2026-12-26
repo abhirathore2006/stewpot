@@ -880,10 +880,15 @@ export interface EventHookRan extends EventBase {
   hook: string;
   /** Hook event. */
   event: string;
-  /** `continue`, `reject`, `narrow`, `context` or `failed`. */
+  /**
+   * `continue`, `reject`, `ask`, `narrow`, `context`, `stop`, `failed`, or `go_on` when
+   * the agent is not to finish yet.
+   */
   outcome: string;
   /** Duration in milliseconds. */
   duration_ms: number;
+  /** What the hook says to the user, why it failed, or what it changed. */
+  message?: string | null;
 }
 
 /** A skill body was loaded (SKL-2). */

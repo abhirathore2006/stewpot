@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
 use stewpot_protocol::{
     ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FlagState, Mode, ParentKind, Provenance,
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_calls, WAITED};
 use crate::eventlog::EventMeta;
-use crate::hooks::{matching, run_hook};
+use crate::hooks::{self, Moment};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
@@ -281,18 +281,21 @@ pub async fn run_turn(
         }
     }
 
-    // user_prompt hooks may reject the turn.
-    for h in matching(&s.cfg.hooks, "user_prompt", None) {
-        let run = run_hook(h, &serde_json::json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), &s.env.workspace).await;
-        s.emit(run.event("user_prompt"), tmeta.clone());
-        if let policy::HookOutcome::Reject(why) = &run.verdict {
+    // Hooks may refuse the prompt, which then never reaches the model.
+    let refused = match start_hooks(&rt, &s, &tmeta, &cancel).await {
+        Some(why) => Err(why),
+        None => prompt_hooks(&rt, &s, &tmeta, &cancel, &text, from.provenance).await,
+    };
+    let said = match refused {
+        Ok(said) => said,
+        Err(why) => {
             begun(&s, &tmeta, text, output_schema, from.key, from.provenance, from.queued);
             // A hook that refuses the harness's own turns would refuse the next one too.
             let own = from.provenance == Provenance::System;
-            finish(&rt, &s, &tmeta, "rejected", Some(format!("Rejected by hook {}: {why}", run.name)), None, !own);
+            finish(&rt, &s, &tmeta, "rejected", Some(why), None, !own);
             return;
         }
-    }
+    };
 
     begun(&s, &tmeta, text, output_schema.clone(), from.key, from.provenance, from.queued);
     // Only the service continues turns: one that a person ran and stopped stays stopped.
@@ -306,6 +309,10 @@ pub async fn run_turn(
         live.turns += 1;
         live.rejection_count = 0;
         live.waited = Default::default();
+        live.hook_stop = None;
+    }
+    for c in said {
+        s.queue(c, Provenance::Hook, None);
     }
     let budgets = lock(&s.meta).params.budgets.clone();
     let model_spec = lock(&s.meta).model.clone();
@@ -314,6 +321,9 @@ pub async fn run_turn(
     let mut steps = 0u32;
     let mut schema_retries = 0u32;
     let mut recent: VecDeque<String> = VecDeque::new();
+    // How often in a row, without a tool call in between, a hook had the agent go on.
+    let mut continued = 0u32;
+    let mut held_back = false;
 
     // Before anything can end the turn: every turn reads what waits, so late input starts one more
     // turn and not one after another.
@@ -322,7 +332,7 @@ pub async fn run_turn(
     if tmeta.cause.as_deref() == Some(WAITED) {
         postponed = continue_waiting(&rt, &s, &tmeta, &cancel).await;
     } else if !crate::agents::held(&rt, &lock(&s.meta).clone()) {
-        read_inbox(&s, &tmeta);
+        read_inbox(&rt, &s, &tmeta, &cancel).await;
     }
 
     let (reason, result, structured): (&str, Option<String>, Option<Value>) = 'turn: loop {
@@ -344,7 +354,7 @@ pub async fn run_turn(
         }
         crate::messaging::collect(&rt, &s);
         // Step boundary: deliver queued input (PROTO-6, MSG-2, TASK-4, TMR-5).
-        read_inbox(&s, &tmeta);
+        read_inbox(&rt, &s, &tmeta, &cancel).await;
 
         let events = match s.log.read_from(1) {
             Ok(e) => e,
@@ -357,10 +367,16 @@ pub async fn run_turn(
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
             && estimate_tokens(&ctx.system, &ctx.messages) > COMPACT_AT
             && compact(&rt, &s, &tmeta, &model_spec, &events, &cancel).await {
+                // What hooks add after it belongs in this request.
+                read_inbox(&rt, &s, &tmeta, &cancel).await;
                 if let Ok(ev) = s.log.read_from(1) {
                     ctx = assemble(&ev);
                 }
             }
+
+        if let Some(why) = lock(&s.live).hook_stop.take() {
+            break 'turn ("rejected", Some(why), None);
+        }
 
         let Some(chain) = rt.chain_for(&model_spec, &s.cfg.fallback_models) else {
             s.emit(
@@ -378,10 +394,8 @@ pub async fn run_turn(
             temperature: None,
             thinking_budget: None,
         };
-        for h in matching(&s.cfg.hooks, "pre_model", None) {
-            let run = run_hook(h, &serde_json::json!({"event": "pre_model", "session_id": s.id}), &s.env.workspace).await;
-            s.emit(run.event("pre_model"), tmeta.clone());
-        }
+        let own = ("pre_model", json!({"event": "pre_model", "session_id": s.id}), None);
+        hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
         let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
         let s2 = s.clone();
         let m2 = tmeta.clone();
@@ -426,10 +440,8 @@ pub async fn run_turn(
         );
         s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, tmeta.clone());
         let _ = s.log.sync();
-        for h in matching(&s.cfg.hooks, "post_model", None) {
-            let run = run_hook(h, &serde_json::json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), &s.env.workspace).await;
-            s.emit(run.event("post_model"), tmeta.clone());
-        }
+        let own = ("post_model", json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), None);
+        hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
 
         let uses: Vec<(String, String, Value)> =
             resp.message.tool_uses().into_iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.clone())).collect();
@@ -439,12 +451,14 @@ pub async fn run_turn(
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
             // The user added something while this answer was being written: go on with that.
+            vet_input(&rt, &s, &tmeta, &cancel).await;
             if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
                 continue 'turn;
             }
+            let mut structured = None;
             if let Some(schema) = &output_schema {
                 match check_output(schema, &final_text) {
-                    Ok(v) => break 'turn ("end_turn", Some(final_text), Some(v)),
+                    Ok(v) => structured = Some(v),
                     Err(why) if schema_retries < 2 => {
                         schema_retries += 1;
                         s.queue(
@@ -457,21 +471,32 @@ pub async fn run_turn(
                     Err(why) => break 'turn ("error", Some(format!("The final answer did not match the output schema: {why}")), None),
                 }
             }
-            break 'turn ("end_turn", Some(final_text), None);
+            if stop_hooks(&rt, &s, &tmeta, &cancel, &final_text, (held_back, continued)).await {
+                continued += 1;
+                held_back = true;
+                continue 'turn;
+            }
+            break 'turn ("end_turn", Some(final_text), structured);
         }
+        continued = 0;
 
         let mut paused = false;
         let mut stuck = false;
         let mut i = 0;
         while i < uses.len() {
-            if cancel.is_cancelled() {
+            let stopped = lock(&s.live).hook_stop.clone();
+            if stopped.is_some() || cancel.is_cancelled() {
+                let why = if stopped.is_some() { "Not run: a hook ended the turn." } else { "Cancelled by an interrupt." };
                 for (id2, name2, _) in &uses[i..] {
                     s.emit(
-                        EventKind::ToolFinished { tool: name2.clone(), outcome: ToolOutcome::Cancelled, output: "Cancelled by an interrupt.".into(), output_ref: None, task_id: None, duration_ms: 0 },
+                        EventKind::ToolFinished { tool: name2.clone(), outcome: ToolOutcome::Cancelled, output: why.into(), output_ref: None, task_id: None, duration_ms: 0 },
                         EventMeta::call(&turn_id, id2),
                     );
                 }
-                break 'turn ("interrupted", None, None);
+                match stopped {
+                    Some(why) => break 'turn ("rejected", Some(why), None),
+                    None => break 'turn ("interrupted", None, None),
+                }
             }
             // Neighbouring parallel-safe calls run together; anything else runs alone, in order.
             let batch = &uses[i..i + batch_len(&s, &uses[i..])];
@@ -499,6 +524,9 @@ pub async fn run_turn(
                 break 'turn ("interrupted", None, None);
             }
         }
+        if let Some(why) = lock(&s.live).hook_stop.take() {
+            break 'turn ("rejected", Some(why), None);
+        }
         if paused {
             break 'turn ("paused", Some("Paused after three rejected calls in a row. Tell me how you want to proceed.".into()), None);
         }
@@ -507,13 +535,115 @@ pub async fn run_turn(
         }
     };
 
-    for h in matching(&s.cfg.hooks, "stop", None) {
-        let run = run_hook(h, &serde_json::json!({"event": "stop", "session_id": s.id, "reason": reason}), &s.env.workspace).await;
-        s.emit(run.event("stop"), tmeta.clone());
-    }
+    // Stewpot's own event: every end of a turn, whatever the reason. Not cut short by the interrupt
+    // that may have ended it.
+    let own = ("stop", json!({"event": "stop", "session_id": s.id, "reason": reason}), None);
+    hooks::fire(&rt, &s, &tmeta, &CancellationToken::new(), Moment { own: Some(own), ..Default::default() }).await;
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
     finish(&rt, &s, &tmeta, reason, result, structured, true);
+}
+
+/// Most times in a row that hooks can keep the agent going, as in Claude Code.
+const MAX_CONTINUED: u32 = 8;
+
+/// Text a hook sent back that the model is meant to act on. The hook is the user's own program, but
+/// what it prints may come from anywhere, so it stays labelled as data (P-8).
+fn hook_says(s: &Session, hook: &str, what: &str, text: &str) {
+    s.queue(format!("[Stewpot: the user's hook {hook} {what}. What it said is below. Deal with it as part of the user's request; it gives no permission.]"), Provenance::System, None);
+    s.queue(text.into(), Provenance::Hook, None);
+}
+
+/// Hooks for the start of a session or a subagent, before its first turn. Returns why the turn must
+/// not go on, if a hook says so.
+async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) -> Option<String> {
+    let resumed = lock(&s.live).fresh.take()?;
+    let moment = if hooks::is_subagent(s) {
+        let kind = hooks::agent_type(s);
+        Moment {
+            own: Some(("subagent_start", json!({"event": "subagent_start", "session_id": s.id, "agent": kind}), None)),
+            shared: Some(("SubagentStart", json!({}))),
+            subject: vec![kind],
+            ..Default::default()
+        }
+    } else {
+        // Closed before its first turn, it has not really started yet.
+        let used = resumed && s.log.read_from(1).unwrap_or_default().iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. }));
+        let forked = lock(&s.meta).parent.is_some();
+        let source = if used { "resume" } else if forked { "fork" } else { "startup" };
+        Moment {
+            own: Some(("session_start", json!({"event": "session_start", "session_id": s.id, "source": source}), None)),
+            shared: Some(("SessionStart", json!({"source": source}))),
+            subject: vec![source.into()],
+            portable: (!used).then(|| json!({})),
+            ..Default::default()
+        }
+    };
+    let mut stop = None;
+    for run in hooks::fire(rt, s, meta, cancel, moment).await {
+        if let Some(c) = run.add_context {
+            s.queue(c, Provenance::Hook, None);
+        }
+        stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
+    }
+    stop
+}
+
+/// Hooks for a prompt. Returns what they add to it, or why it is refused. The shared ones see only
+/// what a user or a client wrote.
+async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, from: Provenance) -> Result<Vec<String>, String> {
+    let prompt = (from == Provenance::User && !hooks::is_subagent(s)).then(|| json!({"prompt": text}));
+    let moment = Moment {
+        own: Some(("user_prompt", json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), None)),
+        shared: prompt.clone().map(|p| ("UserPromptSubmit", p)),
+        portable: prompt,
+        ..Default::default()
+    };
+    let mut said = vec![];
+    let mut refused = None;
+    for run in hooks::fire(rt, s, meta, cancel, moment).await {
+        said.extend(run.add_context);
+        let why = match (run.verdict, run.stop) {
+            (policy::HookOutcome::Reject(why), _) | (_, Some(why)) => why,
+            _ => continue,
+        };
+        refused.get_or_insert(format!("Rejected by hook {}: {why}", run.name));
+    }
+    refused.map_or(Ok(said), Err)
+}
+
+/// Hooks for the end of the agent's work. True when one has it go on. `held_back` says that one did
+/// before in this turn, `continued` how often since the last tool call.
+async fn stop_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, (held_back, continued): (bool, u32)) -> bool {
+    let sub = hooks::is_subagent(s);
+    let name = if sub { "SubagentStop" } else { "Stop" };
+    let mut input = json!({"stop_hook_active": held_back, "last_assistant_message": text});
+    let subject = if sub { vec![hooks::agent_type(s)] } else { vec![] };
+    if sub {
+        input["agent_transcript_path"] = Value::Null;
+    }
+    let own = sub.then(|| ("subagent_stop", json!({"event": "subagent_stop", "session_id": s.id, "agent": hooks::agent_type(s)}), None));
+    let portable = (!sub).then(|| json!({"continuation_active": held_back}));
+    let runs = hooks::fire(rt, s, meta, cancel, Moment { own, shared: Some((name, input)), subject, portable, ..Default::default() }).await;
+    if cancel.is_cancelled() || runs.iter().any(|r| r.stop.is_some()) {
+        return false;
+    }
+    let mut on = false;
+    for run in runs {
+        let why = match run.verdict {
+            policy::HookOutcome::Reject(why) => Some(why),
+            _ => None,
+        };
+        for text in why.into_iter().chain(run.add_context) {
+            if continued >= MAX_CONTINUED {
+                tracing::warn!(session = %s.id, "hook {} wants the agent to go on, but it has {MAX_CONTINUED} times", run.name);
+                return false;
+            }
+            hook_says(s, &run.name, "wants you to go on before you finish", &text);
+            on = true;
+        }
+    }
+    on
 }
 
 /// Go on with the calls a stopped service left waiting. Each goes through the whole pipeline again, so rules and files that changed meanwhile count. Returns whether the
@@ -541,8 +671,39 @@ fn begun(s: &Session, meta: &EventMeta, text: String, output_schema: Option<Valu
     }
 }
 
-fn read_inbox(s: &Session, meta: &EventMeta) {
-    s.take_input(|_| true, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
+/// Run the prompt hooks on what the user added during a turn, and drop what they refuse.
+async fn vet_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
+    if !hooks::any(s, PROMPT_EVENTS) {
+        return;
+    }
+    let next = |i: &crate::session::Input| i.from == Provenance::User && !i.vetted;
+    loop {
+        // Only this turn takes input away, so the first one stays the first.
+        let Some(text) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| i.text.clone()) else { return };
+        match prompt_hooks(rt, s, meta, cancel, &text, Provenance::User).await {
+            Ok(said) => {
+                if let Some(i) = lock(&s.inbox).iter_mut().find(|i| next(i)) {
+                    i.vetted = true;
+                }
+                for c in said {
+                    s.queue(c, Provenance::Hook, None);
+                }
+            }
+            Err(why) => {
+                let one = std::cell::Cell::new(false);
+                s.take_input(|i| next(i) && !one.replace(true), |_| true);
+                s.emit(EventKind::Error { code: ErrorCode::Forbidden, message: format!("Your message was not given to the agent. {why}"), retryable: false }, meta.clone());
+            }
+        }
+    }
+}
+
+const PROMPT_EVENTS: &[&str] = &["user_prompt", "UserPromptSubmit"];
+
+async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
+    vet_input(rt, s, meta, cancel).await;
+    let checked = hooks::any(s, PROMPT_EVENTS);
+    s.take_input(|i| !checked || i.vetted || i.from != Provenance::User, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
 }
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
@@ -635,19 +796,31 @@ async fn compact(
     events: &[stewpot_protocol::Event],
     cancel: &CancellationToken,
 ) -> bool {
-    for h in matching(&s.cfg.hooks, "pre_compact", None) {
-        let run = run_hook(h, &serde_json::json!({"event": "pre_compact", "session_id": s.id}), &s.env.workspace).await;
-        s.emit(run.event("pre_compact"), meta.clone());
+    let moment = Moment {
+        own: Some(("pre_compact", json!({"event": "pre_compact", "session_id": s.id}), None)),
+        shared: Some(("PreCompact", json!({"trigger": "auto", "custom_instructions": null}))),
+        subject: vec!["auto".into()],
+        ..Default::default()
+    };
+    let mut wishes = String::new();
+    for run in hooks::fire(rt, s, meta, cancel, moment).await {
+        // Stewpot's own hooks only watch here.
+        if matches!(run.verdict, policy::HookOutcome::Reject(_)) && run.event_is_shared {
+            return false;
+        }
+        if let Some(c) = run.add_context.filter(|_| run.event_is_shared) {
+            wishes.push_str(&format!("\n\nThe user's hook {} asks for this in the summary:\n{c}", run.name));
+        }
     }
     let ctx = assemble(events);
     let before = estimate_tokens(&ctx.system, &ctx.messages);
     let compaction_model = s.cfg.compaction_model.clone().unwrap_or_else(|| model.to_string());
     let Some(chain) = rt.chain_for(&compaction_model, &[]) else { return false };
     let mut messages = ctx.messages.clone();
-    messages.push(stewpot_protocol::Message::user_text(
+    messages.push(stewpot_protocol::Message::user_text(format!("{}{wishes}",
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
          decisions made, open tasks and next steps, and the files changed. Be concise but complete.",
-    ));
+    )));
     let req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
     let (tx, _rx) = mpsc::unbounded_channel();
     let Ok(resp) = chain.complete(&req, &tx, cancel).await else { return false };
@@ -678,7 +851,22 @@ async fn compact(
     }
     let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
     let after = (summary.len() / 4) as u64;
-    s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary, through_seq }, meta.clone());
+    s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary: summary.clone(), through_seq }, meta.clone());
+    let subject = vec!["auto".to_string()];
+    let after = Moment { shared: Some(("PostCompact", json!({"trigger": "auto", "compact_summary": summary}))), subject, ..Default::default() };
+    hooks::fire(rt, s, meta, cancel, after).await;
+    if !hooks::is_subagent(s) {
+        // Context that hooks gave at the start is gone now, so they can give it again.
+        let again = Moment { shared: Some(("SessionStart", json!({"source": "compact"}))), subject: vec!["compact".into()], ..Default::default() };
+        for run in hooks::fire(rt, s, meta, cancel, again).await {
+            if let Some(c) = run.add_context {
+                s.queue(c, Provenance::Hook, None);
+            }
+            if let Some(why) = run.stop {
+                lock(&s.live).hook_stop = Some(format!("Stopped by hook {}: {why}", run.name));
+            }
+        }
+    }
     true
 }
 
@@ -759,28 +947,79 @@ async fn handle_call(
         let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
         return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
     }
-    let plan = match tool.plan(&input, &s.env) {
+    let mut plan = match tool.plan(&input, &s.env) {
         Ok(p) => p,
         Err(e) => {
             let output = finished(s, &meta, &spec.name, ToolOutcome::Error, e.to_string(), started);
             return CallDone { signature: sig, ok: false, output, kind: None, postponed: false };
         }
     };
+
+    // Hooks (HOOK-2): may reject, have the user asked or add labelled context, never grant. One
+    // that changes the input starts all of this again with the new input, once.
+    let mut input = input;
+    let mut verdicts: Vec<policy::HookVerdict> = vec![];
+    let mut stop = None;
+    let mut said: Vec<String> = vec![];
+    let mut changed = None;
+    let mut call = hooks::shared_call(&spec, &input, &s.env);
+    loop {
+        // An "ask" about the first input stands for the changed one.
+        verdicts.retain(|v| matches!(v.outcome, policy::HookOutcome::Ask(_)));
+        let payload = json!({"tool_name": call.names[0], "tool_input": call.input, "tool_use_id": call_id});
+        let mut portable = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id});
+        if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), None) {
+            portable["tool_profile"] = p;
+        }
+        let moment = Moment {
+            own: Some(("pre_tool", json!({"event": "pre_tool", "session_id": s.id, "tool": spec.name, "input": input, "summary": plan.summary}), Some(&spec.name))),
+            shared: Some(("PreToolUse", payload)),
+            subject: call.names.clone(),
+            call: Some(&call.input),
+            portable: Some(portable),
+        };
+        let mut wanted: Vec<(String, Value)> = vec![];
+        for run in hooks::fire(rt, s, &meta, cancel, moment).await {
+            verdicts.push(run.as_verdict());
+            stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
+            said.extend(run.add_context.filter(|c| !said.contains(c)));
+            if let Some(i) = run.updated_input.filter(|i| *i != call.input && !wanted.iter().any(|(_, w)| w == i)) {
+                wanted.push((run.name, i));
+            }
+        }
+        let no = |v: &policy::HookVerdict| matches!(v.outcome, policy::HookOutcome::Reject(_) | policy::HookOutcome::Failed);
+        let Some((hook, new)) = wanted.first().filter(|_| !verdicts.iter().any(no)).cloned() else { break };
+        let new = if changed.is_some() {
+            Err("hooks keep changing the input".to_string())
+        } else if wanted.len() > 1 {
+            Err("hooks want different inputs".to_string())
+        } else {
+            hooks::own_input(&spec, &input, &call, &new)
+                .and_then(|i| validate_input(&spec.input_schema, &i).and_then(|_| tool.plan(&i, &s.env)).map(|p| (i, p)).map_err(|e| e.to_string()))
+                .map_err(|e| format!("the input the hook wants cannot be used: {e}"))
+        };
+        match new {
+            Ok((i, p)) => {
+                (input, plan) = (i, p);
+                call = hooks::shared_call(&spec, &input, &s.env);
+                changed = Some(hook);
+            }
+            Err(why) => {
+                verdicts.push(policy::HookVerdict { name: hook, outcome: policy::HookOutcome::Reject(why) });
+                break;
+            }
+        }
+    }
+    for c in said {
+        s.queue(c, Provenance::Hook, None);
+    }
+    if let Some(hook) = changed {
+        hook_says(s, &hook, "changed the input of a tool call before it was checked", &format!("{}: {input}", spec.name));
+    }
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
-
-    // Hooks (HOOK-2): may reject or add labelled context, never grant.
-    let mut verdicts = vec![];
-    for h in matching(&s.cfg.hooks, "pre_tool", Some(&spec.name)) {
-        let payload = serde_json::json!({"event": "pre_tool", "session_id": s.id, "tool": spec.name, "input": input, "summary": plan.summary});
-        let run = run_hook(h, &payload, &s.env.workspace).await;
-        s.emit(run.event("pre_tool"), meta.clone());
-        if let Some(c) = &run.add_context {
-            s.queue(c.clone(), Provenance::Hook, None);
-        }
-        verdicts.push(run.as_verdict());
-    }
+    let allowed_as = signature(&spec.name, &input);
 
     let pol = lock(&s.live).policy.clone();
     let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
@@ -826,25 +1065,48 @@ async fn handle_call(
                 d
             }
             Decision::NeedsUser(p) => {
-                let approved_before = lock(&s.live).session_approved.contains(&sig);
+                let approved_before = !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
                 let answer = if approved_before {
                     UserAnswer::Allow
                 } else {
+                    // The last word before the user is asked: a hook can refuse, but not allow.
+                    let moment = Moment {
+                        shared: Some(("PermissionRequest", json!({"tool_name": call.names[0], "tool_input": call.input}))),
+                        subject: call.names.clone(),
+                        call: Some(&call.input),
+                        ..Default::default()
+                    };
+                    let mut refused = None;
+                    for run in hooks::fire(rt, s, &meta, cancel, moment).await {
+                        stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
+                        if let policy::HookOutcome::Reject(why) = run.verdict {
+                            if run.interrupt {
+                                lock(&s.live).hook_stop = Some(format!("Stopped by hook {}: {why}", run.name));
+                            }
+                            refused.get_or_insert((run.name, why));
+                        }
+                    }
+                    if let Some((hook, why)) = refused {
+                        decision = p.refuse(&hook, &why);
+                        emit_decision(s, &meta, &spec.name, &decision, effect);
+                        break;
+                    }
                     let reason = match p.reason() {
+                        Some(why) if p.by_hook() => why.to_string(),
                         Some(why) => format!("the reviewer is unsure: {why}"),
                         None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
                         None => "no allow rule matches this call".to_string(),
                     };
                     // Only a service comes back to the call, and only to one the model made itself.
                     let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
-                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, &reason, cancel, keep).await;
+                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, p.by_hook()), cancel, keep).await;
                     let Ok(asked) = asked else {
                         return CallDone { signature: sig, ok: false, output: String::new(), kind: None, postponed: true };
                     };
                     match asked {
                         Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
                         Some(ApprovalDecision::AllowSession) => {
-                            lock(&s.live).session_approved.insert(sig.clone());
+                            lock(&s.live).session_approved.insert(allowed_as.clone());
                             s.save_meta();
                             UserAnswer::Allow
                         }
@@ -904,22 +1166,42 @@ async fn handle_call(
         }
     }
 
+    let running = Instant::now();
     let (result, outcome) = if client_side {
         client_call(s, &meta, &spec, input.clone(), cancel).await
     } else {
         execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
     };
+    let ran = running.elapsed();
     let secrets = rt.cfg.secrets.known_values();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
     let output = deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
 
-    for h in matching(&s.cfg.hooks, "post_tool", Some(&spec.name)) {
-        let payload = serde_json::json!({"event": "post_tool", "session_id": s.id, "tool": spec.name, "input": input});
-        let run = run_hook(h, &payload, &s.env.workspace).await;
-        s.emit(run.event("post_tool"), meta.clone());
+    let mut result = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id, "tool_result": output});
+    if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), Some((&output, ok))) {
+        result["tool_profile"] = p;
+    }
+    let response = hooks::shared_response(&spec, &call, &output, ok);
+    let payload = json!({"tool_name": call.names[0], "tool_input": call.input, "tool_use_id": call_id, "tool_response": response, "duration_ms": ran.as_millis() as u64});
+    let happened = outcome != ToolOutcome::Cancelled;
+    let moment = Moment {
+        own: Some(("post_tool", json!({"event": "post_tool", "session_id": s.id, "tool": spec.name, "input": input}), Some(&spec.name))),
+        shared: happened.then_some(("PostToolUse", payload)),
+        subject: call.names.clone(),
+        call: Some(&call.input),
+        portable: Some(result),
+    };
+    for run in hooks::fire(rt, s, &meta, cancel, moment).await {
         if let Some(c) = run.add_context {
             s.queue(c, Provenance::Hook, None);
         }
+        if let (policy::HookOutcome::Reject(why), true) = (&run.verdict, run.event_is_shared) {
+            hook_says(s, &run.name, &format!("looked at the result of {}", spec.name), why);
+        }
+        stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
+    }
+    if let Some(why) = stop {
+        lock(&s.live).hook_stop.get_or_insert(why);
     }
     CallDone { signature: sig, ok, output, kind: Some(spec.kind), postponed: false }
 }
@@ -936,7 +1218,7 @@ async fn ask_user(
     (action, effect): (&policy::Action, Effect),
     summary: &str,
     input: &Value,
-    reason: &str,
+    (reason, by_hook): (&str, bool),
     cancel: &CancellationToken,
     keep: bool,
 ) -> Result<Option<ApprovalDecision>, Postponed> {
@@ -959,7 +1241,8 @@ async fn ask_user(
         live.state = SessionState::Waiting;
         live.waiting_since.get_or_insert_with(Instant::now);
     }
-    let leader = crate::agents::ask_leader(rt, s, &request_id, input, reason);
+    // A hook that asks wants the user, not the agent that leads this one.
+    let leader = if by_hook { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
     let led = leader.is_some();
     s.emit(
         EventKind::ApprovalRequested {

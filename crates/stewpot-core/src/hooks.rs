@@ -1,20 +1,94 @@
-//! Command hooks (HOOK-1 to HOOK-6).
+//! Command hooks (HOOK-1 to HOOK-7).
 //!
-//! A hook receives JSON on stdin. It may print JSON on stdout:
-//! `{"decision": "continue" | "reject", "reason": "...", "add_context": "..."}`.
-//! Exit code 2 rejects with stderr as the reason (the convention Claude Code and
-//! Codex hooks share, HOOK-7). Any other failure, or a timeout, counts as
-//! `failed`, which rejects a pre-tool call (HOOK-4). Hooks can never grant.
+//! A hook is a program that gets JSON on stdin when something happens. There are three forms:
+//!
+//! - **Stewpot's own events** (`pre_tool`, `post_tool`, …). A hook may print
+//!   `{"decision": "continue" | "reject", "reason": "...", "add_context": "..."}`. Exit code 2
+//!   rejects with its output as the reason.
+//! - **The events Claude Code and Codex share** (`PreToolUse`, `Stop`, …, see [`SHARED_EVENTS`]),
+//!   with the input, output and exit codes those two document, so their scripts run unchanged.
+//! - **The hooks of an Agent Plugins plugin**, whose input and output that specification defines.
+//!
+//! In every form a hook can reject, have the user asked, or add labelled context. It can never
+//! grant: "allow" means no opinion. A tool hook that fails or times out rejects the call (HOOK-4).
+//! `docs/hooks.md` lists what is supported and where it differs.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use stewpot_policy::{HookOutcome, HookVerdict};
+use serde_json::{json, Map, Value};
+use stewpot_policy::{HookOutcome, HookVerdict, Mode};
+use stewpot_protocol::{ParentKind, SessionId, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::HookDef;
-use crate::sandbox::{allowlisted_env, run_command, CommandSpec, ResourceLimits};
+use crate::eventlog::EventMeta;
+use crate::runtime::Runtime;
+use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, ResourceLimits};
+use crate::session::{lock, Session};
+use crate::shellparse;
+
+/// The events shared with Claude Code and Codex that Stewpot fires.
+pub const SHARED_EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "UserPromptSubmit",
+    "Stop",
+    "SubagentStart",
+    "SubagentStop",
+    "SessionStart",
+    "SessionEnd",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+    "Notification",
+];
+
+/// Stewpot's own event names that fire.
+pub const OWN_EVENTS: &[&str] = &[
+    "session_start",
+    "session_end",
+    "user_prompt",
+    "pre_model",
+    "post_model",
+    "pre_tool",
+    "post_tool",
+    "pre_compact",
+    "subagent_start",
+    "subagent_stop",
+    "stop",
+];
+
+/// Longest text taken from a hook, in characters: the limit Claude Code has.
+const MAX_TEXT: usize = 10_000;
+/// Most output read from a hook. It can hold a whole changed input.
+const MAX_OUTPUT: usize = 1024 * 1024;
+/// How long a program that a hook left running may keep the hook's output open.
+const LINGER: Duration = Duration::from_secs(10);
+
+/// How a hook came to be loaded, and what that means for running it. Not read from config files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookExtra {
+    /// It follows the Agent Plugins specification.
+    pub portable: bool,
+    /// Where it came from, when that is not Stewpot's own config.
+    pub origin: String,
+    /// Variables added to its environment.
+    pub env: BTreeMap<String, String>,
+    /// Working folder, if not the workspace.
+    pub cwd: Option<PathBuf>,
+    /// A permission rule that the call must match (`if`).
+    pub condition: Option<String>,
+    /// Run without waiting for it; it then decides nothing (`async`).
+    pub background: bool,
+    /// A failure counts as a rejection where the event has one (`onFailure: "block"`).
+    pub block_on_failure: bool,
+    /// Files it runs, with the SHA-256 the user approved.
+    pub pinned: Vec<(PathBuf, String)>,
+}
 
 /// The result of running one hook.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,107 +99,709 @@ pub struct HookRun {
     pub verdict: HookOutcome,
     /// Context to add, labelled as hook-provided (HOOK-2).
     pub add_context: Option<String>,
+    /// The turn is to end, and why (`continue: false`).
+    pub stop: Option<String>,
+    /// The input the tool should get instead.
+    pub updated_input: Option<Value>,
+    /// A refused permission also interrupts the turn.
+    pub interrupt: bool,
+    /// For the user: what the hook says, or why it failed.
+    pub message: Option<String>,
+    /// It ran for one of the events shared with other harnesses.
+    pub event_is_shared: bool,
     /// Duration.
     pub duration_ms: u64,
 }
 
 impl HookRun {
+    fn new(verdict: HookOutcome) -> Self {
+        HookRun { name: String::new(), verdict, add_context: None, stop: None, updated_input: None, interrupt: false, message: None, event_is_shared: false, duration_ms: 0 }
+    }
+
+    fn failed(why: impl Into<String>) -> Self {
+        HookRun { message: Some(why.into()), ..Self::new(HookOutcome::Failed) }
+    }
+
     /// Outcome label for the `hook.ran` event.
     pub fn label(&self) -> &'static str {
-        match (&self.verdict, &self.add_context) {
-            (HookOutcome::Reject(_), _) => "reject",
-            (HookOutcome::Failed, _) => "failed",
-            (HookOutcome::Continue, Some(_)) => "context",
-            (HookOutcome::Continue, None) => "continue",
+        match &self.verdict {
+            HookOutcome::Reject(_) => "reject",
+            HookOutcome::Failed => "failed",
+            HookOutcome::Ask(_) => "ask",
+            HookOutcome::Continue if self.stop.is_some() => "stop",
+            HookOutcome::Continue if self.updated_input.is_some() => "narrow",
+            HookOutcome::Continue if self.add_context.is_some() => "context",
+            HookOutcome::Continue => "continue",
         }
     }
 
     /// The `hook.ran` event for this run (HOOK-5).
     pub fn event(&self, event: &str) -> stewpot_protocol::EventKind {
+        let message = self.message.clone().or_else(|| match (&self.verdict, &self.stop) {
+            (HookOutcome::Reject(why) | HookOutcome::Ask(why), _) | (_, Some(why)) => Some(why.clone()),
+            _ => self.updated_input.as_ref().map(|i| format!("changed the input to {i}")),
+        });
         stewpot_protocol::EventKind::HookRan {
             hook: self.name.clone(),
             event: event.into(),
-            outcome: self.label().into(),
+            outcome: match (event, &self.verdict) {
+                ("Stop" | "SubagentStop", HookOutcome::Reject(_)) => "go_on".into(),
+                _ => self.label().into(),
+            },
             duration_ms: self.duration_ms,
+            message: message.map(|m| cut(&m, 2000)).filter(|m| !m.is_empty()),
         }
     }
 
     /// As a policy hook verdict.
     pub fn as_verdict(&self) -> HookVerdict {
-        HookVerdict { name: self.name.clone(), outcome: self.verdict.clone() }
+        let outcome = match (&self.verdict, &self.message) {
+            (HookOutcome::Failed, Some(why)) => HookOutcome::Reject(format!("hook failed; rejecting: {why}")),
+            (v, _) => v.clone(),
+        };
+        HookVerdict { name: self.name.clone(), outcome }
+    }
+}
+
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
     }
 }
 
 /// Hooks that fire for `event`, and for tool events whose matcher fits `tool`, in order.
 pub fn matching<'a>(hooks: &'a [HookDef], event: &str, tool: Option<&str>) -> Vec<&'a HookDef> {
-    hooks
-        .iter()
-        .filter(|h| h.event == event)
-        .filter(|h| match (&h.matcher, tool) {
-            (Some(m), Some(t)) => stewpot_policy::glob_match(m, t),
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
-        .collect()
+    hooks.iter().filter(|h| h.event == event && own_match(h, tool)).collect()
 }
 
-/// Run one hook.
+fn own_match(h: &HookDef, tool: Option<&str>) -> bool {
+    match (&h.matcher, tool) {
+        (Some(m), Some(t)) => stewpot_policy::glob_match(m, t),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+/// Whether a shared hook's matcher fits one of `names`, by the rules Claude Code documents: all
+/// when absent, empty or `*`; exact names when it has only letters, digits, `_`, `-`, spaces, `,`
+/// and `|`; otherwise a regular expression that may match anywhere. An expression that cannot be
+/// read matches everything, so that a mistake does not switch a safety hook off.
+pub fn shared_match(matcher: Option<&str>, names: &[String]) -> bool {
+    let m = matcher.unwrap_or_default();
+    if m.is_empty() || m == "*" {
+        return true;
+    }
+    if m.chars().all(|c| c.is_ascii_alphanumeric() || "_- ,|".contains(c)) {
+        return m.split(['|', ',']).any(|p| names.iter().any(|n| n == p.trim()));
+    }
+    regex::Regex::new(m).map_or(true, |r| names.iter().any(|n| r.is_match(n)))
+}
+
+/// Whether a call fits a handler's `if`, a permission rule such as `Bash(git *)` or `Edit(*.ts)`.
+/// What cannot be judged fits, so the hook runs.
+pub(crate) fn condition_fits(rule: &str, names: &[String], input: &Value, workspace: &Path) -> bool {
+    let (tool, pattern) = match rule.trim().strip_suffix(')').and_then(|r| r.split_once('(')) {
+        Some((t, p)) => (t, p.trim()),
+        None => (rule.trim(), ""),
+    };
+    if !shared_match(Some(tool), names) {
+        return false;
+    }
+    if pattern.is_empty() || pattern == "*" {
+        return true;
+    }
+    let glob = |p: &str| {
+        let body: Vec<String> = p.split('*').map(regex::escape).collect();
+        regex::Regex::new(&format!("(?s)^{}$", body.join(".*"))).ok()
+    };
+    if let Some(command) = input.get("command").and_then(Value::as_str).filter(|_| tool == "Bash") {
+        // `git *` also means plain `git`, and `git:*` is an older way to write it.
+        let p = pattern.strip_suffix(":*").map(|p| format!("{p} *")).unwrap_or_else(|| pattern.into());
+        let Some(re) = glob(&p) else { return true };
+        let parsed = shellparse::parse(command);
+        return parsed.opaque
+            || parsed.pipelines.iter().flatten().any(|argv| {
+                let line = argv.join(" ");
+                re.is_match(&line) || p.strip_suffix(" *") == Some(line.as_str())
+            });
+    }
+    let Some(path) = input.get("file_path").or(input.get("path")).and_then(Value::as_str) else { return true };
+    let norm = |p: &str| p.replace('\\', "/");
+    let (path, ws) = (norm(path), norm(&workspace.display().to_string()));
+    let inside = path.strip_prefix(&format!("{ws}/")).unwrap_or(&path);
+    // `//x` is an absolute path in these rules, `/x` and `./x` are relative to the project.
+    let p = pattern.trim_start_matches("./");
+    let (p, subject) = match p.strip_prefix("//") {
+        Some(rest) => (format!("/{rest}"), path.as_str()),
+        None => (p.trim_start_matches('/').to_string(), inside),
+    };
+    if p.starts_with('~') {
+        return true;
+    }
+    let bare = !p.contains('/');
+    let names = [subject, subject.rsplit('/').next().unwrap_or(subject)];
+    glob(&p.replace("**/", "*").replace("**", "*")).is_none_or(|re| re.is_match(names[0]) || bare && re.is_match(names[1]))
+}
+
+/// Run one hook of Stewpot's own events.
 pub async fn run_hook(hook: &HookDef, payload: &Value, cwd: &Path) -> HookRun {
+    run(hook, &hook.event, payload, cwd, &CancellationToken::new()).await
+}
+
+/// How long a hook may take.
+fn time_limit(hook: &HookDef, event: &str) -> Duration {
+    let shared = SHARED_EVENTS.contains(&event) && !hook.extra.portable;
+    let given = hook.timeout_ms.map(Duration::from_millis);
+    match event {
+        // Closing a session must not hang on a hook.
+        "SessionEnd" => given.unwrap_or(Duration::from_millis(1500)).min(Duration::from_secs(60)),
+        "UserPromptSubmit" | "Interrupt" if shared => given.unwrap_or(Duration::from_secs(30)),
+        // Notices came before the shared names and keep Stewpot's own limit.
+        "Notification" => given.unwrap_or(Duration::from_secs(10)),
+        _ if shared => given.unwrap_or(Duration::from_secs(600)),
+        _ if hook.extra.portable => given.unwrap_or(Duration::from_secs(60)),
+        _ => given.unwrap_or(Duration::from_secs(10)),
+    }
+}
+
+/// What a hook's program printed and how it ended.
+struct Printed {
+    status: Option<i32>,
+    stdout: String,
+    stderr: String,
+    /// Both together, in the order they came.
+    both: String,
+}
+
+async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel: &CancellationToken) -> HookRun {
     let start = Instant::now();
     let name = if hook.name.is_empty() { hook.command.chars().take(40).collect() } else { hook.name.clone() };
-    let (program, args) = if cfg!(windows) {
-        ("cmd".to_string(), vec!["/C".to_string(), hook.command.clone()])
-    } else {
-        ("/bin/sh".to_string(), vec!["-c".to_string(), hook.command.clone()])
+    let mut run = match print(hook, event, payload, cwd, cancel).await {
+        Err(why) => HookRun::failed(why),
+        Ok(p) if hook.extra.portable => portable_result(event, &p),
+        Ok(p) if SHARED_EVENTS.contains(&event) => shared_result(event, &p),
+        Ok(p) => own_result(&p, &name),
     };
-    let cmd = CommandSpec {
-        program,
-        args,
-        cwd: cwd.to_path_buf(),
-        env: allowlisted_env(&[]),
-        stdin: Some(serde_json::to_vec(payload).unwrap_or_default()),
-    };
-    let limits = ResourceLimits {
-        wall: Duration::from_millis(hook.timeout_ms.unwrap_or(10_000)),
-        max_output: 64 * 1024,
-        ..Default::default()
-    };
-    let result = run_command(&cmd, &limits, &CancellationToken::new(), None).await;
-    let duration_ms = start.elapsed().as_millis() as u64;
-    let (verdict, add_context) = match result {
-        Err(_) => (HookOutcome::Failed, None),
-        Ok(out) if out.timed_out => (HookOutcome::Failed, None),
-        Ok(out) => match out.status {
-            Some(0) => parse_output(&out.output),
-            Some(2) => {
-                let reason = out.output.trim().chars().take(500).collect::<String>();
-                (HookOutcome::Reject(if reason.is_empty() { format!("rejected by hook {name}") } else { reason }), None)
-            }
-            _ => (HookOutcome::Failed, None),
-        },
-    };
-    HookRun { name, verdict, add_context, duration_ms }
+    if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {
+        run.verdict = HookOutcome::Reject(format!("the hook failed, and it is set to block then: {}", run.message.take().unwrap_or_default()));
+    }
+    run.name = name;
+    run.event_is_shared = SHARED_EVENTS.contains(&event);
+    run.duration_ms = start.elapsed().as_millis() as u64;
+    run
 }
 
-fn parse_output(stdout: &str) -> (HookOutcome, Option<String>) {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return (HookOutcome::Continue, None);
-    }
-    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-        // Plain text output is context, like Claude Code's convention for some events.
-        return (HookOutcome::Continue, None);
-    };
-    let ctx = v.get("add_context").and_then(|c| c.as_str()).map(String::from);
-    match v.get("decision").and_then(|d| d.as_str()) {
-        Some("reject") | Some("block") | Some("deny") => {
-            let reason = v.get("reason").and_then(|r| r.as_str()).unwrap_or("rejected by hook").to_string();
-            (HookOutcome::Reject(reason), ctx)
+async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel: &CancellationToken) -> Result<Printed, String> {
+    for (file, hash) in &hook.extra.pinned {
+        if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
+            return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
         }
-        Some("continue") | Some("approve") | Some("allow") | None => (HookOutcome::Continue, ctx),
-        // An unknown decision is malformed output: fail closed.
-        Some(_) => (HookOutcome::Failed, None),
     }
+    let project = cwd.display().to_string();
+    let fill = |s: &str| s.replace("${CLAUDE_PROJECT_DIR}", &project);
+    let (program, args) = match &hook.args {
+        // Portable commands are used as they are; only their arguments were expanded, when loaded.
+        Some(args) if hook.extra.portable => (hook.command.clone(), args.clone()),
+        Some(args) => (fill(&hook.command), args.iter().map(|a| fill(a)).collect()),
+        None if cfg!(windows) => ("cmd".to_string(), vec!["/C".to_string(), fill(&hook.command)]),
+        None => ("/bin/sh".to_string(), vec!["-c".to_string(), hook.command.clone()]),
+    };
+    let mut env = allowlisted_env(&[]);
+    if !hook.extra.portable {
+        env.insert("CLAUDE_PROJECT_DIR".into(), project.clone());
+    }
+    env.extend(hook.extra.env.clone());
+    let cwd = hook.extra.cwd.clone().unwrap_or_else(|| cwd.to_path_buf());
+    let cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()) };
+    let own = !SHARED_EVENTS.contains(&event);
+    let wall = time_limit(hook, event);
+    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..Default::default() };
+    let (mut stdout, mut stderr) = (vec![], vec![]);
+    let start = Instant::now();
+    let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), |is_err, bytes| {
+        let to = if is_err { &mut stderr } else { &mut stdout };
+        to.extend_from_slice(&bytes[..bytes.len().min(MAX_OUTPUT.saturating_sub(to.len()))]);
+    })
+    .await
+    .map_err(|e| format!("could not start {}: {e}", cmd.program))?;
+    if out.cancelled {
+        return Err("cancelled".into());
+    }
+    if out.timed_out {
+        return Err(match start.elapsed() < wall {
+            true => "a program it left running kept its output open".into(),
+            false => format!("no answer within {} s", wall.as_secs_f32()),
+        });
+    }
+    if out.truncated && !own {
+        return Err("it printed too much".into());
+    }
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    Ok(Printed { status: out.status, stdout: text(&stdout), stderr: text(&stderr), both: out.output })
+}
+
+fn ended(status: Option<i32>, stderr: &str) -> String {
+    let code = status.map_or("it was killed".to_string(), |c| format!("exit code {c}"));
+    match stderr.trim() {
+        "" => code,
+        why => format!("{code}: {}", cut(why, 500)),
+    }
+}
+
+/// Read the answer of a hook of Stewpot's own events.
+fn own_result(p: &Printed, name: &str) -> HookRun {
+    match p.status {
+        Some(0) => {}
+        Some(2) => {
+            let reason = cut(p.both.trim(), 500);
+            return HookRun::new(HookOutcome::Reject(if reason.is_empty() { format!("rejected by hook {name}") } else { reason }));
+        }
+        s => return HookRun::failed(ended(s, &p.stderr)),
+    }
+    // Plain text is ignored, as Claude Code does for most events.
+    let Ok(v) = serde_json::from_str::<Value>(p.both.trim()) else { return HookRun::new(HookOutcome::Continue) };
+    let verdict = match v.get("decision").and_then(|d| d.as_str()) {
+        Some("reject") | Some("block") | Some("deny") => {
+            HookOutcome::Reject(v.get("reason").and_then(|r| r.as_str()).unwrap_or("rejected by hook").to_string())
+        }
+        Some("continue") | Some("approve") | Some("allow") | None => HookOutcome::Continue,
+        // An unknown decision is malformed output: fail closed.
+        Some(d) => return HookRun::failed(format!("unknown decision {d:?}")),
+    };
+    HookRun { add_context: v.get("add_context").and_then(|c| c.as_str()).map(String::from), ..HookRun::new(verdict) }
+}
+
+/// Events on which exit code 2 and `decision: "block"` mean something.
+fn blocks(event: &str) -> bool {
+    matches!(event, "PreToolUse" | "PostToolUse" | "UserPromptSubmit" | "Stop" | "SubagentStop" | "PreCompact")
+}
+
+/// Read the answer of a hook of the shared events.
+fn shared_result(event: &str, p: &Printed) -> HookRun {
+    let stdout = p.stdout.trim();
+    let object = stdout.starts_with('{') && stdout.ends_with('}');
+    let parsed = if object {
+        serde_json::from_str::<Map<String, Value>>(stdout).map_err(|e| format!("its output is not valid JSON: {e}")).and_then(|v| shared_json(event, &v))
+    } else {
+        let mut r = HookRun::new(HookOutcome::Continue);
+        if matches!(event, "UserPromptSubmit" | "SessionStart" | "SubagentStart" | "PreCompact") && !stdout.is_empty() {
+            r.add_context = Some(cut(stdout, MAX_TEXT));
+        }
+        Ok(r)
+    };
+    match p.status {
+        Some(0) => parsed.unwrap_or_else(HookRun::failed),
+        Some(2) if blocks(event) => {
+            let stderr = p.stderr.trim();
+            // A script that is not there: python3 and sh end with 2 as well.
+            let missing = ["No such file", "can't open"].iter().any(|m| stderr.contains(m));
+            if missing && stdout.is_empty() && matches!(event, "Stop" | "SubagentStop") {
+                return HookRun::failed(ended(p.status, stderr));
+            }
+            let mut r = parsed.ok().filter(|_| object).unwrap_or_else(|| HookRun::new(HookOutcome::Continue));
+            if !matches!(r.verdict, HookOutcome::Reject(_)) {
+                r.verdict = HookOutcome::Reject(if stderr.is_empty() { "blocked by the hook".into() } else { cut(stderr, MAX_TEXT) });
+            }
+            r
+        }
+        // Not a decision here, but what else it says counts.
+        Some(2) if event == "PermissionRequest" && object => parsed.unwrap_or_else(HookRun::failed),
+        s => HookRun::failed(ended(s, &p.stderr)),
+    }
+}
+
+fn shared_json(event: &str, v: &Map<String, Value>) -> Result<HookRun, String> {
+    let mut r = HookRun::new(HookOutcome::Continue);
+    // These only watch: whatever they print changes nothing.
+    if matches!(event, "SessionEnd" | "Interrupt" | "Notification" | "PostCompact") {
+        return Ok(r);
+    }
+    let text = |m: &Map<String, Value>, key: &str| match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(cut(s, MAX_TEXT)).filter(|s| !s.trim().is_empty())),
+        Some(_) => Err(format!("{key} is not text")),
+    };
+    r.message = text(v, "systemMessage")?;
+    let reason = text(v, "reason")?;
+    let stop_reason = text(v, "stopReason")?;
+    match v.get("continue") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => {}
+        Some(Value::Bool(false)) if event == "PreCompact" => r.verdict = HookOutcome::Reject(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
+        Some(Value::Bool(false)) => r.stop = Some(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
+        Some(_) => return Err("continue is not true or false".into()),
+    }
+    match text(v, "decision")?.as_deref() {
+        None => {}
+        Some("block") if blocks(event) => r.verdict = HookOutcome::Reject(reason.unwrap_or_else(|| "blocked by the hook".into())),
+        // An older form of "allow", which is no opinion here.
+        Some("approve") => {}
+        Some(d) => return Err(format!("unknown decision {d:?} for {event}")),
+    }
+    let empty = Map::new();
+    let special = match v.get("hookSpecificOutput") {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err("hookSpecificOutput is not an object".into()),
+    };
+    if let Some(other) = text(special, "hookEventName")?.filter(|n| n != event) {
+        return Err(format!("hookSpecificOutput is for {other}, not {event}"));
+    }
+    r.add_context = text(special, "additionalContext")?;
+    match event {
+        "PreToolUse" => {
+            let why = text(special, "permissionDecisionReason")?;
+            match text(special, "permissionDecision")?.as_deref() {
+                None | Some("allow") => {}
+                Some("deny") => r.verdict = HookOutcome::Reject(why.unwrap_or_else(|| "denied by the hook".into())),
+                // There is no way to put a call aside for another program, so the user decides.
+                Some("ask" | "defer") if r.verdict == HookOutcome::Continue => r.verdict = HookOutcome::Ask(why.unwrap_or_default()),
+                Some("ask" | "defer") => {}
+                Some(d) => return Err(format!("unknown permissionDecision {d:?}")),
+            }
+            r.updated_input = match special.get("updatedInput") {
+                None | Some(Value::Null) => None,
+                Some(i @ Value::Object(_)) => Some(i.clone()),
+                Some(_) => return Err("updatedInput is not an object".into()),
+            };
+        }
+        "PermissionRequest" => {
+            let decision = match special.get("decision") {
+                None | Some(Value::Null) => &empty,
+                Some(Value::Object(o)) => o,
+                Some(_) => return Err("decision is not an object".into()),
+            };
+            match text(decision, "behavior")?.as_deref() {
+                None => {}
+                Some("allow") if decision.get("updatedInput").is_some_and(|i| !i.is_null()) => {
+                    r.verdict = HookOutcome::Reject("the hook wants another input. It can only be changed before the call is checked, by a PreToolUse hook".into());
+                }
+                Some("allow") => {}
+                Some("deny") => {
+                    r.verdict = HookOutcome::Reject(text(decision, "message")?.unwrap_or_else(|| "denied by the hook".into()));
+                    r.interrupt = decision.get("interrupt") == Some(&Value::Bool(true));
+                }
+                Some(b) => return Err(format!("unknown behavior {b:?}")),
+            }
+        }
+        "PostToolUse" => {
+            if let Some(key) = ["updatedToolOutput", "updatedMCPToolOutput"].into_iter().find(|k| special.get(*k).is_some_and(|o| !o.is_null())) {
+                return Err(format!("{key} is not supported: the agent got the tool's own output"));
+            }
+        }
+        _ => {}
+    }
+    Ok(r)
+}
+
+/// Read the answer of an Agent Plugins hook: nothing, or exactly one object of its event's schema.
+fn portable_result(event: &str, p: &Printed) -> HookRun {
+    if p.status != Some(0) {
+        return HookRun::failed(ended(p.status, &p.stderr));
+    }
+    if p.stdout.trim().is_empty() {
+        return HookRun::new(HookOutcome::Continue);
+    }
+    let Ok(v) = serde_json::from_str::<Map<String, Value>>(p.stdout.trim()) else {
+        return HookRun::failed("its output is not one JSON object");
+    };
+    let text = |key: &str| v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| cut(s, MAX_TEXT));
+    let context = text("additional_context").filter(|_| v.len() == 1 && matches!(event, "SessionStart" | "UserPromptSubmit" | "PostToolUse"));
+    if context.is_some() {
+        return HookRun { add_context: context, ..HookRun::new(HookOutcome::Continue) };
+    }
+    match (event, text("decision").as_deref(), text("reason"), v.len()) {
+        ("PreToolUse", Some("allow"), None, 1) => HookRun::new(HookOutcome::Continue),
+        ("PreToolUse" | "UserPromptSubmit", Some("deny"), Some(why), 2) | ("Stop", Some("continue"), Some(why), 2) => HookRun::new(HookOutcome::Reject(why)),
+        _ => HookRun::failed(format!("its output does not fit {event}")),
+    }
+}
+
+/// A moment at which hooks run.
+#[derive(Default)]
+pub(crate) struct Moment<'a> {
+    /// Stewpot's own name for it, the input its hooks get, and the tool.
+    pub own: Option<(&'static str, Value, Option<&'a str>)>,
+    /// The shared name and the input beyond the common fields.
+    pub shared: Option<(&'static str, Value)>,
+    /// What a shared matcher looks at. Empty when the event has no matcher.
+    pub subject: Vec<String>,
+    /// A tool call as shared hooks see it, for `if`.
+    pub call: Option<&'a Value>,
+    /// The input for Agent Plugins hooks beyond their common fields, if they have this event.
+    pub portable: Option<Value>,
+}
+
+fn joined(mut base: Value, more: &Value) -> Value {
+    if let (Some(b), Some(m)) = (base.as_object_mut(), more.as_object()) {
+        b.extend(m.clone());
+    }
+    base
+}
+
+/// The session at the top, for a subagent; the session itself otherwise.
+fn root_of(rt: &Runtime, s: &Session) -> SessionId {
+    let mut id = s.id.clone();
+    let mut parent = lock(&s.meta).parent.clone();
+    for _ in 0..=crate::subagent::MAX_DEPTH {
+        let Some(p) = parent.take().filter(|p| p.kind == ParentKind::Subagent) else { break };
+        parent = rt.meta(&p.session_id).and_then(|m| m.parent);
+        id = p.session_id;
+    }
+    id
+}
+
+/// Whether the session is a subagent's.
+pub(crate) fn is_subagent(s: &Session) -> bool {
+    lock(&s.meta).parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent)
+}
+
+/// The name of the agent a session runs.
+pub(crate) fn agent_type(s: &Session) -> String {
+    lock(&s.meta).agent.clone().unwrap_or_else(|| "subagent".into())
+}
+
+/// The fields every shared hook gets.
+fn common(rt: &Runtime, s: &Session, meta: &EventMeta, event: &str) -> Value {
+    let mode = match lock(&s.live).policy.mode() {
+        Mode::Plan => "plan",
+        Mode::Manual => "default",
+        Mode::Auto => "auto",
+        Mode::Dangerous => "bypassPermissions",
+    };
+    let mut v = json!({
+        "session_id": root_of(rt, s),
+        // Stewpot's log has a form of its own, which no script written for another tool can read.
+        "transcript_path": null,
+        "cwd": s.env.workspace.display().to_string(),
+        "hook_event_name": event,
+        "permission_mode": mode,
+        "model": lock(&s.meta).model.clone(),
+        "scratchpad_dir": s.env.scratch.display().to_string(),
+    });
+    if let Some(t) = &meta.turn_id {
+        v["turn_id"] = json!(t);
+    }
+    if is_subagent(s) {
+        v["agent_id"] = json!(s.id);
+        v["agent_type"] = json!(agent_type(s));
+    }
+    v
+}
+
+/// Whether the session has a hook for one of `events`.
+pub(crate) fn any(s: &Session, events: &[&str]) -> bool {
+    s.cfg.hooks.iter().any(|h| events.contains(&h.event.as_str()))
+}
+
+/// Run every hook that fits a moment, in the order they were declared, and log each.
+pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, m: Moment<'_>) -> Vec<HookRun> {
+    let mut runs = vec![];
+    for h in &s.cfg.hooks {
+        let (event, payload) = match (&m.own, &m.shared) {
+            (Some((name, payload, tool)), _) if h.event == *name => {
+                if !own_match(h, *tool) {
+                    continue;
+                }
+                (*name, payload.clone())
+            }
+            (_, Some((name, _))) if h.event == *name && h.extra.portable => {
+                let Some(more) = &m.portable else { continue };
+                let base = json!({"hook_event_name": name, "session_id": root_of(rt, s), "cwd": s.env.workspace.display().to_string()});
+                (*name, joined(base, more))
+            }
+            (_, Some((name, more))) if h.event == *name => {
+                let fits = m.subject.is_empty() || shared_match(h.matcher.as_deref(), &m.subject)
+                    // Notices could be matched with a glob before they shared these rules.
+                    || *name == "Notification" && h.matcher.as_deref().is_some_and(|g| m.subject.iter().any(|t| stewpot_policy::glob_match(g, t)));
+                // On an event that is not a tool call, a hook with `if` never runs.
+                let holds = h.extra.condition.as_ref().is_none_or(|c| m.call.is_some_and(|i| condition_fits(c, &m.subject, i, &s.env.workspace)));
+                if !fits || !holds {
+                    continue;
+                }
+                (*name, joined(common(rt, s, meta, name), more))
+            }
+            _ => continue,
+        };
+        if h.extra.background {
+            let (h, s, meta) = (h.clone(), s.clone(), meta.clone());
+            tokio::spawn(async move {
+                let run = run(&h, event, &payload, &s.env.workspace, &CancellationToken::new()).await;
+                // It came too late to decide anything.
+                let only_said = HookRun { verdict: if run.verdict == HookOutcome::Failed { HookOutcome::Failed } else { HookOutcome::Continue }, add_context: None, stop: None, updated_input: None, ..run };
+                s.emit(only_said.event(event), meta);
+            });
+            continue;
+        }
+        let run = run(h, event, &payload, &s.env.workspace, cancel).await;
+        s.emit(run.event(event), meta.clone());
+        runs.push(run);
+    }
+    runs
+}
+
+/// A tool call under the names and with the input that shared hooks know.
+pub(crate) struct SharedCall {
+    /// The name, then others a matcher may use for it.
+    pub names: Vec<String>,
+    /// The input.
+    pub input: Value,
+}
+
+/// Stewpot's tools and the shared names for them. `core.edit` is `Write` when it makes a new file.
+pub const TOOL_NAMES: &[(&str, &str)] = &[
+    ("core.shell", "Bash"),
+    ("core.edit", "Edit"),
+    ("core.read", "Read"),
+    ("core.search", "Grep"),
+    ("core.agent", "Agent"),
+    ("core.skill", "Skill"),
+];
+
+/// How a field of a built-in tool is called: Stewpot's name, then the shared one.
+fn fields(shared: &str) -> &'static [(&'static str, &'static str)] {
+    match shared {
+        "Bash" => &[("command", "command"), ("timeout_ms", "timeout"), ("background", "run_in_background")],
+        "Edit" => &[("path", "file_path"), ("old_string", "old_string"), ("new_string", "new_string"), ("replace_all", "replace_all")],
+        "Write" => &[("path", "file_path"), ("new_string", "content")],
+        "Read" => &[("path", "file_path"), ("offset", "offset"), ("limit", "limit")],
+        "Grep" => &[("pattern", "pattern"), ("path", "path"), ("glob", "glob")],
+        "Agent" => &[("task", "prompt"), ("agent", "subagent_type"), ("background", "run_in_background")],
+        "Skill" => &[("name", "skill")],
+        _ => &[],
+    }
+}
+
+/// Describe a call the way shared hooks expect it.
+pub(crate) fn shared_call(spec: &ToolSpec, input: &Value, env: &crate::tool::PlanEnv) -> SharedCall {
+    use stewpot_protocol::{ToolKind, ToolRole};
+    let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    if spec.kind == ToolKind::Mcp {
+        return SharedCall { names: vec![spec.name.replacen('.', "__", 2), spec.name.clone()], input: input.clone() };
+    }
+    let known = TOOL_NAMES.iter().find(|(own, _)| *own == spec.name && spec.kind == ToolKind::Builtin);
+    let Some((_, shared)) = known else {
+        // A tool that takes the place of a built-in one keeps its name and input, and a hook for the built-in one sees it.
+        let role: &[&str] = match spec.role {
+            Some(ToolRole::Shell) => &["Bash"],
+            Some(ToolRole::Edit) => &["Edit", "Write", "apply_patch"],
+            Some(ToolRole::Read) => &["Read"],
+            Some(ToolRole::Search) => &["Grep"],
+            None => &[],
+        };
+        return SharedCall { names: [names(&[&spec.name]), names(role)].concat(), input: input.clone() };
+    };
+    let shared = if *shared == "Edit" && input.get("old_string").is_none() { "Write" } else { shared };
+    let mut out = Map::new();
+    for (own, theirs) in fields(shared) {
+        if let Some(v) = input.get(*own) {
+            let v = match v.as_str().filter(|_| *own == "path") {
+                Some(p) => json!(env.resolve(p).display().to_string()),
+                None => v.clone(),
+            };
+            out.insert(theirs.to_string(), v);
+        }
+    }
+    if shared == "Agent" {
+        let task = input.get("task").and_then(Value::as_str).unwrap_or_default();
+        out.insert("description".into(), json!(cut(task.lines().next().unwrap_or_default(), 60)));
+        out.entry("subagent_type").or_insert_with(|| json!("subagent"));
+    }
+    let also: &[&str] = match shared {
+        "Edit" | "Write" => &["apply_patch"],
+        "Agent" => &["Task"],
+        _ => &[],
+    };
+    SharedCall { names: [names(&[shared]), names(also), names(&[&spec.name])].concat(), input: Value::Object(out) }
+}
+
+/// The tool's own input for what a hook wants instead of `call`, or why there is none.
+pub(crate) fn own_input(spec: &ToolSpec, input: &Value, call: &SharedCall, wanted: &Value) -> Result<Value, String> {
+    let map = fields(&call.names[0]);
+    let (Some(wanted), Some(old), false) = (wanted.as_object(), input.as_object(), map.is_empty()) else {
+        return Ok(wanted.clone());
+    };
+    // What the hook could not see stays.
+    let mut out: Map<String, Value> = old.iter().filter(|(k, _)| !map.iter().any(|(own, _)| own == k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (key, v) in wanted.iter().filter(|(_, v)| !v.is_null()) {
+        match map.iter().find(|(_, theirs)| theirs == key) {
+            Some((own, _)) if call.input.get(key) == Some(v) => {
+                // Unchanged: keep the agent's own spelling, such as a relative path.
+                if let Some(v) = old.get(*own) {
+                    out.insert(own.to_string(), v.clone());
+                }
+            }
+            Some((own, _)) => {
+                out.insert(own.to_string(), v.clone());
+            }
+            None if matches!(key.as_str(), "description" | "output_mode") => {}
+            None => return Err(format!("{} has no field for {key}", spec.name)),
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+/// What a shell call printed and its exit code, from the text the built-in tool returns.
+fn shell_output(output: &str) -> Option<(&str, i32)> {
+    let (body, code) = output.strip_suffix(']')?.rsplit_once("\n[exit ")?;
+    Some((if body == "(no output)" { "" } else { body }, code.parse().ok()?))
+}
+
+/// A tool's result as shared hooks get it.
+pub(crate) fn shared_response(spec: &ToolSpec, call: &SharedCall, output: &str, ok: bool) -> Value {
+    let field = |k: &str| call.input.get(k).cloned().unwrap_or_default();
+    if spec.kind == stewpot_protocol::ToolKind::Mcp {
+        return json!({"content": [{"type": "text", "text": output}], "isError": !ok});
+    }
+    match call.names[0].as_str() {
+        "Bash" if spec.name == "core.shell" => match shell_output(output) {
+            Some((out, code)) => json!({"stdout": out, "stderr": "", "interrupted": false, "isImage": false, "exit_code": code}),
+            None => json!(output),
+        },
+        "Write" if ok => json!({"filePath": field("file_path"), "type": "create"}),
+        "Edit" if ok => json!({"filePath": field("file_path"), "oldString": field("old_string"), "newString": field("new_string")}),
+        _ => json!(output),
+    }
+}
+
+/// The Agent Plugins profile of a call, for the calls that certainly fit one. With `result`, the
+/// tool's output and whether it worked.
+pub(crate) fn profile(spec: &ToolSpec, input: &Value, env: &crate::tool::PlanEnv, mcp: Option<&(String, String)>, result: Option<(&str, bool)>) -> Option<Value> {
+    let path = || input.get("path").and_then(Value::as_str).map(|p| env.resolve(p).display().to_string());
+    if let Some((_, tool)) = mcp {
+        // Only the text of an MCP result is kept, and the profile wants all of it.
+        return result.is_none().then(|| json!({"name": "mcp", "input": {"name": tool, "arguments": if input.is_object() { input.clone() } else { json!({}) }}}));
+    }
+    if spec.kind != stewpot_protocol::ToolKind::Builtin {
+        return None;
+    }
+    let (name, input, outcome) = match spec.name.as_str() {
+        "core.shell" => {
+            let outcome = match result {
+                Some((out, _)) => {
+                    let (out, code) = shell_output(out)?;
+                    json!({"output": out, "exit_code": code})
+                }
+                None => Value::Null,
+            };
+            ("shell", json!({"command": input.get("command")?}), outcome)
+        }
+        "core.read" => {
+            let outcome = result.map(|(out, ok)| if ok { json!({"content": [{"type": "text", "text": out}]}) } else { json!({"error": out}) });
+            ("file.read", json!({"path": path()?}), outcome.unwrap_or_default())
+        }
+        "core.edit" => {
+            let kind = if input.get("old_string").is_some() { "edit" } else { "write" };
+            let outcome = result.map(|(out, ok)| if ok { json!({}) } else { json!({"error": out}) });
+            ("file.modify", json!({"operations": [{"kind": kind, "path": path()?}]}), outcome.unwrap_or_default())
+        }
+        _ => return None,
+    };
+    let mut p = json!({"name": name, "input": input});
+    if result.is_some() {
+        p["result"] = outcome;
+    }
+    Some(p)
 }
 
 #[cfg(all(test, unix))]
@@ -133,7 +809,7 @@ mod tests {
     use super::*;
 
     fn hook(cmd: &str) -> HookDef {
-        HookDef { name: "t".into(), event: "pre_tool".into(), command: cmd.into(), matcher: None, timeout_ms: Some(2000) }
+        HookDef { name: "t".into(), event: "pre_tool".into(), command: cmd.into(), timeout_ms: Some(2000), ..Default::default() }
     }
 
     #[tokio::test]
@@ -163,5 +839,66 @@ mod tests {
         ];
         assert_eq!(matching(&hs, "pre_tool", Some("core.shell")).len(), 1);
         assert_eq!(matching(&hs, "stop", None).len(), 1);
+    }
+
+    #[test]
+    fn shared_matchers_and_conditions() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let edit = names(&["Edit", "apply_patch", "core.edit"]);
+        for (m, fits) in [("", true), ("*", true), ("Edit|Write", true), ("Write, Edit", true), ("Edi", false), ("^Ed", true), ("^Write$", false), ("apply_patch", true), ("^(?!Bash)", true)] {
+            assert_eq!(shared_match(Some(m), &edit), fits, "{m}");
+        }
+        assert!(shared_match(None, &edit));
+        assert!(shared_match(Some("mcp__memory__.*"), &names(&["mcp__memory__read"])));
+
+        let ws = Path::new("/ws");
+        let bash = names(&["Bash"]);
+        let run = |c: &str| json!({"command": c});
+        for (rule, command, fits) in [
+            ("Bash", "ls", true),
+            ("Bash(git *)", "FOO=bar git push", true),
+            ("Bash(git *)", "npm test && git push", true),
+            ("Bash(git *)", "git", true),
+            ("Bash(git *)", "gitk x", false),
+            ("Bash(rm *)", "echo $(rm -rf /)", true),
+            ("Bash(rm:*)", "rm x", true),
+            ("Bash(rm *)", "ls", false),
+            ("Edit(*.ts)", "ls", false),
+        ] {
+            assert_eq!(condition_fits(rule, &bash, &run(command), ws), fits, "{rule} {command}");
+        }
+        for (rule, path, fits) in [("Edit(*.ts)", "/ws/a/b.ts", true), ("Edit(*.ts)", "/ws/b.rs", false), ("Edit(src/**)", "/ws/src/a/b", true), ("Edit(src/**)", "/ws/x/src/b", false), ("Edit(**/src/**)", "/ws/x/src/b", true), ("Edit(//etc/**)", "/etc/x", true)] {
+            assert_eq!(condition_fits(rule, &edit, &json!({"file_path": path}), ws), fits, "{rule} {path}");
+        }
+    }
+
+    #[test]
+    fn portable_answers_follow_their_schemas() {
+        let read = |event: &str, status: i32, out: &str| portable_result(event, &Printed { status: Some(status), stdout: out.into(), stderr: "why".into(), both: String::new() });
+        assert_eq!(read("PreToolUse", 0, " \n").verdict, HookOutcome::Continue);
+        assert_eq!(read("PreToolUse", 0, r#"{"decision":"allow"}"#).verdict, HookOutcome::Continue);
+        assert_eq!(read("PreToolUse", 0, r#"{"decision":"deny","reason":"r"}"#).verdict, HookOutcome::Reject("r".into()));
+        assert_eq!(read("Stop", 0, r#"{"decision":"continue","reason":"r"}"#).verdict, HookOutcome::Reject("r".into()));
+        assert_eq!(read("SessionStart", 0, r#"{"additional_context":"c"}"#).add_context.as_deref(), Some("c"));
+        for (event, status, out) in [
+            ("PreToolUse", 2, ""),
+            ("PreToolUse", 0, "{}"),
+            ("PreToolUse", 0, r#"{"decision":"deny"}"#),
+            ("PreToolUse", 0, r#"{"decision":"allow","reason":"r"}"#),
+            ("PreToolUse", 0, r#"{"additional_context":"c"}"#),
+            ("Stop", 0, r#"{"decision":"deny","reason":"r"}"#),
+            ("SessionStart", 0, "text"),
+            ("UserPromptSubmit", 0, r#"{"additional_context":"c","x":1}"#),
+        ] {
+            assert_eq!(read(event, status, out).verdict, HookOutcome::Failed, "{event} {out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_left_running_does_not_hold_up_a_shared_hook() {
+        let h = HookDef { event: "PostToolUse".into(), timeout_ms: Some(30_000), ..hook("sleep 30 >/dev/null 2>&1 & echo '{}'") };
+        let start = Instant::now();
+        assert_eq!(run_hook(&h, &json!({}), &std::env::temp_dir()).await.verdict, HookOutcome::Continue);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

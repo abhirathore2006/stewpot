@@ -47,8 +47,18 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "turn/interrupt" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            if let Some(t) = lock(&s.turn).as_ref() {
+            let turn = lock(&s.turn).as_ref().map(|t| {
                 t.cancel.cancel();
+                t.turn_id.clone()
+            });
+            if let Some(turn) = turn.filter(|_| !crate::hooks::is_subagent(&s)) {
+                let rt = rt.clone();
+                // Nobody waits for these: the turn is over either way.
+                tokio::spawn(async move {
+                    let input = serde_json::json!({"source": "user", "reason": "stop"});
+                    let moment = crate::hooks::Moment { shared: Some(("Interrupt", input)), subject: vec!["user".into()], ..Default::default() };
+                    crate::hooks::fire(&rt, &s, &EventMeta::turn(&turn), &Default::default(), moment).await;
+                });
             }
             ok(Empty {})
         }
@@ -611,10 +621,13 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     if let Some(t) = lock(&s.turn).as_ref() {
         t.cancel.cancel();
     }
-    for h in crate::hooks::matching(&s.cfg.hooks, "session_end", None) {
-        let run = crate::hooks::run_hook(h, &serde_json::json!({"event": "session_end", "session_id": id}), &s.env.workspace).await;
-        s.emit(run.event("session_end"), EventMeta::default());
-    }
+    let moment = crate::hooks::Moment {
+        own: Some(("session_end", serde_json::json!({"event": "session_end", "session_id": id}), None)),
+        shared: (!crate::hooks::is_subagent(&s)).then(|| ("SessionEnd", serde_json::json!({"reason": "other"}))),
+        subject: vec!["other".into()],
+        ..Default::default()
+    };
+    crate::hooks::fire(rt, &s, &EventMeta::default(), &Default::default(), moment).await;
     s.emit(EventKind::SessionClosed {}, EventMeta::default().with_client(Some(client.client_id.clone())));
     lock(&s.meta).closed = true;
     lock(&s.live).state = SessionState::Closed;

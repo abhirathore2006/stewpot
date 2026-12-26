@@ -264,6 +264,13 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
     for (i, h) in m.hooks.iter().enumerate() {
         let what = format!("hook {}", if h.name.is_empty() { i.to_string() } else { h.name.clone() });
         let without_root = h.command.replace("${PLUGIN_ROOT}", "");
+        if h.args.is_some() {
+            // No shell takes part, so the command is the program.
+            if !exec_within(&h.command, &caps.exec) {
+                return Err(ctx(&what, format!("program {} is not declared in capabilities.exec", h.command)));
+            }
+            continue;
+        }
         if without_root.contains(HOOK_FORBIDDEN) || without_root.contains('$') {
             return Err(ctx(&what, "hook commands must be one program with plain arguments (no ; | & ` < > ( ) $)".into()));
         }
@@ -442,9 +449,11 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
         crate::declarative::push(out, CommandToolDef { name: format!("plugin.{}.{key}", rec.name), origin: origin.clone(), def });
     }
     for mut h in m.hooks {
-        h.command = h.command.replace("${PLUGIN_ROOT}", &shell_quote(&root_s));
-        out.items.push(item("hook", &h.name, &origin, Some(h.event.clone())));
-        out.hooks.push(h);
+        let plain = |v: &str| v.replace("${PLUGIN_ROOT}", &root_s);
+        h.command = if h.args.is_some() { plain(&h.command) } else { h.command.replace("${PLUGIN_ROOT}", &shell_quote(&root_s)) };
+        h.args = h.args.map(|a| a.iter().map(|v| plain(v)).collect());
+        h.extra.origin = origin.clone();
+        out.add_hook(h, &origin);
     }
     for (name, s) in m.mcp_servers {
         if out.mcp_servers.iter().any(|x| x.name == name) {

@@ -419,3 +419,281 @@ command = "echo"
     h.engine.plugin_uninstall("kit").unwrap();
     assert!(h.engine.plugin_list().is_empty());
 }
+
+/// Hooks under the names Claude Code and Codex share, as scripts written for those would be.
+#[cfg(unix)]
+mod shared_hooks {
+    use super::*;
+
+    /// A session with `hooks` in the user's config: event, matcher, and a shell script that has
+    /// the input in `$in`.
+    async fn session(steps: Vec<Message>, hooks: &[(&str, &str, &str)], extra: Value) -> (H, Arc<Scripted>, String) {
+        let model = Scripted::new(steps);
+        let h = harness(model.clone());
+        let mut toml = String::new();
+        for (i, (event, matcher, script)) in hooks.iter().enumerate() {
+            let file = h.home.join(format!("h{i}.sh"));
+            std::fs::write(&file, format!("in=$(cat)\nprintf '%s\\n' \"$in\" >> {}\n{script}\n", h.home.join(format!("{event}.log")).display())).unwrap();
+            toml.push_str(&format!("[[hooks]]\nname = \"h{i}\"\nevent = \"{event}\"\nmatcher = '{matcher}'\ncommand = \"sh {}\"\n", file.display()));
+        }
+        h.user_config(&toml);
+        let mut p = json!({"config_sources": [{"kind": "user"}], "mode": "dangerous"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let id = h.create(p).await;
+        (h, model, id)
+    }
+
+    fn log(h: &H, event: &str) -> Vec<Value> {
+        let text = std::fs::read_to_string(h.home.join(format!("{event}.log"))).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn told(m: &Scripted, i: usize) -> String {
+        serde_json::to_string(&m.seen.lock().unwrap()[i].messages).unwrap()
+    }
+
+    fn end(events: &[Event]) -> (String, String) {
+        match &events.last().unwrap().kind {
+            EventKind::TurnFinished { reason, result, .. } => (reason.clone(), result.clone().unwrap_or_default()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn sh(id: &str, command: &str) -> Message {
+        call(id, "core__shell", json!({"command": command, "timeout_ms": 5000}))
+    }
+
+    #[tokio::test]
+    async fn tool_hooks_get_the_shared_input_and_decide() {
+        let steps = vec![
+            sh("c1", "echo one"),
+            sh("c2", "rm x"),
+            call("c3", "core__edit", json!({"path": "new.txt", "new_string": "hi"})),
+            call("c4", "core__edit", json!({"path": "new.txt", "old_string": "hi", "new_string": "ho"})),
+            call("c5", "core__read", json!({"path": "new.txt"})),
+            Message::assistant_text("ok"),
+        ];
+        let hooks = [
+            ("PreToolUse", "Bash", "case \"$in\" in *'rm x'*) echo 'no rm' >&2; exit 2;; esac"),
+            ("PreToolUse", "Edit|Write", r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","additionalContext":"mind the tabs"}}'"#),
+            ("PostToolUse", "", ""),
+        ];
+        let (mut h, model, id) = session(steps, &hooks, json!({})).await;
+        let out = outputs(&h.turn(&id, "go", None).await);
+        assert_eq!(out.iter().map(|o| o.1).collect::<Vec<_>>(), [ToolOutcome::Ok, ToolOutcome::Rejected, ToolOutcome::Ok, ToolOutcome::Ok, ToolOutcome::Ok], "{out:?}");
+        assert!(out[1].2.contains("no rm"), "{}", out[1].2);
+        assert!(told(&model, 3).contains("mind the tabs"));
+
+        let ws = std::fs::canonicalize(&h.ws).unwrap().display().to_string();
+        let same = |p: &Value| std::fs::canonicalize(p.as_str().unwrap()).unwrap().display().to_string();
+        let pre = log(&h, "PreToolUse");
+        let first = &pre[0];
+        assert_eq!((first["session_id"].as_str(), first["hook_event_name"].as_str(), first["permission_mode"].as_str()), (Some(id.as_str()), Some("PreToolUse"), Some("bypassPermissions")));
+        assert_eq!((first["tool_name"].as_str(), first["tool_use_id"].as_str()), (Some("Bash"), Some("c1")));
+        assert_eq!(first["tool_input"], json!({"command": "echo one", "timeout": 5000}));
+        assert!(first["turn_id"].is_string() && first["transcript_path"].is_null() && same(&first["cwd"]) == ws);
+        assert_eq!(pre[2]["tool_name"], "Write");
+        assert_eq!((same(&pre[2]["tool_input"]["file_path"]), pre[2]["tool_input"]["content"].as_str()), (format!("{ws}/new.txt"), Some("hi")));
+        assert_eq!((pre[3]["tool_name"].as_str(), pre[3]["tool_input"]["old_string"].as_str()), (Some("Edit"), Some("hi")));
+        let post = log(&h, "PostToolUse");
+        assert_eq!(post.len(), 4, "not for the call that was refused");
+        assert_eq!(post[0]["tool_response"], json!({"stdout": "one\n", "stderr": "", "interrupted": false, "isImage": false, "exit_code": 0}));
+        assert_eq!(post[1]["tool_response"]["type"], "create");
+    }
+
+    #[tokio::test]
+    async fn a_hook_never_grants_and_a_broken_one_rejects() {
+        let allow = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'"#;
+        let grant = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'"#;
+        let (mut h, _, id) = session(vec![sh("c1", "touch x")], &[("PreToolUse", "", allow), ("PermissionRequest", "", grant)], json!({"mode": "manual"})).await;
+        let events = h.turn(&id, "go", Some("reject")).await;
+        assert!(events.iter().any(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })), "the user was still asked");
+        assert_eq!(outputs(&events)[0].1, ToolOutcome::Rejected);
+        assert_eq!(log(&h, "PermissionRequest")[0]["tool_input"]["command"], "touch x");
+
+        for broken in ["exit 1", "echo '{broken}'", "echo '{\"decision\":\"perhaps\"}'", "kill -9 $$"] {
+            let (mut h, _, id) = session(vec![sh("c1", "echo hi")], &[("PreToolUse", "", broken)], json!({})).await;
+            let out = outputs(&h.turn(&id, "go", None).await);
+            assert!(out[0].1 == ToolOutcome::Rejected && out[0].2.contains("hook failed"), "{broken}: {out:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_reaches_the_user_in_every_mode_and_a_permission_hook_can_deny() {
+        let ask = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"is this right"}}'"#;
+        let steps = || vec![sh("c1", "echo hi"), sh("c2", "echo hi")];
+        // Even when everything else would let the call run, and also after an answer for the session.
+        let (mut h, _, id) = session(steps(), &[("PreToolUse", "^Bash$", ask)], json!({})).await;
+        let events = h.turn(&id, "go", Some("allow_session")).await;
+        let asked: Vec<_> = events.iter().filter_map(|e| if let EventKind::ApprovalRequested { reason, .. } = &e.kind { Some(reason.clone()) } else { None }).collect();
+        assert!(asked.len() == 2 && asked[0].contains("is this right"), "{asked:?}");
+        assert!(outputs(&events).iter().all(|o| o.1 == ToolOutcome::Ok));
+
+        let deny = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"not today"}}}'"#;
+        let (mut h, _, id) = session(steps(), &[("PreToolUse", "", ask), ("PermissionRequest", "Bash", deny)], json!({})).await;
+        let events = h.turn(&id, "go", Some("allow_once")).await;
+        assert!(!events.iter().any(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })));
+        assert!(outputs(&events).iter().all(|o| o.1 == ToolOutcome::Rejected && o.2.contains("not today")));
+    }
+
+    #[tokio::test]
+    async fn a_changed_input_is_checked_again() {
+        let to = |cmd: &str| format!(r#"case "$in" in *'"echo hi"'*) echo '{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{{"command":"{cmd}"}}}}}}';; esac"#);
+        let (mut h, model, id) = session(vec![sh("c1", "echo hi")], &[("PreToolUse", "", &to("echo changed"))], json!({})).await;
+        let out = outputs(&h.turn(&id, "go", None).await);
+        assert!(out[0].1 == ToolOutcome::Ok && out[0].2.starts_with("changed"), "{out:?}");
+        assert!(told(&model, 1).contains("changed the input"));
+        assert_eq!(log(&h, "PreToolUse").len(), 2, "hooks see the new input too");
+
+        // The deny list and the user see the new input, not the old one.
+        let (mut h, _, id) = session(vec![sh("c1", "echo hi")], &[("PreToolUse", "", &to("cat ~/.ssh/id_rsa"))], json!({})).await;
+        let out = outputs(&h.turn(&id, "go", None).await);
+        assert!(out[0].1 == ToolOutcome::Rejected && out[0].2.contains("deny rule default.ssh"), "{out:?}");
+        let (mut h, _, id) = session(vec![sh("c1", "echo hi")], &[("PreToolUse", "", &to("touch y"))], json!({"mode": "manual"})).await;
+        let events = h.turn(&id, "go", Some("reject")).await;
+        assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ApprovalRequested { input, .. } if input["command"] == "touch y")));
+
+        // What the tool cannot take, or a second change, refuses the call.
+        let odd = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"ls","dangerouslyDisableSandbox":true}}}'"#;
+        let more = r#"n=$(date +%N)$$; echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"command\":\"echo $n\"}}}""#;
+        for script in [odd, more] {
+            let (mut h, _, id) = session(vec![sh("c1", "echo hi")], &[("PreToolUse", "", script)], json!({})).await;
+            assert_eq!(outputs(&h.turn(&id, "go", None).await)[0].1, ToolOutcome::Rejected, "{script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn prompts_start_and_stop() {
+        let steps = vec![Message::assistant_text("half"), Message::assistant_text("whole"), Message::assistant_text("next")];
+        let hooks = [
+            ("SessionStart", "startup|resume", "echo 'branch is main'"),
+            ("UserPromptSubmit", "", "case \"$in\" in *password*) echo 'keep that to yourself' >&2; exit 2;; esac; echo 'ticket 42'"),
+            ("Stop", "", r#"case "$in" in *'"stop_hook_active":false'*) echo '{"decision":"block","reason":"run the tests"}';; esac"#),
+        ];
+        let (mut h, model, id) = session(steps, &hooks, json!({})).await;
+        // A refused prompt does not reach the model, then or later.
+        let events = h.turn(&id, "my password is hunter2", None).await;
+        assert!(end(&events).0 == "rejected" && end(&events).1.contains("keep that to yourself"));
+        assert!(model.seen.lock().unwrap().is_empty());
+        let events = h.turn(&id, "go", None).await;
+        assert_eq!(end(&events), ("end_turn".into(), "whole".into()));
+        let first = told(&model, 0);
+        assert!(first.contains("branch is main") && first.contains("ticket 42") && !first.contains("hunter2"), "{first}");
+        assert!(told(&model, 1).contains("run the tests"));
+        assert_eq!(log(&h, "SessionStart").len(), 1);
+        assert_eq!(log(&h, "SessionStart")[0]["source"], "startup");
+        let stop = log(&h, "Stop");
+        assert_eq!((stop[0]["last_assistant_message"].as_str(), stop[1]["stop_hook_active"].as_bool()), (Some("half"), Some(true)));
+
+        // Opened again: `resume`.
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+        h.call("session/resume", json!({"session_id": id, "confirm_dangerous": true})).await.unwrap();
+        h.call("turn/send", json!({"session_id": id, "text": "again"})).await.unwrap();
+        for _ in 0..100 {
+            if log(&h, "SessionStart").len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(log(&h, "SessionStart")[1]["source"], "resume");
+    }
+
+    #[tokio::test]
+    async fn a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn() {
+        let (mut h, model, id) = session(vec![], &[("Stop", "", "echo more >&2; exit 2")], json!({})).await;
+        assert_eq!(end(&h.turn(&id, "go", None).await).0, "end_turn");
+        assert_eq!(model.seen.lock().unwrap().len(), 9);
+
+        // A script that looks at the flag is done after one more round, also when that used a tool.
+        let once = r#"case "$in" in *'"stop_hook_active":false'*) echo more >&2; exit 2;; esac"#;
+        let (mut h, model, id) = session(vec![Message::assistant_text("a"), sh("c1", "echo hi")], &[("Stop", "", once)], json!({})).await;
+        assert_eq!(end(&h.turn(&id, "go", None).await).0, "end_turn");
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+
+        let end_it = r#"echo '{"continue":false,"stopReason":"build is red"}'"#;
+        let (mut h, model, id) = session(vec![sh("c1", "echo hi"), sh("c2", "echo no")], &[("PostToolUse", "", end_it)], json!({})).await;
+        let events = h.turn(&id, "go", None).await;
+        assert!(end(&events).0 == "rejected" && end(&events).1.contains("build is red"));
+        assert_eq!(model.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn subagents_have_their_own_events() {
+        let steps = vec![call("c1", "core__agent", json!({"task": "look around"})), Message::assistant_text("seen"), Message::assistant_text("done")];
+        let hooks = [("SubagentStart", "", "echo 'be brief'"), ("SubagentStop", "subagent", ""), ("Stop", "", ""), ("SessionStart", "", ""), ("UserPromptSubmit", "", ""), ("SessionEnd", "", ""), ("PreToolUse", "Task", "")];
+        let (mut h, model, id) = session(steps, &hooks, json!({})).await;
+        h.turn(&id, "go", None).await;
+        for (event, n) in [("SubagentStart", 1), ("SubagentStop", 1), ("Stop", 1), ("SessionStart", 1), ("UserPromptSubmit", 1), ("SessionEnd", 0)] {
+            assert_eq!(log(&h, event).len(), n, "{event}");
+        }
+        let stop = &log(&h, "SubagentStop")[0];
+        assert_eq!((stop["session_id"].as_str(), stop["agent_type"].as_str(), stop["last_assistant_message"].as_str()), (Some(id.as_str()), Some("subagent"), Some("seen")));
+        assert!(stop["agent_id"].is_string() && stop["agent_id"] != id.as_str());
+        assert!(told(&model, 1).contains("be brief"));
+        assert_eq!(log(&h, "PreToolUse")[0]["tool_input"]["prompt"], "look around");
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+        assert_eq!(log(&h, "SessionEnd")[0]["reason"], "other");
+    }
+
+    #[tokio::test]
+    async fn what_is_added_during_a_turn_goes_through_the_prompt_hooks() {
+        let steps = vec![sh("c1", "sleep 1"), Message::assistant_text("done")];
+        let (mut h, model, id) = session(steps, &[("UserPromptSubmit", "", "case \"$in\" in *secret*) exit 2;; esac"), ("Interrupt", "user", "")], json!({})).await;
+        h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        for text in ["a secret", "a wish"] {
+            h.call("turn/steer", json!({"session_id": id, "text": text})).await.unwrap();
+        }
+        while !matches!(serde_json::from_value::<EventNotification>(h.rx.recv().await.unwrap().params).unwrap().event.kind, EventKind::TurnFinished { .. }) {}
+        let second = told(&model, 1);
+        assert!(second.contains("a wish") && !second.contains("a secret"), "{second}");
+
+        model.steps.lock().unwrap().push_back(sh("c2", "sleep 5"));
+        h.call("turn/send", json!({"session_id": id, "text": "again"})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
+        for _ in 0..60 {
+            if !log(&h, "Interrupt").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((log(&h, "Interrupt")[0]["source"].as_str(), log(&h, "Interrupt")[0]["reason"].as_str()), (Some("user"), Some("stop")));
+    }
+
+    #[tokio::test]
+    async fn hooks_of_a_project_run_after_trust_and_approval() {
+        use stewpot_core::import::{find_hooks, Approvals};
+        let model = Scripted::new(vec![]);
+        let mut h = harness(model.clone());
+        std::fs::create_dir_all(h.ws.join(".claude/hooks")).unwrap();
+        std::fs::write(h.ws.join(".claude/hooks/no.sh"), "echo no >&2; exit 2").unwrap();
+        let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no.sh", "if": "Bash(echo *)", "timeout": 5}]}]}});
+        std::fs::write(h.ws.join(".claude/settings.json"), settings.to_string()).unwrap();
+        let ws = stewpot_core::paths::normalize(&h.ws);
+        let ids: Vec<String> = find_hooks("claude", &ws, &h.home).0.into_iter().map(|f| f.id).collect();
+        let approvals = Approvals::new(&h.data);
+        let mut tries = vec![];
+        for step in 0..4 {
+            match step {
+                1 => Trust::new(&h.data).trust(&h.ws).unwrap(),
+                2 => approvals.set(&ids, true).unwrap(),
+                _ => {}
+            }
+            model.steps.lock().unwrap().extend([sh("c1", "echo hi"), sh("c2", "true"), Message::assistant_text("ok")]);
+            let id = h.create(json!({"config_sources": [{"kind": "import", "ecosystem": "claude"}], "mode": "dangerous"})).await;
+            if step == 3 {
+                // Changed while the session is open: the hook no longer runs, and so the call does not.
+                std::fs::write(h.ws.join(".claude/hooks/no.sh"), "exit 0").unwrap();
+            }
+            let events = h.turn(&id, "go", None).await;
+            let out = outputs(&events);
+            assert_eq!(out[1].1, ToolOutcome::Ok, "its `if` does not fit: {out:?}");
+            tries.push((out[0].1, out[0].2.clone(), config_loaded(&events).1.join("\n")));
+        }
+        assert!(tries[0].0 == ToolOutcome::Ok && tries[0].2.contains("not trusted"), "{tries:?}");
+        assert!(tries[1].0 == ToolOutcome::Ok && tries[1].2.contains("not approved"), "{tries:?}");
+        assert!(tries[2].0 == ToolOutcome::Rejected && tries[2].1.contains("no"), "{tries:?}");
+        assert!(tries[3].0 == ToolOutcome::Rejected && tries[3].1.contains("changed since you approved"), "{tries:?}");
+    }
+}

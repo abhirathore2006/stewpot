@@ -24,26 +24,32 @@ pub const CONFIG_VERSION: u32 = 1;
 pub const MAX_INSTRUCTIONS: usize = 64 * 1024;
 
 /// A hook definition (HOOK-1 to HOOK-5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookDef {
     /// Name, for logs.
     #[serde(default)]
     pub name: String,
-    /// Event: `session_start`, `session_end`, `user_prompt`, `pre_model`, `post_model`,
-    /// `pre_tool`, `post_tool`, `pre_compact`, `subagent_start`, `subagent_stop`,
-    /// `task_update`, `message_received`, `stop`, or `Notification` (the name and input of Claude
-    /// Code's hook).
+    /// Event: a name shared with Claude Code and Codex ([`crate::hooks::SHARED_EVENTS`]), which
+    /// gives the hook their input and output, or one of Stewpot's own
+    /// ([`crate::hooks::OWN_EVENTS`]).
     pub event: String,
-    /// Shell command; receives JSON on stdin, may print JSON on stdout.
+    /// Shell command; receives JSON on stdin, may print JSON on stdout. With `args`, the program
+    /// to start without a shell.
     pub command: String,
-    /// Glob for the tool name of tool events, and for the `notification_type` of `Notification`:
-    /// `permission_prompt`, `scheduled_run_failed` or `budget_exceeded`.
+    /// Arguments. When given, no shell is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// Which tools, or for shared events what else, the hook is for. A glob on Stewpot's own
+    /// events; names separated by `|`, or a regular expression, on shared ones.
     #[serde(default)]
     pub matcher: Option<String>,
-    /// Timeout in milliseconds (HOOK-4). Default 10 s.
+    /// Timeout in milliseconds (HOOK-4). Default 10 s, and what Claude Code has for shared events.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// How it came to be loaded.
+    #[serde(skip)]
+    pub extra: crate::hooks::HookExtra,
 }
 
 /// Sandbox settings.
@@ -323,6 +329,19 @@ pub struct LoadedConfig {
     pub memory: Vec<crate::interfaces::MemoryEntry>,
 }
 
+impl LoadedConfig {
+    /// Add a hook, and say so when its event never happens here.
+    pub(crate) fn add_hook(&mut self, h: HookDef, origin: &str) {
+        let name = if h.name.is_empty() { &h.command } else { &h.name };
+        if crate::hooks::SHARED_EVENTS.iter().chain(crate::hooks::OWN_EVENTS).any(|e| *e == h.event) {
+            self.items.push(item("hook", name, origin, Some(h.event.clone())));
+            self.hooks.push(h);
+        } else {
+            self.skipped.push(item("hook", name, origin, Some(format!("Stewpot has no event {}", h.event))));
+        }
+    }
+}
+
 fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
 }
@@ -424,7 +443,7 @@ impl Loader<'_> {
                         out.skipped.push(item("import", ecosystem, "import", Some("project is not trusted".into())));
                         continue;
                     }
-                    crate::import::import(&mut out, ecosystem, &ws, self.env);
+                    crate::import::import(&mut out, ecosystem, &ws, self.env, &crate::import::Approvals::new(self.data_dir));
                 }
             }
         }
@@ -540,8 +559,7 @@ impl Loader<'_> {
             out.items.push(item("allow_rule", &r.id, origin, None));
         }
         for h in cfg.hooks {
-            out.items.push(item("hook", &h.name, origin, Some(h.event.clone())));
-            out.hooks.push(h);
+            out.add_hook(h, origin);
         }
         for (name, s) in cfg.mcp_servers {
             out.items.push(item("mcp_server", &name, origin, None));

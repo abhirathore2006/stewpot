@@ -2274,7 +2274,9 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     h.until(10, |e| matches!(&e.kind, EventKind::HookRan { event, .. } if event == "Notification")).await;
     let got: Value = serde_json::from_slice(&std::fs::read(h.ws.join("yes.json")).unwrap()).unwrap();
     let cwd = got["cwd"].clone();
-    assert_eq!(got, json!({"session_id": id, "cwd": cwd, "hook_event_name": "Notification", "message": "A session needs your permission", "notification_type": "permission_prompt"}));
+    for (k, v) in [("session_id", id.as_str()), ("hook_event_name", "Notification"), ("message", "A session needs your permission"), ("notification_type", "permission_prompt")] {
+        assert_eq!(got[k], v, "{got}");
+    }
     assert!(cwd.as_str().unwrap().ends_with("ws"));
     assert!(!h.ws.join("no.json").exists());
     assert!(notices_of(&h).await.notices.is_empty(), "a hook does not turn notices on");

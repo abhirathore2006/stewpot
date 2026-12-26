@@ -98,6 +98,14 @@ enum Cmd {
         #[arg(long)]
         list: bool,
     },
+    /// Look at the hooks a project has for Claude Code or Codex, and approve them for use here.
+    Hooks {
+        #[command(subcommand)]
+        cmd: Option<HooksCmd>,
+        /// Project folder (default: the current directory).
+        #[arg(long, global = true)]
+        workspace: Option<PathBuf>,
+    },
     /// List sessions.
     Sessions {
         /// Only sessions in this workspace.
@@ -355,6 +363,28 @@ struct ServiceArgs {
 }
 
 #[derive(Subcommand)]
+enum HooksCmd {
+    /// List them (the default).
+    List,
+    /// Approve hooks, as they are now. A change to one, or to a file it runs, needs a new approval.
+    Approve {
+        /// IDs from the list; the first characters are enough.
+        ids: Vec<String>,
+        /// Approve all that are listed.
+        #[arg(long, conflicts_with = "ids", required_unless_present = "ids")]
+        all: bool,
+    },
+    /// Take an approval back.
+    Revoke {
+        /// IDs from the list.
+        ids: Vec<String>,
+        /// Revoke all that are listed.
+        #[arg(long, conflicts_with = "ids", required_unless_present = "ids")]
+        all: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum PluginCmd {
     /// Install a plugin from a local folder containing stewpot-plugin.toml.
     Install {
@@ -505,6 +535,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Hooks { cmd, workspace } => hooks(&common, cmd, workspace),
         Cmd::Sessions { workspace, json } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let mut p = serde_json::json!({});
@@ -809,6 +840,68 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     }
     tasks.abort_all();
     Ok(())
+}
+
+fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> Result<std::process::ExitCode> {
+    use stewpot_core::import::{find_hooks, Approvals, FoundHook};
+    let cfg = setup::engine_config(common)?;
+    let ws = stewpot_core::paths::normalize(&std::path::absolute(workspace.unwrap_or_else(|| ".".into()))?);
+    let approvals = Approvals::new(&cfg.data_dir);
+    let mut all: Vec<(&str, FoundHook)> = vec![];
+    let mut not = vec![];
+    for eco in ["claude", "codex"] {
+        let (found, skipped) = find_hooks(eco, &ws, &cfg.home);
+        all.extend(found.into_iter().map(|h| (eco, h)));
+        not.extend(skipped);
+    }
+    let (ids, everything, on) = match cmd.unwrap_or(HooksCmd::List) {
+        HooksCmd::List => (vec![], false, None),
+        HooksCmd::Approve { ids, all } => (ids, all, Some(true)),
+        HooksCmd::Revoke { ids, all } => (ids, all, Some(false)),
+    };
+    if let Some(on) = on {
+        if on && !stewpot_core::config::Trust::new(&cfg.data_dir).is_trusted(&ws) {
+            anyhow::bail!("{} is not trusted; run `stewpot trust` in it first", ws.display());
+        }
+        let mut chosen: Vec<String> = vec![];
+        for want in &ids {
+            let fits: Vec<&String> = all.iter().map(|(_, h)| &h.id).filter(|id| id.starts_with(want.as_str())).collect();
+            match fits[..] {
+                [id] if want.len() >= 6 => chosen.push(id.clone()),
+                [] => anyhow::bail!("no hook here has the ID {want}"),
+                _ => anyhow::bail!("{want} is too short; give at least 6 characters that fit one hook"),
+            }
+        }
+        if everything {
+            chosen = all.iter().map(|(_, h)| h.id.clone()).collect();
+        }
+        std::fs::create_dir_all(&cfg.data_dir)?;
+        approvals.set(&chosen, on)?;
+        all.retain(|(_, h)| chosen.contains(&h.id));
+        not.clear();
+    }
+    let approved = approvals.list();
+    if all.is_empty() && not.is_empty() {
+        println!("no hooks of Claude Code or Codex found for {}", ws.display());
+    }
+    // What the files say goes to a terminal, so without control characters.
+    let clean = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    for (eco, h) in &all {
+        let state = if approved.contains(&h.id) { "approved" } else { "not approved" };
+        println!("{}  {} {}  ({state})", &h.id[..12], h.def.event, clean(h.def.matcher.as_deref().unwrap_or("*")));
+        println!("    runs   {}", clean(&[vec![h.def.command.clone()], h.def.args.clone().unwrap_or_default()].concat().join(" ")));
+        for (file, _) in &h.def.extra.pinned {
+            println!("    file   {}", clean(&file.display().to_string()));
+        }
+        println!("    from   {} (use with --import {eco})", h.file.display());
+    }
+    for (name, why) in &not {
+        println!("not usable: {}: {}", clean(name), clean(why));
+    }
+    if all.iter().any(|(_, h)| !approved.contains(&h.id)) && on.is_none() {
+        println!("\nHooks run outside the sandbox, as you. Read the files above, then `stewpot hooks approve <id>`.");
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {

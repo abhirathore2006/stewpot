@@ -66,6 +66,7 @@ fn hook() -> impl Strategy<Value = HookVerdict> {
     prop::sample::select(vec![
         HookOutcome::Continue,
         HookOutcome::Reject("no".into()),
+        HookOutcome::Ask("sure?".into()),
         HookOutcome::Failed,
     ])
     .prop_map(|outcome| HookVerdict { name: "h".into(), outcome })
@@ -146,8 +147,11 @@ proptest! {
         if is_rejected(&without) {
             prop_assert!(is_rejected(&with));
         }
-        if hs.iter().any(|h| h.outcome != HookOutcome::Continue) {
+        if hs.iter().any(|h| matches!(h.outcome, HookOutcome::Reject(_) | HookOutcome::Failed)) {
             prop_assert!(is_rejected(&with));
+        } else if hs.iter().any(|h| matches!(h.outcome, HookOutcome::Ask(_))) && !is_rejected(&without) {
+            // Asking beats every way of allowing: rules, the reviewer and dangerous mode.
+            prop_assert!(matches!(&with, Decision::NeedsUser(p) if p.by_hook()));
         }
     }
 

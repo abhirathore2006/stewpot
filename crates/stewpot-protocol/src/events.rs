@@ -456,10 +456,14 @@ pub enum EventKind {
         hook: String,
         /// Hook event.
         event: String,
-        /// `continue`, `reject`, `narrow`, `context` or `failed`.
+        /// `continue`, `reject`, `ask`, `narrow`, `context`, `stop`, `failed`, or `go_on` when
+        /// the agent is not to finish yet.
         outcome: String,
         /// Duration in milliseconds.
         duration_ms: u64,
+        /// What the hook says to the user, why it failed, or what it changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     /// A skill body was loaded (SKL-2).
     #[serde(rename = "skill.loaded")]

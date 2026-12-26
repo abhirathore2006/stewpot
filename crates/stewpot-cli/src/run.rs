@@ -510,8 +510,9 @@ impl Client {
                 line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
             }
             EventKind::Error { message, .. } => line(t.red(&format!("error: {}", clean(message)))),
-            EventKind::HookRan { hook, outcome, .. } if outcome != "allow" && outcome != "none" => {
-                line(t.dim(&format!("hook {hook}: {outcome}")))
+            EventKind::HookRan { hook, outcome, message, .. } if outcome != "continue" || message.is_some() => {
+                let why = message.as_deref().map(|m| format!(" ({})", clean(m))).unwrap_or_default();
+                line(t.dim(&format!("hook {}: {outcome}{why}", clean(hook))))
             }
             _ => {}
         }

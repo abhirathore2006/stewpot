@@ -2253,8 +2253,15 @@
               "description": "Hook name.",
               "type": "string"
             },
+            "message": {
+              "description": "What the hook says to the user, why it failed, or what it changed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "outcome": {
-              "description": "`continue`, `reject`, `narrow`, `context` or `failed`.",
+              "description": "`continue`, `reject`, `ask`, `narrow`, `context`, `stop`, `failed`, or `go_on` when\nthe agent is not to finish yet.",
               "type": "string"
             },
             "type": {

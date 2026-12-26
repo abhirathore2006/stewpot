@@ -1211,7 +1211,12 @@ class EventConfigLoaded(EventBase, _EventConfigLoadedOptional):
     items: List[str]
 
 
-class EventHookRan(EventBase):
+class _EventHookRanOptional(TypedDict, total=False):
+    #: What the hook says to the user, why it failed, or what it changed.
+    message: Optional[str]
+
+
+class EventHookRan(EventBase, _EventHookRanOptional):
     """A hook ran (HOOK-5)."""
 
     type: Literal["hook.ran"]
@@ -1222,7 +1227,8 @@ class EventHookRan(EventBase):
     #: Hook event.
     event: str
 
-    #: `continue`, `reject`, `narrow`, `context` or `failed`.
+    #: `continue`, `reject`, `ask`, `narrow`, `context`, `stop`, `failed`, or `go_on` when
+    #: the agent is not to finish yet.
     outcome: str
 
     #: Duration in milliseconds.

@@ -72,12 +72,12 @@ inside the page. Nothing arrives when the app is closed; that would need Web Pus
 
 A `Notification` hook runs a program of yours for each of the first three kinds, also when notices are off. It has the name and
 input of [Claude Code's hook](https://code.claude.com/docs/en/hooks.md): `session_id`, `cwd`, `hook_event_name`, `message` and
-`notification_type`. There is no `transcript_path`. It cannot stop or change a notice.
+`notification_type`, and the other fields [all shared hooks get](hooks-and-plugins.md#input-and-output). It cannot stop or change a notice.
 
 ```toml
 [[hooks]]
 event = "Notification"
-matcher = "permission_prompt"      # optional, a glob for notification_type
+matcher = "permission_prompt"      # optional
 command = "afplay /System/Library/Sounds/Glass.aiff"
 ```
 

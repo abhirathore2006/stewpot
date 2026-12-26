@@ -519,3 +519,31 @@ fn notices_go_where_the_user_says_and_nowhere_else() {
     let o = f.cmd().args(["--remote", "home", "notices", "show"]).output().unwrap();
     assert!(!o.status.success());
 }
+
+/// A project's Claude Code hooks: listed, approved, then they run; a change takes the approval away.
+#[test]
+fn hooks_of_a_project_are_approved_by_hand() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.read", "input": {"path": "README.md"}}]}, {"text": "ok"}]}));
+    let ws = f.ws();
+    std::fs::create_dir_all(ws.join(".claude")).unwrap();
+    // `exit 2` means the same to sh and to cmd.
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{"type": "command", "command": "exit 2"}]}]}});
+    std::fs::write(ws.join(".claude/settings.json"), hooks.to_string()).unwrap();
+    let text = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(&ws).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let run = || text(&["run", "--approve-all", "--import", "claude", "go"]).1;
+    assert!(text(&["hooks"]).1.contains("(not approved)"));
+    let refused = text(&["hooks", "approve", "--all"]);
+    assert!(!refused.0 && refused.1.contains("not trusted"), "{}", refused.1);
+    assert!(text(&["trust"]).0);
+    assert!(!run().contains("blocked by the hook"));
+    let list = text(&["hooks"]).1;
+    let id = list.lines().find(|l| l.contains("PreToolUse")).unwrap().split_whitespace().next().unwrap().to_string();
+    assert!(text(&["hooks", "approve", &id]).1.contains("(approved)"));
+    let out = run();
+    assert!(out.contains("blocked by the hook"), "{out}");
+    std::fs::write(ws.join(".claude/settings.json"), hooks.to_string().replace("exit 2", "exit 2 ")).unwrap();
+    assert!(!run().contains("blocked by the hook"));
+}

@@ -89,6 +89,7 @@ impl ApprovalToken {
 pub struct PendingUser {
     action: Action,
     reason: Option<String>,
+    by_hook: bool,
 }
 
 /// A call waiting for the reviewer model's verdict.
@@ -117,6 +118,8 @@ pub enum HookOutcome {
     Continue,
     /// Reject, with a reason.
     Reject(String),
+    /// Ask the user first, with a reason, whatever a rule, the mode or the reviewer would say.
+    Ask(String),
     /// The hook crashed or timed out. Treated as a rejection (HOOK-4).
     Failed,
 }
@@ -254,10 +257,14 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
         return reject(Source::Capability, why);
     }
 
-    // 3. Hooks can only reject.
+    // 3. Hooks can only reject, or have the user asked.
+    let mut ask = None;
     for h in hooks {
         match &h.outcome {
             HookOutcome::Continue => {}
+            HookOutcome::Ask(why) => {
+                ask.get_or_insert_with(|| if why.trim().is_empty() { format!("hook {} asks", h.name) } else { format!("hook {}: {why}", h.name) });
+            }
             HookOutcome::Reject(why) => return reject(Source::Hook { name: h.name.clone() }, why.clone()),
             HookOutcome::Failed => {
                 return reject(Source::Hook { name: h.name.clone() }, "hook failed; rejecting")
@@ -265,7 +272,14 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
         }
     }
 
-    // 4 and 5. Allow rules, then the mode's fallback.
+    match (ask, by_rules_and_mode(policy, action)) {
+        (_, d @ Decision::Rejected(_)) | (None, d) => d,
+        (reason, _) => Decision::NeedsUser(PendingUser { action: action.clone(), reason, by_hook: true }),
+    }
+}
+
+/// 4 and 5. Allow rules, then the mode's fallback.
+fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
     let allowed = policy.allow.first_match(action).map(|r| r.id.clone());
     match policy.mode {
         Mode::Plan => {
@@ -277,7 +291,7 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
         }
         Mode::Manual => match allowed {
             Some(rule) => approve(policy, action, Source::AllowRule { rule }),
-            None => Decision::NeedsUser(PendingUser { action: action.clone(), reason: None }),
+            None => Decision::NeedsUser(PendingUser { action: action.clone(), reason: None, by_hook: false }),
         },
         Mode::Auto => {
             // Destructive calls are always reviewed, even when an allow rule matches (POL-15).
@@ -304,7 +318,17 @@ impl PendingUser {
         &self.action
     }
 
-    /// Why the reviewer passed the call to the user, when it gave a reason.
+    /// Whether a hook wants the user asked. An earlier answer for the session does not count then.
+    pub fn by_hook(&self) -> bool {
+        self.by_hook
+    }
+
+    /// A hook that runs before the user is asked refused the call.
+    pub fn refuse(self, hook: &str, why: &str) -> Decision {
+        reject(Source::Hook { name: hook.into() }, why)
+    }
+
+    /// Why the reviewer or a hook passed the call to the user, when it gave a reason.
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
     }
@@ -337,7 +361,7 @@ impl PendingReview {
             ReviewerVerdict::Allow => approve(policy, &self.action, Source::Reviewer),
             ReviewerVerdict::Reject(why) => reject(Source::Reviewer, why),
             ReviewerVerdict::Escalate(why) => {
-                Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()) })
+                Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()), by_hook: false })
             }
             ReviewerVerdict::Failed(why) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
         }

@@ -27,7 +27,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | MCP servers | **Untrusted** by default | `trust = "untrusted"` unless the user marks them trusted. |
 | Client-side tool results, hook output | **Untrusted data** (CSEC-13) | Labelled before the model sees them. |
 | Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
-| Imported config from other harnesses | Instructions and deny rules only | Their allow rules, hooks and MCP servers are reported, never applied. |
+| Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
 | Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
 
 ## Trust boundaries
@@ -92,7 +92,9 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Prompt injection makes the model read secrets | The default deny list (SSH, GPG, AWS, Google Cloud, Kubernetes and Docker credentials, the Stewpot data dir) applies in **every** mode, including dangerous, and is checked against paths a shell command reads as well as tool paths. |
 | Injection makes the model run destructive commands | Manual mode asks the user. Auto mode asks a separate reviewer model that sees the user's own requests, not the injected content, and fails closed. Plan mode offers read-only tools only. |
 | Injected text poses as the user | Content is tagged with provenance. Anything not from the user or the harness is wrapped in an `<untrusted>` label in context. |
-| Hooks used to grant permissions | Hooks can reject or add labelled context; they cannot approve. |
+| Hooks used to grant permissions | Hooks can reject, have the user asked, or add labelled context; they cannot approve, whichever format they use. An input they change goes through the whole check again, once. |
+| A repository brings hooks that run on this computer | They are only listed until the folder is trusted and the user approves each one. An approval covers the declaration and the scripts it names, by hash, and the hashes are checked before every run, so neither a pull nor the agent can change what runs. |
+| A broken safety hook lets calls through | A tool hook that fails, times out or gives an answer that cannot be read rejects the call. Matchers and conditions that cannot be read match. |
 | Repeated calls or runaway loops | Step, token, cost, wall-clock and turn budgets; stuck detection after 3 identical calls; pause after 3 rejections in a row. |
 | Secrets echoed in tool output | Known secret values are redacted from tool output before it is logged or sent to the model. |
 
@@ -146,6 +148,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Redaction is by value.** Only secrets the broker knows, at least 6 characters long, are redacted. Encoded or partial secrets pass through.
 - **MCP over HTTP has no credential support yet**, and the 2026-07-28 revision handshake was written from the brief, not the final spec.
 - **Token agent binding** is verified at the transport but not yet passed to the engine.
+- **An approved hook's own imports are not checked.** Only the files its command names are pinned, not what those load, nor programs outside the project and the home folder.
 - **Plugin hooks run unsandboxed**, like all hooks; the program allowlist and hash pin are the only gate.
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Schedules store the creator's mode and scopes but not their rules or tool set** (SCH-7 partly met).

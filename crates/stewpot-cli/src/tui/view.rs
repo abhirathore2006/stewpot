@@ -559,8 +559,9 @@ impl App {
                 self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));
             }
             EventKind::Error { message, .. } => self.error(message),
-            EventKind::HookRan { hook, outcome, .. } if matches!(outcome.as_str(), "reject" | "failed" | "narrow") => {
-                self.note(&format!("Hook {hook}: {outcome}"));
+            EventKind::HookRan { hook, outcome, message, .. } if message.is_some() || matches!(outcome.as_str(), "reject" | "failed" | "narrow") => {
+                let why = message.as_deref().map(|m| format!(". {}", fit(&clean(m), 200))).unwrap_or_default();
+                self.note(&format!("Hook {}: {outcome}{why}", fit(&clean(hook), 80)));
             }
             EventKind::SkillLoaded { name, .. } => self.note(&format!("Using the {name} skill.")),
             EventKind::MessageReceived { from, text, .. } => self.note(&format!("Message from {from}: {}", fit(&clean(text), 200))),

@@ -196,19 +196,10 @@ fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
 }
 
 /// Run the session's `Notification` hooks. They cannot stop or change a notice.
-async fn hooks(s: &Session, kind: NoticeType, agent: Option<&str>) {
-    let name = kind.as_str();
-    for h in crate::hooks::matching(&s.cfg.hooks, HOOK, Some(name)) {
-        let payload = json!({
-            "session_id": s.id,
-            "cwd": s.env.workspace.display().to_string(),
-            "hook_event_name": HOOK,
-            "message": message(kind, agent),
-            "notification_type": name,
-        });
-        let run = crate::hooks::run_hook(h, &payload, &s.env.workspace).await;
-        s.emit(run.event(HOOK), EventMeta::default());
-    }
+async fn hooks(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NoticeType, agent: Option<&str>) {
+    let input = json!({"message": message(kind, agent), "notification_type": kind.as_str()});
+    let moment = crate::hooks::Moment { shared: Some((HOOK, input)), subject: vec![kind.as_str().into()], ..Default::default() };
+    crate::hooks::fire(rt, s, &EventMeta::default(), &Default::default(), moment).await;
 }
 
 /// The agent a session works for, by the name the user knows.
@@ -238,7 +229,7 @@ pub(crate) fn approval_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &s
             let open = lock(&s.approvals);
             q.iter().any(|n| n.notice.session_id.as_ref() == Some(&s.id) && open.contains_key(&n.key))
         });
-        hooks(&s, NoticeType::PermissionPrompt, agent.as_deref()).await;
+        hooks(&rt, &s, NoticeType::PermissionPrompt, agent.as_deref()).await;
     });
 }
 
@@ -262,7 +253,8 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
     let raised = Raised { kind: NoticeType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key };
     raise(rt, raised, |q| lately(q, NoticeType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
     let s = s.clone();
-    tokio::spawn(async move { hooks(&s, NoticeType::BudgetExceeded, agent.as_deref()).await });
+    let rt = rt.clone();
+    tokio::spawn(async move { hooks(&rt, &s, NoticeType::BudgetExceeded, agent.as_deref()).await });
 }
 
 /// A scheduled run could not start or did not end well.
@@ -272,7 +264,7 @@ pub(crate) async fn run_failed(rt: &Arc<Runtime>, owner: &str, schedule: &str, s
     let raised = Raised { kind: NoticeType::ScheduledRunFailed, owner, agent: Some(agent.clone()), session, key: new_id("run") };
     raise(rt, raised, |q| lately(q, NoticeType::ScheduledRunFailed, Some(&agent), None));
     if let Some(s) = live {
-        hooks(&s, NoticeType::ScheduledRunFailed, Some(&agent)).await;
+        hooks(rt, &s, NoticeType::ScheduledRunFailed, Some(&agent)).await;
     }
 }
 
