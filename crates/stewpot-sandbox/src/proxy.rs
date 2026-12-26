@@ -14,6 +14,9 @@
 //! The sandbox backends confine the command so that the proxy port is its only network
 //! destination; the proxy is the only thing that talks to the outside.
 //!
+//! A command that may use stored credentials gets a proxy of its own, which also adds them (see
+//! `intercept`). It ends with the command.
+//!
 //! The proxy stops when its [`ProxyHandle`] is dropped.
 
 use std::collections::{BTreeSet, HashMap};
@@ -23,10 +26,13 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use rand::Rng as _;
-use stewpot_core::sandbox::SandboxError;
+use stewpot_core::credentials::CredentialAccess;
+use stewpot_core::sandbox::{NetworkAccess, SandboxError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
+
+use crate::intercept::Interceptor;
 
 /// User name the proxy expects in `Proxy-Authorization`.
 pub const PROXY_USER: &str = "stewpot";
@@ -100,6 +106,10 @@ impl HostAllowlist {
 
 struct State {
     allow: HostAllowlist,
+    /// Every host is allowed.
+    any: bool,
+    /// Adds credentials, for the hosts they are for.
+    credentials: Option<Arc<Interceptor>>,
     /// The expected `Proxy-Authorization` header value.
     expected_auth: String,
 }
@@ -111,6 +121,8 @@ pub struct ProxyHandle {
     token: String,
     allow: HostAllowlist,
     cancel: CancellationToken,
+    /// More variables for the command.
+    env: Vec<(String, String)>,
     /// The private network namespace the proxy listens in, if any.
     #[cfg(target_os = "linux")]
     netns: Option<crate::netns::NetNs>,
@@ -152,6 +164,7 @@ impl ProxyHandle {
         ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
             .iter()
             .flat_map(|k| [(k.to_string(), url.clone()), (k.to_ascii_lowercase(), url.clone())])
+            .chain(self.env.iter().cloned())
             .collect()
     }
 }
@@ -194,7 +207,7 @@ impl HostFilterProxy {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, hosts)
+        Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, |port| Self::prepare(hosts, port))
     }
 
     /// Like [`start_on_thread`](Self::start_on_thread), listening on loopback inside a new
@@ -206,9 +219,43 @@ impl HostFilterProxy {
         S: AsRef<str>,
     {
         let (ns, listener) = crate::netns::NetNs::create()?;
-        let (mut handle, port) = Self::serve_on_thread(listener, hosts)?;
+        let (mut handle, port) = Self::serve_on_thread(listener, |port| Self::prepare(hosts, port))?;
         handle.netns = Some(ns);
         Ok((handle, port))
+    }
+
+    /// A proxy for one command, which adds the credentials it may use. It ends with the command.
+    pub(crate) fn start_for(network: &NetworkAccess, access: &CredentialAccess, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+        let start = || -> io::Result<ProxyHandle> {
+            let hosts = match network {
+                NetworkAccess::Hosts(h) => h.clone(),
+                _ => vec![],
+            };
+            let (adds, files) = Interceptor::new(access.gate.clone())?;
+            let adds = Arc::new(adds);
+            access.keep(files);
+            let make = |port| {
+                let (mut handle, mut state) = Self::prepare(&hosts, port);
+                handle.env = adds.env().to_vec();
+                if let Some(s) = Arc::get_mut(&mut state) {
+                    s.any = *network == NetworkAccess::Any;
+                    s.credentials = Some(adds);
+                }
+                (handle, state)
+            };
+            #[cfg(target_os = "linux")]
+            if isolated {
+                let (ns, listener) = crate::netns::NetNs::create()?;
+                let (mut handle, _) = Self::serve_on_thread(listener, make)?;
+                handle.netns = Some(ns);
+                return Ok(handle);
+            }
+            let _ = isolated;
+            Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
+        };
+        let handle = Arc::new(start().map_err(|e| SandboxError(format!("cannot start the proxy for credentials: {e}")))?);
+        access.keep(handle.clone());
+        Ok(handle)
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -220,13 +267,9 @@ impl HostFilterProxy {
         Err(io::Error::new(io::ErrorKind::Unsupported, "network namespaces need Linux"))
     }
 
-    fn serve_on_thread<I, S>(std_listener: std::net::TcpListener, hosts: I) -> io::Result<(ProxyHandle, u16)>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
+    fn serve_on_thread(std_listener: std::net::TcpListener, make: impl FnOnce(u16) -> (ProxyHandle, Arc<State>)) -> io::Result<(ProxyHandle, u16)> {
         std_listener.set_nonblocking(true)?;
-        let (handle, state) = Self::prepare(hosts, std_listener.local_addr()?.port());
+        let (handle, state) = make(std_listener.local_addr()?.port());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let cancel = handle.cancel.clone();
         std::thread::Builder::new().name(format!("stewpot-proxy-{}", handle.port)).spawn(move || {
@@ -249,12 +292,13 @@ impl HostFilterProxy {
         let allow = HostAllowlist::new(hosts);
         let token: String =
             rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
-        let state = Arc::new(State { allow: allow.clone(), expected_auth: basic_auth(&token) });
+        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, expected_auth: basic_auth(&token) });
         let handle = ProxyHandle {
             port,
             token,
             allow,
             cancel: CancellationToken::new(),
+            env: vec![],
             #[cfg(target_os = "linux")]
             netns: None,
         };
@@ -511,7 +555,14 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         }
     };
 
-    if !state.allow.matches(&host) {
+    let open = state.any || state.allow.matches(&host);
+    if let Some(adds) = state.credentials.as_ref().filter(|a| connect && a.takes(&normalize_host(&host), port)) {
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+        let (read, write) = client.into_split();
+        let stream = tokio::io::join(std::io::Cursor::new(rest).chain(read), write);
+        return adds.clone().serve(stream, normalize_host(&host), port, open).await;
+    }
+    if !open {
         tracing::info!(host = %host, port, "egress proxy denied host");
         return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
     }

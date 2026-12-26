@@ -33,6 +33,7 @@ pub mod reviewer;
 pub mod reviewer_eval;
 pub mod sandbox;
 pub mod scratch;
+pub mod credentials;
 pub mod secrets;
 pub mod session;
 pub mod store;

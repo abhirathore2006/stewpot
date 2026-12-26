@@ -977,6 +977,7 @@ impl App {
         let what = match a.tool.as_str() {
             "core.shell" => "Run this command?".to_string(),
             "core.edit" => "Change this file?".to_string(),
+            "credential" => "Let the command use this credential?".to_string(),
             t => format!("Allow {}?", clean(t)),
         };
         let mut head = vec![bold(what)];

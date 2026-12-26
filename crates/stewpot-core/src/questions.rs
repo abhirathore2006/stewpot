@@ -69,13 +69,13 @@ pub struct OpenQuestion {
 pub(crate) struct Clock(Mutex<(Duration, usize, Option<Instant>)>);
 
 impl Clock {
-    fn start(&self) {
+    pub(crate) fn start(&self) {
         let mut c = lock(&self.0);
         c.1 += 1;
         c.2.get_or_insert_with(Instant::now);
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let mut c = lock(&self.0);
         c.1 -= 1;
         if c.1 == 0 {
@@ -84,7 +84,7 @@ impl Clock {
         }
     }
 
-    fn waited(&self) -> Duration {
+    pub(crate) fn waited(&self) -> Duration {
         let c = lock(&self.0);
         c.0 + c.2.map_or(Duration::ZERO, |t| t.elapsed())
     }

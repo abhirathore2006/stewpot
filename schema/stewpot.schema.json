@@ -2180,6 +2180,39 @@
           "type": "object"
         },
         {
+          "description": "A stored credential was added to a command's request, which the command itself never saw.",
+          "properties": {
+            "host": {
+              "description": "Host it went to.",
+              "type": "string"
+            },
+            "method": {
+              "description": "Method of the request.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path, without the query.",
+              "type": "string"
+            },
+            "type": {
+              "const": "credential.used",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "method",
+            "host",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The mode changed (PROTO-10).",
           "properties": {
             "from": {
@@ -4667,6 +4700,13 @@
           },
           "type": "array"
         },
+        "credentials": {
+          "description": "Names of credentials the user stored that shell commands of this session may use without\nhaving them. Needs the administer scope and a sandbox. None by default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "deny": {
           "default": [],
           "description": "Extra deny rules.",
@@ -5807,6 +5847,7 @@
     "approval.resolved",
     "question.requested",
     "question.resolved",
+    "credential.used",
     "mode.changed",
     "config.changed",
     "config.loaded",

@@ -111,6 +111,8 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
     let mut params = pmeta.params.clone();
     params.name = None;
     params.idempotency_key = None;
+    // The user gave them to the parent, not to what it starts.
+    params.credentials = vec![];
     params.tools = Some(allowed.clone());
     params.mode = Some(mode);
     params.model = Some(model.clone());

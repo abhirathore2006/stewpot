@@ -8,6 +8,7 @@
 //! - [`TokenIssuer::create_login_code`] and [`TokenIssuer::sign_in`] sign a browser in
 //!   with a one-time link; each [`Device`] can be revoked.
 //! - [`set_model_key`] keeps a key for a model provider.
+//! - [`Credential`] is one that agents' commands may use without having it.
 //! - [`McpSignIn`] is the user's sign-in to one MCP server.
 //! - [`set_remote`] keeps this computer's sign-ins to Stewpot on other computers.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
@@ -18,6 +19,7 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+mod credentials;
 mod error;
 mod files;
 mod headers;
@@ -29,6 +31,7 @@ mod remotes;
 mod token;
 mod web;
 
+pub use credentials::{add_credential, credentials, remove_credential, Credential, CredentialForm};
 pub use error::AuthError;
 pub use headers::{check_host, check_host_with, check_origin};
 pub use keys::{model_key, set_model_key, ModelKey};

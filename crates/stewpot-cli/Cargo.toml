@@ -19,6 +19,7 @@ stewpot-core.workspace = true
 stewpot-protocol.workspace = true
 stewpot-providers.workspace = true
 stewpot-mcp.workspace = true
+stewpot-net.workspace = true
 stewpot-sandbox.workspace = true
 stewpot-server.workspace = true
 anyhow.workspace = true
@@ -45,4 +46,4 @@ libc = "0.2"
 tempfile.workspace = true
 serde_json.workspace = true
 vt100 = "0.15"
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen.workspace = true

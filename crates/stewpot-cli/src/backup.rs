@@ -62,9 +62,9 @@ pub fn backup(common: &Common, file: &Path, with_secrets: bool) -> Result<()> {
         eprintln!("warning: left out {}", clean(s));
     }
     if with_secrets {
-        eprintln!("It holds your access tokens, signed-in browsers, model keys and ChatGPT sign-in. Whoever has it can act as you.");
+        eprintln!("It holds your access tokens, signed-in browsers, model keys, credentials and ChatGPT sign-in. Whoever has it can act as you.");
     } else {
-        eprintln!("Left out: access tokens, signed-in browsers, model keys and the ChatGPT sign-in (--with-secrets adds them).");
+        eprintln!("Left out: access tokens, signed-in browsers, model keys, credentials and the ChatGPT sign-in (--with-secrets adds them).");
     }
     eprintln!("Your project folders are not in it. What was said in sessions, and what you wrote into config.toml, is.");
     Ok(())

@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::paths::{normalize, to_policy_path};
-use crate::sandbox::{run_command, CommandSpec, ExecOutput, Sandbox, SandboxProfile};
+use crate::sandbox::{run_command_waiting, CommandSpec, ExecOutput, Sandbox, SandboxProfile};
 use crate::secrets::SecretsBroker;
 
 /// The environment a planner resolves paths against.
@@ -237,7 +237,8 @@ impl ToolContext {
             cmd.env.insert(k.into(), tmp_s.clone());
         }
         let wrapped = self.sandbox.wrap(cmd, &self.profile).map_err(|e| ToolError::Failed(e.to_string()))?;
-        run_command(&wrapped, &self.profile.limits, &self.cancel, self.output.clone())
+        let waited = || self.profile.credentials.as_ref().map_or(Duration::ZERO, |c| c.gate.waited());
+        run_command_waiting(&wrapped, &self.profile.limits, &self.cancel, self.output.clone(), &waited)
             .await
             .map_err(|e| ToolError::Failed(format!("could not start process: {e}")))
     }

@@ -42,6 +42,7 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-fat",
 jsonschema = { version = "0.18", default-features = false, features = ["draft201909", "draft202012"] }
 proptest = "1"
 rand = "0.8"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 rquickjs = "0.15"
 regex = "1"
 url = "2"

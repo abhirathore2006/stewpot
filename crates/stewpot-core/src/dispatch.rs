@@ -416,6 +416,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     if !p.mcp_servers.is_empty() && !client.has(Scope::Administer) {
         return Err(RpcError::forbidden("bringing MCP servers needs the administer scope; add them to the configuration of the computer that runs Stewpot instead"));
     }
+    crate::credentials::check(rt, client, &p.credentials)?;
     // An allow rule answers approvals in advance.
     if !p.allow.is_empty() && !client.has(Scope::AnswerApprovals) {
         return Err(RpcError::forbidden("allow rules need the answer_approvals scope"));
@@ -549,6 +550,9 @@ async fn fork_from(
     meta.session_id = id.clone();
     meta.name = None;
     meta.params.idempotency_key = None;
+    // The user gave them to that session, and answered for that one.
+    meta.params.credentials = vec![];
+    meta.session_approved.retain(|a| !a.starts_with(crate::credentials::APPROVED));
     meta.created_at = now();
     meta.closed = false;
     meta.scratch = None;

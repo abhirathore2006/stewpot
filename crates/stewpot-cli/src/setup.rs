@@ -79,10 +79,11 @@ pub fn providers(common: &Common) -> Result<ProviderRegistry> {
 }
 
 /// Secrets that tools may ask for, and all those that must not show up in what sessions keep: the
-/// tokens of MCP servers too, which no tool can ask for.
+/// tokens of MCP servers and the credentials of commands too, which no tool can ask for.
 struct Secrets {
     env: stewpot_core::secrets::EnvSecrets,
     sign_ins: stewpot_mcp::SignIns,
+    credentials: crate::credentials::Stored,
 }
 
 impl stewpot_core::secrets::SecretsBroker for Secrets {
@@ -91,7 +92,7 @@ impl stewpot_core::secrets::SecretsBroker for Secrets {
     }
 
     fn known_values(&self) -> Vec<String> {
-        [self.env.known_values(), self.sign_ins.secrets()].concat()
+        [self.env.known_values(), self.sign_ins.secrets(), self.credentials.secrets()].concat()
     }
 }
 
@@ -126,7 +127,8 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
     }
     let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
-    cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone() });
+    cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone(), credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
+    cfg.credentials = Some(Arc::new(crate::credentials::Stored(cfg.data_dir.clone())));
     if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir) {
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
     }

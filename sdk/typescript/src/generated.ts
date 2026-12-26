@@ -861,6 +861,19 @@ export interface EventQuestionResolved extends EventBase {
   answer?: string | null;
 }
 
+/** A stored credential was added to a command's request, which the command itself never saw. */
+export interface EventCredentialUsed extends EventBase {
+  type: "credential.used";
+  /** Its name. */
+  name: string;
+  /** Method of the request. */
+  method: string;
+  /** Host it went to. */
+  host: string;
+  /** Path, without the query. */
+  path: string;
+}
+
 /** The mode changed (PROTO-10). */
 export interface EventModeChanged extends EventBase {
   type: "mode.changed";
@@ -1057,6 +1070,7 @@ export type Event =
   | EventApprovalResolved
   | EventQuestionRequested
   | EventQuestionResolved
+  | EventCredentialUsed
   | EventModeChanged
   | EventConfigChanged
   | EventConfigLoaded
@@ -1781,6 +1795,11 @@ export interface SessionCreateParams {
   budgets?: Budgets;
   /** Configuration sources to load. Empty means none (SDK-15). */
   config_sources?: ConfigSource[];
+  /**
+   * Names of credentials the user stored that shell commands of this session may use without
+   * having them. Needs the administer scope and a sandbox. None by default.
+   */
+  credentials?: string[];
   /** Extra deny rules. */
   deny?: RuleSpec[];
   /** Flag settings (SDK session option). */
@@ -2218,6 +2237,7 @@ export const EVENT_TYPES = [
   "approval.resolved",
   "question.requested",
   "question.resolved",
+  "credential.used",
   "mode.changed",
   "config.changed",
   "config.loaded",

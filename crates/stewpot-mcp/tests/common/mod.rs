@@ -57,6 +57,7 @@ pub fn ctx() -> ToolContext {
         },
         sandbox: Arc::new(NoSandbox),
         profile: SandboxProfile {
+            credentials: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

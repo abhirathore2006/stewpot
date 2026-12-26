@@ -29,7 +29,7 @@ pub enum ApprovalCmd {
 
 /// Whether a Stewpot started this command, directly or through others: then an agent runs it.
 #[cfg(unix)]
-fn run_by_an_agent() -> bool {
+pub fn run_by_an_agent() -> bool {
     // SAFETY: always succeeds and touches no memory.
     let mut pid = unsafe { libc::getppid() }.to_string();
     #[cfg(not(target_os = "linux"))]
@@ -67,7 +67,7 @@ fn run_by_an_agent() -> bool {
 }
 
 #[cfg(not(unix))]
-fn run_by_an_agent() -> bool {
+pub fn run_by_an_agent() -> bool {
     false
 }
 

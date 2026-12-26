@@ -7,6 +7,7 @@ mod approvals;
 mod artifacts;
 mod backup;
 mod connect;
+mod credentials;
 mod mcp;
 mod memory;
 mod notices;
@@ -166,6 +167,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: webhook::WebhookCmd,
     },
+    /// Keep keys that agents' commands can use without ever having them.
+    Credentials {
+        #[command(subcommand)]
+        cmd: credentials::CredentialCmd,
+    },
     /// List MCP servers, and sign in to those that need it.
     Mcp {
         #[command(subcommand)]
@@ -188,14 +194,14 @@ enum Cmd {
     },
     /// Back up sessions, agents, tasks, schedules, artifacts, memory, plugins and settings.
     ///
-    /// Works while the service runs. Access tokens, signed-in browsers, model keys and the ChatGPT
+    /// Works while the service runs. Access tokens, signed-in browsers, model keys, credentials and the ChatGPT
     /// sign-in are left out unless you pass --with-secrets. Never included: your project folders and
     /// scratchpads. Always included: what was said in sessions, links to published artifacts, and
     /// config.toml as it is, with any password you wrote into it.
     Backup {
         /// File to write, or `-` for the standard output. An existing file is never replaced.
         file: PathBuf,
-        /// Also include access tokens, signed-in browsers, model keys and the ChatGPT sign-in.
+        /// Also include access tokens, signed-in browsers, model keys, credentials and the ChatGPT sign-in.
         /// Whoever gets such a file can act as you.
         #[arg(long)]
         with_secrets: bool,
@@ -699,6 +705,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Notices { cmd } => {
             notices::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Credentials { cmd } => {
+            credentials::main(&common, cmd)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Webhook { cmd } => {

@@ -322,7 +322,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, cancel:
     let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..Default::default() };
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let start = Instant::now();
-    let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), |is_err, bytes| {
+    let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), &|| std::time::Duration::ZERO, |is_err, bytes| {
         let to = if is_err { &mut stderr } else { &mut stdout };
         to.extend_from_slice(&bytes[..bytes.len().min(MAX_OUTPUT.saturating_sub(to.len()))]);
     })

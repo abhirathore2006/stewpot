@@ -399,6 +399,7 @@ impl Session {
             write_roots,
             deny_paths,
             network,
+            credentials: None,
             limits: ResourceLimits {
                 cpu_secs: None,
                 memory_bytes: None,
@@ -740,6 +741,8 @@ pub async fn open_session(
     let sandbox_name = rt.cfg.sandbox.name().to_string();
     let mut prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
     prompt.push_str(&crate::toolsearch::notice(&tools).unwrap_or_default());
+
+    prompt.push_str(&crate::credentials::notice(rt, &meta.params.credentials));
 
     let resumed = matches!(kind, OpenKind::Resume { .. });
     let session = Arc::new(Session {

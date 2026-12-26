@@ -95,6 +95,9 @@ pub struct RunArgs {
     /// Stop after this much spend, in USD.
     #[arg(long)]
     pub max_cost: Option<f64>,
+    /// Let its shell commands use this stored credential, without seeing it. May be repeated.
+    #[arg(long = "credential", value_name = "NAME")]
+    pub credentials: Vec<String>,
     /// Accept running auto or dangerous mode without a sandbox (SBX-7).
     #[arg(long)]
     pub acknowledge_no_sandbox: bool,
@@ -795,6 +798,7 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         "review_all": a.review_all,
         "config_sources": sources,
         "acknowledge_no_sandbox": a.acknowledge_no_sandbox,
+        "credentials": a.credentials,
         "budgets": {"max_tokens": a.max_tokens, "max_cost_usd": a.max_cost},
     });
     if let Some(m) = a.mode {

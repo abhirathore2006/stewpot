@@ -18,6 +18,7 @@
 #![warn(missing_docs)]
 
 mod bubblewrap;
+mod intercept;
 #[cfg(target_os = "linux")]
 mod netns;
 mod paths;

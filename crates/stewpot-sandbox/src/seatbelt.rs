@@ -30,7 +30,7 @@ use std::sync::Arc;
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
 use crate::paths::{canonicalize_lossy, rule_forms};
-use crate::proxy::ProxyPool;
+use crate::proxy::{HostFilterProxy, ProxyPool};
 
 /// Location of `sandbox-exec` on macOS.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -191,6 +191,8 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
     // Network.
     let hosts_port = match &profile.network {
         NetworkAccess::Hosts(h) if !h.is_empty() => proxy_port,
+        // The proxy lets through what a credential fits, also when no host is allowed.
+        NetworkAccess::Hosts(_) | NetworkAccess::None if profile.credentials.is_some() => proxy_port,
         _ => None,
     };
     match (&profile.network, hosts_port) {
@@ -199,7 +201,7 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
             p.push_str(&mach_rule(TLS_MACH_SERVICES));
             p.push_str(&mach_rule(NET_MACH_SERVICES));
         }
-        (NetworkAccess::Hosts(_), Some(port)) => {
+        (_, Some(port)) => {
             p.push_str("(deny network*)\n");
             p.push_str(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n"));
             p.push_str(&mach_rule(TLS_MACH_SERVICES));
@@ -290,8 +292,9 @@ impl Sandbox for SeatbeltSandbox {
         if !self.exec.is_file() {
             return Err(SandboxError(format!("{} not found; the seatbelt backend needs macOS", self.exec.display())));
         }
-        let proxy = match &profile.network {
-            NetworkAccess::Hosts(h) if !h.is_empty() => Some(self.proxies.get(h)?),
+        let proxy = match (&profile.credentials, &profile.network) {
+            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, false)?),
+            (None, NetworkAccess::Hosts(h)) if !h.is_empty() => Some(self.proxies.get(h)?),
             _ => None,
         };
         let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
@@ -326,6 +329,7 @@ mod tests {
 
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
+            credentials: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

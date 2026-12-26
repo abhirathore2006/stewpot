@@ -2042,6 +2042,7 @@ dependencies = [
  "stewpot-auth",
  "stewpot-core",
  "stewpot-mcp",
+ "stewpot-net",
  "stewpot-protocol",
  "stewpot-providers",
  "stewpot-sandbox",
@@ -2170,12 +2171,23 @@ dependencies = [
 name = "stewpot-sandbox"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
+ "bytes",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "rand 0.8.8",
+ "rcgen",
+ "reqwest",
  "stewpot-core",
+ "stewpot-net",
  "tempfile",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
 ]

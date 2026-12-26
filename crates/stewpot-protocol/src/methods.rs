@@ -289,6 +289,10 @@ pub struct SessionCreateParams {
     /// one with a command is a program that runs as the user, outside the sandbox.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
+    /// Names of credentials the user stored that shell commands of this session may use without
+    /// having them. Needs the administer scope and a sandbox. None by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
     /// Acknowledge that no sandbox backend is available (SBX-7).
     #[serde(default)]
     pub acknowledge_no_sandbox: bool,

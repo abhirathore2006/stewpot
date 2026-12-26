@@ -1181,6 +1181,24 @@ class EventQuestionResolved(EventBase, _EventQuestionResolvedOptional):
     request_id: str
 
 
+class EventCredentialUsed(EventBase):
+    """A stored credential was added to a command's request, which the command itself never saw."""
+
+    type: Literal["credential.used"]
+
+    #: Its name.
+    name: str
+
+    #: Method of the request.
+    method: str
+
+    #: Host it went to.
+    host: str
+
+    #: Path, without the query.
+    path: str
+
+
 _EventModeChangedRequired = TypedDict(
     "_EventModeChangedRequired",
     {
@@ -1446,6 +1464,7 @@ Event = Union[
     "EventApprovalResolved",
     "EventQuestionRequested",
     "EventQuestionResolved",
+    "EventCredentialUsed",
     "EventModeChanged",
     "EventConfigChanged",
     "EventConfigLoaded",
@@ -2429,6 +2448,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Configuration sources to load. Empty means none (SDK-15).
     config_sources: List[ConfigSource]
 
+    #: Names of credentials the user stored that shell commands of this session may use without
+    #: having them. Needs the administer scope and a sandbox. None by default.
+    credentials: List[str]
+
     #: Extra deny rules.
     deny: List[RuleSpec]
 
@@ -3000,6 +3023,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "approval.resolved",
     "question.requested",
     "question.resolved",
+    "credential.used",
     "mode.changed",
     "config.changed",
     "config.loaded",
@@ -3039,6 +3063,7 @@ EventType = Literal[
     "approval.resolved",
     "question.requested",
     "question.resolved",
+    "credential.used",
     "mode.changed",
     "config.changed",
     "config.loaded",

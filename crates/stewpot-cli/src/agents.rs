@@ -138,6 +138,9 @@ pub struct CreateArgs {
     /// Let that leader approve destructive actions and publishing too.
     #[arg(long, requires = "leader")]
     leader_destructive: bool,
+    /// Let its shell commands use this stored credential, without seeing it. May be repeated.
+    #[arg(long = "credential", value_name = "NAME")]
+    credentials: Vec<String>,
     /// Accept auto or dangerous mode without a sandbox.
     #[arg(long)]
     acknowledge_no_sandbox: bool,
@@ -172,6 +175,7 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
             let leader = a.leader.map(|l| json!({"agent": l, "destructive": a.leader_destructive}));
             let session = json!({
                 "workspace": ws, "mode": a.mode, "model": a.model, "reviewer_model": a.reviewer_model,
+                "credentials": a.credentials,
                 "budgets": {"max_cost_usd": a.max_cost, "max_tokens": a.max_tokens},
                 "acknowledge_no_sandbox": a.acknowledge_no_sandbox, "config_sources": [{"kind": "user"}, {"kind": "project"}],
             });

@@ -1284,10 +1284,10 @@ async fn handle_call(
 }
 
 /// The service stopped before anyone answered.
-struct Postponed;
+pub(crate) struct Postponed;
 
 #[allow(clippy::too_many_arguments)]
-async fn ask_user(
+pub(crate) async fn ask_user(
     rt: &Arc<Runtime>,
     s: &Arc<Session>,
     meta: &EventMeta,
@@ -1374,9 +1374,11 @@ pub(crate) fn goes_on(s: &Session) {
     if !lock(&s.approvals).is_empty() || !lock(&s.questions).is_empty() {
         return;
     }
+    // A command in the background can ask when no turn runs.
+    let turn = lock(&s.turn).is_some();
     let mut live = lock(&s.live);
     if let Some(t) = live.waiting_since.take() {
-        live.state = SessionState::Running;
+        live.state = if turn { SessionState::Running } else { SessionState::Idle };
         live.waited += t.elapsed();
     }
 }
@@ -1417,7 +1419,7 @@ async fn execute(
     token: policy::ApprovalToken,
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
-    let profile = s.profile_for(spec);
+    let mut profile = s.profile_for(spec);
     let wall = profile.limits.wall;
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
     let s2 = s.clone();
@@ -1429,6 +1431,7 @@ async fn execute(
     });
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
+    profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
         call_id: meta.call_id.clone().unwrap_or_default(),

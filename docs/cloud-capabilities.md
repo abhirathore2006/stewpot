@@ -117,7 +117,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
 | CLD-8, 19 | **Leave and come back** | Built. The CLI, the web app and the TypeScript and Python SDKs reconnect and go on after the last event, with the same calls as locally. A message or a new session sent again with its key is not run twice, also after a restart. What arrives in the last instant of a turn starts the next one | Automatic reconnect in the Rust SDK |
 | CLD-20 | **Sign-in to remote MCP servers** | Built, not yet tried with a real service. `stewpot mcp login`, on the computer that runs Stewpot, following the 2026-07-28 revision ([docs/mcp.md](mcp.md)) | Starting it from the web app; a client metadata document at a public address |
-| CLD-7 | **Secrets stay out of the sandbox** | Partial. Host allowlist proxy, no credential insertion | The proxy adds the real credential for approved hosts only |
+| CLD-7 | **Secrets stay out of the sandbox** | Built, tried on macOS only. `stewpot credentials`, then `--credential NAME`: the proxy of each command adds the value for exact hosts, over verified TLS, after asking you ([docs/credentials.md](credentials.md)) | A run on Linux; request signing as for AWS; Go and Java programs; setting it up from the web app |
 
 ## Stage 2: more reach
 

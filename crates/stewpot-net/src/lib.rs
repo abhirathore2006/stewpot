@@ -145,6 +145,40 @@ pub fn guarded(url: &str, allow_internal: bool, timeout: Duration) -> Result<(Ur
     Ok((url, client))
 }
 
+/// A client for one streamed request over TLS, which connects only where the rule allows. HTTP/1.1
+/// only, so that what is sent is what was checked. `ca_pem` are certificate authorities to trust
+/// besides the public ones.
+pub fn guarded_stream(url: &str, allow_internal: bool, ca_pem: Option<&str>) -> Result<(Url, reqwest::Client), String> {
+    let (url, rule) = Rule::of(url, allow_internal)?;
+    if url.scheme() != "https" {
+        return Err("the address must start with https://".into());
+    }
+    let mut b = reqwest::Client::builder()
+        .https_only(true)
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(Guard(rule)))
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(300));
+    for ca in ca_pem.map(authorities).transpose()?.unwrap_or_default() {
+        b = b.add_root_certificate(ca);
+    }
+    Ok((url, b.build().map_err(|e| cause(&e))?))
+}
+
+/// The certificates in a PEM text.
+fn authorities(pem: &str) -> Result<Vec<reqwest::Certificate>, String> {
+    let all = reqwest::Certificate::from_pem_bundle(pem.as_bytes()).map_err(|_| "that is not a certificate in PEM form".to_string())?;
+    if all.is_empty() { Err("there is no certificate in it".into()) } else { Ok(all) }
+}
+
+/// Whether a PEM text holds certificates that [`guarded_stream`] can use.
+pub fn check_authorities(pem: &str) -> Result<(), String> {
+    authorities(pem).map(|_| ())
+}
+
 /// Look `url` up, and say why it may not be used.
 pub async fn check(url: &str, allow_internal: bool) -> Result<(), String> {
     let (url, rule) = Rule::of(url, allow_internal)?;

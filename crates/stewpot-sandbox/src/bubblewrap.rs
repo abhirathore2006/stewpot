@@ -29,7 +29,7 @@ use std::sync::Arc;
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
 use crate::paths::canonicalize_lossy;
-use crate::proxy::ProxyPool;
+use crate::proxy::{HostFilterProxy, ProxyPool};
 
 /// System directories bound read-only when `read_roots` is non-empty.
 const SYSTEM_READ_PATHS: &[&str] =
@@ -89,8 +89,8 @@ impl BubblewrapSandbox {
         let mut a: Vec<String> = ["--die-with-parent", "--new-session", "--unshare-all"].map(String::from).to_vec();
         let net = match &profile.network {
             NetworkAccess::Any => true,
-            NetworkAccess::Hosts(h) => !h.is_empty(),
-            NetworkAccess::None => false,
+            NetworkAccess::Hosts(h) => !h.is_empty() || profile.credentials.is_some(),
+            NetworkAccess::None => profile.credentials.is_some(),
         };
         if net {
             a.push("--share-net".into());
@@ -181,13 +181,17 @@ impl Sandbox for BubblewrapSandbox {
             args.splice(0..0, ["--seccomp".to_string(), "3".to_string()]);
         }
         let mut env = cmd.env;
-        if let NetworkAccess::Hosts(h) = &profile.network {
-            if !h.is_empty() {
-                let proxy = self.proxies.get_isolated(h)?;
-                env.remove("NO_PROXY");
-                env.remove("no_proxy");
-                env.extend(proxy.proxy_env());
-
+        let isolated = profile.network != NetworkAccess::Any;
+        let proxy = match (&profile.credentials, &profile.network) {
+            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, isolated)?),
+            (None, NetworkAccess::Hosts(h)) if !h.is_empty() => Some(self.proxies.get_isolated(h)?),
+            _ => None,
+        };
+        if let Some(proxy) = proxy {
+            env.remove("NO_PROXY");
+            env.remove("no_proxy");
+            env.extend(proxy.proxy_env());
+            if isolated {
                 let pid = proxy.netns_pid().ok_or_else(|| SandboxError("the egress proxy is not isolated".into()))?;
                 let nsenter = find_program("nsenter")
                     .ok_or_else(|| SandboxError("limiting network hosts needs `nsenter` (util-linux)".into()))?;
@@ -233,6 +237,7 @@ mod tests {
 
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
+            credentials: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

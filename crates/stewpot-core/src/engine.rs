@@ -46,6 +46,9 @@ pub struct EngineConfig {
     pub refuse_without_sandbox: Option<String>,
     /// Secrets broker.
     pub secrets: Arc<dyn SecretsBroker>,
+    /// The credentials the user stored for commands to use without having them. A session gets only
+    /// those it names, and only an administrator's session can name any.
+    pub credentials: Option<Arc<dyn crate::credentials::CredentialStore>>,
     /// Reviewer for auto mode. Without one, auto mode escalates to the user.
     pub reviewer: Option<Arc<dyn ActionReviewer>>,
     /// MCP connector.
@@ -105,6 +108,7 @@ impl EngineConfig {
             sandbox: Arc::new(NoSandbox),
             refuse_without_sandbox: None,
             secrets: Arc::new(EnvSecrets::new()),
+            credentials: None,
             reviewer: None,
             mcp: None,
             memory: None,

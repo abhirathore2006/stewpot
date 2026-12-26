@@ -34,6 +34,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
 | `stewpot schedules` / `stewpot approvals` | Start work at set times; see what agents ask permission for, and decide. |
+| `stewpot credentials add\|list\|remove` | Keep a key that agents' commands can use for exact hosts and never see. |
 | `stewpot webhook add\|list\|secret\|remove` | Let GitHub or another service start an agent's work with signed events. |
 | `stewpot service [--ws addr] [--webhooks [addr]] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
@@ -251,6 +252,19 @@ stewpot notices test
 
 [docs/notices.md](docs/notices.md) has the format, the hook for your own programs, and time zones in schedules.
 
+### Keys that agents use but never see
+
+Store a key for exact hosts and name it when you start a session. The command sends its request without the key, and
+Stewpot's proxy adds it on the way, after asking you the first time. It works with `curl`, `git` over HTTPS and many
+languages, on macOS; the Linux code has not been run.
+
+```sh
+stewpot credentials add github-git --host github.com --path /me/project --basic x-access-token
+stewpot run --credential github-git "Pull, fix the tests, push"
+```
+
+[docs/credentials.md](docs/credentials.md) says which programs do not work, and what this cannot prevent.
+
 ### Incoming webhooks
 
 GitHub, or any service that follows Standard Webhooks, can start an agent's work. Only signed events are taken, each once, and
@@ -403,7 +417,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot-policy` | Pure policy engine: deny list, modes, decision pipeline, approval token |
 | `crates/stewpot-protocol` | The client protocol: methods, events, types, flags and the JSON Schema |
 | `crates/stewpot-core` | The engine: event log, agent loop, sessions, tools, config, hooks, checkpoints |
-| `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy |
+| `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy, which also adds stored credentials |
 | `crates/stewpot-providers` | Anthropic, OpenAI-compatible, ChatGPT plan and scripted fake model providers |
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP, sign-in) and shared-instance broker |
 | `crates/stewpot-net` | Guard for requests to addresses that others can choose |
@@ -414,6 +428,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `crates/stewpot` | Rust SDK |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
 | `docs/requirements.md` | The requirements this is built against |
+| `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 

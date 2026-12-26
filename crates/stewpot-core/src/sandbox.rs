@@ -59,6 +59,8 @@ pub struct SandboxProfile {
     pub deny_paths: Vec<PathBuf>,
     /// Network access.
     pub network: NetworkAccess,
+    /// Credentials the backend's proxy adds to the command's requests. The command never has them.
+    pub credentials: Option<crate::credentials::CredentialAccess>,
     /// Limits.
     pub limits: ResourceLimits,
 }
@@ -173,7 +175,23 @@ pub async fn run_command(
             let _ = tx.send(String::from_utf8_lossy(bytes).into_owned());
         }
     };
-    run_streams(cmd, limits, cancel, None, sink).await
+    run_streams(cmd, limits, cancel, None, &|| Duration::ZERO, sink).await
+}
+
+/// [`run_command`], where the time `waited` tells does not count.
+pub(crate) async fn run_command_waiting(
+    cmd: &CommandSpec,
+    limits: &ResourceLimits,
+    cancel: &CancellationToken,
+    chunks: Option<mpsc::UnboundedSender<String>>,
+    waited: &(dyn Fn() -> Duration + Send + Sync),
+) -> std::io::Result<ExecOutput> {
+    let sink = |_, bytes: &[u8]| {
+        if let Some(tx) = &chunks {
+            let _ = tx.send(String::from_utf8_lossy(bytes).into_owned());
+        }
+    };
+    run_streams(cmd, limits, cancel, None, waited, sink).await
 }
 
 /// Like [`run_command`], giving each piece of output to `sink` with whether it came from stderr.
@@ -184,6 +202,7 @@ pub(crate) async fn run_streams(
     limits: &ResourceLimits,
     cancel: &CancellationToken,
     linger: Option<Duration>,
+    waited: &(dyn Fn() -> Duration + Send + Sync),
     mut sink: impl FnMut(bool, &[u8]),
 ) -> std::io::Result<ExecOutput> {
     let mut c = tokio::process::Command::new(&cmd.program);
@@ -256,7 +275,8 @@ pub(crate) async fn run_streams(
 
     let mut out = ExecOutput::default();
     let mut kept: Vec<u8> = Vec::new();
-    let deadline = tokio::time::sleep(limits.wall);
+    let due = tokio::time::Instant::now() + limits.wall;
+    let deadline = tokio::time::sleep_until(due);
     tokio::pin!(deadline);
     let mut streams_done = false;
     let mut exited = None;
@@ -287,6 +307,12 @@ pub(crate) async fn run_streams(
                 }
             }
             _ = &mut deadline => {
+                // The user took part of that time to answer.
+                let later = waited();
+                if !later.is_zero() && due + later > tokio::time::Instant::now() {
+                    deadline.as_mut().reset(due + later);
+                    continue;
+                }
                 kill_tree(pid);
                 let _ = child.wait().await;
                 out.timed_out = true;

@@ -426,6 +426,18 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<String>,
     },
+    /// A stored credential was added to a command's request, which the command itself never saw.
+    #[serde(rename = "credential.used")]
+    CredentialUsed {
+        /// Its name.
+        name: String,
+        /// Method of the request.
+        method: String,
+        /// Host it went to.
+        host: String,
+        /// Path, without the query.
+        path: String,
+    },
     /// The mode changed (PROTO-10).
     #[serde(rename = "mode.changed")]
     ModeChanged {
@@ -618,6 +630,7 @@ impl EventKind {
             EventKind::ApprovalResolved { .. } => "approval.resolved",
             EventKind::QuestionRequested { .. } => "question.requested",
             EventKind::QuestionResolved { .. } => "question.resolved",
+            EventKind::CredentialUsed { .. } => "credential.used",
             EventKind::ModeChanged { .. } => "mode.changed",
             EventKind::ConfigChanged { .. } => "config.changed",
             EventKind::ConfigLoaded { .. } => "config.loaded",
@@ -683,6 +696,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "approval.resolved",
     "question.requested",
     "question.resolved",
+    "credential.used",
     "mode.changed",
     "config.changed",
     "config.loaded",
