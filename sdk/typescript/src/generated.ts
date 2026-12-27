@@ -1540,6 +1540,69 @@ export interface FileChange {
   hash_before?: string | null;
 }
 
+/** An entry of a folder. */
+export interface FileEntry {
+  /** Name, without the folder. */
+  name: string;
+  /** What it is. */
+  kind: FileKind;
+  /** Bytes of a file. */
+  size?: number | null;
+}
+
+/** `file/find` parameters. */
+export interface FileFindParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Letters of the path, in order. */
+  query: string;
+}
+
+/** `file/find` result. */
+export interface FileFindResult {
+  /** Paths of files, the best first. */
+  paths: string[];
+  /** All folders were looked at. Not so in very large projects. */
+  complete: boolean;
+}
+
+/** What an entry of a folder is. */
+export type FileKind =
+  | "file" // A file.
+  | "folder" // A folder.
+  | "link" // A link. It is not followed.
+  | "other"; // Something else, such as a socket.
+
+/** `file/list` result. What a deny rule closes is not in it. */
+export interface FileListResult {
+  /** Absolute path of the folder of the session. */
+  folder: string;
+  /** Folders first, then the rest, by name. */
+  entries: FileEntry[];
+  /** Entries that did not fit. */
+  more: number;
+}
+
+/** `file/read` result. */
+export interface FileReadResult {
+  /** Bytes of the file. */
+  size: number;
+  /** Something in it is hidden. */
+  hidden: boolean;
+  /** The text. Not there when it cannot be shown. */
+  content?: string | null;
+  /** Why there is no text. */
+  why?: string | null;
+}
+
+/** A file or folder of the project, for `file/list` and `file/read`. */
+export interface FileRef {
+  /** Session. Its copy is looked at when it works in one. */
+  session_id: SessionId;
+  /** Path relative to the folder of the session, with `/` between names. Empty for the folder itself. */
+  path?: string;
+}
+
 /** A flag definition. */
 export interface FlagDef {
   /** Name, namespaced with dots. */
@@ -2083,6 +2146,26 @@ export interface ModeSetParams {
   session_id: SessionId;
   /** New mode. */
   mode: Mode;
+}
+
+/** A model that can be chosen. */
+export interface ModelInfo {
+  /** As `provider/model`, for `session/set_model`. */
+  model: string;
+  /** Tokens its context holds, if the provider says it. */
+  context?: number | null;
+  /** Name for people, as the provider says it. */
+  name?: string | null;
+}
+
+/** `model/list` result. */
+export interface ModelListResult {
+  /** What the providers say they have. */
+  models: ModelInfo[];
+  /** The model used when none is named. */
+  default?: string | null;
+  /** Providers that gave no list, and why. Their models still work by name. */
+  unlisted?: UnlistedProvider[];
 }
 
 /** The delivery of one notification. */
@@ -3432,6 +3515,14 @@ export interface TurnSteerParams {
   text: string;
 }
 
+/** A provider without a list. */
+export interface UnlistedProvider {
+  /** Provider. */
+  provider: string;
+  /** Why. */
+  why: string;
+}
+
 /** `untrusted/forget` parameters. */
 export interface UntrustedForgetParams {
   /** Folder the files are in. */
@@ -3604,6 +3695,9 @@ export interface Methods {
   "events/read": { params: EventsReadParams; result: EventsReadResult };
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "external_agent/list": { params: Empty; result: ExternalListResult };
+  "file/find": { params: FileFindParams; result: FileFindResult };
+  "file/list": { params: FileRef; result: FileListResult };
+  "file/read": { params: FileRef; result: FileReadResult };
   "flags/list": { params: Empty; result: FlagsListResult };
   "guardrails/try": { params: GuardrailsTryParams; result: GuardrailsTryResult };
   "initialize": { params: InitializeParams; result: InitializeResult };
@@ -3614,6 +3708,7 @@ export interface Methods {
   "memory/undo": { params: MemoryRef & IdempotencyKey; result: Empty };
   "message/send": { params: MessageSendParams & IdempotencyKey; result: MessageSendResult };
   "mode/set": { params: ModeSetParams; result: SessionInfo };
+  "model/list": { params: Empty; result: ModelListResult };
   "notification/list": { params: Empty; result: NotificationListResult };
   "notification/set": { params: NotificationSetParams; result: NotificationSetResult };
   "notification/test": { params: Empty; result: Empty };
@@ -3697,6 +3792,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "events/read": "read_events",
   "events/subscribe": "read_events",
   "external_agent/list": "read_events",
+  "file/find": "send_turns",
+  "file/list": "send_turns",
+  "file/read": "send_turns",
   "flags/list": "read_events",
   "guardrails/try": "read_events",
   "initialize": null,
@@ -3707,6 +3805,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "memory/undo": "manage_config",
   "message/send": "send_turns",
   "mode/set": "send_turns",
+  "model/list": "send_turns",
   "notification/list": "read_events",
   "notification/set": "administer",
   "notification/test": "administer",

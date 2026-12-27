@@ -153,7 +153,7 @@ struct Changes {
 }
 
 /// The masking that holds in a session, open or not.
-fn masker(rt: &Runtime, m: &SessionMeta) -> Arc<Masker> {
+pub(crate) fn masker(rt: &Runtime, m: &SessionMeta) -> Arc<Masker> {
     if let Some(s) = rt.live(&m.session_id) {
         return s.mask.clone();
     }

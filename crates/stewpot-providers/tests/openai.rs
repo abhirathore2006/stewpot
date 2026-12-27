@@ -133,3 +133,19 @@ async fn stream_without_finish_is_transient() {
     let (tx, _rx) = sink();
     assert_eq!(p.complete(&request("m"), &tx).await.unwrap_err().kind, ProviderErrorKind::Transient);
 }
+
+/// The list for choosing a model (MDL-6). An error of the server does not show the key.
+#[tokio::test]
+async fn lists_its_models() {
+    let list = json!({"data": [{"id": "a/one", "name": "One", "context_length": 200000}, {"id": "two"}, {"no": "id"}]}).to_string();
+    let answers = vec![MockResponse::error(200, &list), MockResponse::error(200, "<html>"), MockResponse::error(401, r#"{"error": {"message": "bad key sk-test-key"}}"#)];
+    let server = MockServer::start(answers).await;
+    let p = OpenAiProvider::new("openai", format!("{}/v1", server.url), Some("sk-test-key".into()));
+    let all = p.models().await.unwrap();
+    assert_eq!(all.iter().map(|m| (m.id.as_str(), m.name.as_deref(), m.context)).collect::<Vec<_>>(), [("a/one", Some("One"), Some(200_000)), ("two", None, None)]);
+    let r = &server.requests()[0];
+    assert_eq!((r.request_line.as_str(), r.header("authorization")), ("GET /v1/models HTTP/1.1", Some("Bearer sk-test-key")));
+    assert!(p.models().await.unwrap_err().message.contains("not understood"));
+    let e = p.models().await.unwrap_err();
+    assert!(!e.message.contains("sk-test-key"), "{e}");
+}

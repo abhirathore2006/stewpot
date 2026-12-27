@@ -21,6 +21,8 @@ pub mod confine;
 pub mod context;
 mod copies;
 mod review;
+mod files;
+mod models;
 pub mod declarative;
 pub mod denied;
 pub mod detect;

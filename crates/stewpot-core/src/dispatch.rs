@@ -252,6 +252,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(Empty {})
         }
         "message/send" => ok(message_send(rt, client, params(p)?).await?),
+        "file/list" => ok(crate::files::list(rt, client, params(p)?).await?),
+        "file/read" => ok(crate::files::read(rt, client, params(p)?).await?),
+        "file/find" => ok(crate::files::find(rt, client, params(p)?).await?),
+        "model/list" => ok(crate::models::list(rt).await),
         "scratch/list" => {
             let r: SessionRef = params(p)?;
             let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);

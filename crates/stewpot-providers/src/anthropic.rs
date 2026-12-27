@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{
-    DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
+    DeltaSink, ModelEntry, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
 };
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 
@@ -401,6 +401,11 @@ impl ModelProvider for AnthropicProvider {
 
     fn secrets(&self) -> Vec<String> {
         vec![self.api_key.clone()]
+    }
+
+    async fn models(&self) -> Result<Vec<ModelEntry>, ProviderError> {
+        let req = self.client.get(format!("{}/v1/models?limit=1000", self.base_url)).header("x-api-key", &self.api_key).header("anthropic-version", ANTHROPIC_VERSION);
+        http::models(req, Some(&self.api_key)).await
     }
 
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {

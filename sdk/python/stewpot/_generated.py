@@ -2075,6 +2075,93 @@ class FileChange(_FileChangeOptional):
     diff: str
 
 
+class _FileEntryOptional(TypedDict, total=False):
+    #: Bytes of a file.
+    size: Optional[int]
+
+
+class FileEntry(_FileEntryOptional):
+    """An entry of a folder."""
+
+    #: Name, without the folder.
+    name: str
+
+    #: What it is.
+    kind: FileKind
+
+
+class FileFindParams(TypedDict):
+    """`file/find` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Letters of the path, in order.
+    query: str
+
+
+class FileFindResult(TypedDict):
+    """`file/find` result."""
+
+    #: Paths of files, the best first.
+    paths: List[str]
+
+    #: All folders were looked at. Not so in very large projects.
+    complete: bool
+
+
+# What an entry of a folder is.
+FileKind = Literal[
+    "file",  # A file.
+    "folder",  # A folder.
+    "link",  # A link. It is not followed.
+    "other",  # Something else, such as a socket.
+]
+
+
+class FileListResult(TypedDict):
+    """`file/list` result. What a deny rule closes is not in it."""
+
+    #: Absolute path of the folder of the session.
+    folder: str
+
+    #: Folders first, then the rest, by name.
+    entries: List[FileEntry]
+
+    #: Entries that did not fit.
+    more: int
+
+
+class _FileReadResultOptional(TypedDict, total=False):
+    #: The text. Not there when it cannot be shown.
+    content: Optional[str]
+
+    #: Why there is no text.
+    why: Optional[str]
+
+
+class FileReadResult(_FileReadResultOptional):
+    """`file/read` result."""
+
+    #: Bytes of the file.
+    size: int
+
+    #: Something in it is hidden.
+    hidden: bool
+
+
+class _FileRefOptional(TypedDict, total=False):
+    #: Path relative to the folder of the session, with `/` between names. Empty for the folder itself.
+    path: str
+
+
+class FileRef(_FileRefOptional):
+    """A file or folder of the project, for `file/list` and `file/read`."""
+
+    #: Session. Its copy is looked at when it works in one.
+    session_id: SessionId
+
+
 class FlagDef(TypedDict):
     """A flag definition."""
 
@@ -2810,6 +2897,36 @@ class ModeSetParams(TypedDict):
 
     #: New mode.
     mode: Mode
+
+
+class _ModelInfoOptional(TypedDict, total=False):
+    #: Tokens its context holds, if the provider says it.
+    context: Optional[int]
+
+    #: Name for people, as the provider says it.
+    name: Optional[str]
+
+
+class ModelInfo(_ModelInfoOptional):
+    """A model that can be chosen."""
+
+    #: As `provider/model`, for `session/set_model`.
+    model: str
+
+
+class _ModelListResultOptional(TypedDict, total=False):
+    #: The model used when none is named.
+    default: Optional[str]
+
+    #: Providers that gave no list, and why. Their models still work by name.
+    unlisted: List[UnlistedProvider]
+
+
+class ModelListResult(_ModelListResultOptional):
+    """`model/list` result."""
+
+    #: What the providers say they have.
+    models: List[ModelInfo]
 
 
 class _NotificationDeliveryOptional(TypedDict, total=False):
@@ -4607,6 +4724,16 @@ class TurnSteerParams(TypedDict):
     text: str
 
 
+class UnlistedProvider(TypedDict):
+    """A provider without a list."""
+
+    #: Provider.
+    provider: str
+
+    #: Why.
+    why: str
+
+
 class _UntrustedForgetParamsOptional(TypedDict, total=False):
     #: Files or folders in it that the user has looked at. Empty means all.
     files: List[str]
@@ -4856,6 +4983,9 @@ METHODS: Dict[str, MethodSpec] = {
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "external_agent/list": MethodSpec("Empty", "ExternalListResult", "read_events"),
+    "file/find": MethodSpec("FileFindParams", "FileFindResult", "send_turns"),
+    "file/list": MethodSpec("FileRef", "FileListResult", "send_turns"),
+    "file/read": MethodSpec("FileRef", "FileReadResult", "send_turns"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "guardrails/try": MethodSpec("GuardrailsTryParams", "GuardrailsTryResult", "read_events"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
@@ -4866,6 +4996,7 @@ METHODS: Dict[str, MethodSpec] = {
     "memory/undo": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "message/send": MethodSpec("MessageSendParams", "MessageSendResult", "send_turns"),
     "mode/set": MethodSpec("ModeSetParams", "SessionInfo", "send_turns"),
+    "model/list": MethodSpec("Empty", "ModelListResult", "send_turns"),
     "notification/list": MethodSpec("Empty", "NotificationListResult", "read_events"),
     "notification/set": MethodSpec("NotificationSetParams", "NotificationSetResult", "administer"),
     "notification/test": MethodSpec("Empty", "Empty", "administer"),
@@ -5070,6 +5201,21 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["file/find"], params: FileFindParams
+    ) -> FileFindResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["file/list"], params: FileRef
+    ) -> FileListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["file/read"], params: FileRef
+    ) -> FileReadResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["flags/list"], params: Optional[Empty] = None
     ) -> FlagsListResult: ...
 
@@ -5117,6 +5263,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["mode/set"], params: ModeSetParams
     ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["model/list"], params: Optional[Empty] = None
+    ) -> ModelListResult: ...
 
     @overload
     async def request(

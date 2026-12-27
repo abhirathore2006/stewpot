@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{
-    DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
+    DeltaSink, ModelEntry, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
 };
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 
@@ -309,6 +309,11 @@ impl ModelProvider for OpenAiProvider {
 
     fn secrets(&self) -> Vec<String> {
         self.api_key.iter().cloned().collect()
+    }
+
+    async fn models(&self) -> Result<Vec<ModelEntry>, ProviderError> {
+        let req = self.client.get(format!("{}/models", self.base_url));
+        http::models(self.api_key.iter().fold(req, |r, k| r.bearer_auth(k)), self.api_key.as_deref()).await
     }
 
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {

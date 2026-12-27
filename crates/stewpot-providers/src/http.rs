@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use stewpot_core::provider::{ProviderError, ProviderErrorKind};
+use stewpot_core::provider::{ModelEntry, ProviderError, ProviderErrorKind};
 
 use crate::sse::{SseEvent, SseParser};
 
@@ -152,6 +152,26 @@ pub(crate) async fn send(
     let retry = retry_after(resp.headers());
     let body = resp.text().await.unwrap_or_default();
     Err(status_error(status.as_u16(), retry, &body, secret))
+}
+
+/// The largest list of models that is read.
+const MAX_LIST: usize = 16 << 20;
+
+/// The models in the answer of `GET /models`, which most APIs write alike.
+pub(crate) async fn models(req: reqwest::RequestBuilder, secret: Option<&str>) -> Result<Vec<ModelEntry>, ProviderError> {
+    let mut resp = send(req.timeout(Duration::from_secs(10)), secret).await?;
+    let mut body = vec![];
+    while let Some(c) = resp.chunk().await.map_err(network_error)? {
+        body.extend_from_slice(&c);
+        if body.len() > MAX_LIST {
+            return Err(ProviderError::new(ProviderErrorKind::Other, "its list of models is too long"));
+        }
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let list = v["data"].as_array().ok_or_else(|| ProviderError::new(ProviderErrorKind::Other, "its list of models is not understood"))?;
+    let text = |m: &serde_json::Value, keys: &[&str]| keys.iter().find_map(|k| m[*k].as_str()).map(|s| redact(s, secret));
+    let count = |m: &serde_json::Value, keys: &[&str]| keys.iter().find_map(|k| m[*k].as_u64());
+    Ok(list.iter().filter_map(|m| Some(ModelEntry { id: text(m, &["id"])?, name: text(m, &["display_name", "name"]), context: count(m, &["max_input_tokens", "context_length"]) })).collect())
 }
 
 /// Read an SSE response to the end, calling `on_event` for each event. The

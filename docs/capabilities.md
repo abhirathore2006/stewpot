@@ -21,7 +21,7 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 20 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 12 | 0 | 2 | 0 |
@@ -31,6 +31,7 @@ code and its tests on 27 December 2026.
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
+| [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -46,7 +47,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 442** | **306** | **15** | **88** | **33** |
+| **All 446** | **310** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -361,6 +362,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-3 | Built | `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers` |
 | MDL-4 | Built | `openai::streams_text_with_usage` |
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
+| MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
 | CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. No method shows the context (CLD-58) |
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
@@ -560,6 +562,16 @@ not push or open pull requests.
 | REV-8 | Built | `commit::nothing_that_the_repository_names_runs` `commit::names_are_never_options_or_patterns` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit-repo::a_branch_stays_in_its_folder`. Not on Windows, where there is no sandbox |
 | REV-9 | Built | `commit::an_object_that_is_not_what_its_id_says_is_refused` `commit::only_a_file_that_is_not_there_counts_as_empty` `commit::nothing_else_that_is_staged_is_lost` `commit::a_change_in_the_same_second_still_shows` `commit::states_of_a_repository_that_work` `commit::states_of_a_repository_that_are_refused` `commit::a_git_that_fails_leaves_all_as_it_was` `commit::killed_between_two_steps_nothing_is_lost` `commit::killed_after_a_step_nothing_is_lost` `commit-repo::a_lock_of_somebody_else_stays` `commit-objects::only_the_way_to_a_file_changes`. A full disk was tried by hand |
 | REV-10 | Built | `commit::the_users_own_git_settings_count` `commit::how_to_share_a_commit_is_shown_and_not_done` `commit-repo::commands_to_copy_are_words_and_nothing_more` `commit-repo::a_project_does_not_choose_what_a_push_runs` `commit-repo::settings_that_are_not_understood_are_refused` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person`. The dialog of the web app has no test in a browser |
+
+## Files of a session
+
+What each asks for: [requirements.md](requirements.md#files-of-a-session).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| FIL-1 | Built | `files::folders_and_files_are_shown` `files::a_copy_shows_its_own_files` |
+| FIL-2 | Built | `files::nothing_leads_out` `files::rules_and_masking_hold` `files::a_copy_shows_its_own_files`. The tests do not run on Windows |
+| FIL-3 | Built | `files::others_get_no_files` |
 
 ## Language servers
 
@@ -816,6 +828,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
 | copies | [crates/stewpot-core/tests/copies.rs](../crates/stewpot-core/tests/copies.rs) |
+| files | [crates/stewpot-core/tests/files.rs](../crates/stewpot-core/tests/files.rs) |
 | review | [crates/stewpot-core/tests/review.rs](../crates/stewpot-core/tests/review.rs) |
 | commit | [crates/stewpot-core/tests/commit.rs](../crates/stewpot-core/tests/commit.rs) |
 | commit-repo | [crates/stewpot-core/src/review/commit/repo.rs](../crates/stewpot-core/src/review/commit/repo.rs) |
