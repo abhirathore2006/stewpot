@@ -8,12 +8,14 @@ mod artifacts;
 mod backup;
 mod connect;
 mod credentials;
+mod eval;
 mod install;
 mod mcp;
 mod memory;
 mod untrusted;
 mod notices;
 mod remote;
+mod replay;
 mod copies;
 mod rewind;
 mod run;
@@ -257,6 +259,18 @@ enum Cmd {
     /// A file that someone else changed after the agent did is left as it is. The conversation goes
     /// on in a new session; the old one stays, and so does a way to undo the rewind.
     Rewind(rewind::RewindArgs),
+    /// Run a recorded session again with another model, prompt or mode, and show how the two differ.
+    ///
+    /// The recorded session and the project stay as they are. Reading, editing and commands run in an
+    /// own copy of the project, put back to how it was before the session, and without network.
+    /// Everything else, such as MCP servers, messages and schedules, is answered from the record and
+    /// never runs.
+    Replay(replay::ReplayArgs),
+    /// Give agents tasks with checks, several times, and measure how often they do them.
+    Eval {
+        #[command(subcommand)]
+        cmd: eval::EvalCmd,
+    },
     /// See, bring back or delete what was done in own copies of a project (`run --own-copy`).
     Copies {
         #[command(subcommand)]
@@ -805,6 +819,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Export { session, output, json } => {
             backup::export(&common, &session, output.as_deref(), json).map(|_| std::process::ExitCode::SUCCESS)
         }
+        Cmd::Replay(a) => replay::replay(&common, a).await,
+        Cmd::Eval { cmd } => eval::main(&common, cmd).await,
         Cmd::Doctor => doctor(&common),
         Cmd::ReviewerTest { reviewer_model, cases, guidance, parallel, json } => {
             reviewer_test(&common, reviewer_model, cases, guidance, parallel, json).await
