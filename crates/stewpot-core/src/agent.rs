@@ -458,6 +458,8 @@ pub async fn run_turn(
     // How often in a row, without a tool call in between, a hook had the agent go on.
     let mut continued = 0u32;
     let mut held_back = false;
+    // Said once per turn, when a model call used tokens at a price nobody knows.
+    let mut said_unpriced = false;
 
     // Before anything can end the turn: every turn reads what waits, so late input starts one more
     // turn and not one after another.
@@ -609,6 +611,11 @@ pub async fn run_turn(
             (live.usage, broken)
         };
         crate::agents::charge(&rt, &meta, &resp.usage, crate::agents::unpriced(&resp.usage));
+        if budgets.max_cost_usd.is_some() && !said_unpriced && crate::agents::unpriced(&resp.usage) {
+            // Without a price the cost limit never sees this call, so the person is told once.
+            said_unpriced = true;
+            s.emit(EventKind::Error { code: ErrorCode::Conflict, message: format!("{model_spec} has no known price, so the cost limit cannot hold for it. A token limit does."), retryable: false }, tmeta.clone());
+        }
         let refused = guardrails::answer(&rt, &s, &tmeta, &cancel, &mut resp.message, false).await;
         if holds {
             let of = |b: &ContentBlock| match b {

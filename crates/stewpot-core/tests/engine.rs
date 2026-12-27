@@ -1056,6 +1056,18 @@ async fn every_kind_of_budget_ends_the_turn() {
     }
 }
 
+/// CTX-5: a cost limit cannot see a model with no known price, so the person is told once, and the turn goes on.
+#[tokio::test]
+async fn cost_limit_says_once_when_the_price_is_unknown() {
+    let model = Scripted::new((0..3).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": format!("x{i}")}))).collect());
+    let mut h = harness(model);
+    let id = h.create(json!({"budgets": {"max_cost_usd": 1.0}, "allow": [{"id": "s", "match": "tool", "tool": "core.search"}]})).await;
+    let events = h.turn(&id, "loop", None).await;
+    assert_ne!(turn_result(&events).0, "budget");
+    let said = events.iter().filter(|e| matches!(&e.kind, EventKind::Error { message, .. } if message.contains("cost limit"))).count();
+    assert_eq!(said, 1, "{events:?}");
+}
+
 /// PROTO-5 and SID-6: a fork starts from an earlier event, under an ID of its own.
 #[tokio::test]
 async fn a_fork_starts_from_an_earlier_event() {
