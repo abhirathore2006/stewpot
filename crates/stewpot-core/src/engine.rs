@@ -42,6 +42,9 @@ pub struct EngineConfig {
     pub memory_dir: Option<PathBuf>,
     /// Home directory, for `~/` expansion and default deny rules.
     pub home: PathBuf,
+    /// The folders in which Git and `gh` are looked for when they run for the user, outside the sandbox.
+    /// `None` takes `PATH`.
+    pub path: Option<std::ffi::OsString>,
     /// Model providers.
     pub providers: ProviderRegistry,
     /// Sandbox backend.
@@ -130,6 +133,7 @@ impl EngineConfig {
             scratch_limits: Default::default(),
             memory_dir: None,
             home,
+            path: None,
             providers: ProviderRegistry::new(),
             sandbox: Arc::new(NoSandbox),
             refuse_without_sandbox: None,
@@ -292,6 +296,27 @@ impl Engine {
     /// signed-in browser on its own page, and the command line, for somebody at a terminal. Blocks.
     pub fn commit(&self, client: &ClientCtx, p: &crate::CommitParams) -> Result<crate::CommitDone, RpcError> {
         crate::review::commit(&self.inner, client, p)
+    }
+
+    /// What a push of the project's branch would send, and where (REV-11). Asks the server with the
+    /// user's own sign-in. Like [`Engine::commit`], none of these four is a method of the protocol. Blocks.
+    pub fn push_preview(&self, client: &ClientCtx, p: &crate::PushParams) -> Result<crate::PushPreview, RpcError> {
+        crate::review::push_preview(&self.inner, client, p)
+    }
+
+    /// Push what a person looked at, and open a pull request if they asked for one. Blocks.
+    pub fn push(&self, client: &ClientCtx, p: &crate::PushParams) -> Result<crate::PushDone, RpcError> {
+        crate::review::push(&self.inner, client, p)
+    }
+
+    /// The pull request of the session's branch and its checks (REV-14). Blocks.
+    pub fn pull_checks(&self, client: &ClientCtx, id: &stewpot_protocol::SessionId) -> Result<crate::PullState, RpcError> {
+        crate::review::checks(&self.inner, client, id)
+    }
+
+    /// Give the agent of the session the checks that failed, with the person's words.
+    pub async fn send_checks(&self, client: &ClientCtx, p: crate::ChecksSendParams) -> Result<crate::ChecksSent, RpcError> {
+        crate::review::send_checks(&self.inner, client, p).await
     }
 
     /// The events of a session and of the subagents below it, in the order they happened. For whoever

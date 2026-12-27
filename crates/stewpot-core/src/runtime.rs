@@ -53,6 +53,8 @@ pub struct Runtime {
     pub(crate) mask_key: [u8; 32],
     /// The models of the providers, as they listed them last.
     pub(crate) models: crate::models::Listed,
+    /// Pull requests and their checks, as they were seen last.
+    pub(crate) pulls: crate::review::Pulls,
 }
 
 impl Runtime {
@@ -112,6 +114,7 @@ impl Runtime {
             calls: Default::default(),
             mask_key,
             models: Default::default(),
+            pulls: Default::default(),
         });
         // Before anything connects. If it cannot be used, nothing does, and a session says why.
         if let Err(e) = rt.admin() {

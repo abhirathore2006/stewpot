@@ -12,21 +12,23 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use stewpot_policy::Rule;
 use stewpot_protocol::{LeftOut, ReviewFile, RpcError, Scope, SessionId};
 
 use super::{changes, failed, masker, named, Found, Side, MAX_WORDS};
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
-use crate::session::lock;
+use crate::session::{lock, SessionMeta};
 use crate::shared::{look, State, MAX_NAMED};
 use crate::tree::Root;
 use repo::{Entry, Line, Lock, Names, Repo};
 
-mod objects;
-mod repo;
+pub(super) mod objects;
+pub(super) mod repo;
 
 /// Files of one commit.
 const MAX_FILES: usize = 1000;
@@ -81,7 +83,13 @@ pub struct CommitDone {
     /// What did not work after it was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
-    /// Commands that share it, for the person to run. Stewpot runs none of them.
+    /// Whether [`crate::Engine::push`] could share it now.
+    #[serde(default)]
+    pub can_push: bool,
+    /// Whether with a pull request.
+    #[serde(default)]
+    pub can_pull: bool,
+    /// Commands that share it, for the person to run instead.
     #[serde(default)]
     pub commands: Vec<String>,
     /// Where they send it, as the repository says.
@@ -140,26 +148,36 @@ fn decomposed(name: &str) -> bool {
 
 /// Check who asks. There is no scope that a token could have for this: whoever gets here answers
 /// approvals as a person, for all sessions.
-fn person(client: &ClientCtx) -> Result<(), RpcError> {
+pub(super) fn person(client: &ClientCtx) -> Result<(), RpcError> {
     match client.scopes.contains(&Scope::AnswerApprovals) && client.sessions.is_none() && client.agent.is_none() {
         true => Ok(()),
-        false => Err(RpcError::forbidden("only the user can commit")),
+        false => Err(RpcError::forbidden("only the user can do this")),
     }
 }
 
-fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<Prepared<'r>, RpcError> {
+/// The session, its folder and the rules there, if its work can be committed or pushed now.
+pub(super) fn ready(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result<(SessionMeta, PathBuf, Vec<Rule>), RpcError> {
     person(client)?;
-    let m = crate::dispatch::check_visible(rt, client, &p.session_id)?;
+    let m = crate::dispatch::check_visible(rt, client, id)?;
     if m.copy.is_some() {
         return Err(RpcError::conflict("this session works in its own copy; bring its changes back into the project first, and commit them there with Git"));
     }
     if rt.live(&m.session_id).is_some_and(|s| lock(&s.turn).is_some()) {
         return Err(RpcError::conflict("the agent is at work; wait until it is done, or stop it"));
     }
+    let rules = match rt.live(&m.session_id) {
+        Some(s) => lock(&s.live).deny_rules.clone(),
+        None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
+    };
+    let folder = crate::checkpoint::folder(&m);
+    Ok((m, folder, rules))
+}
+
+fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<Prepared<'r>, RpcError> {
+    let (m, folder, rules) = ready(rt, client, &p.session_id)?;
     if p.files.is_empty() || p.files.len() > MAX_FILES {
         return Err(RpcError::invalid_params(format!("pick between 1 and {MAX_FILES} files")));
     }
-    let folder = crate::checkpoint::folder(&m);
     let mut names: Vec<String> = p.files.iter().map(|f| named(&folder, f)).collect();
     names.sort();
     names.dedup();
@@ -170,11 +188,7 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
         let why = c.left_out.iter().find(|l| l.path == crate::shared::shown(&c.folder, n)).map(|l| l.why.as_str());
         leave(n, why.unwrap_or("this session did not change it, or it is as it was before"));
     }
-    let rules = match rt.live(&m.session_id) {
-        Some(s) => lock(&s.live).deny_rules.clone(),
-        None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
-    };
-    let repo = Repo::open(rt, &folder, rules)?;
+    let repo = Repo::open(rt, &folder, rules, true)?;
     repo.borrow_index()?;
     let lines = repo.lines()?;
     let staged: HashMap<&str, &Line> = lines.iter().filter_map(|l| Some((std::str::from_utf8(&l.name).ok()?, l))).collect();
@@ -418,5 +432,6 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
         "The commit was made, but the index could not be brought up to date, so Git shows these files as staged the other way round. To put that right, run `git reset` with their names.".to_string()
     });
     tracing::info!(session = %p.session_id, commit, "the user made a commit");
-    Ok(CommitDone { commit, branch: shown.branch, problem, commands: share.commands, to: share.to, careful: share.careful })
+    let can_push = !share.commands.is_empty() && !rt.config_for(Some(&m.workspace)).no_push;
+    Ok(CommitDone { commit, can_push, can_pull: can_push && share.commands.len() > 1, branch: shown.branch, problem, commands: share.commands, to: share.to, careful: share.careful })
 }

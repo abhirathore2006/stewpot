@@ -1443,6 +1443,40 @@ export interface EventCopyDiscarded extends EventBase {
   unmerged: boolean;
 }
 
+/** The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`. */
+export interface EventBranchPushed extends EventBase {
+  type: "branch.pushed";
+  /** The server. */
+  server: string;
+  /** The repository there, such as `owner/name`. */
+  repository: string;
+  /** The branch. */
+  branch: string;
+  /** The commit it names now. */
+  commit: string;
+  /** How many commits went. */
+  commits: number;
+  /** The one it named before, if it was there. */
+  before?: string | null;
+}
+
+/** The user opened a pull request from Stewpot (REV-11). The client is in `client_id`. */
+export interface EventPullRequestOpened extends EventBase {
+  type: "pull_request.opened";
+  /** The server. */
+  server: string;
+  /** The repository there, such as `owner/name`. */
+  repository: string;
+  /** Its number. */
+  number: number;
+  /** The branch with the changes. */
+  branch: string;
+  /** The branch they are for. */
+  base: string;
+  /** It is a draft. */
+  draft: boolean;
+}
+
 /** A budget was reached (CTX-5). */
 export interface EventBudgetExceeded extends EventBase {
   type: "budget.exceeded";
@@ -1579,6 +1613,8 @@ export type Event =
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
+  | EventBranchPushed
+  | EventPullRequestOpened
   | EventBudgetExceeded
   | EventReplayFinished
   | EventTaskUpdated
@@ -3823,7 +3859,8 @@ export type UntrustedKind =
   | "session" // Another session that had read untrusted content.
   | "schedule" // A schedule that was set up by a session that had read untrusted content.
   | "agent" // All that an external agent says and reports.
-  | "attachment"; // A PDF, or with a setting a picture, that the user attached to a message.
+  | "attachment" // A PDF, or with a setting a picture, that the user attached to a message.
+  | "pull_request"; // Names and logs of the checks of a pull request.
 
 /** `untrusted/list` parameters. */
 export interface UntrustedListParams {
@@ -3987,6 +4024,8 @@ export const EVENT_TYPES = [
   "copy.created",
   "copy.applied",
   "copy.discarded",
+  "branch.pushed",
+  "pull_request.opened",
   "budget.exceeded",
   "replay.finished",
   "task.updated",

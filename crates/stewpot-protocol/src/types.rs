@@ -147,6 +147,8 @@ pub enum UntrustedKind {
     Agent,
     /// A PDF, or with a setting a picture, that the user attached to a message.
     Attachment,
+    /// Names and logs of the checks of a pull request.
+    PullRequest,
 }
 
 /// One source of untrusted content in a session's context.
@@ -176,6 +178,7 @@ impl std::fmt::Display for UntrustedSource {
             UntrustedKind::Schedule => write!(f, "the schedule {n}, set up after untrusted content was read"),
             UntrustedKind::Agent => write!(f, "the external agent {n}"),
             UntrustedKind::Attachment => write!(f, "the attached file {n}"),
+            UntrustedKind::PullRequest => write!(f, "checks of the pull request {n}"),
         }
     }
 }

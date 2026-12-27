@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sha1::Digest;
 
 /// The ID of an object, as Git makes it.
-pub(super) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
+pub(in crate::review) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
     let head = format!("{kind} {}\0", bytes.len());
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect();
     match long {
@@ -18,7 +18,7 @@ pub(super) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
 
 /// Something in a folder.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Item {
+pub(in crate::review) struct Item {
     /// As it is written there: old repositories have some that Git writes no more.
     pub mode: Vec<u8>,
     pub name: Vec<u8>,
@@ -36,7 +36,7 @@ impl Item {
 }
 
 /// What is in a folder. `None` when it cannot be understood.
-fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
+pub(in crate::review) fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
     let size = if long { 32 } else { 20 };
     let mut out = vec![];
     while !b.is_empty() {
@@ -67,18 +67,18 @@ fn split(path: &str) -> (&str, &str) {
 }
 
 /// The folders above a path, from the top.
-pub(super) fn above(path: &str) -> impl Iterator<Item = &str> {
+pub(in crate::review) fn above(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(n, _)| &path[..n])
 }
 
 /// The last commit's folders on the way to some files.
-pub(super) struct Trees {
+pub(in crate::review) struct Trees {
     dirs: BTreeMap<String, Vec<Item>>,
     long: bool,
 }
 
 /// New folders by their ID, those further down first, and the ID of the topmost.
-pub(super) type Built = (Vec<(String, Vec<u8>)>, String);
+pub(in crate::review) type Built = (Vec<(String, Vec<u8>)>, String);
 
 impl Trees {
     /// `get` gives the content of folders by their ID, and has checked it.

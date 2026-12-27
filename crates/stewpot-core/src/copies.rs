@@ -1526,13 +1526,18 @@ async fn idle(rt: &Runtime, id: &str) -> Result<(), RpcError> {
 
 /// Write down what happened to a copy in the session it was made for, open or not.
 fn note(rt: &Runtime, r: &Record, kind: EventKind) {
-    let meta = EventMeta::default();
-    match rt.live(&r.session) {
+    note_in(rt, &r.session, kind, EventMeta::default());
+}
+
+/// Write something down in a session, open or not.
+pub(crate) fn note_in(rt: &Runtime, session: &SessionId, kind: EventKind, meta: EventMeta) {
+    match rt.live(session) {
         Some(s) => _ = s.emit(kind, meta),
         // It may be open elsewhere, or deleted.
-        None if rt.meta(&r.session).is_some() => {
-            if let Ok(log) = EventLog::open(rt.store.clone(), r.session.clone()) {
-                let _ = log.append(kind, meta).and_then(|_| log.sync());
+        None if rt.meta(session).is_some() => {
+            let done = EventLog::open(rt.store.clone(), session.clone()).and_then(|log| log.append(kind, meta).and_then(|_| log.sync()));
+            if let Err(e) = done {
+                tracing::error!(%session, "an event could not be written down: {e}");
             }
         }
         None => {}

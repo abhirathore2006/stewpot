@@ -1961,6 +1961,56 @@ class EventCopyDiscarded(EventBase):
     unmerged: bool
 
 
+class _EventBranchPushedOptional(TypedDict, total=False):
+    #: The one it named before, if it was there.
+    before: Optional[str]
+
+
+class EventBranchPushed(EventBase, _EventBranchPushedOptional):
+    """The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`."""
+
+    type: Literal["branch.pushed"]
+
+    #: The server.
+    server: str
+
+    #: The repository there, such as `owner/name`.
+    repository: str
+
+    #: The branch.
+    branch: str
+
+    #: The commit it names now.
+    commit: str
+
+    #: How many commits went.
+    commits: int
+
+
+class EventPullRequestOpened(EventBase):
+    """The user opened a pull request from Stewpot (REV-11). The client is in `client_id`."""
+
+    type: Literal["pull_request.opened"]
+
+    #: The server.
+    server: str
+
+    #: The repository there, such as `owner/name`.
+    repository: str
+
+    #: Its number.
+    number: int
+
+    #: The branch with the changes.
+    branch: str
+
+    #: The branch they are for.
+    base: str
+
+    #: It is a draft.
+    draft: bool
+
+
 class EventBudgetExceeded(EventBase):
     """A budget was reached (CTX-5)."""
 
@@ -2131,6 +2181,8 @@ Event = Union[
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
+    "EventBranchPushed",
+    "EventPullRequestOpened",
     "EventBudgetExceeded",
     "EventReplayFinished",
     "EventTaskUpdated",
@@ -5129,6 +5181,7 @@ UntrustedKind = Literal[
     "schedule",  # A schedule that was set up by a session that had read untrusted content.
     "agent",  # All that an external agent says and reports.
     "attachment",  # A PDF, or with a setting a picture, that the user attached to a message.
+    "pull_request",  # Names and logs of the checks of a pull request.
 ]
 
 
@@ -5334,6 +5387,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "copy.created",
     "copy.applied",
     "copy.discarded",
+    "branch.pushed",
+    "pull_request.opened",
     "budget.exceeded",
     "replay.finished",
     "task.updated",
@@ -5390,6 +5445,8 @@ EventType = Literal[
     "copy.created",
     "copy.applied",
     "copy.discarded",
+    "branch.pushed",
+    "pull_request.opened",
     "budget.exceeded",
     "replay.finished",
     "task.updated",
