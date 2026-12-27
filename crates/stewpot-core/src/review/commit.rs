@@ -1,39 +1,35 @@
 //! A commit that a person makes from a review (REV-6 to REV-8).
 //!
 //! Git runs programs that a repository names: hooks, filters, `core.fsmonitor`, credential helpers. An
-//! agent may have written them. So Git never opens the project's repository here. It gets one of its own,
-//! made new for each commit, with a few plain settings of the project's, and borrows the objects. What
-//! Git makes is new objects and an index of our own; the branch and the project's index are then put in
-//! place here, as Git does it, under the same locks. All of Git runs in the sandbox, without network,
-//! and can write only the new repository and the objects.
+//! agent may have written them. So Git never works in the project's repository here. It gets one of its
+//! own, made new for each commit, with a few plain settings of the project's and the user's, and borrows
+//! the objects. It makes the objects and an index of ours there, and moves the branch, which it sees
+//! through a link; the index is then put in place here, under Git's lock. All of Git runs in the sandbox,
+//! without network, and can write only the new repository, the objects, the branches and their logs.
 //!
 //! No method of the protocol leads here, and no tool: [`crate::Engine::commit`] is called by the web
 //! app's address for a signed-in browser, and by the command line at a terminal.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use stewpot_policy::{Matcher, PathPattern, Rule};
 use stewpot_protocol::{LeftOut, ReviewFile, RpcError, Scope, SessionId};
 
 use super::{changes, failed, masker, named, Found, Side, MAX_WORDS};
-use crate::copies::git;
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
-use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::session::lock;
 use crate::shared::{look, State, MAX_NAMED};
 use crate::tree::Root;
+use repo::{Entry, Line, Lock, Names, Repo};
+
+mod objects;
+mod repo;
 
 /// Files of one commit.
 const MAX_FILES: usize = 1000;
-/// What Git may say in one answer.
-const MAX_SAID: usize = 128 << 20;
 
 /// What to commit.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -60,6 +56,8 @@ pub struct CommitPreview {
     pub branch: String,
     /// Who it is by, from Git's settings.
     pub author: String,
+    /// Whether the branch has no commit before it.
+    pub first: bool,
     /// The files, compared with the last commit. This may be more than the session's changes, when
     /// there were others before.
     pub files: Vec<ReviewFile>,
@@ -80,282 +78,32 @@ pub struct CommitDone {
     pub commit: String,
     /// The branch it is on.
     pub branch: String,
+    /// What did not work after it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Commands that share it, for the person to run. Stewpot runs none of them.
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
-
-/// Removes a lock, or a folder, when it was not used up.
-struct Gone(PathBuf);
-
-impl Drop for Gone {
-    fn drop(&mut self) {
-        let _ = if self.0.is_dir() { fs::remove_dir_all(&self.0) } else { fs::remove_file(&self.0) };
-    }
-}
-
-/// Take a lock the way Git does: a new file next to the one to change.
-fn take(file: &Path) -> Result<Gone, RpcError> {
-    let mut name = file.as_os_str().to_owned();
-    name.push(".lock");
-    let at = PathBuf::from(name);
-    match fs::OpenOptions::new().write(true).create_new(true).open(&at) {
-        Ok(_) => Ok(Gone(at)),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(RpcError::conflict("another Git command is changing this repository; try again when it is done")),
-        Err(e) => Err(failed(format!("the repository cannot be changed: {e}"))),
-    }
-}
-
-/// Fill the file that is the lock, and put it in place.
-fn put(lock: &Gone, to: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new().write(true).truncate(true).open(&lock.0)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    fs::rename(&lock.0, to)
-}
-
-/// An entry of an index: how the file is there, and its object.
-type Entry = (String, String);
 
 /// A file that goes into the commit.
 struct Picked {
     found: Found,
     /// Its bytes, or `None` when it is removed.
     bytes: Option<Vec<u8>>,
-    /// How Git writes down what it is.
+    /// How Git writes down what it is, and the ID of its content.
     mode: &'static str,
-}
-
-/// A repository to work with.
-struct Repo<'r> {
-    rt: &'r Runtime,
-    folder: PathBuf,
-    /// The Git folder of this working tree, and the one all of them share.
-    own: PathBuf,
-    common: PathBuf,
-    /// The one made for this commit.
-    tmp: Gone,
-    git: PathBuf,
-    rules: Vec<Rule>,
-    /// `refs/heads/…`, and the commit it names, if there is one.
-    branch: String,
-    head: Option<String>,
-    author: (String, String),
-}
-
-fn sha(b: &[u8]) -> String {
-    crate::ids::sha256_hex(b)
-}
-
-fn small(root: &Root, rel: &str) -> Option<String> {
-    String::from_utf8(root.read(rel, 64 << 20).ok()??.0).ok()
-}
-
-/// The branch that is checked out. Git's own rules for names are stricter; these keep it in its folder.
-fn branch_of(head: &str) -> Option<String> {
-    let b = head.strip_prefix("ref: ")?.trim_end_matches(['\n', '\r']);
-    let fine = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock") && !p.contains("..") && !p.contains(|c: char| c.is_control() || " ~^:?*[\\".contains(c));
-    (b.strip_prefix("refs/heads/")?.split('/').all(fine) && b.len() < 1000).then(|| b.to_string())
-}
-
-/// The commit a branch names.
-fn commit_of(common: &Root, branch: &str) -> Result<Option<String>, RpcError> {
-    if common.meta(branch).map_err(failed)?.is_some() {
-        let t = small(common, branch).unwrap_or_default();
-        return Some(t.trim().to_string()).filter(|t| git::is_hash(t)).map(Some).ok_or_else(|| failed("its branch is kept in a way that Stewpot does not know"));
-    }
-    let packed = small(common, "packed-refs").unwrap_or_default();
-    Ok(packed.lines().filter_map(|l| l.split_once(' ')).find(|(h, name)| *name == branch && git::is_hash(h)).map(|(h, _)| h.to_string()))
-}
-
-/// Git, found where the user's programs are and never in the project.
-fn program(folder: &Path) -> Option<PathBuf> {
-    let name = format!("git{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).filter_map(|d| fs::canonicalize(&d).ok().map(|real| (d, real))).find(|(d, real)| !real.starts_with(folder) && d.join(&name).is_file()).map(|(d, _)| d.join(&name))
-}
-
-impl<'r> Repo<'r> {
-    fn open(rt: &'r Runtime, folder: &Path, rules: Vec<Rule>) -> Result<Repo<'r>, RpcError> {
-        let folder = fs::canonicalize(folder).map_err(failed)?;
-        let (own, common) = git::place(&folder).ok_or_else(|| RpcError::conflict("this folder is not the top of a Git repository that Stewpot can use"))?;
-        let closed = |p: &Path| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.matches(&crate::paths::to_policy_path(p))));
-        if closed(&own) || closed(&common) || closed(&common.join("objects")) {
-            return Err(RpcError::forbidden("a deny rule closes the Git data of this folder"));
-        }
-        let (g, c) = (Root::open(&own).map_err(failed)?, Root::open(&common).map_err(failed)?);
-        for (f, what) in [("MERGE_HEAD", "a merge"), ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase")] {
-            if g.meta(f).map_err(failed)?.is_some() {
-                return Err(RpcError::conflict(format!("{what} is going on in this repository; finish it first")));
-            }
-        }
-        let branch = branch_of(&small(&g, "HEAD").unwrap_or_default()).ok_or_else(|| RpcError::conflict("no branch is checked out here; check one out first"))?;
-        let head = commit_of(&c, &branch)?;
-        let theirs = small(&c, "config").unwrap_or_default();
-        let config = git::config(&theirs).map_err(failed)?;
-        let git = program(&folder).ok_or_else(|| failed("Git is not installed, or not where programs are looked for"))?;
-
-        let tmp = rt.cfg.scratch_dir.join(crate::ids::new_id("commit"));
-        crate::confine::make_private(&tmp).map_err(failed)?;
-        let tmp = Gone(fs::canonicalize(&tmp).map_err(failed)?);
-        for d in ["objects", "refs", "info", "blobs"] {
-            fs::create_dir(tmp.0.join(d)).map_err(failed)?;
-        }
-        let write = |f: &str, b: &[u8]| fs::write(tmp.0.join(f), b).map_err(failed);
-        write("config", config.as_bytes())?;
-        write("HEAD", b"ref: refs/heads/none\n")?;
-        if let Some(a) = small(&c, "info/attributes") {
-            write("info/attributes", a.as_bytes())?;
-        }
-        let mut repo = Repo { rt, folder, own, common, tmp, git, rules, branch, head, author: Default::default() };
-        let user = |k: &str| git::settings(&config).into_iter().rfind(|(s, n, _)| s == "user" && n == k).map(|(_, _, v)| v);
-        let ask = |k: &str| -> Option<String> {
-            // The user's own file. Reading a value starts nothing.
-            let file = [".gitconfig", ".config/git/config"].iter().map(|f| rt.cfg.home.join(f)).find(|f| f.exists())?;
-            let home = [("HOME", rt.cfg.home.display().to_string()), ("GIT_CONFIG_GLOBAL", file.display().to_string())];
-            let said = repo.run(&["config", "--global", "--includes", "--get", k], None, false, &home).ok()?;
-            Some(String::from_utf8_lossy(&said).trim().to_string())
-        };
-        let author = |k: &str| user(k).or_else(|| ask(&format!("user.{k}"))).map(|v| v.replace(|c: char| c.is_control() || "<>".contains(c), "")).filter(|v| !v.trim().is_empty());
-        let (Some(name), Some(email)) = (author("name"), author("email")) else {
-            return Err(RpcError::conflict("Git does not know who you are; set user.name and user.email with `git config --global` first"));
-        };
-        repo.author = (name, email);
-        Ok(repo)
-    }
-
-    /// Run Git in the new repository, and give back what it said. `keep`: it writes objects.
-    fn run(&self, args: &[&str], stdin: Option<Vec<u8>>, keep: bool, more: &[(&str, String)]) -> Result<Vec<u8>, RpcError> {
-        let (tmp, objects) = (&self.tmp.0, self.common.join("objects"));
-        // Nothing of ours that Git listens to goes along.
-        let mut env = allowlisted_env(&[]);
-        let shown = |p: &Path| p.display().to_string();
-        for k in ["HOME", "TMPDIR", "TMP", "TEMP"] {
-            env.insert(k.into(), shown(tmp));
-        }
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let set = [
-            ("LC_ALL", "C".into()),
-            ("GIT_DIR", shown(tmp)),
-            ("GIT_WORK_TREE", shown(&self.folder)),
-            ("GIT_OBJECT_DIRECTORY", shown(&objects)),
-            ("GIT_INDEX_FILE", shown(&tmp.join("index"))),
-            ("GIT_CONFIG_GLOBAL", null.into()),
-            ("GIT_CONFIG_NOSYSTEM", "1".into()),
-            ("GIT_ATTR_NOSYSTEM", "1".into()),
-            ("GIT_LITERAL_PATHSPECS", "1".into()),
-            ("GIT_NO_REPLACE_OBJECTS", "1".into()),
-            ("GIT_NO_LAZY_FETCH", "1".into()),
-            ("GIT_ALLOW_PROTOCOL", String::new()),
-            ("GIT_TERMINAL_PROMPT", "0".into()),
-            ("GIT_OPTIONAL_LOCKS", "0".into()),
-            ("GIT_AUTHOR_NAME", self.author.0.clone()),
-            ("GIT_AUTHOR_EMAIL", self.author.1.clone()),
-            ("GIT_COMMITTER_NAME", self.author.0.clone()),
-            ("GIT_COMMITTER_EMAIL", self.author.1.clone()),
-        ];
-        env.extend(set.iter().cloned().chain(more.iter().cloned()).map(|(k, v)| (k.to_string(), v)));
-        let under = |r: &Rule| match &r.matcher {
-            Matcher::Path(PathPattern::Under(d) | PathPattern::Exact(d)) | Matcher::Read(PathPattern::Under(d) | PathPattern::Exact(d)) => Some(PathBuf::from(d)),
-            _ => None,
-        };
-        let profile = SandboxProfile {
-            read_roots: vec![],
-            write_roots: [Some(tmp.clone()), keep.then(|| objects.clone())].into_iter().flatten().collect(),
-            deny_paths: self.rules.iter().filter_map(under).collect(),
-            denied: crate::denied::Denied::new(&self.rules),
-            exceptions: vec![(tmp.clone(), true)],
-            network: NetworkAccess::None,
-            credentials: None,
-            refused: None,
-            reached: None,
-            limits: ResourceLimits { wall: Duration::from_secs(60), max_output: 4096, ..Default::default() },
-        };
-        let spec = CommandSpec { program: shown(&self.git), args: args.iter().map(|a| a.to_string()).collect(), cwd: self.folder.clone(), env, stdin };
-        let spec = self.rt.cfg.sandbox.wrap(spec, &profile).map_err(failed)?;
-        let (mut out, mut err) = (vec![], vec![]);
-        let sink = |is_err: bool, b: &[u8]| {
-            let (to, room) = if is_err { (&mut err, 4096) } else { (&mut out, MAX_SAID + 1) };
-            to.extend_from_slice(&b[..b.len().min(room - to.len().min(room))]);
-        };
-        let cancel = Default::default();
-        let r = tokio::runtime::Handle::current().block_on(run_streams(&spec, &profile.limits, &cancel, None, &|| Duration::ZERO, sink)).map_err(|e| failed(format!("Git could not be started: {e}")))?;
-        if r.status != Some(0) || out.len() > MAX_SAID {
-            let said: String = String::from_utf8_lossy(&err).trim().chars().take(300).collect();
-            let why = if r.timed_out { "it took too long".into() } else if said.is_empty() { "it failed".into() } else { said };
-            return Err(failed(format!("Git could not do this ({}): {why}", args[0])));
-        }
-        Ok(out)
-    }
-
-    fn index(&self, name: &str) -> [(&'static str, String); 1] {
-        [("GIT_INDEX_FILE", self.tmp.0.join(name).display().to_string())]
-    }
-
-    /// The entries of these files in an index of ours. `None` for a file that is not merged.
-    fn entries(&self, index: &str, files: &[String]) -> Result<HashMap<String, Option<Entry>>, RpcError> {
-        if !self.tmp.0.join(index).exists() {
-            return Ok(Default::default());
-        }
-        let args: Vec<&str> = ["ls-files", "-s", "-z", "--"].into_iter().chain(files.iter().map(String::as_str)).collect();
-        let said = self.run(&args, None, false, &self.index(index))?;
-        let mut out = HashMap::new();
-        for e in said.split(|b| *b == 0) {
-            // `mode hash stage\tname`
-            let Some((about, name)) = std::str::from_utf8(e).ok().and_then(|e| e.split_once('\t')) else { continue };
-            let mut w = about.split(' ').map(String::from);
-            if let (Some(mode), Some(hash), Some(stage)) = (w.next(), w.next(), w.next()) {
-                out.insert(name.to_string(), (stage == "0").then_some((mode, hash)));
-            }
-        }
-        Ok(out)
-    }
-
-    /// The content of objects.
-    fn contents(&self, hashes: &[&str]) -> Result<HashMap<String, Vec<u8>>, RpcError> {
-        if hashes.is_empty() {
-            return Ok(Default::default());
-        }
-        let said = self.run(&["cat-file", "--batch"], Some((hashes.join("\n") + "\n").into_bytes()), false, &[])?;
-        let (mut out, mut at) = (HashMap::new(), &said[..]);
-        while let Some(end) = at.iter().position(|b| *b == b'\n') {
-            let line = String::from_utf8_lossy(&at[..end]).into_owned();
-            at = &at[end + 1..];
-            let mut w = line.split(' ');
-            let (Some(hash), Some("blob"), Some(size)) = (w.next(), w.next(), w.next().and_then(|n| n.parse::<usize>().ok())) else {
-                return Err(failed("a file of the last commit is not in this repository, or cannot be read"));
-            };
-            let content = at.get(..size).ok_or_else(|| failed("Git's answer was cut off"))?;
-            out.insert(hash.to_string(), content.to_vec());
-            at = &at[(size + 1).min(at.len())..];
-        }
-        Ok(out)
-    }
-
-    /// What Git's attributes say about files that it would not take as they are.
-    fn attributes(&self, files: &[String]) -> Result<HashMap<String, BTreeMap<String, String>>, RpcError> {
-        let names: Vec<u8> = files.iter().flat_map(|f| f.bytes().chain([0])).collect();
-        let said = self.run(&["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding", "text", "eol"], Some(names), false, &[])?;
-        let mut out: HashMap<String, BTreeMap<String, String>> = HashMap::new();
-        let mut w = said.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned());
-        while let (Some(f), Some(k), Some(v)) = (w.next(), w.next(), w.next()) {
-            if !["unspecified", "unset"].contains(&&*v) {
-                out.entry(f).or_default().insert(k, v);
-            }
-        }
-        Ok(out)
-    }
-
-    /// Bring the project's index over. It may be split in two.
-    fn borrow_index(&self) -> Result<(), RpcError> {
-        for (name, m) in Root::open(&self.own).and_then(|g| g.list("")).map_err(failed)? {
-            let Some(name) = name.filter(|n| (n == "index" || n.starts_with("sharedindex.")) && m.kind == crate::tree::Kind::File) else { continue };
-            fs::copy(self.own.join(&name), self.tmp.0.join(if name == "index" { "theirs" } else { &name })).map_err(failed)?;
-        }
-        Ok(())
-    }
+    id: String,
 }
 
 /// Everything about a commit, before it is made.
 struct Prepared<'r> {
     repo: Repo<'r>,
     picked: Vec<Picked>,
+    /// The new folders, and the ID of the topmost.
+    trees: objects::Built,
+    /// What the user's index had.
+    lines: Vec<Line>,
     shown: CommitPreview,
 }
 
@@ -370,7 +118,7 @@ fn mode_of(s: &State) -> Option<&'static str> {
 
 /// How a file looks as Git keeps it.
 fn kept(mode: &str, bytes: &[u8]) -> Option<State> {
-    let file = |mode| Some(State::File { hash: sha(bytes), mode, size: bytes.len() as u64 });
+    let file = |mode| Some(State::File { hash: crate::ids::sha256_hex(bytes), mode, size: bytes.len() as u64 });
     match mode {
         "100755" => file(0o755),
         "100644" => file(0o644),
@@ -379,14 +127,9 @@ fn kept(mode: &str, bytes: &[u8]) -> Option<State> {
     }
 }
 
-/// Why this file cannot go into the commit as it is.
-fn unfit(attributes: Option<&BTreeMap<String, String>>, autocrlf: bool, bytes: &[u8]) -> Option<&'static str> {
-    let has = |k: &str| attributes.is_some_and(|a| a.contains_key(k));
-    if has("filter") || has("ident") || has("working-tree-encoding") {
-        return Some("Git passes it through a program or changes it first, as with Git LFS, and Stewpot runs none of those; commit it with Git");
-    }
-    let ends = has("text") || has("eol") || autocrlf;
-    (ends && bytes.windows(2).any(|w| w == b"\r\n")).then_some("Git would change its line ends; commit it with Git")
+/// Whether a Mac's Git would write this name in another way, with letters and accents as one.
+fn decomposed(name: &str) -> bool {
+    name.chars().any(|c| matches!(c, '\u{300}'..='\u{36f}' | '\u{1100}'..='\u{11ff}' | '\u{3099}' | '\u{309a}'))
 }
 
 /// Check who asks. There is no scope that a token could have for this: whoever gets here answers
@@ -426,30 +169,58 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
         None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
     };
     let repo = Repo::open(rt, &folder, rules)?;
-    if let Some(h) = &repo.head {
-        repo.run(&["read-tree", h], None, false, &[])?;
-    }
     repo.borrow_index()?;
+    let lines = repo.lines()?;
+    let staged: HashMap<&str, &Line> = lines.iter().filter_map(|l| Some((std::str::from_utf8(&l.name).ok()?, l))).collect();
+    let set = |k: &str, usual: bool| repo.settings.on(&format!("core.{k}"), usual);
+    let (modes, links, precompose) = (set("filemode", true)?, set("symlinks", true)?, set("precomposeunicode", false)?);
+    // A Mac's disk mostly does not tell them apart, whatever the settings say.
+    let any_case = set("ignorecase", false)? || fs::symlink_metadata(folder.join(".GIT")).is_ok();
     let files: Vec<String> = c.files.iter().map(|f| f.path.clone()).collect();
-    let (last, theirs, attributes) = match files.is_empty() {
-        true => Default::default(),
-        false => (repo.entries("index", &files)?, repo.entries("theirs", &files)?, repo.attributes(&files)?),
+    let root = match &repo.head {
+        None => None,
+        Some(h) => {
+            let commit = repo.objects("commit", &[h])?.remove(h).unwrap_or_default();
+            let tree = commit.split(|b| *b == b'\n').next().and_then(|l| std::str::from_utf8(l).ok()?.strip_prefix("tree ")).map(String::from);
+            Some(tree.ok_or_else(|| repo::odd("the last commit is not understood"))?)
+        }
     };
-    let hashes: Vec<&str> = last.values().flatten().filter(|e| e.0 != "160000").map(|e| e.1.as_str()).collect();
-    let contents = repo.contents(&hashes)?;
-    let autocrlf = git::settings(&fs::read_to_string(repo.tmp.0.join("config")).unwrap_or_default()).iter().any(|(s, k, v)| s == "core" && k == "autocrlf" && v != "false");
+    let trees = objects::Trees::load(root.as_deref(), &files, repo.long, |ids| repo.objects("tree", ids), || repo::odd("a folder of the last commit is not understood"))?;
+    let kinds = ["100644", "100755", "120000"];
+    // Old repositories say it in ways that Git writes no more.
+    let last = |path: &str| trees.item(path).filter(|i| !i.is_dir()).map(|i| (kinds.into_iter().find(|k| k.as_bytes() == i.mode).unwrap_or(if i.mode.starts_with(b"100") { "100644" } else { "" }), i.id.clone()));
+    let hashes: HashSet<String> = files.iter().filter_map(|f| last(f)).chain(files.iter().filter_map(|f| staged.get(f.as_str()).map(|l| l.entry.clone())).map(|(m, h)| (kinds.into_iter().find(|k| *k == m).unwrap_or_default(), h))).filter(|e| !e.0.is_empty()).map(|e| e.1).collect();
+    let contents = repo.objects("blob", &hashes.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mine = Root::open(&folder).map_err(failed)?;
-    let mut picked = vec![];
+    let mut picked: Vec<Picked> = vec![];
     for f in c.files {
         let path = f.path;
-        let was = last.get(&path).cloned().flatten();
-        let staged = theirs.get(&path).cloned();
+        let was = last(&path);
+        let staged = staged.get(path.as_str());
+        if was.as_ref().is_some_and(|w| w.0.is_empty()) || repo.in_another(&path) || objects::above(&path).any(|d| trees.item(d).is_some_and(objects::Item::is_repository)) {
+            leave(&path, "it is, or is in, another repository; commit it there");
+            continue;
+        }
+        if let Some(l) = staged.filter(|l| l.flag != 'H') {
+            leave(&path, if l.flag.is_lowercase() { "it is marked as assume-unchanged in the index, and that mark would go" } else { "it is marked as skip-worktree in the index, as in a sparse checkout, and that mark would go" });
+            continue;
+        }
+        if precompose && decomposed(&path) {
+            leave(&path, "Git would write its name in another way; commit it with Git");
+            continue;
+        }
         // Read once more, this time for the bytes. What is shown and committed is what is read here.
         let (state, content) = look(&mine, &path, MAX_NAMED);
+        // Where the file system does not keep permissions, those of before count.
+        let old = || was.as_ref().map(|w| w.0).or(staged.map(|l| if l.entry.0 == "100755" { "100755" } else { "100644" })).filter(|m| *m != "120000").unwrap_or("100644");
         let (mode, bytes) = match (&state, content) {
             (State::Absent, _) => ("0", None),
             (State::Link { to }, _) => ("120000", Some(to.clone().into_bytes())),
-            (State::File { .. }, Some(c)) => (mode_of(&state).unwrap_or("100644"), Some(c)),
+            (State::File { .. }, _) if !links && was.as_ref().is_some_and(|w| w.0 == "120000") => {
+                leave(&path, "it stands for a link here (core.symlinks); commit it with Git");
+                continue;
+            }
+            (State::File { .. }, Some(c)) => (if modes { mode_of(&state).unwrap_or("100644") } else { old() }, Some(c)),
             _ => {
                 leave(&path, "it is a folder, no plain file, or too large");
                 continue;
@@ -457,36 +228,60 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
         };
         let (before, old) = match &was {
             None => (State::Absent, None),
-            Some((mode, hash)) => {
-                let Some(state) = contents.get(hash).and_then(|c| kept(mode, c)) else {
-                    leave(&path, "it is another repository in the last commit");
-                    continue;
-                };
-                (state, contents.get(hash).cloned())
-            }
+            Some((mode, hash)) => (contents.get(hash).and_then(|c| kept(mode, c)).ok_or_else(|| failed("Git's answer was cut off"))?, contents.get(hash).cloned()),
         };
         let after = bytes.as_ref().map_or(Some(State::Absent), |b| kept(mode, b)).unwrap_or(State::Absent);
         if after == before {
             leave(&path, "it is as it is in the last commit");
             continue;
         }
-        if let Some(why) = bytes.as_ref().and_then(|b| unfit(attributes.get(&path), autocrlf, b)) {
-            leave(&path, why);
-            continue;
-        }
-        if staged == Some(None) {
-            leave(&path, "a merge left it with a conflict");
-            continue;
-        }
         // Something of the user's would go with it, or be lost.
-        let staged = staged.flatten();
-        if staged != was && !same(&repo, staged.as_ref(), &after)? {
+        let is = |l: &Line| contents.get(&l.entry.1).and_then(|c| kept(&l.entry.0, c));
+        let as_staged = match staged {
+            None => was.is_none() || after == State::Absent,
+            Some(l) => was.as_ref().is_some_and(|w| (w.0, w.1.as_str()) == (l.entry.0.as_str(), l.entry.1.as_str())) || is(l).as_ref() == Some(&after),
+        };
+        if !as_staged {
             leave(&path, "something else is staged for it; commit or unstage that first");
             continue;
         }
+        let id = bytes.as_ref().map(|b| objects::id("blob", b, repo.long)).unwrap_or_default();
         let found = Found { path, before: Side::new((before, old)), after: Side::new((after, bytes.clone())), note: f.note };
-        picked.push(Picked { found, bytes, mode });
+        picked.push(Picked { found, bytes, mode, id });
     }
+    let new: Vec<&str> = picked.iter().filter(|k| k.bytes.is_some()).map(|k| k.found.path.as_str()).collect();
+    let ignored = repo.ignored(&new)?;
+    let plain: Vec<&str> = picked.iter().filter(|k| k.bytes.is_some() && k.mode != "120000").map(|k| k.found.path.as_str()).collect();
+    let filtered = repo.filtered(&plain)?;
+    let added = repo.added(&plain.into_iter().filter(|p| !filtered.contains(*p)).collect::<Vec<_>>())?;
+    picked.retain(|k| {
+        let path = &k.found.path;
+        let why = if ignored.contains(path) {
+            "Git ignores it; to have it in a commit all the same, use `git add -f`"
+        } else if filtered.contains(path) {
+            "Git passes it through a program first, as with Git LFS, and Stewpot runs none of those; commit it with Git"
+        } else if added.get(path).is_some_and(|id| *id != k.id) {
+            "Git would change it first, such as its line ends or its encoding, or it changed just now; commit it with Git"
+        } else {
+            return true;
+        };
+        leave(path, why);
+        false
+    });
+    // Without a file that clashes others may clash too, as when a folder makes room for a file.
+    let built = loop {
+        let gone: HashSet<&str> = picked.iter().filter(|k| k.bytes.is_none()).map(|k| k.found.path.as_str()).collect();
+        let names = Names::new(&lines, &gone, any_case);
+        let clash = picked.iter().filter(|k| k.bytes.is_some()).find_map(|k| Some((k.found.path.clone(), names.clash(&k.found.path)?)));
+        let list: Vec<_> = picked.iter().map(|k| (k.found.path.as_str(), k.bytes.as_ref().map(|_| (k.mode, k.id.as_str())))).collect();
+        match clash.map_or_else(|| trees.with(&list, any_case), Err) {
+            Ok(b) => break b,
+            Err((path, why)) => {
+                leave(&path, &why);
+                picked.retain(|k| k.found.path != path);
+            }
+        }
+    };
     left_out.sort_by(|a, b| a.path.cmp(&b.path));
     let mask = masker(rt, &m);
     // All of it: nothing is committed that was not shown.
@@ -502,19 +297,9 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
     // The message is not in it: the person writes it after looking.
     let exact: Vec<_> = picked.iter().map(|k| (&k.found.path, &k.found.before.state, &k.found.after.state)).collect();
     let left: Vec<_> = left_out.iter().map(|l| (&l.path, &l.why)).collect();
-    let state = mask.state(&repo.folder, None, &json!([repo.branch, repo.head, author, exact, left]));
-    let shown = CommitPreview { branch, author, message: suggest(&shown), files: shown, left_out, warnings, state };
-    Ok(Prepared { repo, picked, shown })
-}
-
-/// Whether what is staged is what would be committed.
-fn same(repo: &Repo, staged: Option<&Entry>, after: &State) -> Result<bool, RpcError> {
-    let Some((mode, hash)) = staged else { return Ok(*after == State::Absent) };
-    if mode == "160000" {
-        return Ok(false);
-    }
-    let c = repo.contents(&[hash])?;
-    Ok(c.get(hash).and_then(|c| kept(mode, c)).as_ref() == Some(after))
+    let state = mask.state(&repo.folder, None, &json!([repo.branch, repo.head, built.1, author, exact, left]));
+    let shown = CommitPreview { branch, author, first: repo.head.is_none(), message: suggest(&shown), files: shown, left_out, warnings, state };
+    Ok(Prepared { repo, picked, trees: built, lines, shown })
 }
 
 /// A first line from the names of the files. The person writes a better one.
@@ -549,9 +334,9 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
     // From here on nobody else changes the index, so what was staged stays.
     person(client)?;
     let m = crate::dispatch::check_visible(rt, client, &p.session_id)?;
-    let (own, _) = fs::canonicalize(crate::checkpoint::folder(&m)).ok().and_then(|f| git::place(&f)).ok_or_else(|| RpcError::conflict("this folder is not the top of a Git repository that Stewpot can use"))?;
-    let index = take(&own.join("index"))?;
-    let Prepared { repo, picked, shown } = prepare(rt, client, p)?;
+    let (own, _) = repo::place(&fs::canonicalize(crate::checkpoint::folder(&m)).map_err(failed)?)?;
+    let mut index = Lock::take(&own.join("index"))?;
+    let Prepared { repo, picked, trees, lines, shown } = prepare(rt, client, p)?;
     if shown.state != p.state {
         return Err(RpcError::conflict("something changed since this was shown; look at it again"));
     }
@@ -561,100 +346,63 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
     if !shown.warnings.is_empty() && !p.confirmed {
         return Err(RpcError::conflict(format!("this needs a clear yes: {}", shown.warnings.join(" "))));
     }
+    // First the index, ours: nothing of the project is written before it is as it should be.
+    let zero = "0".repeat(if repo.long { 64 } else { 40 });
+    let put_in: Vec<u8> = picked.iter().flat_map(|k| format!("{} {}\t{}\0", k.mode, if k.bytes.is_some() { &k.id } else { &zero }, k.found.path).into_bytes()).collect();
+    repo.run(&["update-index", "--no-split-index", "-z", "--index-info"], Some(put_in), &[], &repo.theirs())?;
+    let ours: HashSet<&[u8]> = picked.iter().map(|k| k.found.path.as_bytes()).collect();
+    let mut want: Vec<Line> = lines.into_iter().filter(|l| !ours.contains(&l.name[..])).collect();
+    want.extend(picked.iter().filter(|k| k.bytes.is_some()).map(|k| Line { name: k.found.path.clone().into_bytes(), flag: 'H', entry: Entry::from((k.mode.into(), k.id.clone())) }));
+    want.sort();
+    let mut got = repo.lines()?;
+    got.sort();
+    if got != want {
+        return Err(repo::odd("this would change something else that is staged"));
+    }
     // The bytes that were compared, not the files, which may be others by now.
-    let mut list = String::new();
-    for (i, b) in picked.iter().filter_map(|k| k.bytes.as_ref()).enumerate() {
-        let at = repo.tmp.0.join("blobs").join(i.to_string());
-        fs::write(&at, b).map_err(failed)?;
-        list += &format!("{}\n", at.display());
-    }
-    let said = if list.is_empty() { vec![] } else { repo.run(&["hash-object", "-w", "--no-filters", "--stdin-paths"], Some(list.into_bytes()), true, &[])? };
-    let said = String::from_utf8_lossy(&said).into_owned();
-    let mut hashes = said.lines().filter(|h| git::is_hash(h));
-    let mut put_in: Vec<u8> = vec![];
-    for k in &picked {
-        let hash = match &k.bytes {
-            Some(_) => hashes.next().ok_or_else(|| failed("Git did not say what it stored"))?.to_string(),
-            None => "0".repeat(repo.head.as_ref().map_or(40, String::len)),
-        };
-        put_in.extend(format!("{} {hash}\t{}\0", k.mode, k.found.path).into_bytes());
-    }
-    for i in ["index", "theirs"] {
-        repo.run(&["update-index", "--no-split-index", "-z", "--index-info"], Some(put_in.clone()), true, &repo.index(i))?;
-    }
-    let one = |args: &[&str], stdin| -> Result<String, RpcError> {
-        let h = String::from_utf8_lossy(&repo.run(args, stdin, true, &[])?).trim().to_string();
-        if git::is_hash(&h) { Ok(h) } else { Err(failed("Git gave an answer that is no ID")) }
-    };
-    let tree = one(&["write-tree"], None)?;
-    if let Some(h) = &repo.head {
-        // Nothing else may have come along, whatever the names of the files do to each other.
-        let said = repo.run(&["diff-tree", "-r", "-z", "--name-only", "--no-renames", h, &tree], None, false, &[])?;
-        let other = said.split(|b| *b == 0).filter(|n| !n.is_empty()).any(|n| !picked.iter().any(|k| k.found.path.as_bytes() == n));
-        if other {
-            return Err(RpcError::conflict("this would change files that were not picked; commit it with Git"));
-        }
-    }
-    let mut args = vec!["commit-tree", &tree, "-F", "-"];
-    if let Some(h) = &repo.head {
-        args.extend(["-p", h]);
-    }
-    let commit = one(&args, Some(format!("{message}\n").into_bytes()))?;
-    // One place for the branch, and it names what it named when this began.
-    let at = repo.common.join(&repo.branch);
-    let folder = at.parent().unwrap_or(&repo.common);
-    fs::create_dir_all(folder).map_err(failed)?;
-    if fs::canonicalize(folder).ok().as_deref() != Some(folder) || at.is_symlink() {
-        return Err(RpcError::conflict("a link is in the way of the branch"));
-    }
-    let branch = take(&at)?;
-    let common = Root::open(&repo.common).map_err(failed)?;
-    let still = Root::open(&repo.own).ok().and_then(|g| branch_of(&small(&g, "HEAD")?)) == Some(repo.branch.clone()) && commit_of(&common, &repo.branch)? == repo.head;
-    if !still {
+    let mut blobs: Vec<(String, Vec<u8>)> = picked.iter().filter_map(|k| Some((k.id.clone(), k.bytes.clone()?))).collect();
+    blobs.sort();
+    blobs.dedup();
+    let (mut folders, top) = trees;
+    folders.sort();
+    folders.dedup();
+    if !repo.unmoved()? {
         return Err(RpcError::conflict("something changed since this was shown; look at it again"));
     }
-    put(&branch, &at, format!("{commit}\n").as_bytes()).map_err(failed)?;
-    if let Err(e) = fs::read(repo.tmp.0.join("theirs")).and_then(|b| put(&index, &repo.own.join("index"), &b)) {
+    repo.store("blob", &blobs)?;
+    repo.store("tree", &folders)?;
+    let mut args = vec!["commit-tree", &top, "-F", "-"];
+    let mut starts = format!("tree {top}\n");
+    if let Some(h) = &repo.head {
+        args.extend(["-p", h]);
+        starts += &format!("parent {h}\n");
+    }
+    let said = repo.run(&args, Some(format!("{message}\n").into_bytes()), &[repo.common.join("objects")], &[])?;
+    let commit = String::from_utf8_lossy(&said).trim().to_string();
+    if !repo.objects("commit", &[&commit])?.get(&commit).is_some_and(|c| c.starts_with(format!("{starts}author {}", repo.author.0).as_bytes())) {
+        return Err(failed("Git made another commit than this"));
+    }
+    // As Git does it: the index is written down whole beside the old one, then the branch moves, and then
+    // the index takes its place. Cut short in between, the branch is right, and only the index is old.
+    let theirs = fs::read(repo.tmp.0.join("theirs")).map_err(failed)?;
+    index.fill(&theirs).map_err(|e| failed(format!("the index could not be written: {e}")))?;
+    if let Ok(m) = fs::metadata(own.join("index")) {
+        index.like(&m).map_err(failed)?;
+    }
+    if !repo.unmoved()? {
+        return Err(RpcError::conflict("something changed since this was shown; look at it again"));
+    }
+    if let Err(e) = repo.move_to(&commit, message) {
+        // Stopped late, it may have done it.
+        if !repo.is_at(&commit) {
+            return Err(e);
+        }
+    }
+    let problem = index.put(&own.join("index")).err().map(|e| {
         tracing::warn!("the commit was made, but the index could not be brought up to date: {e}");
-    }
-    note(&repo, &commit, message);
+        "The commit was made, but the index could not be brought up to date, so Git shows these files as staged the other way round. To put that right, run `git reset` with their names.".to_string()
+    });
     tracing::info!(session = %p.session_id, commit, "the user made a commit");
-    Ok(CommitDone { commit, branch: shown.branch })
-}
-
-/// Write it down where `git reflog` looks. Only in files that are there.
-fn note(repo: &Repo, commit: &str, message: &str) {
-    let now = jiff::Zoned::now();
-    let zone = now.strftime("%z").to_string();
-    let zero = "0".repeat(commit.len());
-    let first = message.lines().next().unwrap_or_default();
-    let kind = if repo.head.is_some() { "commit" } else { "commit (initial)" };
-    let line = format!("{} {commit} {} <{}> {} {zone}\t{kind}: {first}\n", repo.head.as_ref().unwrap_or(&zero), repo.author.0, repo.author.1, now.timestamp().as_second());
-    for f in [repo.own.join("logs/HEAD"), repo.common.join("logs").join(&repo.branch)] {
-        let plain = fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) && fs::canonicalize(&f).is_ok_and(|real| real == f);
-        if let Ok(mut to) = fs::OpenOptions::new().append(true).open(&f).and_then(|t| if plain { Ok(t) } else { Err(io::ErrorKind::InvalidInput.into()) }) {
-            let _ = to.write_all(line.as_bytes());
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_branch_stays_in_its_folder() {
-        assert_eq!(branch_of("ref: refs/heads/a/b\n").as_deref(), Some("refs/heads/a/b"));
-        for bad in ["ref: refs/heads/../../config", "ref: refs/heads//a", "ref: refs/heads/a.lock", "ref: refs/tags/a", "ref: refs/heads/a\nb", "ref: refs/heads/.git", "0123"] {
-            assert_eq!(branch_of(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn files_that_git_would_change_are_left() {
-        let a = |k: &str, v: &str| Some(BTreeMap::from([(k.to_string(), v.to_string())]));
-        assert!(unfit(a("filter", "lfs").as_ref(), false, b"x").is_some() && unfit(a("ident", "set").as_ref(), false, b"x").is_some());
-        assert!(unfit(a("text", "auto").as_ref(), false, b"a\r\n").is_some() && unfit(None, true, b"a\r\n").is_some());
-        assert!(unfit(a("text", "auto").as_ref(), true, b"a\n").is_none() && unfit(None, false, b"a\r\n").is_none());
-    }
+    let commands = repo::by_hand(&repo.settings, &shown.branch, repo.default_branch().as_deref());
+    Ok(CommitDone { commit, branch: shown.branch, problem, commands })
 }

@@ -1203,7 +1203,7 @@ const review = (id) => {
     const f = await ask({
       title: `Commit ${plural(would.files.length, 'file')}?`, action: 'Commit', danger: would.warnings.length > 0,
       body: [
-        el('p', { class: 'wrap' }, 'On the branch ', el('strong', null, would.branch), `, by ${would.author}.`),
+        el('p', { class: 'wrap' }, 'On the branch ', el('strong', null, would.branch), `, by ${would.author}.${would.first ? ' This is the first commit of the branch.' : ''}`),
         el('p', { class: 'small quiet' }, 'Compared with the last commit. Hooks of the repository do not run, and the commit is not signed. Nothing leaves this computer.'),
         el('ul', { class: 'list' }, would.files.map((x) => {
           const inside = el('div');
@@ -1219,7 +1219,17 @@ const review = (id) => {
       ],
       work: async (v) => { done = await post('/session/commit', { session_id: id, files, message: v.message, state: would.state, confirmed: !!v.yes }); },
     });
-    if (f) { chosen.clear(); toast(`Committed ${done.commit.slice(0, 10)} on ${done.branch}`); }
+    if (f) {
+      chosen.clear();
+      const text = `Committed ${done.commit.slice(0, 10)} on ${done.branch}`;
+      if (done.problem || done.commands.length) {
+        tell(text, [
+          done.problem && el('p', null, done.problem),
+          done.commands.length > 0 && [el('p', null, 'It is on this computer only. Stewpot does not push. To do it yourself, run this in the project’s folder, with your own sign-in and hooks:'),
+            done.commands.map((c) => Code.block(c, { lang: 'sh' }))],
+        ]);
+      } else toast(text);
+    }
     await refresh(true);
   };
   const write = async (x, side, line, c) => {

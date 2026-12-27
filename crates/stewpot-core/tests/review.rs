@@ -123,7 +123,7 @@ impl H {
         let events = self.until(id, |k| matches!(k, EventKind::TurnFinished { .. })).await;
         for e in &events {
             if let EventKind::ToolFinished { outcome, output, .. } = &e.kind {
-                assert_eq!(*outcome, ToolOutcome::Ok, "{output}");
+                assert!(matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task), "{output}");
             }
         }
         events
@@ -270,6 +270,17 @@ async fn a_fork_has_what_came_before_it_and_subagents_belong_to_it() {
     assert_eq!(names(&r), ["first", "later", "sub"], "{r:#?}");
     assert!(r.files.iter().all(|f| f.note.is_none()), "{r:#?}");
     assert_eq!(names(&h.review(&fork).await), ["first", "forked"]);
+
+    // While one works in the background, only its own record has what it did.
+    let sub = json!({"tool": "core__agent", "input": {"task": "do:\nsh echo behind > behind\nsh while [ ! -e go ]; do sleep 0.05; done", "background": true}}).to_string();
+    h.turn(&id, &[&sub]).await;
+    let mut seen = false;
+    for _ in 0..100 {
+        seen = seen || names(&h.review(&id).await).contains(&"behind");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.write("go", "");
+    assert!(seen);
 }
 
 #[tokio::test]

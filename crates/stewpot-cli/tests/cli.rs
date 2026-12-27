@@ -823,7 +823,7 @@ fn a_commit_is_made_in_the_sandbox_and_asks_a_person() {
     let (ok, said) = run(&["run", "--approve-all", "go"]);
     assert!(ok, "{said}");
     let (ok, said) = run(&["review", "commit", "last", "README.md", "-m", "x"]);
-    assert!(!ok && said.contains("+agent") && said.contains("branch work, by Ada") && said.contains("at a terminal"), "{said}");
+    assert!(!ok && said.contains("+agent") && said.contains("branch work, by Ada") && said.contains("Hooks do not run, and the commit is not signed") && said.contains("at a terminal"), "{said}");
     assert_eq!(git(&["log", "--format=%s"]), "first\n");
 
     let mut cfg = stewpot_core::EngineConfig::from_home();
@@ -844,6 +844,8 @@ fn a_commit_is_made_in_the_sandbox_and_asks_a_person() {
     });
     assert_eq!(git(&["log", "--format=%H %s"]).lines().next().unwrap(), format!("{} by hand", done.commit));
     assert_eq!(git(&["status", "--porcelain"]), "?? new\n");
+    assert_eq!(git(&["reflog", "-1", "--format=%gs"]), "commit: by hand\n");
+    git(&["fsck", "--strict"]);
 }
 
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the

@@ -160,7 +160,8 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
     if seen.files.is_empty() {
         bail!("none of these can be committed");
     }
-    println!("On the branch {}, by {}. Hooks do not run, and the commit is not signed.", clean(&seen.branch), clean(&seen.author));
+    let first = if seen.first { " This is the first commit of the branch." } else { "" };
+    println!("On the branch {}, by {}.{first} Hooks do not run, and the commit is not signed.", clean(&seen.branch), clean(&seen.author));
     seen.warnings.iter().for_each(|w| println!("Warning: {}", clean(w)));
     // No option says yes: a person has to.
     if !std::io::stdin().is_terminal() {
@@ -181,6 +182,13 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
     let (e, c) = (engine.clone(), client.clone());
     let done = tokio::task::spawn_blocking(move || e.commit(&c, &p)).await?.map_err(|e| anyhow!("{}", e.message))?;
     println!("committed {} on {}", done.commit, clean(&done.branch));
+    if let Some(p) = &done.problem {
+        println!("{}", clean(p));
+    }
+    if !done.commands.is_empty() {
+        println!("Stewpot does not push. To do it yourself, with your own sign-in and hooks:");
+        done.commands.iter().for_each(|c| println!("  {}", clean(c)));
+    }
     Ok(ExitCode::SUCCESS)
 }
 

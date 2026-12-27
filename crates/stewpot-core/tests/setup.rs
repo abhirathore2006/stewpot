@@ -709,6 +709,11 @@ async fn what_the_setup_did_to_a_file_is_not_brought_back_unseen() {
     let done = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "setup.finished").unwrap();
     assert_eq!(done["changed"], json!(["alone", "gone", "src"]), "those that the project had");
 
+    // The same in the review of the session that worked there.
+    let r = h.call("review/get", json!({"session_id": of})).await.unwrap();
+    let notes: Vec<(&str, Option<&str>)> = r["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap(), f["note"].as_str())).collect();
+    assert_eq!(notes, [("src", Some("the setup of the copy changed it too")), ("z", None)]);
+
     let both = |c: &Value| c["path"] == "src" && c["by_setup"] == true && c["diff"].as_str().is_some_and(|d| d.contains("+by the package") && d.contains("+by the agent"));
     let d = h.call("copy/diff", json!({"copy_id": id})).await.unwrap();
     assert!(d["changes"].as_array().unwrap().len() == 2 && both(&d["changes"][0]) && d["changes"][1].get("by_setup").is_none(), "{d}");
