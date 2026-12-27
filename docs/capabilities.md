@@ -682,8 +682,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy, and only on the command line: nothing in the web page and the desktop app |
-| CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand, and there is nothing in the web page and the desktop app |
+| CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy. In the web app and the desktop app: `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser`; not in the terminal interface |
+| CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
 | CLD-58 | Missing |  |
 | CLD-59 | Missing |  |

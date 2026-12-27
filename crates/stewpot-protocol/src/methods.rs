@@ -162,6 +162,10 @@ pub struct InitializeResult {
     /// key and parameters, such a call is not done twice, for 24 hours and through restarts.
     #[serde(default)]
     pub keyed_methods: Vec<String>,
+    /// Model of sessions for which nobody names one, as `provider/model`. Absent when no model is set
+    /// up on the computer that runs this service, so that no session could answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
 }
 
 // ------------------------------------------------------------------ sessions
