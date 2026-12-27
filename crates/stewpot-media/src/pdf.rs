@@ -380,6 +380,13 @@ fn number_before(b: &[u8], mut at: usize) -> Option<(u32, usize)> {
     Some((n, at - digits))
 }
 
+/// Whether the object with this number begins at `at`.
+fn begins(b: &[u8], at: usize, number: u32) -> bool {
+    let words = b.get(at..).unwrap_or_default().iter().take(40).map(|c| if blank(*c) { ' ' } else { char::from(*c) }).collect::<String>();
+    let mut words = words.split(' ').filter(|w| !w.is_empty());
+    words.next().and_then(|n| n.parse().ok()) == Some(number) && words.next().is_some_and(|g| g.bytes().all(|c| c.is_ascii_digit())) && words.next().is_some_and(|w| w.starts_with("obj"))
+}
+
 impl Reader<'_> {
     fn load(&mut self) -> Res<()> {
         let b = self.b;
@@ -527,7 +534,13 @@ impl Reader<'_> {
                     Place::At(at) => Place::At(at + b.get(at..).map_or(0, |b| b.iter().take_while(|c| blank(**c)).take(10).count())),
                     p => p,
                 });
-                if known.insert(n) && place.is_some_and(|p| self.places.get(&n) != Some(&p)) {
+                // A place where this object is not, as many programs write for one they do not use, leads nobody
+                // to another one: they look through the file, as this does.
+                let leads = |p: &Place| match p {
+                    Place::At(at) => begins(b, *at, n),
+                    Place::In(..) => true,
+                };
+                if known.insert(n) && place.filter(leads).is_some_and(|p| self.places.get(&n) != Some(&p)) {
                     return Ok(Some(false));
                 }
             }
@@ -921,8 +934,8 @@ impl Reader<'_> {
                 Some(data) => self.names(&data, &mut f)?,
                 None => w.missing = true,
             }
-        } else if encoding.is_none() && self.dict(&d, b"FontDescriptor").is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.contains_key(*k))) {
-            // Only the font in the file knows what its codes look like.
+        } else if encoding.is_none() && self.dict(&d, b"FontDescriptor").is_some_and(|d| self.get(&d, b"Flags").and_then(|f| f.num()).unwrap_or(0.0) as u32 & 32 == 0 && [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.contains_key(*k))) {
+            // Only the font in the file knows what its codes look like. One with ordinary letters says so.
             w.missing = true;
         }
         let f = Rc::new(f);

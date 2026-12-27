@@ -196,6 +196,7 @@ fn a_part_that_cannot_be_read_is_said() {
     let table = stream("/Filter /Crypt", "");
     assert!(!drawn("BT /F1 9 Tf (key) Tj ET", "<< /Type /Font /Subtype /Type1 /ToUnicode 6 0 R >>", &[&table]).complete);
     assert!(!drawn("BT /F1 9 Tf (key) Tj ET", "<< /Type /Font /Subtype /TrueType /FontDescriptor << /FontFile2 9 0 R >> >>", &[]).complete);
+    assert!(drawn("BT /F1 9 Tf (key) Tj ET", "<< /Type /Font /Subtype /Type1 /FontDescriptor << /Flags 34 /FontFile 9 0 R >> >>", &[]).complete);
     assert!(!drawn("BT /F1 9 Tf (page) Tj ET", PLAIN, &[&stream("/Type /ObjStm /N 1 /First 4 /Filter /Crypt", "8 0 1")]).complete);
 }
 
@@ -231,6 +232,15 @@ fn a_table_that_names_other_objects_is_said() {
     };
     assert_eq!((table(false, 1).text.as_str(), table(false, 1).complete), ("shown", true));
     assert_eq!((table(true, 1).text.as_str(), table(true, 1).complete), ("shown", false));
+    // A place without that object, such as the 0 of one that is not used, is no other text.
+    let unused = |place: usize| {
+        let mut b = pdf(&[ROOT, ONE, PAGE, &stream("", "BT (x) Tj ET"), PLAIN]);
+        b.push(b'\n');
+        let start = b.len();
+        b.extend(format!("xref\n0 1\n0000000000 65535 f \n5 1\n{place:010} 00000 n \ntrailer << /Root 1 0 R >>\nstartxref\n{start}\n%%EOF").as_bytes());
+        read(&b).unwrap().complete
+    };
+    assert!(unused(0) && unused(30) && unused(9_999_999));
     // The same as a stream, with three bytes for each place.
     let packed = |first: bool| {
         let (mut b, start) = (b.clone(), b.len());
