@@ -43,7 +43,7 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
   assert.equal(env.ANTHROPIC_API_KEY, "sk-test");
   assert.equal(env.PATH, process.env.PATH);
   assert.equal(env.HOME, process.env.HOME);
-  const allowed = new Set(["PATH", "HOME", "FAKE_CORE_RECORD", "ANTHROPIC_API_KEY"]);
+  const allowed = new Set(["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "FAKE_CORE_RECORD", "ANTHROPIC_API_KEY"]);
   // The shell and the OS add a few of their own (PWD, SHLVL, _, macOS's
   // __CF_USER_TEXT_ENCODING); nothing else from this process may appear.
   const osAdded = ["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"];

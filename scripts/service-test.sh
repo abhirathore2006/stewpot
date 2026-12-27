@@ -26,10 +26,14 @@ fi
 test ! -e "$file"
 mkdir "$work/odd \$HOME 100% \"q\" 'r' é"
 echo '{"steps": []}' > "$work/script.json"
-pid() { sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$HOME/.stewpot/service.json"; }
+# The folder that counts here: this may be a machine with the XDG variables.
+data=
+pid() { sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$data/service.json"; }
 
 say "the system starts it with exactly these options"
 "$bin" service install --yes --fake-model "$work/script.json" --web 127.0.0.1:7343 --ag-ui --workspace "$work/odd \$HOME 100% \"q\" 'r' é"
+data=$("$bin" service status | sed -n 's/^data  *//p')
+test -d "$data"
 if [ "$(uname)" = Linux ]; then systemd-analyze --user verify "$file"; else plutil -lint "$file"; fi
 curl -fsS -o /dev/null http://127.0.0.1:7343/
 first=$(pid)
@@ -59,6 +63,6 @@ if [ "$(uname)" = Linux ]; then
 elif launchctl print "gui/$(id -u)/io.github.abhirathore2006.stewpot" >/dev/null 2>&1; then
   echo "launchd still knows it"; exit 1
 fi
-grep -c "starts at" "$HOME/.stewpot/service.log"
-grep -q "stopping" "$HOME/.stewpot/service.log"
+grep -c "starts at" "$data/service.log"
+grep -q "stopping" "$data/service.log"
 echo; echo "all good"
