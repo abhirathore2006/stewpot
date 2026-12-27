@@ -30,6 +30,8 @@ stewpot agents create coder --model outside/codex                      # as a me
 An agent that hands out work finds it among its subagents, by the name in the config. In the web app, choose it under "Who
 does it" when you start a session, or as the model of a new agent.
 
+**Settings** in the web app [turns one on or off](settings.md#in-the-web-app); how it is started is only changed in the file.
+
 Only you and the administrator can add one. A project can turn one off, and nothing else; plugins and models cannot do either.
 The administrator's file (`/etc/stewpot/config.toml`) wins: an entry there cannot be changed by yours, and
 

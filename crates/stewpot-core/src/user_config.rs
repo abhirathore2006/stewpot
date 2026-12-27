@@ -25,25 +25,58 @@ fn bad(e: impl Into<String>) -> io::Error {
 /// Change the user's `config.toml`, and leave everything else in there as it is. The result must be
 /// valid, or nothing is written.
 pub fn edit(data_dir: &Path, change: impl FnOnce(&mut DocumentMut) -> io::Result<()>) -> io::Result<()> {
+    let path = data_dir.join("config.toml");
+    // A link stays one.
+    rewrite(data_dir, &path.canonicalize().unwrap_or(path), || Ok(()), change, |_, _| Ok(()))
+}
+
+/// The user's file as it is; empty when there is none. A link, or anything else that is no plain file,
+/// is an error: it would lead out of Stewpot's folder.
+pub(crate) fn plain(path: &Path) -> io::Result<Vec<u8>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => Err(io::Error::new(io::ErrorKind::Unsupported, "config.toml is a link or no plain file, so it is only changed on the computer itself")),
+        Ok(_) => std::fs::read(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`edit`] for a change that comes from elsewhere: the file must be a plain one in the data folder,
+/// `seen` says whether it is the one that was read before, and `good` looks at the text before and after.
+pub(crate) fn edit_plain<E: From<io::Error>>(data_dir: &Path, seen: impl Fn(&[u8]) -> Result<(), E>, change: impl FnOnce(&mut DocumentMut) -> Result<(), E>, good: impl FnOnce(&str, &str) -> Result<(), E>) -> Result<(), E> {
+    let path = data_dir.join("config.toml");
+    let (at, before) = (path.clone(), std::cell::RefCell::new(None));
+    let look = || {
+        let now = plain(&at)?;
+        seen(&now)?;
+        // The second look is just before the file is replaced. An editor does not know our lock.
+        if before.borrow_mut().replace(now.clone()).is_some_and(|b| b != now) {
+            return Err(bad("config.toml was changed in the meantime").into());
+        }
+        Ok(())
+    };
+    rewrite(data_dir, &path, look, change, good)
+}
+
+fn rewrite<E: From<io::Error>>(data_dir: &Path, path: &Path, look: impl Fn() -> Result<(), E>, change: impl FnOnce(&mut DocumentMut) -> Result<(), E>, good: impl FnOnce(&str, &str) -> Result<(), E>) -> Result<(), E> {
     std::fs::create_dir_all(data_dir)?;
     // Two commands at once would lose what one of them wrote.
     let _alone = crate::store::wait_lock(&FileStore::new(data_dir.join("auth")), "config")?;
-    let path = data_dir.join("config.toml");
-    // A link stays one.
-    let path = path.canonicalize().unwrap_or(path);
-    let text = match std::fs::read_to_string(&path) {
+    look()?;
+    let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     // The error of the parser would show the line, which can hold a password.
     parse_config(&text, "config.toml").map_err(bad)?;
     let mut doc: DocumentMut = text.parse().map_err(|_| bad("config.toml is not TOML"))?;
     change(&mut doc)?;
-    let text = doc.to_string();
-    parse_config(&text, "config.toml").map_err(bad)?;
+    let new = doc.to_string();
+    parse_config(&new, "config.toml").map_err(bad)?;
+    good(&text, &new)?;
     let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
-    let write = || -> io::Result<()> {
+    let write = || -> Result<(), E> {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -52,13 +85,14 @@ pub fn edit(data_dir: &Path, change: impl FnOnce(&mut DocumentMut) -> io::Result
             o.mode(0o600);
         }
         let mut f = o.open(&part)?;
-        io::Write::write_all(&mut f, text.as_bytes())?;
+        io::Write::write_all(&mut f, new.as_bytes())?;
         f.sync_all()?;
-        if let Ok(m) = std::fs::metadata(&path) {
+        if let Ok(m) = std::fs::metadata(path) {
             f.set_permissions(m.permissions())?;
         }
         drop(f);
-        std::fs::rename(&part, &path)
+        look()?;
+        Ok(std::fs::rename(&part, path)?)
     };
     write().inspect_err(|_| _ = std::fs::remove_file(&part))
 }
@@ -69,7 +103,7 @@ pub(crate) fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> io::Result<&'a 
 }
 
 /// Set or remove one value, and keep the comment behind it.
-fn put(t: &mut dyn TableLike, key: &str, v: Option<Item>) {
+pub(crate) fn put(t: &mut dyn TableLike, key: &str, v: Option<Item>) {
     match (v, t.get_mut(key)) {
         (None, _) => _ = t.remove(key),
         (Some(mut v), Some(old)) => {

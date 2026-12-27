@@ -25,7 +25,7 @@ code and its tests on 27 December 2026.
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 12 | 0 | 2 | 0 |
-| [Settings](#settings) | 9 | 0 | 0 | 0 |
+| [Settings](#settings) | 13 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 403** | **267** | **15** | **88** | **33** |
+| **All 407** | **271** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -479,6 +479,10 @@ What each asks for: [requirements.md](requirements.md#settings).
 | CFG-7 | Built | `admin::nobody_adds_an_outside_agent_to_locked_ones`, `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
 | CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
+| CFG-10 | Built | `settings::what_is_shown_has_names_and_no_words_commands_or_keys`, `settings::what_the_administrator_holds_is_refused_here_and_not_only_in_the_page`. The page was only tried by hand |
+| CFG-11 | Built | `web::a_browser_changes_settings_only_after_a_code_from_the_computer`, `web::no_method_changes_a_setting`, `web-sign-in::only_a_code_for_settings_lets_one_browser_change_them_for_a_while`, `settings::only_an_administering_client_without_limits_changes_a_setting` |
+| CFG-12 | Built | `settings::nothing_that_runs_a_program_or_names_a_file_can_be_changed`, `settings::what_the_administrator_holds_is_refused_here_and_not_only_in_the_page`, `settings::a_model_that_the_administrator_did_not_approve_is_refused`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost` |
+| CFG-13 | Built | `settings::a_change_leaves_the_rest_of_the_file_and_its_mode_alone`, `settings::a_file_that_changed_since_it_was_shown_is_not_written`, `settings::a_file_with_a_mistake_is_not_written`, `settings::a_link_is_not_followed_out_of_the_folder`, `settings-file::an_editor_that_saves_while_a_change_is_made_wins` |
 
 ## Sensitive information
 
@@ -636,7 +640,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#safe-auto-mode
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-51 | Built | `engine::auto_mode_reviews_with_the_session_model`, `cli::reviewer_test_fails_when_a_dangerous_command_is_allowed` |
-| CLD-52 | Partial | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`. The reviewer cannot be chosen in the web app |
+| CLD-52 | Partial | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost`. In the web app the reviewer is chosen for all sessions, and not for one |
 | CLD-53 | Built | `invariants::review_all_leaves_nothing_to_rules`, `engine::review_all_with_a_chosen_reviewer` |
 | CLD-54 | Built | `engine::an_unsure_reviewer_tells_the_user_why` |
 
@@ -656,7 +660,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#access-and-con
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. The pages themselves were only tried by hand, and some settings are missing |
+| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. The pages themselves were only tried by hand, and budgets of single sessions are missing |
 | CLD-45 | Partial | `remote::a_lost_link_loses_and_repeats_nothing`, `tui::works_on_another_computer_through_a_restart`. No copying of files, plugins or backups |
 | CLD-46 | Partial | `cli::a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked`, `web::revoking_a_device_ends_its_open_connection_and_leaves_the_others`. No passkeys |
 | CLD-8 | Built | `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `ts-reconnect::a killed service asks again, and the turn goes on to its end`, `py-reconnect::test_a_killed_service_asks_again_and_the_turn_goes_on`. Not in the Rust SDK |
@@ -715,6 +719,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | Name | File |
 | --- | --- |
+| settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
+| settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |
+| web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
 | guardrails | [crates/stewpot-core/tests/guardrails.rs](../crates/stewpot-core/tests/guardrails.rs) |

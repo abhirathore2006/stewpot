@@ -201,7 +201,7 @@ const call = async (method, params) => { await ready; return raw(method, params 
 async function post(path, body) {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const answer = await r.json();
-  if (!r.ok) throw new Error(answer.error);
+  if (!r.ok) throw Object.assign(new Error(answer.error), answer);
   return answer;
 }
 
@@ -1483,6 +1483,110 @@ const devices = {
   },
 };
 
+// ------------------------------------------------------------------ settings
+const MASK_KINDS = { credentials: 'Keys, passwords and tokens', email: 'Email addresses', phone: 'Phone numbers', card: 'Payment card numbers', bank_account: 'Bank accounts', national_id: 'National IDs' };
+const MASK_ACTIONS = [['off', 'Not looked for'], ['report', 'Left as they are, and counted'], ['stand_in', 'Replaced by a stand-in, the same one each time'], ['hide', 'Hidden'], ['refuse', 'Hidden, and what would send them is refused']];
+const COUNTS = { new_sessions: 'Counts for new sessions.', opened_sessions: 'Counts for sessions that start or are opened again. Those that are open keep what they have.', at_once: 'Counts at once for this service and the commands it starts.' };
+const FROM = { user: 'your file', administrator: 'the administrator\u2019s file', project: 'the project\u2019s file', 'built-in': 'not set in a file' };
+const HELD = { locked: 'Locked by the administrator of this computer.', limited: 'The administrator set a limit. You can only be stricter.' };
+const SET_GROUPS = [
+  ['Models and mode', 'What new sessions start with, unless you choose something else for one.', (k) => ['model', 'mode', 'reviewer_model'].includes(k)],
+  ['Masking', 'What happens to sensitive information before a model, the stored session, telemetry or a server gets it.', (k) => k.startsWith('masking.')],
+  ['Guardrails', 'Rules that look at what goes to a model, what comes back, and what tools are asked to do.', (k) => k.startsWith('guardrails.')],
+  ['Network', 'Where Stewpot and what it runs can connect to.', (k) => k.startsWith('network.')],
+  ['Outside agents', 'Other agent programs that a session here can give work to.', (k) => k.startsWith('outside_agents.')],
+];
+const setName = (k) => ({ model: 'Model', mode: 'What agents may do', reviewer_model: 'Second model in auto mode', 'network.only': 'Only these hosts', 'network.block': 'Never these hosts' })[k]
+  || MASK_KINDS[k.replace('masking.kinds.', '')] || k.replace(/^guardrails\.use\.|^outside_agents\.|\.enabled$/g, '');
+const optionsOf = (c) => (c.key === 'mode' ? MODES : MASK_ACTIONS);
+function setValue(c) {
+  if (c.kind === 'switch') return c.now ? 'On' : 'Off';
+  if (c.kind === 'hosts') return c.now?.length ? c.now.join(', ') : c.key === 'network.only' ? (c.now ? 'No host at all' : c.from === 'administrator' ? 'As the administrator says' : 'Any host') : c.from === 'administrator' ? 'As the administrator says' : 'None';
+  if (c.kind === 'choice') return (optionsOf(c).find(([v]) => v === c.now) || [0, 'Different by place or form, as a file says'])[1];
+  return c.now || (c.key === 'model' ? usualModel || 'None' : 'The one the session uses');
+}
+
+/** Change one setting. When less will be protected, the service says what, and only a yes to that counts. */
+async function changeSetting(c, version, fields, read) {
+  let lost = null, value;
+  const send = (confirmed) => post('/auth/settings', { key: c.key, value, version, ...(confirmed && { confirmed }) });
+  const first = async (values) => {
+    value = read(values);
+    try { await send(); } catch (e) {
+      if (!e.confirm) throw e;
+      lost = e.confirm;
+    }
+  };
+  try {
+    if (fields) { if (!(await ask({ title: setName(c.key), body: el('p', { class: 'small quiet' }, COUNTS[c.counts]), fields, action: 'Save', work: first }))) return; } else await first();
+    if (lost && !(await ask({
+      title: 'This protects less', danger: true, action: 'Change it anyway', work: () => send(lost),
+      body: el('div', { class: 'stack' }, el('p', null, 'After this change:'), el('ul', { class: 'lost' }, lost.map((l) => el('li', { class: 'wrap' }, l)))),
+    }))) return;
+    toast(`Saved. ${COUNTS[c.counts]}`);
+  } finally { await refresh(true); }
+}
+
+function editSetting(c, version) {
+  const change = (fields, read) => changeSetting(c, version, fields, read);
+  if (c.kind === 'switch') return change(null, () => !c.now);
+  if (c.kind === 'model') return change(modelField(c.own ? c.now : ''), (v) => v.model.trim() || null);
+  if (c.kind === 'choice') return change(pickField(setName(c.key), 'value', c.own ? c.now : '', [['', 'Not set in your file'], ...(c.now === 'mixed' ? [['mixed', 'As it is']] : []), ...optionsOf(c)]), (v) => {
+    if (v.value === 'mixed') throw new Error('Choose what should happen everywhere.');
+    return v.value || null;
+  });
+  const hosts = (v) => v.hosts.split(/[\s,]+/).filter(Boolean);
+  const area = el('label', null, 'Hosts ', el('span', { class: 'small quiet' }, 'one in a line, such as example.com or *.example.com'), el('textarea', { name: 'hosts', rows: 6, value: (c.now || []).join('\n'), spellcheck: false }));
+  if (c.key === 'network.block') return change(area, hosts);
+  return change([pickField('Connect to', 'which', c.now ? 'only' : 'any', [['any', 'Any host'], ['only', 'Only these hosts']]), area], (v) => {
+    if (v.which === 'any') return null;
+    if (!hosts(v).length) throw new Error('Name a host. Without one, nothing could be reached, no model either.');
+    return hosts(v);
+  });
+}
+
+const settings = {
+  title: 'Settings',
+  load: seldom(async () => {
+    const [s, r] = await Promise.all([call('settings/list'), fetch('/auth/devices')]);
+    if (!r.ok) throw new Error('The settings could not be read.');
+    const d = await r.json();
+    return { ...s, until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
+  }),
+  draw: (s) => {
+    const may = s.until * 1000 > Date.now();
+    const allow = async (e) => {
+      e.preventDefault();
+      const f = e.currentTarget, b = f.querySelector('button');
+      b.disabled = true;
+      try { await post('/auth/settings/allow', { code: f.code.value.trim() }); await refresh(true); } catch (err) { toast(err.message); }
+      b.disabled = false;
+    };
+    const can = (c) => may && c.held !== 'locked' && !(c.kind === 'switch' && c.held === 'limited' && c.now);
+    const one = (c, _, all) => el('li', { class: can(c) && 'entry' },
+      el('div', { class: 'wrap' }, el('h3', null, setName(c.key)), el('p', null, setValue(c)),
+        c.about && el('p', { class: 'small quiet' }, c.about[0].toUpperCase() + c.about.slice(1)),
+        c.counts !== all[0].counts && el('p', { class: 'small quiet' }, COUNTS[c.counts]),
+        el('p', { class: 'small quiet' }, `From ${FROM[c.from]}.`.replace('From not', 'Not'), HELD[c.held] && [' ', el('span', { class: 'hot' }, HELD[c.held])])),
+      can(c) && el('button', { type: 'button', 'data-key': c.key, 'aria-label': `${c.kind === 'switch' ? (c.now ? 'Turn off' : 'Turn on') : 'Change'}: ${setName(c.key)}`, on: { click: press(() => editSetting(c, s.version)) } }, c.kind === 'switch' ? (c.now ? 'Turn off' : 'Turn on') : 'Change'));
+    const rest = s.settings.filter((x) => !['model', 'mode', 'reviewer_model', 'network.only', 'network.block'].includes(x.key));
+    return [
+      head('Settings'),
+      s.problem ? el('div', { class: 'setup' }, el('h2', null, 'The settings cannot be used'), el('p', { class: 'wrap' }, s.problem), el('p', null, 'No session starts until this is put right in the file, on the computer that runs Stewpot.'))
+        : may ? el('p', null, `This browser can change your settings until ${new Date(s.until * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`)
+          : el('form', { class: 'setup', on: { submit: allow } }, el('h2', null, 'To change something here'), el('p', null, 'Run this on the computer that runs Stewpot, and paste the code it prints. This browser can then change settings for 15 minutes.'),
+            el('pre', null, 'stewpot web settings'), el('label', null, 'Code', el('input', { name: 'code', autocomplete: 'off', required: true, spellcheck: false })), el('div', { class: 'row' }, el('button', { type: 'submit', class: 'main' }, 'Allow changes'))),
+      el('br'),
+      SET_GROUPS.map(([title, about, mine]) => { const all = s.changeable.filter((c) => mine(c.key)); return all.length > 0 && el('section', { class: 'group' }, el('h2', null, title), el('p', { class: 'small quiet' }, about, ' ', COUNTS[all[0].counts]), el('br'), el('ul', { class: 'list' }, all.map(one))); }),
+      rest.length > 0 && el('section', { class: 'group' }, el('h2', null, 'Everything that is set'), el('p', { class: 'small quiet' }, 'By name only, without words, commands or keys. These are changed in the file, on the computer that runs Stewpot.'), el('br'),
+        el('ul', { class: 'list' }, rest.map((x) => el('li', null, el('h3', { class: 'wrap' }, x.key), el('p', { class: 'wrap' }, x.value), el('p', { class: 'small quiet' }, `From ${FROM[x.from] || x.from}.`.replace('From not', 'Not'), HELD[x.held] && [' ', el('span', { class: 'hot' }, x.held === 'locked' ? HELD.locked : 'Users can only be stricter.')]))))),
+      s.left_out.length > 0 && el('section', { class: 'group' }, el('h2', null, 'What does not count'), el('br'), el('ul', { class: 'list' }, s.left_out.map((x) => el('li', { class: 'wrap' }, x)))),
+      el('br'),
+      s.file && el('p', { class: 'small quiet wrap' }, `Your file: ${short(s.file)}.`, s.administrator && ` The administrator\u2019s file: ${s.administrator}.`, ' A project can have settings of its own: run ', el('code', null, 'stewpot config show'), ' in its folder to see them.'),
+    ];
+  },
+};
+
 // ------------------------------------------------------------------ notices
 // Whether this browser shows notices outside the page. Each browser decides for itself.
 const outside = () => 'Notification' in window && Notification.permission === 'granted' && localStorage.getItem('notices') === 'on';
@@ -1623,9 +1727,9 @@ async function news() {
 const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
 
 // ------------------------------------------------------------------ screens
-const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts, memory, untrusted, notices, devices, more };
+const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts, memory, untrusted, notices, settings, devices, more };
 /** Screens that a phone shows under More. */
-const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notices', 'devices'];
+const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notices', 'settings', 'devices'];
 /** Screens about one thing. */
 const ONE = { artifact, copy, rewind };
 let screen = null, shown = '', round = 0, waitingCount = 0;

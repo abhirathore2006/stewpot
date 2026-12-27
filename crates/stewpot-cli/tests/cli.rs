@@ -310,6 +310,9 @@ fn a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked() {
     let (status, answer) = http(&addr, &sign_in);
     assert_eq!(status, 200, "{answer}");
     let id = serde_json::from_str::<Value>(&answer).unwrap()["device"].as_str().unwrap().to_string();
+    // A code for settings is another one, and is printed alone.
+    let code = web(&["settings"]).1;
+    assert!(code.trim().len() > 20 && !code.contains("code=") && code.trim().lines().count() == 1, "{code}");
     let list = web(&["devices"]).1;
     assert!(list.contains(&id) && list.contains("Test browser"), "{list}");
     assert!(web(&["revoke", &id]).0);

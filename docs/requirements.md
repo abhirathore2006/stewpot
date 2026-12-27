@@ -558,6 +558,10 @@ One file for the user and one for the administrator. The program that people run
 |CFG-7 |What is locked or limited MUST hold for every way to start or continue a session. |
 |CFG-8 |A command MUST show every setting that counts, where it comes from and whether it is locked. |
 |CFG-9 |A command MUST check an administrator’s file before it is put in place. |
+|CFG-10 |The web app MUST show every setting that counts, where it comes from and whether it is locked, without words to mask, commands, addresses with keys, or other secrets. |
+|CFG-11 |Settings MUST be changed from the web app only by a person: with a code made on the computer that runs Stewpot, for one browser and a short time. No method of the protocol, token, agent, tool, plugin or adapter MUST be able to. |
+|CFG-12 |Only settings on a fixed list MUST be changeable there, and only in the user’s own file. None MUST start a program or name a file or folder. What the administrator holds MUST be refused by the service. A change that protects less MUST say what no longer holds and need a yes to that. |
+|CFG-13 |A change MUST keep comments, order, everything else in the file and its mode, and MUST NOT be written through a link, over a file that changed since it was shown, or when the result has a mistake. |
 
 ## Sensitive information
 Credentials that Stewpot was given are hidden already (SEC-2). This is about what nobody told it of: a key in a file, a customer's address in a log.

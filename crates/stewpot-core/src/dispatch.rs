@@ -218,6 +218,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let s = live_session(rt, client, &r.session_id).await?;
             ok(ConfigExplainResult { items: s.cfg.items.clone(), skipped: s.cfg.skipped.clone() })
         }
+        "settings/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "settings/list" => {
+            let r: SettingsListParams = params(p)?;
+            let rt = rt.clone();
+            ok(tokio::task::spawn_blocking(move || crate::settings::list(&rt, r)).await.map_err(|e| RpcError::internal(e.to_string()))?)
+        }
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
         "task/list" => {
             let r: SessionRef = params(p)?;
@@ -593,7 +599,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
 
 /// Whether the administrator lets this model be used (NET-4). Every request to one is checked again,
 /// which also covers reviewers, subagents and sessions from before.
-fn approved(rt: &Runtime, model: &str) -> Result<(), RpcError> {
+pub(crate) fn approved(rt: &Runtime, model: &str) -> Result<(), RpcError> {
     if let Some(name) = crate::outside_agents::name_in(model) {
         return crate::outside_agents::approved(name).map_err(RpcError::forbidden);
     }

@@ -7,6 +7,7 @@
 //!   requests from browsers at the WebSocket upgrade (CSEC-5).
 //! - [`TokenIssuer::create_login_code`] and [`TokenIssuer::sign_in`] sign a browser in
 //!   with a one-time link; each [`Device`] can be revoked.
+//! - [`TokenIssuer::allow_settings`] lets one of them change settings for some minutes.
 //! - [`set_model_key`] keeps a key for a model provider.
 //! - [`Credential`] is one that agents' commands may use without having it.
 //! - [`McpSignIn`] is the user's sign-in to one MCP server.
@@ -45,6 +46,6 @@ pub use token::{
     Clock, IssuedToken, TokenInfo, TokenIssuer, DEFAULT_TTL, MAX_TOKEN_LEN, MAX_TTL, TOKEN_PREFIX,
     TOKEN_VERSION,
 };
-pub use web::{current_user, set_web_url, web_url, Device, DEVICE_TTL, LOGIN_CODE_TTL};
+pub use web::{current_user, set_web_url, web_url, Device, DEVICE_TTL, LOGIN_CODE_TTL, SETTINGS_TTL};
 
 pub use stewpot_protocol::Scope;

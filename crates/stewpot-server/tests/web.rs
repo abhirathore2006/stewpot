@@ -323,7 +323,7 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     // Names between quotes with one slash are methods. Paths of pages begin with one.
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
-    for m in ["copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget"] {
+    for m in ["settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder and media types.
@@ -614,4 +614,80 @@ async fn web_push_is_for_signed_in_pages_of_this_app_and_public_addresses() {
     for never in ["fetch", "actions", "approval", "/ws"] {
         assert!(!worker.contains(never), "{never}");
     }
+}
+
+#[tokio::test]
+async fn a_browser_changes_settings_only_after_a_code_from_the_computer() {
+    let web = start(None).await;
+    let file = web._dir.path().join("data/config.toml");
+    let text = || std::fs::read_to_string(&file).unwrap_or_default();
+    let ((me, id), (other, _)) = (web.sign_in("mine").await, web.sign_in("other").await);
+    let mut ws = web.socket(&web.host, Some(&web.origin), &me).await.unwrap();
+    call(&mut ws, "initialize", json!({"protocol_version": "0.1", "client": {"name": "t", "version": "0"}})).await;
+    let seen = call(&mut ws, "settings/list", json!({})).await["result"].clone();
+    let version = |v: &Value| v["version"].as_str().unwrap().to_string();
+    let plan = json!({"key": "mode", "value": "plan", "version": version(&seen)});
+
+    // Being signed in is not enough, whatever else is sent.
+    let (status, _, body) = web.post("/auth/settings", &me, plan.clone()).await;
+    assert!(status == 403 && body.contains("code_needed"), "{status} {body}");
+    for code in ["", "guess", &web.issuer.create_login_code("me").unwrap(), &web.issuer.create_settings_code("somebody").unwrap()] {
+        assert_eq!(web.post("/auth/settings/allow", &me, json!({ "code": code })).await.0, 403);
+    }
+    assert_eq!(web.post("/auth/settings", &me, plan.clone()).await.0, 403);
+    // Nor is a token that may do everything: it is no browser.
+    let admin = web.issuer.issue("me", &[Scope::Administer], None, None, None).unwrap().0;
+    let name = me.split_once('=').unwrap().0;
+    for path in ["/auth/settings", "/auth/settings/allow"] {
+        for cookie in ["", &format!("{name}={admin}")] {
+            assert_eq!(web.post(path, cookie, plan.clone()).await.0, 401, "{path}");
+        }
+    }
+
+    let code = web.issuer.create_settings_code("me").unwrap();
+    // Another site cannot use up a code, nor send a change later.
+    assert_eq!(web.post_from("Origin: https://evil.example\r\n", "/auth/settings/allow", &me, json!({ "code": code })).await.0, 403);
+    assert_eq!(web.post("/auth/settings/allow", &me, json!({ "code": code })).await.0, 200);
+    for origin in ["", "Origin: https://evil.example\r\n", "Origin: null\r\n"] {
+        assert_eq!(web.post_from(origin, "/auth/settings", &me, plan.clone()).await.0, 403);
+    }
+    assert_eq!(web.post("/auth/settings", &other, plan.clone()).await.0, 403, "it was for one browser");
+    assert_eq!(text(), "");
+    assert_eq!(web.post("/auth/settings", &me, plan.clone()).await.0, 200);
+    assert_eq!(text(), "mode = \"plan\"\n");
+
+    // The version was the one before. Then less protection is asked about, and the answer is checked.
+    let (status, _, body) = web.post("/auth/settings", &me, json!({"key": "mode", "value": "auto", "version": version(&seen)})).await;
+    assert!(status == 409 && !body.contains("confirm"), "{status} {body}");
+    let now = version(&call(&mut ws, "settings/list", json!({})).await["result"]);
+    let mut auto = json!({"key": "mode", "value": "auto", "version": now});
+    let (status, _, body) = web.post("/auth/settings", &me, auto.clone()).await;
+    let lost = serde_json::from_str::<Value>(&body).unwrap()["confirm"].clone();
+    assert!(status == 409 && lost[0].as_str().unwrap().contains("no longer ask you"), "{status} {body}");
+    assert_eq!(text(), "mode = \"plan\"\n");
+    auto["confirmed"] = lost;
+    assert_eq!(web.post("/auth/settings", &me, auto).await.0, 200);
+    assert_eq!(text(), "mode = \"auto\"\n");
+    let now = version(&call(&mut ws, "settings/list", json!({})).await["result"]);
+    let (status, _, body) = web.post("/auth/settings", &me, json!({"key": "hooks", "value": [], "version": now})).await;
+    assert!(status == 400 && body.contains("cannot be changed here"), "{status} {body}");
+    for wrong in [json!({}), json!({"key": "mode"}), json!({"key": "mode", "value": "plan", "version": now, "file": "/etc/x"})] {
+        assert_eq!(web.post("/auth/settings", &me, wrong).await.0, 400);
+    }
+
+    // The connection got nothing from all that.
+    for method in ["settings/set", "settings/change", "settings/allow", "auth/settings"] {
+        assert_eq!(call(&mut ws, method, plan.clone()).await["error"]["code"], -32601, "{method}");
+    }
+    assert!(call(&mut ws, "notice/set", json!({})).await["error"]["message"].as_str().unwrap().contains("administer"));
+    // Signing out ends it.
+    web.issuer.revoke_device(&id).unwrap();
+    assert_eq!(web.post("/auth/settings", &me, plan).await.0, 401);
+}
+
+/// What speaks the protocol, such as an agent, an editor or a program with a token, can look and no more.
+#[test]
+fn no_method_changes_a_setting() {
+    let about: Vec<_> = stewpot_protocol::METHODS.iter().map(|m| m.name).filter(|n| n.contains("setting") || n.starts_with("config/")).collect();
+    assert_eq!(about, ["config/get", "config/explain", "settings/list"]);
 }

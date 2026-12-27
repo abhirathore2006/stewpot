@@ -84,7 +84,7 @@ still applies to approved actions. Each decision is logged as the leader's, with
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects. `stewpot reviewer-test` measures a model on 44 labelled commands | More cases, from real use |
-| CLD-52 | **Choose the mode and the reviewer model** | Mostly built. Set per session, and per named agent when it is created | In the web app (CLD-44) |
+| CLD-52 | **Choose the mode and the reviewer model** | Mostly built. Set per session, and per named agent when it is created | In the web app, the reviewer for a single session |
 | CLD-53 | **Choose how much is checked** | Built. `review_all` sends every action to the model, and `reviewer_guidance` adds the user's own instructions | |
 | CLD-54 | **Explain and account for each check** | Built. The approval request shows the reviewer's reason, and its tokens count toward budgets | |
 
@@ -111,7 +111,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-44 | **Web app** | Mostly built. `stewpot service --web`: team, new agents and their daily limits, approvals, live sessions, schedules, tasks, artifacts, memory and devices, on a computer or phone, over the existing protocol | Budgets of single sessions and other settings; showing a private page as it will look; MCP servers in sessions started there |
+| CLD-44 | **Web app** | Mostly built. `stewpot service --web`: team, new agents and their daily limits, approvals, live sessions, schedules, tasks, artifacts, memory, settings and devices, on a computer or phone, over the existing protocol | Budgets of single sessions; showing a private page as it will look; MCP servers in sessions started there |
 | CLD-45 | **CLI for a remote Stewpot** | Mostly built. `stewpot connect`, then `--remote` with the interface, `run`, `resume`, `sessions`, `events`, `explain`, `agents`, `schedules`, `approvals`, `artifacts` and `memory` | Copying files to and from the server; plugins and backups from afar; renewing the 30-day sign-in by itself |
 | CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
 | CLD-8, 19 | **Leave and come back** | Built. The CLI, the web app and the TypeScript and Python SDKs reconnect and go on after the last event, with the same calls as locally. A message or a new session sent again with its key is not run twice, also after a restart. What arrives in the last instant of a turn starts the next one | Automatic reconnect in the Rust SDK |

@@ -642,6 +642,11 @@ pub(crate) fn list(rt: &Runtime) -> Result<Vec<OutsideAgentInfo>, String> {
     Ok(out)
 }
 
+/// Name and purpose of those Stewpot knows how to start.
+pub(crate) fn known() -> impl Iterator<Item = (&'static str, &'static str)> {
+    KNOWN.iter().map(|k| (k.name, k.about))
+}
+
 // ------------------------------------------------------------------ the interface to a protocol
 
 /// How to start one, all decided.
