@@ -1061,8 +1061,9 @@ fn checks_are_listed_suggested_and_run() {
 fn toy_server(args: &[String]) -> String {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let python = std::env::split_paths(&path).map(|d| d.join("python3")).chain(["/usr/bin/python3".into()]).find(|p| p.is_file()).expect("python3");
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../stewpot-core/tests/fake/lsp_server.py");
-    let args: Vec<String> = [script.to_string()].into_iter().chain(args.iter().cloned()).collect();
+    // Without `..`: the sandbox of Linux has only the folder of the script, and not those on the way.
+    let script = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../stewpot-core/tests/fake/lsp_server.py")).unwrap();
+    let args: Vec<String> = [script.display().to_string()].into_iter().chain(args.iter().cloned()).collect();
     format!("[lsp_servers.toy]\ncommand = {:?}\nargs = {args:?}\nextensions = [\".toy\"]\ndiagnostics_timeout = 30\n", python.display().to_string())
 }
 
