@@ -1,0 +1,209 @@
+name: release
+
+# Makes everything a release would hold, and publishes none of it: the results are artifacts of the run, which GitHub
+# deletes after two weeks. Started by hand only. What the owner has to do to publish is in docs/publishing.md.
+on:
+  workflow_dispatch:
+    inputs:
+      attest:
+        description: "Sign who built it. This writes the names and checksums of the files to a public log, for good."
+        type: boolean
+        default: false
+  # Only while this branch is being tested; taken out before it is merged.
+  push:
+    branches: [install]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  archive:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Built on Apple silicon, and tried there under Rosetta.
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          # The oldest Ubuntu that GitHub has: the program needs the C library of the system it is built on, or a newer one.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      # No cache: what is released comes from this commit and Cargo.lock only.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p stewpot-cli --target ${{ matrix.target }}
+      - name: Pack it
+        run: python3 scripts/release.py archive target/${{ matrix.target }}/release/stewpot ${{ matrix.target }} dist
+      - name: What it needs of the system
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            ldd target/${{ matrix.target }}/release/stewpot
+            newest=$(objdump -T target/${{ matrix.target }}/release/stewpot | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            echo "newest: $newest"
+            [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
+          else
+            otool -L target/${{ matrix.target }}/release/stewpot
+            # On Apple silicon a program without even a signature of its own does not start.
+            codesign --verify --verbose target/${{ matrix.target }}/release/stewpot
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  image:
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      # Into a file, never to a registry. The bill of materials and how it was built are inside.
+      - run: |
+          docker buildx build --platform linux/${{ matrix.arch }} -f docker/Dockerfile --sbom=true --provenance=mode=max \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} --label org.opencontainers.image.licenses=Apache-2.0 \
+            --output type=oci,dest=stewpot-image-${{ matrix.arch }}.tar .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-${{ matrix.arch }}
+          path: stewpot-image-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 14
+
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - run: pip install uv==0.14.0
+      - run: scripts/packages.sh packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: packages
+          if-no-files-found: error
+          retention-days: 14
+
+  together:
+    needs: archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          python3 scripts/release.py finish dist
+          cp scripts/install.sh dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  # The way of somebody who installs it, on a machine that never saw the source.
+  try:
+    name: try (${{ matrix.os }}${{ matrix.rosetta && ', Rosetta' || '' }})
+    needs: together
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04 }
+          - { os: ubuntu-24.04-arm }
+          - { os: macos-latest }
+          - { os: macos-latest, rosetta: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: dist
+      - name: Install a sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: The install script, and the service of the system
+        if: ${{ !matrix.rosetta }}
+        run: |
+          sh dist/install.sh --from dist --to "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/stewpot" doctor
+          scripts/service-test.sh "$RUNNER_TEMP/bin/stewpot"
+      - name: A damaged archive is refused
+        if: ${{ !matrix.rosetta }}
+        run: |
+          cp -R dist damaged && for f in damaged/*.tar.gz; do echo x >> "$f"; done
+          if sh damaged/install.sh --from damaged --to "$RUNNER_TEMP/bad"; then exit 1; fi
+          test ! -e "$RUNNER_TEMP/bad"
+      - name: The formula, from a tap on this machine only
+        if: runner.os == 'macOS' && !matrix.rosetta
+        run: |
+          brew tap-new --no-git local/try
+          tap=$(brew --repository local/try)
+          sed "s|https://github.com/[^\"]*/releases/download/v[^/]*/|file://$PWD/dist/|" dist/stewpot.rb > "$tap/Formula/stewpot.rb"
+          brew style --formula "$tap/Formula/stewpot.rb" || true
+          brew install local/try/stewpot
+          brew test local/try/stewpot
+          brew uninstall stewpot
+      - name: The Intel build
+        if: matrix.rosetta
+        run: |
+          mkdir intel && tar -xzf dist/stewpot-*-x86_64-apple-darwin.tar.gz -C intel --strip-components 1
+          arch -x86_64 intel/stewpot --version
+          arch -x86_64 intel/stewpot doctor
+
+  # Off unless asked for: it cannot be taken back. It says that this workflow built these files from this commit.
+  attest:
+    if: inputs.attest
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/install.sh

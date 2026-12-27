@@ -2,6 +2,15 @@
   "name": "@stewpot/sdk",
   "version": "0.1.0",
   "description": "TypeScript and JavaScript SDK for Stewpot, the embeddable agent harness",
+  "homepage": "https://abhirathore2006.github.io/stewpot/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abhirathore2006/stewpot.git",
+    "directory": "sdk/typescript"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
