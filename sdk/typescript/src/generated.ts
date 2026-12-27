@@ -11,7 +11,7 @@ export type Activity =
   | "waiting"; // Its turn waits for an approval, an answer or another agent.
 
 /**
- * What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+ * What happens to risky calls once untrusted content is in a session's context (SEC-5). The later
  * ones are stricter.
  */
 export type AfterUntrusted =
@@ -38,8 +38,8 @@ export interface AgentInfo {
 }
 
 /** Who leads an agent, and how far that goes. */
-export interface AgentLeader {
-  /** Name of the leading agent. */
+export interface AgentLead {
+  /** Name of the lead agent. */
   agent: string;
   /** Let it approve destructive actions and publishing too. Otherwise those go to the user only. */
   destructive?: boolean;
@@ -57,12 +57,12 @@ export interface AgentRef {
   name: string;
 }
 
-/** `agent/set_leader` parameters. */
-export interface AgentSetLeaderParams {
+/** `agent/set_lead` parameters. */
+export interface AgentSetLeadParams {
   /** Agent to change. */
   name: string;
-  /** Its new leader. Absent: only the user decides. */
-  leader?: AgentLeader | null;
+  /** Its new lead. Absent: only the user decides. */
+  lead?: AgentLead | null;
 }
 
 /** `agent/set_limits` parameters. Both settings are replaced. */
@@ -89,7 +89,7 @@ export interface AgentSpec {
   /** What it is for. The agent sees this too. */
   description?: string;
   /** The agent that may decide on its approval requests, besides the user. */
-  leader?: AgentLeader | null;
+  lead?: AgentLead | null;
   /** Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's. */
   peers?: string[] | null;
 }
@@ -134,8 +134,8 @@ export interface ApprovalInfo {
   timeout_ms: number;
   /** Its agent, if it has one. */
   agent?: string | null;
-  /** The leading agent that was asked too. */
-  leader?: string | null;
+  /** The lead agent that was asked too. */
+  lead?: string | null;
 }
 
 /** `approval/list` result. */
@@ -286,72 +286,6 @@ export interface ArtifactVersion {
   session_id: SessionId;
   /** Agent that saved it. */
   agent?: string | null;
-}
-
-/** `board/add` parameters. */
-export interface BoardAddParams {
-  /** Workspace, absolute. */
-  workspace: string;
-  /** Title. */
-  title: string;
-  /** Tasks that must be done first. */
-  after?: string[];
-  /** Agent it is meant for. It is told when the task is ready. */
-  assignee?: string | null;
-  /** What the agent needs to know. */
-  details?: string;
-  /** A program wrote it, not the user. Agents then treat it as text from outside. */
-  from_program?: boolean;
-}
-
-/** `board/list` parameters. */
-export interface BoardListParams {
-  /** Only this workspace. */
-  workspace?: string | null;
-}
-
-/** `board/list` result. */
-export interface BoardListResult {
-  /** Tasks, oldest first. */
-  tasks: BoardTask[];
-}
-
-/** Parameters naming one task on the list. */
-export interface BoardRef {
-  /** Task ID. */
-  id: string;
-}
-
-/** State of a task on the shared list. */
-export type BoardState =
-  | "open" // Nobody is working on it.
-  | "claimed" // An agent is working on it.
-  | "done"; // Finished.
-
-/** A task on the list that named agents in one workspace share. */
-export interface BoardTask {
-  /** ID, such as `t7`. */
-  id: string;
-  /** Title. */
-  title: string;
-  /** Workspace. */
-  workspace: string;
-  /** State. */
-  state: BoardState;
-  /** Agent that added it, or `user`. */
-  created_by: string;
-  /** Creation time, RFC 3339. */
-  created_at: string;
-  /** Tasks that must be done first. */
-  after?: string[];
-  /** Agent it is meant for. */
-  assignee?: string | null;
-  /** Agent working on it. */
-  claimed_by?: string | null;
-  /** What the agent needs to know. */
-  details?: string;
-  /** Its result, once done. */
-  result?: string | null;
 }
 
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
@@ -836,7 +770,7 @@ export interface EventSessionStarted extends EventBase {
   /** Name of the active sandbox backend, or `none` (SBX-7). */
   sandbox: string;
   /**
-   * What happens to risky calls after outside text is read. Absent in logs written before
+   * What happens to risky calls after untrusted content is read. Absent in logs written before
    * that was kept.
    */
   after_untrusted?: AfterUntrusted | null;
@@ -1026,8 +960,8 @@ export interface EventApprovalRequested extends EventBase {
   reason: string;
   /** Timeout; unanswered requests are rejected. */
   timeout_ms: number;
-  /** Name of the leading agent that was asked too, if any. */
-  leader?: string | null;
+  /** Name of the lead agent that was asked too, if any. */
+  lead?: string | null;
 }
 
 /** An approval request was answered or timed out. */
@@ -1037,9 +971,9 @@ export interface EventApprovalResolved extends EventBase {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
-  /** Name of the leading agent that answered. Absent when the user did. */
+  /** Name of the lead agent that answered. Absent when the user did. */
   by?: string | null;
-  /** The leader's reason. */
+  /** The lead's reason. */
   reason?: string | null;
   /** True when nobody answered in time. */
   timed_out?: boolean;
@@ -1210,13 +1144,13 @@ export interface EventWorkspaceConflict extends EventBase {
 }
 
 /**
- * Text from outside is about to enter the context. From here on risky calls are stricter
+ * Untrusted content is about to enter the context. From here on risky calls are stricter
  * (SEC-5). Each source is written once, and nothing takes it back.
  */
 export interface EventContextUntrusted extends EventBase {
   type: "context.untrusted";
   /** Where it comes from. */
-  source: OutsideSource;
+  source: UntrustedSource;
   /** What happens to risky calls in this session now. */
   after_untrusted?: AfterUntrusted;
 }
@@ -1393,8 +1327,8 @@ export interface EventMessageReceived extends EventBase {
 /** A subagent started. */
 export interface EventSubagentStarted extends EventBase {
   type: "subagent.started";
-  /** Child session. */
-  child: SessionId;
+  /** The subagent's session. */
+  subagent: SessionId;
   /** Subagent name. */
   name: string;
   /** Task given to it. */
@@ -1404,8 +1338,8 @@ export interface EventSubagentStarted extends EventBase {
 /** A subagent finished. */
 export interface EventSubagentFinished extends EventBase {
   type: "subagent.finished";
-  /** Child session. */
-  child: SessionId;
+  /** The subagent's session. */
+  subagent: SessionId;
   /** Summary returned to the parent. */
   summary: string;
   /** True when it ended well. */
@@ -2151,26 +2085,8 @@ export interface ModeSetParams {
   mode: Mode;
 }
 
-/** Something the user should know. It says who and what kind, never what an agent did. */
-export interface Notice {
-  /** ID, also sent as `webhook-id`. */
-  id: string;
-  /** Kind. */
-  notification_type: NoticeType;
-  /** One sentence. */
-  message: string;
-  /** When, RFC 3339. */
-  created_at: string;
-  /** Agent, or `schedule:<name>`. */
-  agent?: string | null;
-  /** How the webhook went; absent when none was to be sent. */
-  delivery?: NoticeDelivery | null;
-  /** Session. */
-  session_id?: SessionId | null;
-}
-
-/** The delivery of one notice. */
-export interface NoticeDelivery {
+/** The delivery of one notification. */
+export interface NotificationDelivery {
   /** State. */
   state: DeliveryState;
   /** Times tried. */
@@ -2179,27 +2095,45 @@ export interface NoticeDelivery {
   error?: string | null;
 }
 
-/** `notice/list` result. */
-export interface NoticeListResult {
-  /** The web app shows notices. */
+/** Something the user should know. It says who and what kind, never what an agent did. */
+export interface NotificationInfo {
+  /** ID, also sent as `webhook-id`. */
+  id: string;
+  /** Kind. */
+  notification_type: NotificationType;
+  /** One sentence. */
+  message: string;
+  /** When, RFC 3339. */
+  created_at: string;
+  /** Agent, or `schedule:<name>`. */
+  agent?: string | null;
+  /** How the webhook went; absent when none was to be sent. */
+  delivery?: NotificationDelivery | null;
+  /** Session. */
+  session_id?: SessionId | null;
+}
+
+/** `notification/list` result. */
+export interface NotificationListResult {
+  /** The web app shows notifications. */
   web: boolean;
-  /** The latest notices, newest first. */
-  notices: Notice[];
+  /** The latest notifications, newest first. */
+  notifications: NotificationInfo[];
   /** Kinds the web app shows and the webhook gets. */
-  kinds?: NoticeType[];
-  /** Browsers that get notices while the web app is closed. */
+  kinds?: NotificationType[];
+  /** Browsers that get notifications while the web app is closed. */
   push?: PushDevice[];
   /** Where webhooks go, if anywhere. */
   webhook?: WebhookInfo | null;
 }
 
-/** `notice/set` parameters. What is absent stays as it is. */
-export interface NoticeSetParams {
+/** `notification/set` parameters. What is absent stays as it is. */
+export interface NotificationSetParams {
   /** Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice. */
-  kinds?: NoticeType[] | null;
+  kinds?: NotificationType[] | null;
   /** Stop Web Push to the devices with these IDs. */
   push_off?: string[];
-  /** Show notices in the web app. */
+  /** Show notifications in the web app. */
   web?: boolean | null;
   /** Send them to this address too, signed with a new secret. */
   webhook?: WebhookSpec | null;
@@ -2207,12 +2141,12 @@ export interface NoticeSetParams {
   webhook_off?: boolean;
 }
 
-/** `notice/set` result. */
-export interface NoticeSetResult {
-  /** The web app shows notices. */
+/** `notification/set` result. */
+export interface NotificationSetResult {
+  /** The web app shows notifications. */
   web: boolean;
   /** Kinds the web app shows and the webhook gets. */
-  kinds?: NoticeType[];
+  kinds?: NotificationType[];
   /** The new signing secret (`whsec_…`), shown only now. */
   secret?: string | null;
   /** Where webhooks go, if anywhere. */
@@ -2220,19 +2154,19 @@ export interface NoticeSetResult {
 }
 
 /**
- * What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+ * What a notification is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
  * Code's names; the others are Stewpot's own.
  */
-export type NoticeType =
+export type NotificationType =
   | "permission_prompt" // An approval request has waited for some seconds.
   | "agent_needs_input" // A question has waited for some seconds.
   | "scheduled_run_failed" // A scheduled run could not start or did not end well.
   | "budget_exceeded" // A budget or daily limit stopped an agent.
   | "agent_completed" // Work the user asked for is over, done or not, and it took a while.
-  | "test"; // Sent by `notice/test`.
+  | "test"; // Sent by `notification/test`.
 
-/** `notice/watching` parameters: what the user has before them now. */
-export interface NoticeWatchingParams {
+/** `notification/watching` parameters: what the user has before them now. */
+export interface NotificationWatchingParams {
   /** The session on the screen. Absent: none any more. */
   session_id?: SessionId | null;
 }
@@ -2248,30 +2182,6 @@ export type Origin =
   | "config" // The harness's own configuration.
   | "imported_config" // Configuration imported from another harness.
   | "trigger"; // A schedule, timer or other trigger.
-
-/** How text from outside came into a session (SEC-5). */
-export type OutsideKind =
-  | "command" // Output of a command that reached the network, or may have.
-  | "mcp_server" // A result of an MCP server's tool.
-  | "client_tool" // A result of a client's tool.
-  | "tool" // A result of another tool that reaches the network or says its text is not trusted.
-  | "event" // An event, such as that of a webhook.
-  | "message" // A message that no session of the user sent.
-  | "input" // The turns themselves, for a session opened for somebody else.
-  | "skill" // A skill that is not the user's own.
-  | "memory" // Memory saved by a session that had read outside text.
-  | "file" // A file changed by a session that had read outside text.
-  | "session" // Another session that had read outside text.
-  | "schedule" // A schedule that was set up by a session that had read outside text.
-  | "agent"; // All that an external agent says and reports.
-
-/** One source of outside text in a session's context. */
-export interface OutsideSource {
-  /** How it came in. */
-  kind: OutsideKind;
-  /** Which one: a server, a tool, a host, a file, a session. */
-  name: string;
-}
 
 /** Kind of parent link. */
 export type ParentKind =
@@ -2323,7 +2233,7 @@ export interface PolicyGetResult {
   allow: string[];
   /** Active sandbox backend. */
   sandbox: string;
-  /** What happens to risky calls after outside text was read. */
+  /** What happens to risky calls after untrusted content was read. */
   after_untrusted?: AfterUntrusted;
 }
 
@@ -2340,7 +2250,7 @@ export type Provenance =
   | "hook" // Added by a hook.
   | "trigger"; // A trigger: schedule, timer, webhook.
 
-/** A browser that gets notices while the web app is closed. */
+/** A browser that gets notifications while the web app is closed. */
 export interface PushDevice {
   /** ID of the signed-in device. */
   id: string;
@@ -2348,13 +2258,13 @@ export interface PushDevice {
   label: string;
   /** Host of the push service that passes the messages on. The rest of the address is a secret. */
   service: string;
-  /** Kinds of notices it gets. */
-  kinds: NoticeType[];
+  /** Kinds of notifications it gets. */
+  kinds: NotificationType[];
   /** Its messages name agents and schedules. */
   names: boolean;
   /** Since when, RFC 3339. */
   since: string;
-  /** Why the latest notice did not get there. */
+  /** Why the latest notification did not get there. */
   problem?: string | null;
 }
 
@@ -2593,7 +2503,7 @@ export interface RuleSpecBase {
   /** Rule ID. */
   id: string;
   /**
-   * For an allow rule: it also counts for risky calls after outside text was read, unless the
+   * For an allow rule: it also counts for risky calls after untrusted content was read, unless the
    * setting is `ask` (SEC-5). A project's rule cannot say this.
    */
   after_untrusted?: boolean;
@@ -2712,10 +2622,10 @@ export interface ScheduleInfo {
   /** Since when it is paused. Then it runs only when asked to with `schedule/run`. */
   paused_at?: string | null;
   /**
-   * The outside text that the session which proposed it had read, and that may be behind its
-   * words. Its runs count as having read outside text from the start. An update keeps this.
+   * The untrusted content that the session which proposed it had read, and that may be behind its
+   * words. Its runs count as having read untrusted content from the start. An update keeps this.
    */
-  untrusted?: OutsideSource[];
+  untrusted?: UntrustedSource[];
 }
 
 /** `schedule/list` result. */
@@ -2751,7 +2661,7 @@ export interface ScheduleSpec {
   /** Workspace for new sessions. */
   workspace: string;
   /**
-   * How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+   * How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but
    * `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
    */
   after_untrusted?: AfterUntrusted | null;
@@ -2851,7 +2761,7 @@ export interface SessionCreateParams {
   /** Acknowledge that no sandbox backend is available (SBX-7). */
   acknowledge_no_sandbox?: boolean;
   /**
-   * What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+   * What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured
    * one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
    * administrator set.
    */
@@ -2924,7 +2834,7 @@ export interface SessionCreateParams {
   tools?: string[] | null;
   /**
    * Somebody other than the user writes the turns, such as another company's agent. The session
-   * then counts as having read outside text from its start.
+   * then counts as having read untrusted content from its start.
    */
   untrusted_input?: boolean;
 }
@@ -2981,8 +2891,8 @@ export interface SessionInfo {
   name?: string | null;
   /** Parent session, for forks and subagents (SID-6). */
   parent?: ParentRef | null;
-  /** Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5). */
-  untrusted?: OutsideSource[];
+  /** Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5). */
+  untrusted?: UntrustedSource[];
 }
 
 /** `session/list` parameters (SID-12). */
@@ -3220,6 +3130,72 @@ export interface SetupResult {
   output?: string;
 }
 
+/** A task on the list that named agents in one workspace share. */
+export interface SharedTask {
+  /** ID, such as `t7`. */
+  id: string;
+  /** Title. */
+  title: string;
+  /** Workspace. */
+  workspace: string;
+  /** State. */
+  state: SharedTaskState;
+  /** Agent that added it, or `user`. */
+  created_by: string;
+  /** Creation time, RFC 3339. */
+  created_at: string;
+  /** Tasks that must be done first. */
+  after?: string[];
+  /** Agent it is meant for. */
+  assignee?: string | null;
+  /** Agent working on it. */
+  claimed_by?: string | null;
+  /** What the agent needs to know. */
+  details?: string;
+  /** Its result, once done. */
+  result?: string | null;
+}
+
+/** `shared_task/add` parameters. */
+export interface SharedTaskAddParams {
+  /** Workspace, absolute. */
+  workspace: string;
+  /** Title. */
+  title: string;
+  /** Tasks that must be done first. */
+  after?: string[];
+  /** Agent it is meant for. It is told when the task is ready. */
+  assignee?: string | null;
+  /** What the agent needs to know. */
+  details?: string;
+  /** A program wrote it, not the user. Agents then treat it as untrusted content. */
+  from_program?: boolean;
+}
+
+/** `shared_task/list` parameters. */
+export interface SharedTaskListParams {
+  /** Only this workspace. */
+  workspace?: string | null;
+}
+
+/** `shared_task/list` result. */
+export interface SharedTaskListResult {
+  /** Tasks, oldest first. */
+  tasks: SharedTask[];
+}
+
+/** Parameters naming one task on the list. */
+export interface SharedTaskRef {
+  /** Task ID. */
+  id: string;
+}
+
+/** State of a task on the shared list. */
+export type SharedTaskState =
+  | "open" // Nobody is working on it.
+  | "claimed" // An agent is working on it.
+  | "done"; // Finished.
+
 /** Why the model stopped. */
 export type StopReason =
   | "end_turn" // Finished its answer.
@@ -3298,15 +3274,15 @@ export interface TeamMember {
   /** Tasks it has claimed on the shared list. */
   tasks: string[];
   /** Subagents that have not finished. */
-  workers: TeamWorker[];
+  subagents: TeamSubagent[];
   /** Tokens and cost so far. */
   usage: Usage;
   /** The part of it used today (UTC), subagents included. */
   today: Usage;
   /** Time of the last event in its log. */
   last_event_at?: string | null;
-  /** Its leader. */
-  leader?: string | null;
+  /** Its lead agent. */
+  lead?: string | null;
   /** When that began. */
   since?: string | null;
   /** Who it waits for: an agent, or `you`. */
@@ -3314,7 +3290,7 @@ export interface TeamMember {
 }
 
 /** A subagent that has not finished. */
-export interface TeamWorker {
+export interface TeamSubagent {
   /** Name. */
   name: string;
   /** Its session. */
@@ -3326,7 +3302,7 @@ export interface TeamWorker {
   /** The call it is making or what it asks, shortened. */
   detail: string;
   /** Its own subagents. */
-  workers: TeamWorker[];
+  subagents: TeamSubagent[];
   /** Who it waits for. */
   waiting_for?: string | null;
 }
@@ -3464,6 +3440,22 @@ export interface UntrustedForgetParams {
   files?: string[];
 }
 
+/** How untrusted content came into a session (SEC-5). */
+export type UntrustedKind =
+  | "command" // Output of a command that reached the network, or may have.
+  | "mcp_server" // A result of an MCP server's tool.
+  | "client_tool" // A result of a client's tool.
+  | "tool" // A result of another tool that reaches the network or says its text is not trusted.
+  | "event" // An event, such as that of a webhook.
+  | "message" // A message that no session of the user sent.
+  | "input" // The turns themselves, for a session opened for somebody else.
+  | "skill" // A skill that is not the user's own.
+  | "memory" // Memory saved by a session that had read untrusted content.
+  | "file" // A file changed by a session that had read untrusted content.
+  | "session" // Another session that had read untrusted content.
+  | "schedule" // A schedule that was set up by a session that had read untrusted content.
+  | "agent"; // All that an external agent says and reports.
+
 /** `untrusted/list` parameters. */
 export interface UntrustedListParams {
   /** Only files in this folder. All when absent. */
@@ -3473,11 +3465,19 @@ export interface UntrustedListParams {
 /** `untrusted/list` and `untrusted/forget` result. */
 export interface UntrustedListResult {
   /**
-   * Files, and folders as a whole, last changed by a session that had read outside text: those
+   * Files, and folders as a whole, last changed by a session that had read untrusted content: those
    * there are, or those that no longer count as such. A session that reads one counts as having
-   * read outside text too (SEC-5).
+   * read untrusted content too (SEC-5).
    */
   files: string[];
+}
+
+/** One source of untrusted content in a session's context. */
+export interface UntrustedSource {
+  /** How it came in. */
+  kind: UntrustedKind;
+  /** Which one: a server, a tool, a host, a file, a session. */
+  name: string;
 }
 
 /** Token usage for one model call or a running total. */
@@ -3583,7 +3583,7 @@ export interface Methods {
   "agent/pause": { params: AgentStateParams; result: AgentInfo };
   "agent/pause_all": { params: Empty; result: AgentListResult };
   "agent/resume": { params: AgentStateParams; result: AgentInfo };
-  "agent/set_leader": { params: AgentSetLeaderParams; result: AgentInfo };
+  "agent/set_lead": { params: AgentSetLeadParams; result: AgentInfo };
   "agent/set_limits": { params: AgentSetLimitsParams; result: AgentInfo };
   "agent/stop": { params: AgentStateParams; result: AgentInfo };
   "agent/team": { params: Empty; result: TeamListResult };
@@ -3595,10 +3595,6 @@ export interface Methods {
   "artifact/publish": { params: ArtifactPublishParams & IdempotencyKey; result: ArtifactInfo };
   "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
   "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
-  "board/add": { params: BoardAddParams & IdempotencyKey; result: BoardTask };
-  "board/list": { params: BoardListParams; result: BoardListResult };
-  "board/release": { params: BoardRef & IdempotencyKey; result: BoardTask };
-  "board/remove": { params: BoardRef & IdempotencyKey; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "copy/apply": { params: CopyApplyParams & IdempotencyKey; result: CopyApplyResult };
@@ -3618,10 +3614,10 @@ export interface Methods {
   "memory/undo": { params: MemoryRef & IdempotencyKey; result: Empty };
   "message/send": { params: MessageSendParams & IdempotencyKey; result: MessageSendResult };
   "mode/set": { params: ModeSetParams; result: SessionInfo };
-  "notice/list": { params: Empty; result: NoticeListResult };
-  "notice/set": { params: NoticeSetParams; result: NoticeSetResult };
-  "notice/test": { params: Empty; result: Empty };
-  "notice/watching": { params: NoticeWatchingParams; result: Empty };
+  "notification/list": { params: Empty; result: NotificationListResult };
+  "notification/set": { params: NotificationSetParams; result: NotificationSetResult };
+  "notification/test": { params: Empty; result: Empty };
+  "notification/watching": { params: NotificationWatchingParams; result: Empty };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
@@ -3649,6 +3645,10 @@ export interface Methods {
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };
+  "shared_task/add": { params: SharedTaskAddParams & IdempotencyKey; result: SharedTask };
+  "shared_task/list": { params: SharedTaskListParams; result: SharedTaskListResult };
+  "shared_task/release": { params: SharedTaskRef & IdempotencyKey; result: SharedTask };
+  "shared_task/remove": { params: SharedTaskRef & IdempotencyKey; result: Empty };
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
@@ -3676,7 +3676,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/pause": "send_turns",
   "agent/pause_all": "send_turns",
   "agent/resume": "send_turns",
-  "agent/set_leader": "manage_config",
+  "agent/set_lead": "manage_config",
   "agent/set_limits": "manage_config",
   "agent/stop": "send_turns",
   "agent/team": "read_events",
@@ -3688,10 +3688,6 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "artifact/publish": "manage_config",
   "artifact/read": "read_events",
   "artifact/unpublish": "manage_config",
-  "board/add": "send_turns",
-  "board/list": "read_events",
-  "board/release": "send_turns",
-  "board/remove": "send_turns",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "copy/apply": "answer_approvals",
@@ -3711,10 +3707,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "memory/undo": "manage_config",
   "message/send": "send_turns",
   "mode/set": "send_turns",
-  "notice/list": "read_events",
-  "notice/set": "administer",
-  "notice/test": "administer",
-  "notice/watching": "read_events",
+  "notification/list": "read_events",
+  "notification/set": "administer",
+  "notification/test": "administer",
+  "notification/watching": "read_events",
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",
@@ -3742,6 +3738,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/rewind": "send_turns",
   "session/set_model": "send_turns",
   "settings/list": "manage_config",
+  "shared_task/add": "send_turns",
+  "shared_task/list": "read_events",
+  "shared_task/release": "send_turns",
+  "shared_task/remove": "send_turns",
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",

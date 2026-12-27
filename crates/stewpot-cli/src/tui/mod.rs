@@ -399,8 +399,8 @@ impl Ui {
         }
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { return };
         let e = ev.event;
-        if let Some(child) = self.app.event(&e, true) {
-            let _ = self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await;
+        if let Some(subagent) = self.app.event(&e, true) {
+            let _ = self.call("events/subscribe", json!({"session_id": subagent, "from_seq": 1})).await;
         }
         for a in self.app.automatic() {
             self.act(a).await;

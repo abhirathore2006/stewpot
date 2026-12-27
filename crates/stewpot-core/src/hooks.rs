@@ -300,7 +300,7 @@ fn time_limit(hook: &HookDef, event: &str) -> Duration {
         // Closing a session must not hang on a hook.
         "SessionEnd" => given.unwrap_or(Duration::from_millis(1500)).min(Duration::from_secs(60)),
         "UserPromptSubmit" | "Interrupt" if shared => given.unwrap_or(Duration::from_secs(30)),
-        // Notices came before the shared names and keep Stewpot's own limit.
+        // Notifications came before the shared names and keep Stewpot's own limit.
         "Notification" => given.unwrap_or(Duration::from_secs(10)),
         _ if shared => given.unwrap_or(Duration::from_secs(600)),
         _ if hook.extra.portable => given.unwrap_or(Duration::from_secs(60)),
@@ -688,7 +688,7 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
             }
             (_, Some((name, more))) if h.event == *name => {
                 let fits = m.subject.is_empty() || shared_match(h.matcher.as_deref(), &m.subject)
-                    // Notices could be matched with a glob before they shared these rules.
+                    // Notifications could be matched with a glob before they shared these rules.
                     || *name == "Notification" && h.matcher.as_deref().is_some_and(|g| m.subject.iter().any(|t| stewpot_policy::glob_match(g, t)));
                 // On an event that is not a tool call, a hook with `if` never runs.
                 let holds = h.extra.condition.as_ref().is_none_or(|c| m.call.is_some_and(|i| condition_fits(c, &m.subject, i, &s.env.workspace)));

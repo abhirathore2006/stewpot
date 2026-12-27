@@ -207,7 +207,7 @@ async fn a_session_is_worked_in_by_the_agent() {
     let info = p.call("session/get", json!({"session_id": sid})).await.unwrap();
     let info = info.get("session").unwrap_or(&info).clone();
     assert_eq!(info["external_agent"], json!({"name": "helper", "protocol": "acp", "sandboxed": false}), "{info}");
-    assert!(info["untrusted"].to_string().contains("agent"), "what it said came from outside: {info}");
+    assert!(info["untrusted"].to_string().contains("agent"), "what it said is untrusted: {info}");
 
     // The next message goes to the same program, and only what is new.
     p.send(&sid, "And now?").await;
@@ -477,9 +477,9 @@ async fn one_that_does_not_start_says_why() {
     }
 }
 
-/// The leader needs nothing special: it is one more subagent, with its own copy and result.
+/// The lead needs nothing special: it is one more subagent, with its own copy and result.
 #[tokio::test]
-async fn a_leader_uses_it_like_any_subagent() {
+async fn a_lead_uses_it_like_any_subagent() {
     let model = vec![call("c1", "core.agent", json!({"agent": "helper", "task": "Please help.\nDO [{\"write\": [\"made.txt\", \"by the agent\"]}, {\"cwd\": 0}]"})), Message::assistant_text("Thanks.")];
     let p = place(Setting { model, ..Default::default() });
     let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(p.root.join("ws")).output().unwrap().status.success());
@@ -497,7 +497,7 @@ async fn a_leader_uses_it_like_any_subagent() {
     let result = log.iter().find(|e| e["type"] == "tool.finished" && e["tool"] == "core.agent").unwrap()["output"].as_str().unwrap().to_string();
     assert!(result.contains("ok written"), "{result}");
     assert!(!p.root.join("ws/made.txt").exists(), "it worked in the project itself, not in a copy: {result}");
-    // The leader's model cannot take the copy away.
+    // The lead's model cannot take the copy away.
     let list = p.call("external_agent/list", json!({})).await.unwrap()["agents"].clone();
     let mine = list.as_array().unwrap().iter().find(|a| a["name"] == "helper").unwrap().clone();
     assert_eq!((mine["enabled"].clone(), mine["own_copy"].clone(), mine["sandboxed"].clone()), (json!(true), json!(true), json!(false)));
@@ -867,7 +867,7 @@ async fn a_known_agent_cannot_change_its_own_settings() {
 /// In a team it has a name, gets messages from others, and answers in the same way.
 #[tokio::test]
 async fn it_can_be_a_member_of_a_team() {
-    let p = place(Setting { model: vec![call("c1", "core.message", json!({"to": "coder", "wait": true, "text": "Please help.\nDO [{\"say\": \"Done, leader.\"}]"})), Message::assistant_text("Sent.")], ..Default::default() });
+    let p = place(Setting { model: vec![call("c1", "core.message", json!({"to": "coder", "wait": true, "text": "Please help.\nDO [{\"say\": \"Done, lead.\"}]"})), Message::assistant_text("Sent.")], ..Default::default() });
     let session = |model: &str| json!({"workspace": p.root.join("ws"), "model": model, "own_copy": false, "config_sources": [{"kind": "user"}]});
     p.call("agent/create", json!({"name": "coder", "description": "codes", "session": session("external/helper")})).await.unwrap();
     p.call("agent/create", json!({"name": "lead", "description": "leads", "session": session("fake/m1")})).await.unwrap();
@@ -879,18 +879,18 @@ async fn it_can_be_a_member_of_a_team() {
         _ = p.ended(&lead, 1) => {}
         _ = p.answer_all(&lead) => unreachable!(),
     };
-    assert_eq!(said(&p.ended(&coder, 1).await), "Done, leader.");
-    assert!(p.log(&lead).iter().any(|e| e["type"] == "tool.finished" && e["output"].as_str().unwrap().contains("Done, leader.")), "the leader gets the answer");
+    assert_eq!(said(&p.ended(&coder, 1).await), "Done, lead.");
+    assert!(p.log(&lead).iter().any(|e| e["type"] == "tool.finished" && e["output"].as_str().unwrap().contains("Done, lead.")), "the lead gets the answer");
     let told = p.wire("got").iter().rfind(|m| m["method"] == "session/prompt").unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
     assert!(told.contains("lead"), "it knows who wrote: {told}");
 
     // A task from the list is claimed for it and finished with its answer, and a failed one is free again.
     let ws = p.root.join("ws");
     let add = |title: &str, details: Value| json!({"workspace": ws, "title": title, "details": format!("DO {details}"), "assignee": "coder"});
-    p.call("board/add", add("first", json!([{"say": "The result."}]))).await.unwrap();
-    p.call("board/add", add("second", json!([{"exit": 1}]))).await.unwrap();
+    p.call("shared_task/add", add("first", json!([{"say": "The result."}]))).await.unwrap();
+    p.call("shared_task/add", add("second", json!([{"exit": 1}]))).await.unwrap();
     p.ended(&coder, 3).await;
-    let tasks = p.call("board/list", json!({})).await.unwrap()["tasks"].clone();
+    let tasks = p.call("shared_task/list", json!({})).await.unwrap()["tasks"].clone();
     assert_eq!((tasks[0]["state"].as_str(), tasks[0]["result"].as_str()), (Some("done"), Some("The result.")), "{tasks}");
     assert_eq!((tasks[1]["state"].as_str(), tasks[1]["assignee"].as_str()), (Some("open"), None), "{tasks}");
 }

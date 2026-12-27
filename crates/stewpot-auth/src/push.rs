@@ -5,7 +5,7 @@
 //! tool can read.
 
 use serde::{Deserialize, Serialize};
-use stewpot_protocol::NoticeType;
+use stewpot_protocol::NotificationType;
 
 use crate::files::{read_json_or_default, write_json_atomic};
 use crate::{AuthError, Device, TokenIssuer};
@@ -23,8 +23,8 @@ pub struct PushSubscription {
     pub p256dh: String,
     /// The secret shared with the browser, base64url.
     pub auth: String,
-    /// Kinds of notices it gets.
-    pub kinds: Vec<NoticeType>,
+    /// Kinds of notifications it gets.
+    pub kinds: Vec<NotificationType>,
     /// Its messages may name agents and schedules.
     pub names: bool,
     /// Since when, in Unix seconds.

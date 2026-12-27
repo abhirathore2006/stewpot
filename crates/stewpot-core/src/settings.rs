@@ -239,7 +239,7 @@ struct Judged {
     masking: Rules,
     masked: Vec<(String, String)>,
     agents: Setup,
-    outside: BTreeMap<String, String>,
+    external: BTreeMap<String, String>,
 }
 
 /// Read a text as a session would. An error is a mistake with which no session starts.
@@ -255,9 +255,9 @@ fn judge(admin: &Admin, text: &str, home: &Path) -> Result<Judged, String> {
     guards.add(&cfg.guardrails, Source::User).map_err(|e| format!("config.toml: {e}"))?;
     let mut agents = Setup::default();
     crate::external_agents::collect(&mut agents, admin.cfg.external_agents.clone(), home, true);
-    let outside = crate::external_agents::collect(&mut agents, cfg.external_agents.clone(), home, false);
-    let outside = outside.into_iter().filter_map(|(n, r)| Some((n, r.err()?))).collect();
-    Ok(Judged { cfg, held, masking, masked, agents, outside })
+    let external = crate::external_agents::collect(&mut agents, cfg.external_agents.clone(), home, false);
+    let external = external.into_iter().filter_map(|(n, r)| Some((n, r.err()?))).collect();
+    Ok(Judged { cfg, held, masking, masked, agents, external })
 }
 
 impl Judged {
@@ -358,7 +358,7 @@ fn withheld(admin: &Admin, s: &Setting, old: &Judged, new: &Judged) -> Option<St
             Some(format!("{kind}: the administrator set a stricter rule"))
         }
         Setting::Guardrails(set, false) if admin.cfg.guardrails.sets.contains(set) => Some(format!("{set}: the administrator uses this set for everybody")),
-        Setting::ExternalAgent(name, on) if *on != new.agents.agents.contains_key(name) => Some(format!("{name}: {}", new.outside.get(name).map_or("the administrator decides about this one", String::as_str))),
+        Setting::ExternalAgent(name, on) if *on != new.agents.agents.contains_key(name) => Some(format!("{name}: {}", new.external.get(name).map_or("the administrator decides about this one", String::as_str))),
         _ => None,
     };
     let fresh = |now: &[(String, String)], before: &[(String, String)]| now.iter().find(|h| !before.contains(h)).map(|(k, why)| format!("{k}: {why}"));
@@ -485,7 +485,7 @@ fn choices(admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
     }
     for (name, about) in agents {
         let on = j.agents.agents.get(&name);
-        let why = j.outside.get(&name).map(|w| format!("Does not count: {w}"));
+        let why = j.external.get(&name).map(|w| format!("Does not count: {w}"));
         let about = why.or_else(|| on.map(|a| a.description.clone())).or(about);
         add(format!("external_agents.{name}.enabled"), SettingKind::Switch, &[], json!(on.is_some()), c.external_agents.contains_key(&name), a.external_agents.contains_key(&name), about, OpenedSessions);
     }

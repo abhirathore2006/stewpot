@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use stewpot_protocol::{Activity, AgentState, BoardState, Event, EventKind, RpcError, SessionId, TeamListResult, TeamMember, TeamWorker};
+use stewpot_protocol::{Activity, AgentState, SharedTaskState, Event, EventKind, RpcError, SessionId, TeamListResult, TeamMember, TeamSubagent};
 
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
@@ -20,7 +20,7 @@ struct Now {
     since: Option<String>,
     last: Option<String>,
     /// Subagents that have not finished: session, name and task.
-    workers: Vec<(SessionId, String, String)>,
+    subagents: Vec<(SessionId, String, String)>,
 }
 
 fn short(s: &str) -> String {
@@ -68,7 +68,7 @@ fn now(events: Vec<Event>) -> Now {
             }
             EventKind::TurnFinished { .. } => {
                 // Subagents in the background go on after the turn.
-                n = Now { workers: n.workers, since: Some(e.ts), ..Now::default() };
+                n = Now { subagents: n.subagents, since: Some(e.ts), ..Now::default() };
                 (calls, asked) = (BTreeMap::new(), vec![]);
             }
             EventKind::ToolRequested { tool, input, .. } => {
@@ -76,14 +76,14 @@ fn now(events: Vec<Event>) -> Now {
                 calls.insert(e.seq, (e.call_id, call(&tool, &input), answer_from, e.ts));
             }
             EventKind::ToolFinished { .. } => calls.retain(|_, c| c.0 != e.call_id),
-            EventKind::ApprovalRequested { request_id, summary, leader, .. } => {
+            EventKind::ApprovalRequested { request_id, summary, lead, .. } => {
                 asked.retain(|a| a.0 != request_id);
-                asked.push((request_id, short(&summary), leader.map_or("you".into(), |l| format!("you or {l}")), e.ts));
+                asked.push((request_id, short(&summary), lead.map_or("you".into(), |l| format!("you or {l}")), e.ts));
             }
             EventKind::QuestionRequested { request_id, question, .. } => asked.push((request_id, short(&question), "you".into(), e.ts)),
             EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => asked.retain(|a| a.0 != request_id),
-            EventKind::SubagentStarted { child, name, task } => n.workers.push((child, name, short(&task))),
-            EventKind::SubagentFinished { child, .. } => n.workers.retain(|w| w.0 != child),
+            EventKind::SubagentStarted { subagent, name, task } => n.subagents.push((subagent, name, short(&task))),
+            EventKind::SubagentFinished { subagent, .. } => n.subagents.retain(|w| w.0 != subagent),
             _ => {}
         }
     }
@@ -101,19 +101,19 @@ fn now(events: Vec<Event>) -> Now {
     n
 }
 
-fn workers(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamWorker> {
+fn subagents(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamSubagent> {
     if depth > crate::subagent::MAX_DEPTH {
         return vec![];
     }
     let one = |(session_id, name, task): (SessionId, String, String)| {
         let n = now(rt.events(&session_id).unwrap_or_default());
-        TeamWorker { name, task, activity: n.activity, detail: n.detail, waiting_for: n.waiting_for, workers: workers(rt, n.workers, depth + 1), session_id }
+        TeamSubagent { name, task, activity: n.activity, detail: n.detail, waiting_for: n.waiting_for, subagents: subagents(rt, n.subagents, depth + 1), session_id }
     };
     found.into_iter().map(one).collect()
 }
 
 pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> TeamListResult {
-    let tasks = if client.sessions.is_none() { crate::board::list(rt, &client.owner, None) } else { vec![] };
+    let tasks = if client.sessions.is_none() { crate::shared_tasks::list(rt, &client.owner, None) } else { vec![] };
     let agents = crate::agents::list(rt, client).agents;
     let named: BTreeMap<String, String> = agents.iter().map(|a| (a.session_id.0.clone(), a.spec.name.clone())).collect();
     let members = agents
@@ -130,10 +130,10 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> TeamListResult {
                 n.detail = n.detail.replace(id, name);
             }
             TeamMember {
-                leader: a.spec.leader.map(|l| l.agent),
+                lead: a.spec.lead.map(|l| l.agent),
                 tasks: tasks
                     .iter()
-                    .filter(|t| t.state == BoardState::Claimed && t.claimed_by.as_deref() == Some(a.spec.name.as_str()))
+                    .filter(|t| t.state == SharedTaskState::Claimed && t.claimed_by.as_deref() == Some(a.spec.name.as_str()))
                     .map(|t| format!("{} {}", t.id, t.title))
                     .collect(),
                 name: a.spec.name,
@@ -144,7 +144,7 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> TeamListResult {
                 waiting_for: n.waiting_for.map(|w| named.get(&w).cloned().unwrap_or(w)),
                 since: n.since,
                 last_event_at: n.last,
-                workers: workers(rt, n.workers, 0),
+                subagents: subagents(rt, n.subagents, 0),
                 session_id: a.session_id,
                 usage: a.usage,
                 today: a.today,
@@ -154,7 +154,7 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> TeamListResult {
     TeamListResult { members }
 }
 
-/// Change the state of an agent and, with `team`, of every agent below it. Leaders go first when
+/// Change the state of an agent and, with `team`, of every agent below it. Lead agents go first when
 /// stopping, so they do not hand out work to agents that are about to stop.
 pub(crate) async fn set_state(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentStateParams, state: AgentState) -> Result<stewpot_protocol::AgentInfo, RpcError> {
     let first = crate::agents::set_state(rt, client, &p.name, state).await?;
@@ -164,7 +164,7 @@ pub(crate) async fn set_state(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_
         let mut i = 0;
         while i < group.len() {
             for a in &all {
-                if a.spec.leader.as_ref().is_some_and(|l| l.agent == group[i]) && !group.contains(&a.spec.name) {
+                if a.spec.lead.as_ref().is_some_and(|l| l.agent == group[i]) && !group.contains(&a.spec.name) {
                     group.push(a.spec.name.clone());
                 }
             }

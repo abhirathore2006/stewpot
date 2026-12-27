@@ -77,7 +77,7 @@ struct Step {
     tool: String,
     input: Value,
     started: Instant,
-    /// The leading agent that answered for the user.
+    /// The lead agent that answered for the user.
     decided_by: Option<String>,
     /// It is running, not waiting for a decision.
     began: bool,
@@ -88,10 +88,10 @@ struct Step {
     outcome: Option<ToolOutcome>,
     ms: u64,
     diffs: Vec<(String, String)>,
-    child: Option<Child>,
+    subagent: Option<Subagent>,
 }
 
-struct Child {
+struct Subagent {
     name: String,
     steps: usize,
     doing: String,
@@ -189,7 +189,7 @@ pub struct App {
     answered: Option<Answered>,
     pick: Option<Pick>,
     palette: usize,
-    children: HashMap<String, String>,
+    subagents: HashMap<String, String>,
     queued: Vec<String>,
     turn_started: Instant,
     turn_usage: Usage,
@@ -326,7 +326,7 @@ impl App {
             answered: None,
             pick: None,
             palette: 0,
-            children: HashMap::new(),
+            subagents: HashMap::new(),
             queued: vec![],
             turn_started: Instant::now(),
             turn_usage: Usage::default(),
@@ -438,14 +438,14 @@ impl App {
         self.thinking = false;
     }
 
-    /// Take in an event. `live` is false for the history of a resumed session. Returns a child
+    /// Take in an event. `live` is false for the history of a resumed session. Returns a subagent
     /// session to subscribe to.
     pub fn event(&mut self, e: &Event, live: bool) -> Option<String> {
         if let EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } = &e.kind {
             self.answered.take_if(|a| a.request() == request_id);
         }
         if e.session_id.0 != self.info.session {
-            self.child_event(e);
+            self.subagent_event(e);
             return None;
         }
         let call = e.call_id.as_deref();
@@ -517,7 +517,7 @@ impl App {
                     outcome: None,
                     ms: 0,
                     diffs: vec![],
-                    child: None,
+                    subagent: None,
                 })));
             }
             EventKind::PolicyDecided { decision: DecisionKind::Approved, source, rule, .. } => {
@@ -582,16 +582,16 @@ impl App {
                 }
             }
             EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
-            EventKind::SubagentStarted { child, name, .. } => {
+            EventKind::SubagentStarted { subagent, name, .. } => {
                 if let Some(s) = self.step(call) {
-                    s.child = Some(Child { name: clean(name), steps: 0, doing: "starting".into() });
+                    s.subagent = Some(Subagent { name: clean(name), steps: 0, doing: "starting".into() });
                 }
-                self.children.insert(child.0.clone(), call.unwrap_or_default().into());
-                return live.then(|| child.0.clone());
+                self.subagents.insert(subagent.0.clone(), call.unwrap_or_default().into());
+                return live.then(|| subagent.0.clone());
             }
-            EventKind::SubagentFinished { child, .. } => {
-                self.asks.retain(|a| a.session != child.0);
-                self.children.remove(&child.0);
+            EventKind::SubagentFinished { subagent, .. } => {
+                self.asks.retain(|a| a.session != subagent.0);
+                self.subagents.remove(&subagent.0);
             }
             EventKind::ModeChanged { to, .. } => self.mode = *to,
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => self.note(&clean(&crate::rewind::not_kept(not_kept))),
@@ -600,7 +600,7 @@ impl App {
                 self.note(&format!("Rewound: {} files restored{left}.", files.len()));
             }
             EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
-            EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::outside(source, *after_untrusted)),
+            EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::read_untrusted(source, *after_untrusted)),
             EventKind::NetworkRefused { host, rule } => self.note(&crate::run::not_reached(host, rule)),
             EventKind::GuardrailChecked { at, tool, results, .. } => {
                 if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
@@ -696,24 +696,24 @@ impl App {
         }
     }
 
-    fn child_event(&mut self, e: &Event) {
-        let Some(call) = self.children.get(&e.session_id.0).cloned() else { return };
+    fn subagent_event(&mut self, e: &Event) {
+        let Some(call) = self.subagents.get(&e.session_id.0).cloned() else { return };
         match &e.kind {
             EventKind::ToolRequested { tool, input, .. } => {
                 let (verb, what) = self.describe(tool, input);
                 let doing = format!("{verb} {}", fit(&what, 200));
-                if let Some(c) = self.step(Some(&call)).and_then(|s| s.child.as_mut()) {
+                if let Some(c) = self.step(Some(&call)).and_then(|s| s.subagent.as_mut()) {
                     c.steps += 1;
                     c.doing = doing;
                 }
             }
             EventKind::ModelDelta { thinking: false, .. } => {
-                if let Some(c) = self.step(Some(&call)).and_then(|s| s.child.as_mut()) {
+                if let Some(c) = self.step(Some(&call)).and_then(|s| s.subagent.as_mut()) {
                     c.doing = "writing its answer".into();
                 }
             }
             EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } => {
-                let who = self.step(Some(&call)).and_then(|s| s.child.as_ref()).map_or("a subagent".into(), |c| c.name.clone());
+                let who = self.step(Some(&call)).and_then(|s| s.subagent.as_ref()).map_or("a subagent".into(), |c| c.name.clone());
                 self.ask(e, Some(who));
             }
             EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
@@ -757,8 +757,8 @@ impl App {
         }
         let session = e.session_id.0.clone();
         match &e.kind {
-            EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } => {
-                let reason = match leader {
+            EventKind::ApprovalRequested { request_id, tool, input, reason, lead, .. } => {
+                let reason = match lead {
                     Some(l) => format!("{reason}; {} was asked too", clean(l)),
                     None => reason.clone(),
                 };
@@ -886,7 +886,7 @@ impl App {
         for (_, d) in &s.diffs {
             out.extend(diff_lines(d, w, DIFF_LINES));
         }
-        if let Some(c) = &s.child {
+        if let Some(c) = &s.subagent {
             if s.outcome.is_none() {
                 let steps = if c.steps == 1 { "1 step".into() } else { format!("{} steps", c.steps) };
                 return vec![vec![dim(fit(&format!("{steps}, now: {}", c.doing), w))]];

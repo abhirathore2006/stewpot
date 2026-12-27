@@ -106,7 +106,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 if let Some(pos) = open_calls.iter().position(|c| *c == id) {
                     open_calls.remove(pos);
                     let is_error = !matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
-                    // Results from outside parties are labelled as data (P-8, CSEC-13).
+                    // Untrusted content is labelled as data (P-8, CSEC-13).
                     let content = match e.provenance {
                         Provenance::McpServer => label_untrusted("mcp_server", output),
                         Provenance::ClientTool => label_untrusted("client_tool", output),

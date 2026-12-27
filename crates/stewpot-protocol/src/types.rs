@@ -100,7 +100,7 @@ impl Provenance {
     }
 }
 
-/// What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+/// What happens to risky calls once untrusted content is in a session's context (SEC-5). The later
 /// ones are stricter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -115,10 +115,10 @@ pub enum AfterUntrusted {
     Ask,
 }
 
-/// How text from outside came into a session (SEC-5).
+/// How untrusted content came into a session (SEC-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum OutsideKind {
+pub enum UntrustedKind {
     /// Output of a command that reached the network, or may have.
     Command,
     /// A result of an MCP server's tool.
@@ -135,44 +135,44 @@ pub enum OutsideKind {
     Input,
     /// A skill that is not the user's own.
     Skill,
-    /// Memory saved by a session that had read outside text.
+    /// Memory saved by a session that had read untrusted content.
     Memory,
-    /// A file changed by a session that had read outside text.
+    /// A file changed by a session that had read untrusted content.
     File,
-    /// Another session that had read outside text.
+    /// Another session that had read untrusted content.
     Session,
-    /// A schedule that was set up by a session that had read outside text.
+    /// A schedule that was set up by a session that had read untrusted content.
     Schedule,
     /// All that an external agent says and reports.
     Agent,
 }
 
-/// One source of outside text in a session's context.
+/// One source of untrusted content in a session's context.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub struct OutsideSource {
+pub struct UntrustedSource {
     /// How it came in.
-    pub kind: OutsideKind,
+    pub kind: UntrustedKind,
     /// Which one: a server, a tool, a host, a file, a session.
     pub name: String,
 }
 
 /// For people.
-impl std::fmt::Display for OutsideSource {
+impl std::fmt::Display for UntrustedSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let n = &self.name;
         match self.kind {
-            OutsideKind::Command => write!(f, "a command ({n})"),
-            OutsideKind::McpServer => write!(f, "the MCP server {n}"),
-            OutsideKind::ClientTool | OutsideKind::Tool => write!(f, "the tool {n}"),
-            OutsideKind::Event => write!(f, "an event ({n})"),
-            OutsideKind::Message => write!(f, "a message from {n}"),
-            OutsideKind::Input => write!(f, "turns written by {n}"),
-            OutsideKind::Skill => write!(f, "the skill {n}"),
-            OutsideKind::Memory => write!(f, "memory {n}, saved after outside text was read"),
-            OutsideKind::File => write!(f, "the file {n}, changed after outside text was read"),
-            OutsideKind::Session => write!(f, "session {n}, which had read some"),
-            OutsideKind::Schedule => write!(f, "the schedule {n}, set up after outside text was read"),
-            OutsideKind::Agent => write!(f, "the external agent {n}"),
+            UntrustedKind::Command => write!(f, "a command ({n})"),
+            UntrustedKind::McpServer => write!(f, "the MCP server {n}"),
+            UntrustedKind::ClientTool | UntrustedKind::Tool => write!(f, "the tool {n}"),
+            UntrustedKind::Event => write!(f, "an event ({n})"),
+            UntrustedKind::Message => write!(f, "a message from {n}"),
+            UntrustedKind::Input => write!(f, "turns written by {n}"),
+            UntrustedKind::Skill => write!(f, "the skill {n}"),
+            UntrustedKind::Memory => write!(f, "memory {n}, saved after untrusted content was read"),
+            UntrustedKind::File => write!(f, "the file {n}, changed after untrusted content was read"),
+            UntrustedKind::Session => write!(f, "session {n}, which had read some"),
+            UntrustedKind::Schedule => write!(f, "the schedule {n}, set up after untrusted content was read"),
+            UntrustedKind::Agent => write!(f, "the external agent {n}"),
         }
     }
 }
@@ -290,9 +290,9 @@ pub struct SessionInfo {
     /// The own copy of the workspace it works in, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<CopyRef>,
-    /// Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).
+    /// Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub untrusted: Vec<OutsideSource>,
+    pub untrusted: Vec<UntrustedSource>,
     /// The program that does the work of this session, when that is not a model but another agent (ADP-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<ExternalAgentRef>,

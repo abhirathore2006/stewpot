@@ -966,7 +966,7 @@ async fn large_catalogues_are_found_by_search() {
         if hidden {
             let search = seen[0].tools.iter().find(|t| t.name == "core__tool_search").unwrap();
             assert!(search.description.contains("mcp.crm (41)"), "{}", search.description);
-            // Only the match is added, and its description stays labelled as outside data.
+            // Only the match is added, and its description stays labelled as untrusted.
             assert!(shown(1, "mcp__crm__create_ticket") && !shown(1, "mcp__crm__op1"));
             assert!(format!("{:?}", seen[1].messages).contains("mcp_server"));
         }

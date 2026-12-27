@@ -80,13 +80,13 @@ differently.
 | Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
 | Incoming webhooks | The examples GitHub and Standard Webhooks publish | GitHub itself |
-| Notices | A receiver written for the tests | ntfy, Slack or another service |
+| Notifications | A receiver written for the tests | ntfy, Slack or another service |
 | Web Push | The examples of the RFCs, a push service written for the tests, and Chrome with messages from its developer tools | Google's, Apple's, Mozilla's or Microsoft's push service, and any phone |
 | Stored credentials (CLD-7) | A server on the same computer | GitHub or another real service |
 | Postgres and object storage | Real Postgres 14 and 18, and one S3-compatible server, in CI | AWS S3, Cloudflare R2, hosted Postgres |
 | OpenTelemetry | A receiver written for the tests | A real collector |
 | ACP, A2A and AG-UI | The official client libraries, by hand, before the changes of 26 December 2026 | An editor, or another agent; pushed A2A updates |
-| Desktop app | Linux in CI. By hand on macOS | Notices, the count in the Dock and the menu bar icon on macOS; a Stewpot behind real HTTPS |
+| Desktop app | Linux in CI. By hand on macOS | Notifications, the count in the Dock and the menu bar icon on macOS; a Stewpot behind real HTTPS |
 
 ## Design principles
 
@@ -215,7 +215,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-16 | Built | `config::project_cannot_loosen`, `invariants::loosening_needs_user_or_client` |
 | POL-17 | Built | `engine::deny_list_holds_in_dangerous_mode` |
 | POL-18 | Built | `invariants::loosening_needs_user_or_client` |
-| POL-19 | Built | `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log` |
+| POL-19 | Built | `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log` |
 | POL-20 | Built | `cli::explain_shows_the_deny_rule` |
 
 ## Sandbox and security
@@ -235,7 +235,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `masking-rules::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
-| SEC-5 | Built | `outside::an_allow_rule_does_not_cover_a_risky_call_after_outside_text`, `outside::subagents_get_it_and_give_it_back`, `outside::files_pass_it_on_until_the_user_forgets_them`, `outside::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `outside::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `outside::what_changes_during_a_wait_is_asked_about_again`, `outside::a_schedule_remembers_that_outside_text_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_outside_text`. Files are followed by name, and a cloned repository does not count: [outside-text.md](outside-text.md#what-this-does-not-do) |
+| SEC-5 | Built | `untrusted::an_allow_rule_does_not_cover_a_risky_call_after_untrusted_content`, `untrusted::subagents_get_it_and_give_it_back`, `untrusted::files_pass_it_on_until_the_user_forgets_them`, `untrusted::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `untrusted::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `untrusted::what_changes_during_a_wait_is_asked_about_again`, `untrusted::a_schedule_remembers_that_untrusted_content_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_untrusted_content`, `untrusted::what_an_earlier_version_kept_still_counts`. Files are followed by name, and a cloned repository does not count: [untrusted-content.md](untrusted-content.md#what-this-does-not-do) |
 | SEC-6 | Built | `config::untrusted_projects_load_nothing`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
 | SEC-7 | Built | `plugins::install_load_tamper_disable`, `cli::hooks_of_a_project_are_approved_by_hand`. No signing |
 | SEC-8 | Built | `invariants::default_deny_holds_in_dangerous_mode`, `longrun::moved_state_folders_are_still_off_limits` |
@@ -392,7 +392,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | SUB-1 | Partial | `longrun::subagent_returns_its_answer_to_the_parent`, `longrun::a_subagent_can_be_described_in_the_configuration`. No budget of its own |
-| SUB-2 | Built | `invariants::child_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::subagent_child_inherits_the_deny_list` |
+| SUB-2 | Built | `invariants::subagent_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
 | SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
@@ -422,9 +422,9 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | AON-2 | Partial | `longrun::a_crashed_turn_is_continued_a_few_times`, `cli::service_answers_health_checks_and_stops_on_sigterm`. No growing pause between tries; restarting the process is left to Docker or the system |
 | AON-3 | Built | `longrun::one_shot_schedule_fires`, `longrun::timer_fires_and_wakes_the_session`, `longrun::message_wakes_the_recipient`, `incoming::an_event_is_taken_once_also_after_a_restart` |
 | AON-4 | Built | `incoming::an_event_is_data_and_cannot_loosen_approve_or_choose` |
-| AON-5 | Built | `longrun::an_unanswered_request_ends_as_a_no`, `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log` |
+| AON-5 | Built | `longrun::an_unanswered_request_ends_as_a_no`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log` |
 | AON-6 | Built | `longrun::schedule_crud_and_run_now`, `incoming::limits_hold_and_unwatched_auto_runs_need_a_sandbox` |
-| AON-7 | Partial | Tokens and cost in a day: `longrun::a_daily_budget_covers_workers_and_restarts`. No limit on the number of actions |
+| AON-7 | Partial | Tokens and cost in a day: `longrun::a_daily_budget_covers_subagents_and_restarts`. No limit on the number of actions |
 | AON-8 | Partial | Own rules, and the cause of each turn is logged: `longrun::turns_no_client_sent_name_their_cause`. No credentials of its own |
 | AON-9 | Built | `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | AON-10 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it` |
@@ -432,12 +432,12 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-1 | Built | `schedule::cron_basics`, `schedule::when_and_intervals`, `schedule::named_zones_keep_the_local_time_when_clocks_change` |
 | SCH-2 | Built | `longrun::missed_runs_fire_once_after_a_restart` |
 | SCH-3 | Partial | Missed runs: `schedule::missed_run_policies`. Overlap: skip and queue can be chosen (`tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`), but no test has two runs overlap |
-| SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `outside::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
+| SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `untrusted::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
 | SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |
 | SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
-| SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notice_an_hour` |
+| SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notification_an_hour` |
 | TMR-1 | Partial | Every tool has one: `sandbox::timeout_kills_tree`. Only shell commands can ask for another, up to a fixed ten minutes |
 | TMR-2 | Built | `sandbox::timeout_kills_tree`, `seatbelt::timeout_still_kills_a_sandboxed_sleep`, `bubblewrap::timeout_still_kills_a_sandboxed_sleep` |
 | TMR-3 | Partial | For a turn: `engine::every_kind_of_budget_ends_the_turn`. No deadline for a session or a background task, and no idle timeout |
@@ -457,13 +457,13 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-2 | Built | `engine::manual_mode_asks_and_runs_on_approval`: the tests of the core run without any adapter |
 | ADP-3 | Built | `acp::prompt_streams_updates_and_permission_round_trip` |
 | ADP-4 | Built | `a2a::version_1_uses_its_own_message_format` |
-| ADP-5 | Built | `a2a-client::it_gets_a_task_and_answers`, `a2a-client::a_leader_and_a_team_use_it`, `a2a-client::sending_goes_through_the_rules`, `a2a-client::what_it_asks_goes_to_the_user`, `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a-client::stewpot_can_be_the_other_side`. No published agent has been tried |
+| ADP-5 | Built | `a2a-client::it_gets_a_task_and_answers`, `a2a-client::a_lead_and_a_team_use_it`, `a2a-client::sending_goes_through_the_rules`, `a2a-client::what_it_asks_goes_to_the_user`, `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a-client::stewpot_can_be_the_other_side`. No published agent has been tried |
 | ADP-6 | Built | `ag-ui::run_streams_text_events` |
 | ADP-7 | Partial | The event exists and clients show its text form, but nothing sends one |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
-| ADP-11 | Built | `external-agents::a_leader_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Claude Code was run once, through an entry of its own; none of the known entries has been |
+| ADP-11 | Built | `external-agents::a_lead_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Claude Code was run once, through an entry of its own; none of the known entries has been |
 | ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
 | ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-config::the_administrators_word_stands` |
 | ADP-14 | Built | `external-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `external-agents::it_gets_nothing_of_ours`, `external-config::entries_that_need_a_key_take_nothing_else` |
@@ -474,12 +474,12 @@ What each asks for: [requirements.md](requirements.md#settings).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CFG-1 | Built | `admin::older_settings_are_taken_over_and_comments_stay`. The address for notices stays with its secret, as it is often a key: [settings.md](settings.md) |
+| CFG-1 | Built | `admin::older_settings_are_taken_over_and_comments_stay`. The address for notifications stays with its secret, as it is often a key: [settings.md](settings.md) |
 | CFG-2 | Built | `admin::older_settings_are_taken_over_and_comments_stay` |
 | CFG-3 | Built | `admin::older_settings_are_taken_over_and_comments_stay`, `cli::telemetry_goes_where_the_user_says_and_without_content` |
 | CFG-4 | Built | `admin-file::there_is_one_place`. Only programs built for tests can use another; one built that way for release does not compile |
 | CFG-5 | Built | `admin-file::only_a_file_that_nobody_else_can_change_counts`, `admin-file::a_file_that_cannot_be_used_is_no_missing_file`, `admin-file::links_are_followed_only_through_protected_places`, `admin-file::an_access_list_that_lets_others_write_is_seen`, `admin::nothing_starts_without_the_limits_of_the_administrator`. On Windows only a place that others may write to was tried |
-| CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays` |
+| CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays`, `renamed::old_names_in_a_config_file_are_refused_with_the_new_one` |
 | CFG-7 | Built | `admin::nobody_adds_an_external_agent_to_locked_ones`, `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
 | CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
@@ -521,7 +521,7 @@ What each asks for: [requirements.md](requirements.md#project-checks). How it wo
 | --- | --- | --- |
 | CHK-1 | Built | `checks-words::mistakes_are_told` `checks::checks_can_be_turned_off_for_a_session` `cli::a_run_says_what_was_checked` |
 | CHK-2 | Built | `checks::an_untrusted_project_brings_no_checks` `checks-words::what_wins_over_what` `admin::a_locked_check_cannot_be_replaced_or_turned_off` `admin::no_other_way_gets_around_a_lock` |
-| CHK-3 | Built | `cli::a_check_cannot_leave_the_sandbox` `checks::deny_rules_hold_for_checks` `checks::checks_have_no_network_after_outside_text` `checks::what_a_check_prints_is_masked` `checks::endless_and_hanging_checks_end` `checks::an_interrupt_ends_checks` `checks::checks_count_against_the_budgets` `checks::what_a_check_changes_can_be_taken_back`. On Windows there is no sandbox |
+| CHK-3 | Built | `cli::a_check_cannot_leave_the_sandbox` `checks::deny_rules_hold_for_checks` `checks::checks_have_no_network_after_untrusted_content` `checks::what_a_check_prints_is_masked` `checks::endless_and_hanging_checks_end` `checks::an_interrupt_ends_checks` `checks::checks_count_against_the_budgets` `checks::what_a_check_changes_can_be_taken_back`. On Windows there is no sandbox |
 | CHK-4 | Built | `checks::checks_run_when_files_they_are_about_changed` `checks::what_a_command_changed_may_be_unknown` `checks::plan_mode_runs_no_checks` `checks::independent_checks_run_together` `checks::a_check_can_run_after_each_edit` `checks::subagents_are_checked_where_they_work` `external-agents::what_it_changed_is_checked` |
 | CHK-5 | Built | `checks::that_nothing_was_checked_is_said` `cli::a_run_says_what_was_checked` `tui::chat_approve_and_leave` `a2a::the_answer_says_what_was_checked` `mcp-server::the_answer_says_what_was_checked` `ag-ui::checks_are_an_event` `acp::edits_arrive_as_diffs`. The line in the web app has no test |
 | CHK-6 | Built | `cli::checks_are_listed_suggested_and_run` `checks-words::suggestions_come_from_what_is_there` |
@@ -536,7 +536,7 @@ What each asks for: [requirements.md](requirements.md#setup-of-copies). How it w
 | --- | --- | --- |
 | CPS-1 | Built | `setup-words::mistakes_are_told` `setup-words::a_command_goes_by_files_from_the_top` `setup::only_what_fits_runs` `setup::it_gets_its_variables`. Only tried with made-up commands, not with a package manager and its registry |
 | CPS-2 | Built | `setup::a_project_needs_trust` `setup-words::a_project_gives_itself_nothing` `admin::a_locked_setup_cannot_be_replaced_or_turned_off` |
-| CPS-3 | Built | `cli::a_setup_cannot_leave_the_sandbox` `setup::deny_rules_hold` `setup::no_network_after_outside_text` `setup::what_it_prints_is_masked` `setup::a_failure_is_told_and_nothing_stops` `setup::waiting_has_an_end`. On Windows there is no sandbox |
+| CPS-3 | Built | `cli::a_setup_cannot_leave_the_sandbox` `setup::deny_rules_hold` `setup::no_network_after_untrusted_content` `setup::what_it_prints_is_masked` `setup::a_failure_is_told_and_nothing_stops` `setup::waiting_has_an_end`. On Windows there is no sandbox |
 | CPS-4 | Built | `setup::names_of_files_are_not_trusted` `setup::a_copy_is_ready_before_the_agent_starts` `setup::a_failure_is_told_and_nothing_stops` `cli::a_run_says_how_the_setup_of_its_copy_ended` `tui-words::a_setup_shows_while_it_runs_and_how_it_ended` `ag-ui-words::a_setup_is_an_event` `acp-words::how_a_setup_ended_comes_as_text`. The line in the web app has no test |
 | CPS-5 | Built | `setup::the_time_of_a_turn_is_not_a_failure` `setup::agents_that_share_a_copy_run_it_once` `setup::an_interrupted_one_runs_again` `setup::after_a_crash_it_runs_again` |
 | CPS-6 | Built | `setup::what_the_setup_did_to_a_file_is_not_brought_back_unseen` `setup::a_person_decides_on_what_the_setup_did` `setup::the_work_of_the_setup_stays_known` `cli::bringing_back_shows_what_the_setup_did` `setup::a_copy_is_ready_before_the_agent_starts` `setup::work_from_before_it_is_kept` `setup::after_a_crash_it_runs_again` |
@@ -553,7 +553,7 @@ not push or open pull requests.
 | REV-1 | Built | `review::all_changes_since_the_first_one` `review::a_fork_has_what_came_before_it_and_subagents_belong_to_it` `review::work_in_a_copy_is_compared_with_the_project` `cli::review_shows_takes_comments_and_sends_them` `web::changes_are_reviewed_and_commented_on_from_the_browser`. `web-code::a comment is on the line whose number was pressed, and is drawn below it`. The rest of the page has no test in a browser |
 | REV-2 | Built | `review::it_says_who_else_changed_a_file` `setup::what_the_setup_did_to_a_file_is_not_brought_back_unseen` `review::what_cannot_be_shown_is_named` `review::values_that_are_masked_are_hidden_in_a_review` `review::others_see_and_comment_on_nothing` |
 | REV-3 | Built | `review::comments_wait_and_go_as_one_message` `review::a_working_agent_gets_them_at_its_next_step` `web::changes_are_reviewed_and_commented_on_from_the_browser` |
-| REV-4 | Built | `review::comments_wait_and_go_as_one_message` `review-words::words_of_the_project_are_never_the_users` `review::refused_words_take_the_quotes_with_them` `review::a_quoted_file_from_outside_marks_the_session` |
+| REV-4 | Built | `review::comments_wait_and_go_as_one_message` `review-words::words_of_the_project_are_never_the_users` `review::refused_words_take_the_quotes_with_them` `review::a_quoted_untrusted_file_marks_the_session` |
 | REV-5 | Built | `review::a_changed_file_never_gives_a_wrong_line` `review-words::a_line_of_a_changed_file_is_not_given_as_its_line` |
 | REV-6 | Built | `commit::only_the_picked_files_and_nothing_else_moves` `commit::what_changed_since_it_was_shown_is_refused` `commit::first_commits_working_trees_and_copies`. Whole files only. The dialog of the web app has no test in a browser |
 | REV-7 | Built | `commit::only_a_person_for_all_sessions_can_commit` `web::only_a_page_of_the_app_reaches_a_commit` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit::a_key_needs_a_clear_yes` |
@@ -571,7 +571,7 @@ The server in the tests is a script. `the_real_rust_analyzer` in `cli` tries the
 | LSP-1 | Built | `lsp::new_errors_go_to_the_agent` `lsp::it_is_said_when_old_errors_are_not_known` `lsp::a_question_in_between_hides_no_error` `lsp::words_of_a_server_are_limited_and_masked` `lsp::errors_wake_nobody` `lsp::errors_without_a_version_are_not_called_new` `lsp::a_server_that_says_when_it_is_ready_is_believed` `lsp::errors_of_a_slow_compiler_are_not_lost` `lsp-words::a_compiler_says_the_same_in_other_words` `lsp-words::an_error_is_known_by_its_line_and_words` |
 | LSP-2 | Built | `lsp::a_step_does_not_wait_long` `lsp::errors_that_come_late_are_told_later` `lsp::a_server_that_does_not_find_all_says_so` |
 | LSP-3 | Built | `lsp::without_a_server_there_is_no_tool` `lsp::a_project_needs_trust_and_cannot_open_anything` `lsp-words::a_project_adds_and_does_not_replace` `lsp-words::mistakes_are_told` `admin::a_locked_language_server_cannot_be_replaced_or_turned_off` |
-| LSP-4 | Built | `cli::a_language_server_cannot_leave_the_sandbox` `lsp::it_runs_in_the_sandbox` `lsp::cargo_can_check_a_project_without_a_lock_file` `lsp::deny_rules_hold` `lsp::text_from_outside_closes_the_network` `lsp::text_from_outside_in_the_project_counts` `lsp::text_from_outside_in_another_session_closes_the_network` `lsp::a_command_closes_the_network_while_it_runs` `lsp::a_session_that_is_being_opened_counts` `lsp::trying_a_server_opens_no_network_after_outside_text` `lsp::without_a_sandbox_none_runs_after_outside_text` `lsp::words_of_a_server_without_a_sandbox_count_as_from_outside`. On Windows there is no sandbox |
+| LSP-4 | Built | `cli::a_language_server_cannot_leave_the_sandbox` `lsp::it_runs_in_the_sandbox` `lsp::cargo_can_check_a_project_without_a_lock_file` `lsp::deny_rules_hold` `lsp::untrusted_content_closes_the_network` `lsp::untrusted_content_in_the_project_counts` `lsp::untrusted_content_in_another_session_closes_the_network` `lsp::a_command_closes_the_network_while_it_runs` `lsp::a_session_that_is_being_opened_counts` `lsp::trying_a_server_opens_no_network_after_untrusted_content` `lsp::without_a_sandbox_none_runs_after_untrusted_content` `lsp::words_of_a_server_without_a_sandbox_count_as_untrusted`. On Windows there is no sandbox |
 | LSP-5 | Built | `cli::language_servers_are_listed_suggested_and_tried` `lsp-line::a_line_says_what_is_new`. The lines in the terminal interface and the web app, and the event for AG-UI, have no test |
 | LSP-6 | Built | `cli::language_servers_are_listed_suggested_and_tried` `lsp-words::suggestions_can_be_used_as_they_are` `lsp-command::every_outcome_has_a_line` |
 | LSP-7 | Built | `lsp::questions_are_answered` `lsp::answers_are_about_the_files_as_they_are` `lsp::places_that_a_server_names_are_looked_at_first` `lsp-text::columns_are_counted_as_the_server_does` `lsp-text::addresses_are_read_strictly` |
@@ -600,7 +600,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-2 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
 | TEL-3 | Built | `cli::telemetry_goes_where_the_user_says_and_without_content`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | TEL-4 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
-| TEL-5 | Partial | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log`. Installing a plugin and approving a hook are not |
+| TEL-5 | Partial | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`. Installing a plugin and approving a hook are not |
 | TEL-6 | Built | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. A2A: `a2a-client::it_gets_a_task_and_answers` |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
@@ -624,7 +624,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
 | STB-8 | Partial | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. An MCP server that dies later shows only in the next call to it |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
-| STB-10 | Built | `eventlog::logs_from_older_builds_still_open` |
+| STB-10 | Built | `eventlog::logs_from_older_builds_still_open`, `events::events_with_the_old_names_are_read`, `store::a_record_with_an_old_name_is_read_until_the_new_one_is_there`, `untrusted::an_older_session_keeps_its_rules_and_its_external_agent` |
 | STB-11 | Partial | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs left by a Stewpot that was killed are not looked for |
 | STB-12 | Partial | `schema::document_has_every_method_and_event` and all others run on Linux and macOS. On Windows a failure is only reported |
 
@@ -685,8 +685,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 | CLD-10 | Built | `longrun::schedule_crud_and_run_now`, `tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`, `remote::schedules_and_requests_of_the_other_computer` |
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
 | CLD-9 | Partial | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. Requests of subagents and scripts do not survive a restart |
-| CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notices_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notice`. Web Push: `web::a_browser_gets_encrypted_notices_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
-| CLD-14 | Partial | `longrun::a_daily_budget_covers_workers_and_restarts`, `longrun::pausing_everything_stops_running_work_and_outlives_a_restart`. No common budget for a team |
+| CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notifications_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notification`. Web Push: `web::a_browser_gets_encrypted_notifications_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
+| CLD-14 | Partial | `longrun::a_daily_budget_covers_subagents_and_restarts`, `longrun::pausing_everything_stops_running_work_and_outlives_a_restart`. No common budget for a team |
 | CLD-4 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at` |
 
 ## Orchestration (cloud)
@@ -700,7 +700,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#orchestration)
 | CLD-38 | Partial | `longrun::team_patterns_split_the_work`. Only a model can start one |
 | CLD-39 | Built | `longrun::the_team_view_shows_who_waits_for_whom_from_any_process` |
 | CLD-40 | Built | `longrun::artifacts_stay_with_their_owner_and_workspace` |
-| CLD-50 | Partial | `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_leader_unless_delegated`. It does not answer questions, or decide for an agent in another process |
+| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions, or decide for an agent in another process |
 
 ## Safe auto mode (cloud)
 
@@ -821,12 +821,14 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | commit-repo | [crates/stewpot-core/src/review/commit/repo.rs](../crates/stewpot-core/src/review/commit/repo.rs) |
 | commit-objects | [crates/stewpot-core/src/review/commit/objects.rs](../crates/stewpot-core/src/review/commit/objects.rs) |
 | review-words | [crates/stewpot-core/src/review.rs](../crates/stewpot-core/src/review.rs) |
-| outside | [crates/stewpot-core/tests/outside.rs](../crates/stewpot-core/tests/outside.rs) |
+| untrusted | [crates/stewpot-core/tests/untrusted.rs](../crates/stewpot-core/tests/untrusted.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |
 | backup | [crates/stewpot-core/src/backup.rs](../crates/stewpot-core/src/backup.rs) |
 | code | [crates/stewpot-core/src/code.rs](../crates/stewpot-core/src/code.rs) |
 | config | [crates/stewpot-core/src/config.rs](../crates/stewpot-core/src/config.rs) |
+| renamed | [crates/stewpot-core/src/renamed.rs](../crates/stewpot-core/src/renamed.rs) |
+| store | [crates/stewpot-core/src/store/mod.rs](../crates/stewpot-core/src/store/mod.rs) |
 | context | [crates/stewpot-core/src/context.rs](../crates/stewpot-core/src/context.rs) |
 | declarative | [crates/stewpot-core/src/declarative.rs](../crates/stewpot-core/src/declarative.rs) |
 | eventlog | [crates/stewpot-core/src/eventlog.rs](../crates/stewpot-core/src/eventlog.rs) |

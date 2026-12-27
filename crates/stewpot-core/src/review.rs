@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_policy::Matcher;
 use stewpot_protocol::{
-    ErrorCode, LeftOut, MaskPlace, OutsideKind, ParentKind, ReviewComment, ReviewCommentParams, ReviewFile, ReviewParams, ReviewResult, ReviewSendParams, ReviewSendResult, ReviewSide,
+    ErrorCode, LeftOut, MaskPlace, UntrustedKind, ParentKind, ReviewComment, ReviewCommentParams, ReviewFile, ReviewParams, ReviewResult, ReviewSendParams, ReviewSendResult, ReviewSide,
     ReviewUncommentParams, RewindAction, RpcError, SessionId,
 };
 
@@ -416,10 +416,10 @@ pub(crate) async fn send(rt: &Arc<Runtime>, client: &ClientCtx, p: ReviewSendPar
         if read()? != seen {
             return Err(RpcError::conflict("the comments were changed just now; look at them again"));
         }
-        let outside = crate::outside::Files::load(&*rt.store);
+        let untrusted = crate::untrusted::Files::load(&*rt.store);
         for x in &all {
-            if [Some(&c.folder), c.source.as_ref()].into_iter().flatten().any(|f| outside.cover(&f.join(&x.path))) {
-                s.mark(OutsideKind::File, &x.path);
+            if [Some(&c.folder), c.source.as_ref()].into_iter().flatten().any(|f| untrusted.cover(&f.join(&x.path))) {
+                s.mark(UntrustedKind::File, &x.path);
             }
         }
         s.queue_about(said, about, client);

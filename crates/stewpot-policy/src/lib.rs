@@ -9,9 +9,9 @@
 //! 1. A deny-list match rejects in every mode.
 //! 2. No [`ApprovalToken`] exists without a pipeline run for that exact action.
 //! 3. Hook and reviewer output can move a decision only toward rejection.
-//! 4. A child session's policy is never looser than its parent's.
+//! 4. A subagent's policy is never looser than its parent's.
 //! 5. A switch to a less strict mode has a user or client origin.
-//! 6. Extra care after outside text ([`Care`]) can move a decision only toward asking.
+//! 6. Extra care after untrusted content ([`Care`]) can move a decision only toward asking.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

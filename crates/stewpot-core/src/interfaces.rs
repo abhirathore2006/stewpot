@@ -236,7 +236,7 @@ pub trait WebhookSender: Send + Sync {
 /// One Web Push message. The browser's maker passes it on without being able to read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushMessage {
-    /// The same on every try, so that a notice is shown once.
+    /// The same on every try, so that a notification is shown once.
     pub id: String,
     /// What the user reads.
     pub text: String,

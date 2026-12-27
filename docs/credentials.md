@@ -35,7 +35,7 @@ command needs a terminal on the computer that runs Stewpot, and refuses to run i
   model, a project's configuration, hooks, webhooks, schedules and adapters cannot name one.
 - Subagents and forks get none. Only the built-in shell tool does: not hooks, MCP servers or tools of plugins.
 - "Yes, this once" is for the running command, "for the session" for every later one. A refusal holds until
-  the command ends. A leader is never asked in your place. `--approve-all` answers yes here as everywhere.
+  the command ends. A lead agent is never asked in your place. `--approve-all` answers yes here as everywhere.
 - An agent with a credential keeps it in all its work, also work that a schedule, a webhook or another
   agent sent. So do not combine that with `--no-ask` unless the key may be used for anything they could write.
 - After `remove` no request gets it any more, also in commands that run. End it at the service too.

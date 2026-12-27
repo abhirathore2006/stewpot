@@ -7,7 +7,7 @@ use crate::content::{Message, StopReason, Usage};
 use crate::error::ErrorCode;
 use crate::flags::FlagState;
 use crate::tools::{FileChange, ToolOutcome, ToolSpec};
-use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, Origin, OutsideSource, ParentRef, Provenance, SessionId};
+use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, Origin, UntrustedSource, ParentRef, Provenance, SessionId};
 
 /// The envelope every event carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -220,7 +220,7 @@ pub enum EventKind {
         telemetry: Option<ManagedTelemetry>,
         /// Name of the active sandbox backend, or `none` (SBX-7).
         sandbox: String,
-        /// What happens to risky calls after outside text is read. Absent in logs written before
+        /// What happens to risky calls after untrusted content is read. Absent in logs written before
         /// that was kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_untrusted: Option<AfterUntrusted>,
@@ -393,9 +393,9 @@ pub enum EventKind {
         reason: String,
         /// Timeout; unanswered requests are rejected.
         timeout_ms: u64,
-        /// Name of the leading agent that was asked too, if any.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        leader: Option<String>,
+        /// Name of the lead agent that was asked too, if any.
+        #[serde(default, alias = "leader", skip_serializing_if = "Option::is_none")]
+        lead: Option<String>,
     },
     /// An approval request was answered or timed out.
     #[serde(rename = "approval.resolved")]
@@ -407,10 +407,10 @@ pub enum EventKind {
         /// True when nobody answered in time.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         timed_out: bool,
-        /// Name of the leading agent that answered. Absent when the user did.
+        /// Name of the lead agent that answered. Absent when the user did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
-        /// The leader's reason.
+        /// The lead's reason.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
@@ -571,12 +571,12 @@ pub enum EventKind {
         /// What happened, for people.
         detail: String,
     },
-    /// Text from outside is about to enter the context. From here on risky calls are stricter
+    /// Untrusted content is about to enter the context. From here on risky calls are stricter
     /// (SEC-5). Each source is written once, and nothing takes it back.
     #[serde(rename = "context.untrusted")]
     ContextUntrusted {
         /// Where it comes from.
-        source: OutsideSource,
+        source: UntrustedSource,
         /// What happens to risky calls in this session now.
         #[serde(default)]
         after_untrusted: AfterUntrusted,
@@ -747,8 +747,9 @@ pub enum EventKind {
     /// A subagent started.
     #[serde(rename = "subagent.started")]
     SubagentStarted {
-        /// Child session.
-        child: SessionId,
+        /// The subagent's session.
+        #[serde(alias = "child")]
+        subagent: SessionId,
         /// Subagent name.
         name: String,
         /// Task given to it.
@@ -757,8 +758,9 @@ pub enum EventKind {
     /// A subagent finished.
     #[serde(rename = "subagent.finished")]
     SubagentFinished {
-        /// Child session.
-        child: SessionId,
+        /// The subagent's session.
+        #[serde(alias = "child")]
+        subagent: SessionId,
         /// Summary returned to the parent.
         summary: String,
         /// True when it ended well.
@@ -936,6 +938,19 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Logs that earlier versions wrote.
+    #[test]
+    fn events_with_the_old_names_are_read() {
+        let kind = |v: serde_json::Value| serde_json::from_value::<EventKind>(v).unwrap();
+        let id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        let asked = kind(json!({"type": "approval.requested", "request_id": "r", "tool": "core.edit", "summary": "s", "input": {}, "reason": "r", "timeout_ms": 1, "leader": "ann"}));
+        assert!(matches!(asked, EventKind::ApprovalRequested { lead: Some(l), .. } if l == "ann"));
+        let started = kind(json!({"type": "subagent.started", "child": id, "name": "n", "task": "t"}));
+        assert!(matches!(started, EventKind::SubagentStarted { subagent, .. } if subagent.0 == id));
+        let finished = kind(json!({"type": "subagent.finished", "child": id, "summary": "r", "ok": true}));
+        assert!(matches!(finished, EventKind::SubagentFinished { subagent, .. } if subagent.0 == id));
+    }
 
     #[test]
     fn round_trip_and_unknown_fields() {

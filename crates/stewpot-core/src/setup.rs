@@ -69,7 +69,7 @@ pub struct SetupDef {
     /// Hosts and folders it may use besides. Not in a project's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxGrant>,
-    /// Keep its network also after text from outside. Not in a project's file.
+    /// Keep its network also after untrusted content. Not in a project's file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_untrusted: bool,
     /// `false` turns off one with this name.
@@ -239,13 +239,13 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMet
         let mine = match ready(rt, &copy).await {
             Err(why) => return failed(why),
             Ok(Ready::Now(u)) => u,
-            Ok(Ready::Over(broken, outside)) => {
+            Ok(Ready::Over(broken, untrusted)) => {
                 // Unless its log says that it knows, as when it is opened again or a fork.
                 if !broken.is_empty() {
                     let words = words(&broken);
                     let knows = |e: &stewpot_protocol::Event| matches!(&e.kind, EventKind::InputAdded { text } if *text == words && e.provenance == Provenance::System);
                     if !s.log.read_from(1).unwrap_or_default().iter().any(knows) {
-                        outside.iter().for_each(|o| s.mark(o.kind, &o.name));
+                        untrusted.iter().for_each(|o| s.mark(o.kind, &o.name));
                         tell(s, &broken);
                     }
                 }
@@ -315,7 +315,7 @@ async fn all(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, mine: Box<Un
     // all ran: what one printed says nothing about the next.
     for (r, ran) in results.iter().zip(said).filter_map(|(r, ran)| Some((r, ran?))) {
         if let Some(a) = ran.action.as_ref().filter(|_| r.broke()) {
-            crate::outside::after(rt, s, &shell(), a, ran.reached.as_ref(), &ran.network, &Ok(ToolResult::ok(ran.raw)));
+            crate::untrusted::after(rt, s, &shell(), a, ran.reached.as_ref(), &ran.network, &Ok(ToolResult::ok(ran.raw)));
         }
         if let Some(x) = ran.reached {
             x.release();
@@ -326,7 +326,7 @@ async fn all(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, mine: Box<Un
     o.done = results.iter().filter(|r| r.outcome != SetupOutcome::Cancelled).map(|r| r.name.clone()).collect();
     o.broken = results.iter().filter(|r| r.broke()).cloned().collect();
     if !o.broken.is_empty() {
-        o.outside.clone_from(&lock(&s.live).untrusted);
+        o.untrusted.clone_from(&lock(&s.live).untrusted);
     }
     let (again, broken) = (o.again, o.broken.clone());
     let (mut changed, lost) = match mine.end(o).await {
@@ -353,9 +353,9 @@ async fn all(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, mine: Box<Un
 async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cancel: &CancellationToken) -> (SetupResult, Ran) {
     let spec = shell();
     let input = json!({"command": n.def.run});
-    // A command that names a file with text from outside takes it along. That decides about its network.
+    // A command that names a file with untrusted content takes it along. That decides about its network.
     if let Ok(plan) = ShellTool.plan(&input, &s.env) {
-        crate::outside::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &input);
+        crate::untrusted::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &input);
     }
     let deny = lock(&s.live).deny_rules.clone();
     let (data_dir, owner) = (rt.cfg.data_dir.clone(), lock(&s.meta).owner.clone());
@@ -368,10 +368,10 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
     // user said beforehand that it may (SEC-5).
     let may = n.def.after_untrusted && s.cfg.after_untrusted != AfterUntrusted::Ask;
     if s.cfg.after_untrusted != AfterUntrusted::Off && !may {
-        let why = match s.has_outside() {
-            true => Some("this session has read text from outside".to_string()),
+        let why = match s.has_untrusted() {
+            true => Some("this session has read untrusted content".to_string()),
             // Any file: an install can run every one of the project, by its scripts and what those load.
-            false => crate::outside::held_here(s).map(|f| format!("{f} may hold text from outside; `stewpot untrusted` lists such files, and forgets one that you looked at")),
+            false => crate::untrusted::held_here(s).map(|f| format!("{f} may hold untrusted content; `stewpot untrusted` lists such files, and forgets one that you looked at")),
         };
         if let Some(why) = why {
             if !rt.cfg.sandbox.is_enforcing() {

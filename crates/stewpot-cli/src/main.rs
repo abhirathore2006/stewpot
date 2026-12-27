@@ -19,7 +19,7 @@ mod guardrails;
 mod masking;
 mod untrusted;
 mod network;
-mod notices;
+mod notifications;
 mod external_agents;
 mod remote;
 mod replay;
@@ -176,9 +176,9 @@ enum Cmd {
         cmd: Option<approvals::ApprovalCmd>,
     },
     /// Be told when an agent needs you, a scheduled run fails or a limit is reached. Off until you turn it on.
-    Notices {
+    Notifications {
         #[command(subcommand)]
-        cmd: notices::NoticeCmd,
+        cmd: notifications::NotificationsCmd,
     },
     /// Let another service, such as GitHub, start an agent's work with signed events. Off until you add one.
     Webhook {
@@ -257,7 +257,7 @@ enum Cmd {
         #[arg(short = 'C', long, global = true)]
         workspace: Option<PathBuf>,
     },
-    /// See which files hold text from outside, and say which you have looked at.
+    /// See which files hold untrusted content, and say which you have looked at.
     ///
     /// A session that has read a web page, an issue or the like can carry those words into the files
     /// it changes. Sessions that read such a file are checked more strictly, until you forget it here.
@@ -887,8 +887,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             untrusted::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Notices { cmd } => {
-            notices::main(&common, cmd).await?;
+        Cmd::Notifications { cmd } => {
+            notifications::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Credentials { cmd } => {

@@ -137,19 +137,19 @@ fn approving_shows_everything_and_ignores_stray_typing() {
 #[test]
 fn subagents_report_and_ask() {
     let mut a = app();
-    for (call, child) in [("c1", "kid1"), ("c2", "kid2")] {
-        feed(&mut a, call, json!({"type": "tool.requested", "tool": "core.agent", "input": {"task": format!("task of {child}")}}));
-        let sub = a.event(&ev("main", call, json!({"type": "subagent.started", "child": child, "name": "helper", "task": "t"})), true);
-        assert_eq!(sub.as_deref(), Some(child));
+    for (call, subagent) in [("c1", "kid1"), ("c2", "kid2")] {
+        feed(&mut a, call, json!({"type": "tool.requested", "tool": "core.agent", "input": {"task": format!("task of {subagent}")}}));
+        let sub = a.event(&ev("main", call, json!({"type": "subagent.started", "subagent": subagent, "name": "checker", "task": "t"})), true);
+        assert_eq!(sub.as_deref(), Some(subagent));
     }
     a.event(&ev("kid1", "k", json!({"type": "tool.requested", "tool": "core.read", "input": {"path": "/w/shop/a.py"}})), true);
     let shown = live(&a);
     assert!(shown.contains("task of kid2") && shown.contains("1 step, now: Read a.py"), "{shown}");
     a.event(&approval("kid1", "core.shell", json!({"command": "ls"})), true);
-    assert!(live(&a).contains("asked by helper"));
+    assert!(live(&a).contains("asked by checker"));
     assert!(matches!(a.key(Key::Char('y'), later()), Some(Action::Approve { session, .. }) if session == "kid1"));
     // The second finishes first: they are printed in order.
-    let end = |t: &str| json!({"type": "tool.finished", "tool": "core.agent", "outcome": "ok", "output": format!("Subagent helper (session x) finished:\n{t}"), "duration_ms": 1});
+    let end = |t: &str| json!({"type": "tool.finished", "tool": "core.agent", "outcome": "ok", "output": format!("Subagent checker (session x) finished:\n{t}"), "duration_ms": 1});
     feed(&mut a, "c2", end("two"));
     assert_eq!(done(&mut a), "");
     feed(&mut a, "c1", end("one"));

@@ -28,11 +28,18 @@ pub use split::{Objects, SplitStore};
 
 /// Address published artifacts are served on. Belongs to this machine, not to the state.
 pub(crate) const HOST_RECORD: &str = "artifact-host.json";
-/// Notices and what has to be sent. Belongs to this machine too: a copy must not send them again.
-pub(crate) const NOTICES_RECORD: &str = "notices.json";
+/// Notifications and what has to be sent. Belongs to this machine too: a copy must not send them again.
+pub(crate) const NOTIFICATIONS_RECORD: &str = "notifications.json";
+/// The task list that named agents share.
+pub(crate) const SHARED_TASKS_RECORD: &str = "shared_tasks.json";
+/// Records that had another name in earlier versions: the name now, then the one before. The old one
+/// is read while the new one is not there, and goes away when the new one is written.
+pub(crate) const RENAMED: [(&str, &str); 2] = [(SHARED_TASKS_RECORD, "board.json"), (NOTIFICATIONS_RECORD, "notices.json")];
 /// Records at the top of a store. A backup takes these and [`TREES`], so each has to be listed.
-pub(crate) const RECORDS: [&str; 9] =
-    ["agents.json", "board.json", "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTICES_RECORD, crate::outside::FILES];
+pub(crate) const RECORDS: [&str; 11] = [
+    "agents.json", SHARED_TASKS_RECORD, "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTIFICATIONS_RECORD, crate::untrusted::FILES,
+    RENAMED[0].1, RENAMED[1].1,
+];
 /// Says that everything here was moved, or is being moved. About this store, so it never moves along.
 pub(crate) const MOVE_RECORD: &str = "moving.json";
 /// What has records and logs below it.
@@ -166,9 +173,23 @@ pub fn check_key(key: &str) -> io::Result<()> {
     }
 }
 
+/// The name a record had before, if it had another.
+fn old_name(key: &str) -> Option<&'static str> {
+    RENAMED.iter().find(|(new, _)| *new == key).map(|(_, old)| *old)
+}
+
+/// Read a record, also when only an earlier version wrote it. When both are there the new one counts:
+/// the old one was left behind when that was written.
+fn read(store: &dyn Store, key: &str) -> io::Result<Option<Vec<u8>>> {
+    match (store.get(key)?, old_name(key)) {
+        (None, Some(old)) => store.get(old),
+        (found, _) => Ok(found),
+    }
+}
+
 /// Read a JSON record. A missing or unreadable one is `None`; the latter is logged.
 pub fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) -> Option<T> {
-    let read = store.get(key).and_then(|b| b.map(|b| serde_json::from_slice(&b).map_err(io::Error::from)).transpose());
+    let read = read(store, key).and_then(|b| b.map(|b| serde_json::from_slice(&b).map_err(io::Error::from)).transpose());
     read.unwrap_or_else(|e| {
         tracing::error!("could not read {key}: {e}");
         None
@@ -178,7 +199,7 @@ pub fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) ->
 /// Read a JSON record in order to change it; the default when there is none. One that cannot be read
 /// is an error: taking it for an empty one would write over what it holds.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(store: &dyn Store, key: &str) -> io::Result<T> {
-    match store.get(key)? {
+    match read(store, key)? {
         Some(b) => serde_json::from_slice(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{key}: {e}"))),
         None => Ok(T::default()),
     }
@@ -199,5 +220,34 @@ pub(crate) fn wait_lock(store: &dyn Store, name: &str) -> io::Result<Box<dyn Sto
 /// Write a JSON record.
 pub(crate) fn put_json<T: serde::Serialize + ?Sized>(store: &dyn Store, key: &str, value: &T) -> io::Result<()> {
     debug_assert!(RECORDS.contains(&key) || key == MOVE_RECORD || TREES.iter().any(|t| key.starts_with(t)), "{key} would be missing from backups");
-    store.put(key, &serde_json::to_vec_pretty(value)?)
+    store.put(key, &serde_json::to_vec_pretty(value)?)?;
+    // Only now, so that there is one at any time.
+    if let Some(old) = old_name(key) {
+        store.delete(old)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod renamed_tests {
+    use super::*;
+
+    /// A record that only an earlier version wrote is read, and has its new name when it is written.
+    #[test]
+    fn a_record_with_an_old_name_is_read_until_the_new_one_is_there() {
+        for (new, old) in RENAMED {
+            let dir = tempfile::tempdir().unwrap();
+            let s = FileStore::new(dir.path());
+            s.put(old, b"[1]").unwrap();
+            assert_eq!((get_json::<Vec<u8>>(&s, new), read_json::<Vec<u8>>(&s, new).unwrap()), (Some(vec![1]), vec![1]));
+            put_json(&s, new, &[1, 2]).unwrap();
+            assert!(s.get(old).unwrap().is_none(), "{old} would come back when {new} is removed");
+            // Both, as after a stop between the two steps.
+            s.put(old, b"[1]").unwrap();
+            assert_eq!((get_json::<Vec<u8>>(&s, new), read_json::<Vec<u8>>(&s, new).unwrap()), (Some(vec![1, 2]), vec![1, 2]));
+            // A new one that is torn is an error, and not a reason to go back to the old one.
+            s.put(new, b"[1,").unwrap();
+            assert!(read_json::<Vec<u8>>(&s, new).is_err() && get_json::<Vec<u8>>(&s, new).is_none());
+        }
+    }
 }

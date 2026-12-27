@@ -14,18 +14,22 @@ stewpot config show --with new.toml  # what would count with it; nothing uses it
 
 ## Your file
 
-`stewpot telemetry`, `stewpot notices` and `stewpot storage move` write to it as well. They keep your comments and the order.
+`stewpot telemetry`, `stewpot notifications` and `stewpot storage move` write to it as well. They keep your comments and the order.
 A mistake in it stops new sessions, with the line it is on: without the file, your own deny rules would be missing.
+
+The same goes for settings and tools that had another name in earlier versions: `[notices]` is `[notifications]`, `[outside_agents]` is
+`[external_agents]`, and the tool `core.board` is `core.shared_tasks`. A file with an old name, also one that locks it, is refused with a
+message that says the new one. What Stewpot stored by itself, such as sessions, is read with the names it had.
 
 Keys are never in it. It names them where that is needed, and they are kept in the `auth` folder, which no tool can read:
 
 | In `config.toml` | In the `auth` folder, or a file of your own |
 | --- | --- |
 | `[telemetry]`: address, names of headers, whether content is sent | The values of the headers |
-| `[notices]`: `web` and `kinds` | The address for notices, which is often a key itself, its signing secret, and whose notices they are |
+| `[notifications]`: `web` and `kinds` | The address for notifications, which is often a key itself, its signing secret, and whose notifications they are |
 | `[storage.postgres]`, `[storage.s3]` | The password and the keys: the file you name, or the environment |
 
-`[notices]` counts once you have set up notices with `stewpot notices`, which records whose they are.
+`[notifications]` counts once you have set up notifications with `stewpot notifications`, which records whose they are.
 
 What earlier versions kept in `auth/telemetry.json` and `auth/notices.json` is moved once. If that is not possible, it stays in
 use where it is and the log says why. That happens with an address for telemetry that has a part after `?`, which may be a key.
@@ -149,8 +153,8 @@ these checks. Only the management of the device, which decides what may run, and
 ## Projects
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,
-the mode and what happens after text from outside, it can only choose stricter ones. It cannot choose the model, the reviewer,
-the storage, telemetry or notices, nor widen the sandbox or add [external agents](external-agents.md). `stewpot config show` lists what was left out.
+the mode and what happens after untrusted content, it can only choose stricter ones. It cannot choose the model, the reviewer,
+the storage, telemetry or notifications, nor widen the sandbox or add [external agents](external-agents.md). `stewpot config show` lists what was left out.
 
 It can add allow rules, hooks, MCP servers, tools and subagents of its own, which is why nothing counts before you trust the
 folder. An administrator who does not want that locks `allow`, `hooks` and `mcp_servers`.

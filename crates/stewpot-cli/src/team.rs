@@ -1,6 +1,6 @@
 //! The team as lines of text, for `stewpot agents team` and `/team`.
 
-use stewpot_protocol::{Activity, AgentState, TeamListResult, TeamMember, TeamWorker, Usage};
+use stewpot_protocol::{Activity, AgentState, TeamListResult, TeamMember, TeamSubagent, Usage};
 
 use crate::tui::clean;
 
@@ -23,11 +23,11 @@ fn spent(u: &Usage) -> String {
     format!("{} tokens{cost}", u.total_tokens())
 }
 
-fn add_workers(out: &mut Vec<(String, String)>, workers: &[TeamWorker], depth: usize) {
-    for w in workers {
+fn add_subagents(out: &mut Vec<(String, String)>, subagents: &[TeamSubagent], depth: usize) {
+    for w in subagents {
         let pad = "  ".repeat(depth);
         out.push((format!("{pad}- {}", one_line(&w.name)), format!("{} ({})", doing(w.activity, &w.detail, w.waiting_for.as_deref()), one_line(&w.task))));
-        add_workers(out, &w.workers, depth + 1);
+        add_subagents(out, &w.subagents, depth + 1);
     }
 }
 
@@ -48,17 +48,17 @@ fn add(out: &mut Vec<(String, String)>, all: &[TeamMember], m: &TeamMember, dept
         out.push((String::new(), format!("has task {}", one_line(t))));
     }
     out.push((String::new(), format!("today {}, in all {}", spent(&m.today), spent(&m.usage))));
-    add_workers(out, &m.workers, depth + 1);
-    for led in all.iter().filter(|x| x.leader.as_deref() == Some(m.name.as_str())) {
+    add_subagents(out, &m.subagents, depth + 1);
+    for led in all.iter().filter(|x| x.lead.as_deref() == Some(m.name.as_str())) {
         add(out, all, led, depth + 1);
     }
 }
 
-/// Agents under their leaders, each with a label and what it is doing.
+/// Agents under their lead agents, each with a label and what it is doing.
 pub fn rows(t: &TeamListResult) -> Vec<(String, String)> {
     let mut out = vec![];
     let known = |l: &Option<String>| l.as_ref().is_some_and(|l| t.members.iter().any(|m| m.name == *l));
-    for m in t.members.iter().filter(|m| !known(&m.leader)) {
+    for m in t.members.iter().filter(|m| !known(&m.lead)) {
         add(&mut out, &t.members, m, 0);
     }
     if !out.is_empty() {

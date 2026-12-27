@@ -28,7 +28,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Calls that may be sent twice: they change nothing, or a second one finds the work done. */
 const REPEATABLE: ReadonlySet<string> = new Set<MethodName>([
   "session/resume", "session/close", "session/set_model", "turn/interrupt", "approval/respond", "question/respond", "mode/set",
-  "tool/register", "tool/result", "agent/set_leader", "agent/set_limits", "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
+  "tool/register", "tool/result", "agent/set_lead", "agent/set_limits", "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
 ]);
 
 const unknownOutcome = () =>

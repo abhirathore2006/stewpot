@@ -43,8 +43,8 @@ fn key(session: &SessionId, request: &str) -> String {
 }
 
 fn info(meta: &SessionMeta, e: Event) -> Option<ApprovalInfo> {
-    let EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, leader } = e.kind else { return None };
-    Some(ApprovalInfo { session_id: meta.session_id.clone(), agent: meta.agent.clone(), request_id, tool, summary, input, reason, requested_at: e.ts, timeout_ms, leader })
+    let EventKind::ApprovalRequested { request_id, tool, summary, input, reason, timeout_ms, lead } = e.kind else { return None };
+    Some(ApprovalInfo { session_id: meta.session_id.clone(), agent: meta.agent.clone(), request_id, tool, summary, input, reason, requested_at: e.ts, timeout_ms, lead })
 }
 
 /// The requests a log leaves open. Asked again after a restart, one is in the log twice: the last

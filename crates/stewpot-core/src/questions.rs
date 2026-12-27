@@ -155,7 +155,7 @@ impl AskUser for Asker {
             },
             self.meta.clone(),
         );
-        crate::notices::question_asked(&self.rt, &self.s, &id);
+        crate::notifications::question_asked(&self.rt, &self.s, &id);
         let _ = self.s.log.sync();
         let answer = tokio::select! {
             biased;

@@ -97,7 +97,7 @@ struct How {
     /// path:PATH or host:NAME. Repeat it for more; "none" removes the rules.
     #[arg(long, value_name = "RULE")]
     allow: Vec<String>,
-    /// How strict runs are after they read text from outside: review or ask (default: what
+    /// How strict runs are after they read untrusted content: review or ask (default: what
     /// config.toml says). A change can only make it stricter.
     #[arg(long, value_parser = ["off", "review", "ask"])]
     after_untrusted: Option<String>,
@@ -323,12 +323,12 @@ fn show(i: &ScheduleInfo) {
         }
     }
     if let Some(v) = &s.after_untrusted {
-        println!("    outside  {}", match v { AfterUntrusted::Ask => "after text from outside, risky calls ask you", AfterUntrusted::Review => "after text from outside, risky calls are reviewed", AfterUntrusted::Off => "text from outside changes nothing" });
+        println!("    risky    {}", match v { AfterUntrusted::Ask => "after untrusted content, risky calls ask you", AfterUntrusted::Review => "after untrusted content, risky calls are reviewed", AfterUntrusted::Off => "untrusted content changes nothing" });
     }
     println!("    made by  {}", clean(&i.created_by));
     if !i.untrusted.is_empty() {
         let from: Vec<String> = i.untrusted.iter().map(|o| clean(&o.to_string())).collect();
-        println!("    careful  text from outside may be behind it: {}. Its runs count as having read some.", from.join("; "));
+        println!("    careful  untrusted content may be behind it: {}. Its runs count as having read some.", from.join("; "));
     }
     if i.history.is_empty() {
         println!("    has not run yet");
@@ -387,8 +387,8 @@ pub async fn main(common: &Common, cmd: ScheduleCmd) -> Result<()> {
                 println!("There are no schedules.");
             } else {
                 for i in &all {
-                    let outside = if i.untrusted.is_empty() { "" } else { "; text from outside may be behind it" };
-                    println!("{:<16} {}; {}{outside}", clean(&i.spec.name), when(&i.spec), next(i));
+                    let untrusted = if i.untrusted.is_empty() { "" } else { "; untrusted content may be behind it" };
+                    println!("{:<16} {}; {}{untrusted}", clean(&i.spec.name), when(&i.spec), next(i));
                 }
             }
         }

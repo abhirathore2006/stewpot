@@ -396,7 +396,7 @@ fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Pict
         Checkpoints::new(&*s.store, &s.id).create(root, &changes, manifest)?;
     }
     let after = |c: &Change| (c.path.clone(), c.after.clone().unwrap_or(State::Absent), c.unsure.is_some());
-    crate::outside::wrote(s, changes.iter().map(|c| c.path.as_str()));
+    crate::untrusted::wrote(s, changes.iter().map(|c| c.path.as_str()));
     shared.note(&s.id, &mark.family, changes.iter().map(after))?;
     {
         let mut seen = lock(&s.seen);
@@ -610,7 +610,7 @@ fn finish_named(rt: &Runtime, s: &Session, named: Option<Manifest>, writes: &[St
     let Some(mut m) = named else {
         let states: Vec<_> = writes.iter().map(|p| (p.clone(), state(p), false)).collect();
         lock(&s.seen).extend(states.iter().map(|c| (c.0.clone(), c.1.clone())));
-        crate::outside::wrote(s, writes.iter().map(String::as_str));
+        crate::untrusted::wrote(s, writes.iter().map(String::as_str));
         return shared.note(&s.id, &family(rt, s), states);
     };
     let mut notes = vec![];
@@ -625,7 +625,7 @@ fn finish_named(rt: &Runtime, s: &Session, named: Option<Manifest>, writes: &[St
     }
     (m.end, m.time) = (Some(s.log.last_seq()), shared::now_ns());
     Checkpoints::new(&*s.store, &s.id).save(&m)?;
-    crate::outside::wrote(s, notes.iter().map(|n| n.0.as_str()));
+    crate::untrusted::wrote(s, notes.iter().map(|n| n.0.as_str()));
     shared.note(&s.id, &family(rt, s), notes)
 }
 
@@ -843,7 +843,7 @@ fn line(rt: &Runtime, of: &SessionMeta) -> io::Result<Vec<(SessionMeta, u64)>> {
         let later: std::collections::HashSet<SessionId> = match upto {
             u64::MAX => Default::default(),
             _ => rt.events(&above.session_id).map_err(io::Error::other)?.into_iter().filter(|e| e.seq > upto).filter_map(|e| match e.kind {
-                EventKind::SubagentStarted { child, .. } => Some(child),
+                EventKind::SubagentStarted { subagent, .. } => Some(subagent),
                 _ => None,
             }).collect(),
         };

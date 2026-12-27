@@ -41,9 +41,9 @@ struct Record {
     #[serde(default)]
     link: Option<String>,
     info: ArtifactInfo,
-    /// Outside text may be in one of its versions (SEC-5).
-    #[serde(default)]
-    outside: bool,
+    /// Untrusted content may be in one of its versions (SEC-5).
+    #[serde(default, alias = "outside")]
+    untrusted: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -152,7 +152,7 @@ struct New<'a> {
     workspace: &'a str,
     session: SessionId,
     agent: Option<String>,
-    outside: bool,
+    untrusted: bool,
 }
 
 fn save(rt: &Runtime, owner: &str, n: New) -> Result<ArtifactInfo, RpcError> {
@@ -180,14 +180,14 @@ fn save(rt: &Runtime, owner: &str, n: New) -> Result<ArtifactInfo, RpcError> {
                     published: None,
                     updated_at: String::new(),
                 },
-                outside: false,
+                untrusted: false,
             }
         }
     };
     if r.info.workspace != n.workspace {
         return Err(RpcError::not_found(format!("there is no artifact {} in this workspace", r.info.id)));
     }
-    r.outside |= n.outside;
+    r.untrusted |= n.untrusted;
     let i = &mut r.info;
     let version = i.versions.last().map_or(0, |v| v.version) + 1;
     rt.store.put(&data_key(&i.id, version), n.bytes).map_err(internal)?;
@@ -421,7 +421,7 @@ impl Tool for ArtifactTool {
                     workspace: &meta.workspace,
                     session: meta.session_id.clone(),
                     agent: meta.agent.clone(),
-                    outside: h.session.has_outside(),
+                    untrusted: h.session.has_untrusted(),
                 };
                 match save(&h.rt, &meta.owner, new) {
                     Ok(a) => Ok(ToolResult::ok(format!("Saved {}.", describe(&a)))),
@@ -436,8 +436,8 @@ impl Tool for ArtifactTool {
                     Ok(_) => return Ok(ToolResult::error(format!("There is no artifact {id} in this workspace."))),
                     Err(e) => return failed(e),
                 };
-                if load(&h.rt, &meta.owner, id).is_ok_and(|r| r.outside) {
-                    h.session.mark(stewpot_protocol::OutsideKind::Session, &format!("behind artifact {id}"));
+                if load(&h.rt, &meta.owner, id).is_ok_and(|r| r.untrusted) {
+                    h.session.mark(stewpot_protocol::UntrustedKind::Session, &format!("behind artifact {id}"));
                 }
                 if let Some(to) = text(&input, "save_to") {
                     let to = ctx.env.resolve(to);

@@ -572,7 +572,7 @@ async fn a_token_for_one_agent_works_with_that_agent_only() {
 
 /// The caller is not the user, so its sessions are strict from the first turn (SEC-5).
 #[tokio::test]
-async fn sessions_of_a_caller_count_as_having_read_outside_text() {
+async fn sessions_of_a_caller_count_as_having_read_untrusted_content() {
     let s = start(Scripted::new(vec![Message::assistant_text("hi")]), true).await;
     let r = s.rpc("message/send", json!({"message": user("hello")})).await;
     assert_eq!(r["result"]["status"]["state"], "completed", "{r}");

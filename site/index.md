@@ -18,7 +18,7 @@ cargo build --release -p stewpot-cli
 <dt>Asks before it acts</dt>
 <dd>Pick how much an agent may do alone. In <a href="auto-mode.html">auto mode</a>, a second model checks each call before it runs. What you deny stays denied in every mode.</dd>
 <dt>Keeps working when you leave</dt>
-<dd><a href="agents.html">Named agents</a> message each other, share tasks and follow a leader. <a href="notices.html">Schedules</a> and <a href="webhooks.html">webhooks</a> start work without you.</dd>
+<dd><a href="agents.html">Named agents</a> message each other, share tasks and follow a lead agent. <a href="notifications.html">Schedules</a> and <a href="webhooks.html">webhooks</a> start work without you.</dd>
 <dt>Goes where you are</dt>
 <dd>Use the terminal, the <a href="web-app.html">web app</a> on your phone, or <a href="remote.html">another computer</a>. They all show the same sessions.</dd>
 <dt>Fits in your program</dt>

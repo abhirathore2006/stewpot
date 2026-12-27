@@ -192,8 +192,8 @@ Where Stewpot differs or the standard leaves a choice:
 | Standard | Tests |
 | --- | --- |
 | AG-UI | `stewpot-adapters`, file `ag_ui`: `run_streams_text_events`, `approval_is_an_interactive_event` |
-| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [notices.md](notices.md). Receiving: `stewpot-server`: `standard_example`, and file `incoming`. What differs: [webhooks.md](webhooks.md#what-is-accepted) |
-| Web Push (RFC 8030, 8188, 8291, 8292) | `stewpot-server`: `the_published_example_comes_out_byte_for_byte`, `keys_are_derived_as_published`, `a_proof_is_what_the_standard_describes`, with the values of the RFCs, and file `web`: `a_browser_gets_encrypted_notices_until_it_is_signed_out`. No real push service has been tried |
+| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [notifications.md](notifications.md). Receiving: `stewpot-server`: `standard_example`, and file `incoming`. What differs: [webhooks.md](webhooks.md#what-is-accepted) |
+| Web Push (RFC 8030, 8188, 8291, 8292) | `stewpot-server`: `the_published_example_comes_out_byte_for_byte`, `keys_are_derived_as_published`, `a_proof_is_what_the_standard_describes`, with the values of the RFCs, and file `web`: `a_browser_gets_encrypted_notifications_until_it_is_signed_out`. No real push service has been tried |
 | GitHub webhooks (`X-Hub-Signature-256`) | `stewpot-server`: `github_example`, with the values GitHub publishes, and file `incoming`. No event from GitHub itself has been tried |
 | Hooks | `stewpot-core`, file `ecosystem`: `tool_hooks_get_the_shared_input_and_decide`, `hooks_of_a_project_run_after_trust_and_approval`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#where-stewpot-differs) |
 | Agent Plugins | `stewpot-core`: `an_agent_plugin_works_and_gets_what_the_schema_says`, `servers_and_hooks_are_checked_one_by_one`. What differs: [hooks-and-plugins.md](hooks-and-plugins.md#agent-plugins) |

@@ -312,7 +312,7 @@ async fn removing_one_ends_its_use_and_a_new_one_of_that_name_is_another() {
 #[tokio::test]
 async fn copies_of_a_session_and_agents_it_starts_get_none() {
     let task = Message { role: Role::Assistant, content: vec![ContentBlock::ToolUse { id: "a1".into(), name: "core.agent".into(), input: json!({"task": "run true"}) }] };
-    // The child's command is the first to run.
+    // The subagent's command is the first to run.
     let mut h = plain(vec![task, shell("true"), Message::assistant_text("child done"), Message::assistant_text("done"), shell("true")], false);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     assert!(h.start(&id).await.is_none(), "a subagent got its parent's credential");

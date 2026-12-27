@@ -77,8 +77,8 @@ agent is told that nobody knows whether the check failed before, and to say so w
 - **What they may do.** They run in the sandbox like the agent's commands: with your deny rules, the network rules and the limits. The
   time counts against the time limit of the turn. What they print is [masked](masking.md) and goes to the agent as data, not as an
   instruction. What they change is in a [checkpoint](rewind.md), so you can take it back.
-- **After text from outside** they get no network, because the agent may have written what they run and nobody is asked. Without a
-  sandbox they do not run then. Turning off [`after_untrusted`](outside-text.md) turns that off too.
+- **After untrusted content** they get no network, because the agent may have written what they run and nobody is asked. Without a
+  sandbox they do not run then. Turning off [`after_untrusted`](untrusted-content.md) turns that off too.
 - **An agent that changes the rules.** The configuration is read when a session starts, so an agent cannot change its own checks. It can change what
   they run, such as `package.json`. The result then says: "This session changed what decides about the checks: package.json".
   This is also said when a check changed it, because the agent may have written what that ran. Known are the settings of usual tools, `.stewpot/` and files that a command names. A changed test or a script that another
@@ -101,6 +101,6 @@ administrator's count. Locked ones run in every session, and a session that asks
 | Subagents | One with its own copy checks there. One in the same folder does not: its changes are checked when the agent that started it is done |
 | Teams, webhooks, messages | Like any session. The one that gave the work gets the line with the answer |
 | [Stewpot as an MCP server](mcp-server.md) | Like any session. The line is in `checks` of the answer |
-| [External agents](external-agents.md) | At the end of their answer, and what fails is sent to them. Not after each edit, which Stewpot does not see. Their text counts as text from outside, so there is no network |
+| [External agents](external-agents.md) | At the end of their answer, and what fails is sent to them. Not after each edit, which Stewpot does not see. Their text counts as untrusted content, so there is no network |
 | Schedules, [`stewpot eval`](evaluation.md), sessions started over ACP, A2A or AG-UI, clients that name no configuration | Only what the administrator locked. These sessions get none of your settings but the limits. The line with the answer then says that nothing was checked |
 | Plan mode, [replays](replay.md) | None |

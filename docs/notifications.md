@@ -1,23 +1,23 @@
-# Notices and schedules
+# Notifications and schedules
 
-## Notices
+## Notifications
 
 Stewpot can tell you when an agent needs you, a scheduled run fails, a limit is reached or longer work is over. This is off until
-you turn it on. A phone or browser that should also get notices [while the web app is closed](#on-a-phone-or-with-the-app-closed)
+you turn it on. A phone or browser that should also get notifications [while the web app is closed](#on-a-phone-or-with-the-app-closed)
 is set up in that browser. The rest is set on the computer that runs Stewpot:
 
 ```sh
-stewpot notices app on                       # in the web app while it is open
-stewpot notices send-to                      # asks for a web address, and prints the secret to check signatures with
-stewpot notices test                         # sends one now, and says how it went
-stewpot notices show                         # where notices go, and the latest ones
-stewpot notices kind finished on             # also when work is over; off otherwise
-stewpot notices browsers                     # who gets notices while the web app is closed
-stewpot notices forget ID                    # no more to that browser
-stewpot notices off                          # forget the address and the browsers too
+stewpot notifications app on                       # in the web app while it is open
+stewpot notifications send-to                      # asks for a web address, and prints the secret to check signatures with
+stewpot notifications test                         # sends one now, and says how it went
+stewpot notifications show                         # where notifications go, and the latest ones
+stewpot notifications kind finished on             # also when work is over; off otherwise
+stewpot notifications browsers                     # who gets notifications while the web app is closed
+stewpot notifications forget ID                    # no more to that browser
+stewpot notifications off                          # forget the address and the browsers too
 ```
 
-`stewpot service` sends the notices. Work in another Stewpot process, such as `stewpot run` in a terminal, sends none.
+`stewpot service` sends the notifications. Work in another Stewpot process, such as `stewpot run` in a terminal, sends none.
 
 ### What there is
 
@@ -28,15 +28,15 @@ stewpot notices off                          # forget the address and the browse
 | A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |
-| You ran `stewpot notices test` | `test` | `notification.test` | Stewpot |
+| You ran `stewpot notifications test` | `test` | `notification.test` | Stewpot |
 
 Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own.
 `idle_prompt` is not sent; `agent_completed` says the same once.
 
-`stewpot notices kind` turns each kind on or off for the web app and the webhook: `permission`, `question`, `failed-run`, `limit`
+`stewpot notifications kind` turns each kind on or off for the web app and the webhook: `permission`, `question`, `failed-run`, `limit`
 and `finished`. All but `finished` are on. Browsers with Web Push have their own choice.
 
-A session has one open `permission_prompt` and one open `agent_needs_input` notice at a time. A notice does not say what the
+A session has one open `permission_prompt` and one open `agent_needs_input` notification at a time. A notification does not say what the
 question is, nor which server asks. The same schedule or agent sends the same kind at most once an hour,
 and a daily limit counts once a day.
 
@@ -49,12 +49,12 @@ or after calls nobody approved. To be worth reading, it is left out when:
   report this, so following a session there with `--remote` does not count.
 - **It was quick.** Less than a minute since your last message in that session.
 - **It is not over.** The session has started another turn, or a subagent still works. A background command does not count.
-- **It has its own notice, or none is due.** You stopped or paused it, or a budget did; subagents; runs of schedules and webhooks,
+- **It has its own notification, or none is due.** You stopped or paused it, or a budget did; subagents; runs of schedules and webhooks,
   which only report failures.
 
-What ends within 30 seconds is one notice, such as "2 of 3 sessions finished, 1 stopped before". Each of your messages is told
+What ends within 30 seconds is one notification, such as "2 of 3 sessions finished, 1 stopped before". Each of your messages is told
 at most once: when an agent goes on by itself later, such as after a timer or a message from another agent, and its first turn was
-told, the later ones are not. When the service stops within those 30 seconds, the notice is lost.
+told, the later ones are not. When the service stops within those 30 seconds, the notification is lost.
 
 ### Webhooks
 
@@ -88,9 +88,9 @@ The body is not what Slack, Discord or ntfy expect in their own webhooks. Those 
 
 ### In the web app
 
-The app shows a short message, and lists the latest notices under **Notices**. A button there also shows them outside the page,
+The app shows a short message, and lists the latest notifications under **Notifications**. A button there also shows them outside the page,
 with the browser's [Notifications API](https://notifications.spec.whatwg.org/). That works while the app is open in a tab, and needs
-HTTPS or this computer. A browser may slow a hidden tab down, so a notice can be a minute late. Chrome on Android shows them only
+HTTPS or this computer. A browser may slow a hidden tab down, so a notification can be a minute late. Chrome on Android shows them only
 inside the page, unless Web Push is on.
 
 ### On a phone, or with the app closed
@@ -103,27 +103,27 @@ This is Web Push. The browser needs an address with `https://` ([how to get one]
 1. Open Stewpot's address in Safari.
 2. Tap **Share**, then **Add to Home Screen**. Safari alone cannot do this; only the app on the home screen can.
 3. Open Stewpot from the home screen. If it is not signed in, run `stewpot web login` on the computer and paste the link there.
-4. Go to **More**, **Notices**, **Get notices on this device**. Choose what you want to hear of, and allow notifications.
+4. Go to **More**, **Notifications**, **Get notifications on this device**. Choose what you want to hear of, and allow notifications.
 
 **Android:** sign in with Chrome, Edge or Firefox, and do step 4. You can also add Stewpot to the home screen from the browser's menu.
 
 **Mac, Windows or Linux:** sign in with Chrome, Edge, Firefox or Safari, and do step 4. The browser itself has to run, without a
-tab of Stewpot; on a Mac, Safari need not. The desktop app has [its own notices](desktop.md) instead.
+tab of Stewpot; on a Mac, Safari need not. The desktop app has [its own notifications](desktop.md) instead.
 
-A first notice comes at once: "Notices reach this device". If it cannot be sent, nothing is turned on and the page says why. If it was
+A first notification comes at once: "Notifications reach this device". If it cannot be sent, nothing is turned on and the page says why. If it was
 sent and does not appear, look at the notification settings of the system, and at Focus or battery saving.
 
 **Turn off** on the same page ends it. So does signing the device out, there or with `stewpot web revoke`, the end of its sign-in
-after 30 days, and `stewpot notices forget`. After signing in again, turn it on again.
+after 30 days, and `stewpot notifications forget`. After signing in again, turn it on again.
 
 What others learn:
 
 - **The company that makes the browser** (Google, Apple, Mozilla or Microsoft) passes each message on. It cannot read it: it is
   encrypted for your browser. It does learn when there is one, its rough size, whether it is urgent, the address of your service on the
   internet, that it is a Stewpot, and which browser it is for. If that is too much, leave this off.
-- **Whoever sees the phone** reads the kind of the notice, such as "A session needs your permission". Agents and schedules are
+- **Whoever sees the phone** reads the kind of the notification, such as "A session needs your permission". Agents and schedules are
   only named if you choose that. What an agent did, said or asked is never in it.
-- **A tap** opens the session in the web app, which asks for the sign-in as always. There is nothing in a notice to approve or
+- **A tap** opens the session in the web app, which asks for the sign-in as always. There is nothing in a notification to approve or
   answer with.
 
 How it works, for those who run a firewall or check it:
@@ -142,9 +142,9 @@ developer tools.
 
 ### Hooks
 
-A `Notification` hook runs a program of yours for each kind but the test, also when notices are off or the kind is turned off. It has the name and
+A `Notification` hook runs a program of yours for each kind but the test, also when notifications are off or the kind is turned off. It has the name and
 input of [Claude Code's hook](https://code.claude.com/docs/en/hooks.md): `session_id`, `cwd`, `hook_event_name`, `message` and
-`notification_type`, and the other fields [all shared hooks get](hooks-and-plugins.md#input-and-output). It cannot stop or change a notice.
+`notification_type`, and the other fields [all shared hooks get](hooks-and-plugins.md#input-and-output). It cannot stop or change a notification.
 
 ```toml
 [[hooks]]
@@ -207,15 +207,15 @@ A schedule keeps the mode, tools and rules it was made with, and every run start
 | `--tools core.read,core.edit` | `tools` | Runs have no other tools |
 | `--allow RULE` | `allow` | Runs do this without asking. It answers approvals in advance, so it needs `answer_approvals` |
 | `--deny RULE` | `deny` | Runs never do this |
-| `--after-untrusted` | `after_untrusted` | How strict runs are after [text from outside](outside-text.md): `review` or `ask`. `off` and `review` need `change_mode`. A change can only make it stricter |
+| `--after-untrusted` | `after_untrusted` | How strict runs are after [untrusted content](untrusted-content.md): `review` or `ask`. `off` and `review` need `change_mode`. A change can only make it stricter |
 | | `review_all` | In auto mode, the reviewer sees every call |
 
 A rule is `tool:NAME`, `command:PROGRAM ARG…`, `read:PATH`, `write:PATH`, `path:PATH` or `host:NAME`. Whoever changes or resumes a
 schedule needs the scopes for what it holds. What you and the administrator deny is read again for each run and wins. A schedule
 that goes on in a session that exists already uses that session's rules; it is refused if it has limits which that session lacks.
 
-An agent proposes a schedule with `core.schedule`. No mode, rule, hook, reviewer or leading agent can approve it, only you or a
+An agent proposes a schedule with `core.schedule`. No mode, rule, hook, reviewer or lead agent can approve it, only you or a
 client with `answer_approvals`, each time. The question shows the times, the instructions, the mode and what the runs may do
 without asking. The schedule gets the tools, rules and model of the session, in manual mode unless the agent asks for another one
 that is no looser. The session's budgets are not carried over. Subagents cannot propose one. When the session had read
-[text from outside](outside-text.md), the question says so, and every run counts as having read it too.
+[untrusted content](untrusted-content.md), the question says so, and every run counts as having read it too.

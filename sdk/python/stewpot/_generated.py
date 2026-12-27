@@ -17,7 +17,7 @@ Activity = Literal[
 ]
 
 
-# What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+# What happens to risky calls once untrusted content is in a session's context (SEC-5). The later
 # ones are stricter.
 AfterUntrusted = Literal[
     "off",  # Nothing changes. The log still says what was read.
@@ -51,15 +51,15 @@ class AgentInfo(TypedDict):
     created_at: str
 
 
-class _AgentLeaderOptional(TypedDict, total=False):
+class _AgentLeadOptional(TypedDict, total=False):
     #: Let it approve destructive actions and publishing too. Otherwise those go to the user only.
     destructive: bool
 
 
-class AgentLeader(_AgentLeaderOptional):
+class AgentLead(_AgentLeadOptional):
     """Who leads an agent, and how far that goes."""
 
-    #: Name of the leading agent.
+    #: Name of the lead agent.
     agent: str
 
 
@@ -77,13 +77,13 @@ class AgentRef(TypedDict):
     name: str
 
 
-class _AgentSetLeaderParamsOptional(TypedDict, total=False):
-    #: Its new leader. Absent: only the user decides.
-    leader: Optional[AgentLeader]
+class _AgentSetLeadParamsOptional(TypedDict, total=False):
+    #: Its new lead. Absent: only the user decides.
+    lead: Optional[AgentLead]
 
 
-class AgentSetLeaderParams(_AgentSetLeaderParamsOptional):
-    """`agent/set_leader` parameters."""
+class AgentSetLeadParams(_AgentSetLeadParamsOptional):
+    """`agent/set_lead` parameters."""
 
     #: Agent to change.
     name: str
@@ -112,7 +112,7 @@ class _AgentSpecOptional(TypedDict, total=False):
     description: str
 
     #: The agent that may decide on its approval requests, besides the user.
-    leader: Optional[AgentLeader]
+    lead: Optional[AgentLead]
 
     #: Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
     peers: Optional[List[str]]
@@ -161,8 +161,8 @@ class _ApprovalInfoOptional(TypedDict, total=False):
     #: Its agent, if it has one.
     agent: Optional[str]
 
-    #: The leading agent that was asked too.
-    leader: Optional[str]
+    #: The lead agent that was asked too.
+    lead: Optional[str]
 
 
 class ApprovalInfo(_ApprovalInfoOptional):
@@ -394,98 +394,6 @@ class ArtifactVersion(_ArtifactVersionOptional):
 
     #: Session that saved it.
     session_id: SessionId
-
-
-class _BoardAddParamsOptional(TypedDict, total=False):
-    #: Tasks that must be done first.
-    after: List[str]
-
-    #: Agent it is meant for. It is told when the task is ready.
-    assignee: Optional[str]
-
-    #: What the agent needs to know.
-    details: str
-
-    #: A program wrote it, not the user. Agents then treat it as text from outside.
-    from_program: bool
-
-
-class BoardAddParams(_BoardAddParamsOptional):
-    """`board/add` parameters."""
-
-    #: Workspace, absolute.
-    workspace: str
-
-    #: Title.
-    title: str
-
-
-class BoardListParams(TypedDict, total=False):
-    """`board/list` parameters."""
-
-    #: Only this workspace.
-    workspace: Optional[str]
-
-
-class BoardListResult(TypedDict):
-    """`board/list` result."""
-
-    #: Tasks, oldest first.
-    tasks: List[BoardTask]
-
-
-class BoardRef(TypedDict):
-    """Parameters naming one task on the list."""
-
-    #: Task ID.
-    id: str
-
-
-# State of a task on the shared list.
-BoardState = Literal[
-    "open",  # Nobody is working on it.
-    "claimed",  # An agent is working on it.
-    "done",  # Finished.
-]
-
-
-class _BoardTaskOptional(TypedDict, total=False):
-    #: Tasks that must be done first.
-    after: List[str]
-
-    #: Agent it is meant for.
-    assignee: Optional[str]
-
-    #: Agent working on it.
-    claimed_by: Optional[str]
-
-    #: What the agent needs to know.
-    details: str
-
-    #: Its result, once done.
-    result: Optional[str]
-
-
-class BoardTask(_BoardTaskOptional):
-    """A task on the list that named agents in one workspace share."""
-
-    #: ID, such as `t7`.
-    id: str
-
-    #: Title.
-    title: str
-
-    #: Workspace.
-    workspace: str
-
-    #: State.
-    state: BoardState
-
-    #: Agent that added it, or `user`.
-    created_by: str
-
-    #: Creation time, RFC 3339.
-    created_at: str
 
 
 class Budgets(TypedDict, total=False):
@@ -1094,7 +1002,7 @@ class EventBase(_EventBaseOptional):
 
 
 class _EventSessionStartedOptional(TypedDict, total=False):
-    #: What happens to risky calls after outside text is read. Absent in logs written before
+    #: What happens to risky calls after untrusted content is read. Absent in logs written before
     #: that was kept.
     after_untrusted: Optional[AfterUntrusted]
 
@@ -1363,8 +1271,8 @@ class EventPolicyDecided(EventBase, _EventPolicyDecidedOptional):
 
 
 class _EventApprovalRequestedOptional(TypedDict, total=False):
-    #: Name of the leading agent that was asked too, if any.
-    leader: Optional[str]
+    #: Name of the lead agent that was asked too, if any.
+    lead: Optional[str]
 
 
 class EventApprovalRequested(EventBase, _EventApprovalRequestedOptional):
@@ -1392,10 +1300,10 @@ class EventApprovalRequested(EventBase, _EventApprovalRequestedOptional):
 
 
 class _EventApprovalResolvedOptional(TypedDict, total=False):
-    #: Name of the leading agent that answered. Absent when the user did.
+    #: Name of the lead agent that answered. Absent when the user did.
     by: Optional[str]
 
-    #: The leader's reason.
+    #: The lead's reason.
     reason: Optional[str]
 
     #: True when nobody answered in time.
@@ -1648,14 +1556,14 @@ class _EventContextUntrustedOptional(TypedDict, total=False):
 
 
 class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
-    """Text from outside is about to enter the context. From here on risky calls are stricter
+    """Untrusted content is about to enter the context. From here on risky calls are stricter
     (SEC-5). Each source is written once, and nothing takes it back.
     """
 
     type: Literal["context.untrusted"]
 
     #: Where it comes from.
-    source: OutsideSource
+    source: UntrustedSource
 
 
 class EventNetworkRefused(EventBase):
@@ -1898,8 +1806,8 @@ class EventSubagentStarted(EventBase):
 
     type: Literal["subagent.started"]
 
-    #: Child session.
-    child: SessionId
+    #: The subagent's session.
+    subagent: SessionId
 
     #: Subagent name.
     name: str
@@ -1913,8 +1821,8 @@ class EventSubagentFinished(EventBase):
 
     type: Literal["subagent.finished"]
 
-    #: Child session.
-    child: SessionId
+    #: The subagent's session.
+    subagent: SessionId
 
     #: Summary returned to the parent.
     summary: str
@@ -2904,40 +2812,13 @@ class ModeSetParams(TypedDict):
     mode: Mode
 
 
-class _NoticeOptional(TypedDict, total=False):
-    #: Agent, or `schedule:<name>`.
-    agent: Optional[str]
-
-    #: How the webhook went; absent when none was to be sent.
-    delivery: Optional[NoticeDelivery]
-
-    #: Session.
-    session_id: Optional[SessionId]
-
-
-class Notice(_NoticeOptional):
-    """Something the user should know. It says who and what kind, never what an agent did."""
-
-    #: ID, also sent as `webhook-id`.
-    id: str
-
-    #: Kind.
-    notification_type: NoticeType
-
-    #: One sentence.
-    message: str
-
-    #: When, RFC 3339.
-    created_at: str
-
-
-class _NoticeDeliveryOptional(TypedDict, total=False):
+class _NotificationDeliveryOptional(TypedDict, total=False):
     #: What went wrong last.
     error: Optional[str]
 
 
-class NoticeDelivery(_NoticeDeliveryOptional):
-    """The delivery of one notice."""
+class NotificationDelivery(_NotificationDeliveryOptional):
+    """The delivery of one notification."""
 
     #: State.
     state: DeliveryState
@@ -2946,37 +2827,64 @@ class NoticeDelivery(_NoticeDeliveryOptional):
     tries: int
 
 
-class _NoticeListResultOptional(TypedDict, total=False):
-    #: Kinds the web app shows and the webhook gets.
-    kinds: List[NoticeType]
+class _NotificationInfoOptional(TypedDict, total=False):
+    #: Agent, or `schedule:<name>`.
+    agent: Optional[str]
 
-    #: Browsers that get notices while the web app is closed.
+    #: How the webhook went; absent when none was to be sent.
+    delivery: Optional[NotificationDelivery]
+
+    #: Session.
+    session_id: Optional[SessionId]
+
+
+class NotificationInfo(_NotificationInfoOptional):
+    """Something the user should know. It says who and what kind, never what an agent did."""
+
+    #: ID, also sent as `webhook-id`.
+    id: str
+
+    #: Kind.
+    notification_type: NotificationType
+
+    #: One sentence.
+    message: str
+
+    #: When, RFC 3339.
+    created_at: str
+
+
+class _NotificationListResultOptional(TypedDict, total=False):
+    #: Kinds the web app shows and the webhook gets.
+    kinds: List[NotificationType]
+
+    #: Browsers that get notifications while the web app is closed.
     push: List[PushDevice]
 
     #: Where webhooks go, if anywhere.
     webhook: Optional[WebhookInfo]
 
 
-class NoticeListResult(_NoticeListResultOptional):
-    """`notice/list` result."""
+class NotificationListResult(_NotificationListResultOptional):
+    """`notification/list` result."""
 
-    #: The web app shows notices.
+    #: The web app shows notifications.
     web: bool
 
-    #: The latest notices, newest first.
-    notices: List[Notice]
+    #: The latest notifications, newest first.
+    notifications: List[NotificationInfo]
 
 
-class NoticeSetParams(TypedDict, total=False):
-    """`notice/set` parameters. What is absent stays as it is."""
+class NotificationSetParams(TypedDict, total=False):
+    """`notification/set` parameters. What is absent stays as it is."""
 
     #: Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
-    kinds: Optional[List[NoticeType]]
+    kinds: Optional[List[NotificationType]]
 
     #: Stop Web Push to the devices with these IDs.
     push_off: List[str]
 
-    #: Show notices in the web app.
+    #: Show notifications in the web app.
     web: Optional[bool]
 
     #: Send them to this address too, signed with a new secret.
@@ -2986,9 +2894,9 @@ class NoticeSetParams(TypedDict, total=False):
     webhook_off: bool
 
 
-class _NoticeSetResultOptional(TypedDict, total=False):
+class _NotificationSetResultOptional(TypedDict, total=False):
     #: Kinds the web app shows and the webhook gets.
-    kinds: List[NoticeType]
+    kinds: List[NotificationType]
 
     #: The new signing secret (`whsec_…`), shown only now.
     secret: Optional[str]
@@ -2997,27 +2905,27 @@ class _NoticeSetResultOptional(TypedDict, total=False):
     webhook: Optional[WebhookInfo]
 
 
-class NoticeSetResult(_NoticeSetResultOptional):
-    """`notice/set` result."""
+class NotificationSetResult(_NotificationSetResultOptional):
+    """`notification/set` result."""
 
-    #: The web app shows notices.
+    #: The web app shows notifications.
     web: bool
 
 
-# What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+# What a notification is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
 # Code's names; the others are Stewpot's own.
-NoticeType = Literal[
+NotificationType = Literal[
     "permission_prompt",  # An approval request has waited for some seconds.
     "agent_needs_input",  # A question has waited for some seconds.
     "scheduled_run_failed",  # A scheduled run could not start or did not end well.
     "budget_exceeded",  # A budget or daily limit stopped an agent.
     "agent_completed",  # Work the user asked for is over, done or not, and it took a while.
-    "test",  # Sent by `notice/test`.
+    "test",  # Sent by `notification/test`.
 ]
 
 
-class NoticeWatchingParams(TypedDict, total=False):
-    """`notice/watching` parameters: what the user has before them now."""
+class NotificationWatchingParams(TypedDict, total=False):
+    """`notification/watching` parameters: what the user has before them now."""
 
     #: The session on the screen. Absent: none any more.
     session_id: Optional[SessionId]
@@ -3035,34 +2943,6 @@ Origin = Literal[
     "imported_config",  # Configuration imported from another harness.
     "trigger",  # A schedule, timer or other trigger.
 ]
-
-
-# How text from outside came into a session (SEC-5).
-OutsideKind = Literal[
-    "command",  # Output of a command that reached the network, or may have.
-    "mcp_server",  # A result of an MCP server's tool.
-    "client_tool",  # A result of a client's tool.
-    "tool",  # A result of another tool that reaches the network or says its text is not trusted.
-    "event",  # An event, such as that of a webhook.
-    "message",  # A message that no session of the user sent.
-    "input",  # The turns themselves, for a session opened for somebody else.
-    "skill",  # A skill that is not the user's own.
-    "memory",  # Memory saved by a session that had read outside text.
-    "file",  # A file changed by a session that had read outside text.
-    "session",  # Another session that had read outside text.
-    "schedule",  # A schedule that was set up by a session that had read outside text.
-    "agent",  # All that an external agent says and reports.
-]
-
-
-class OutsideSource(TypedDict):
-    """One source of outside text in a session's context."""
-
-    #: How it came in.
-    kind: OutsideKind
-
-    #: Which one: a server, a tool, a host, a file, a session.
-    name: str
 
 
 # Kind of parent link.
@@ -3123,7 +3003,7 @@ class PolicyExplainResult(_PolicyExplainResultOptional):
 
 
 class _PolicyGetResultOptional(TypedDict, total=False):
-    #: What happens to risky calls after outside text was read.
+    #: What happens to risky calls after untrusted content was read.
     after_untrusted: AfterUntrusted
 
 
@@ -3159,12 +3039,12 @@ Provenance = Literal[
 
 
 class _PushDeviceOptional(TypedDict, total=False):
-    #: Why the latest notice did not get there.
+    #: Why the latest notification did not get there.
     problem: Optional[str]
 
 
 class PushDevice(_PushDeviceOptional):
-    """A browser that gets notices while the web app is closed."""
+    """A browser that gets notifications while the web app is closed."""
 
     #: ID of the signed-in device.
     id: str
@@ -3175,8 +3055,8 @@ class PushDevice(_PushDeviceOptional):
     #: Host of the push service that passes the messages on. The rest of the address is a secret.
     service: str
 
-    #: Kinds of notices it gets.
-    kinds: List[NoticeType]
+    #: Kinds of notifications it gets.
+    kinds: List[NotificationType]
 
     #: Its messages name agents and schedules.
     names: bool
@@ -3507,7 +3387,7 @@ class RpcError(TypedDict):
 
 
 class _RuleSpecBaseOptional(TypedDict, total=False):
-    #: For an allow rule: it also counts for risky calls after outside text was read, unless the
+    #: For an allow rule: it also counts for risky calls after untrusted content was read, unless the
     #: setting is `ask` (SEC-5). A project's rule cannot say this.
     after_untrusted: bool
 
@@ -3663,9 +3543,9 @@ class _ScheduleInfoOptional(TypedDict, total=False):
     #: Since when it is paused. Then it runs only when asked to with `schedule/run`.
     paused_at: Optional[str]
 
-    #: The outside text that the session which proposed it had read, and that may be behind its
-    #: words. Its runs count as having read outside text from the start. An update keeps this.
-    untrusted: List[OutsideSource]
+    #: The untrusted content that the session which proposed it had read, and that may be behind its
+    #: words. Its runs count as having read untrusted content from the start. An update keeps this.
+    untrusted: List[UntrustedSource]
 
 
 class ScheduleInfo(_ScheduleInfoOptional):
@@ -3706,7 +3586,7 @@ class ScheduleRun(TypedDict):
 
 
 class _ScheduleSpecOptional(TypedDict, total=False):
-    #: How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+    #: How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but
     #: `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
     after_untrusted: Optional[AfterUntrusted]
 
@@ -3845,7 +3725,7 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Acknowledge that no sandbox backend is available (SBX-7).
     acknowledge_no_sandbox: bool
 
-    #: What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+    #: What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured
     #: one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
     #: administrator set.
     after_untrusted: Optional[AfterUntrusted]
@@ -3925,7 +3805,7 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     tools: Optional[List[str]]
 
     #: Somebody other than the user writes the turns, such as another company's agent. The session
-    #: then counts as having read outside text from its start.
+    #: then counts as having read untrusted content from its start.
     untrusted_input: bool
 
 
@@ -3979,8 +3859,8 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
 
-    #: Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).
-    untrusted: List[OutsideSource]
+    #: Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).
+    untrusted: List[UntrustedSource]
 
 
 class SessionInfo(_SessionInfoOptional):
@@ -4321,6 +4201,98 @@ class SetupResult(_SetupResultOptional):
     duration_ms: int
 
 
+class _SharedTaskOptional(TypedDict, total=False):
+    #: Tasks that must be done first.
+    after: List[str]
+
+    #: Agent it is meant for.
+    assignee: Optional[str]
+
+    #: Agent working on it.
+    claimed_by: Optional[str]
+
+    #: What the agent needs to know.
+    details: str
+
+    #: Its result, once done.
+    result: Optional[str]
+
+
+class SharedTask(_SharedTaskOptional):
+    """A task on the list that named agents in one workspace share."""
+
+    #: ID, such as `t7`.
+    id: str
+
+    #: Title.
+    title: str
+
+    #: Workspace.
+    workspace: str
+
+    #: State.
+    state: SharedTaskState
+
+    #: Agent that added it, or `user`.
+    created_by: str
+
+    #: Creation time, RFC 3339.
+    created_at: str
+
+
+class _SharedTaskAddParamsOptional(TypedDict, total=False):
+    #: Tasks that must be done first.
+    after: List[str]
+
+    #: Agent it is meant for. It is told when the task is ready.
+    assignee: Optional[str]
+
+    #: What the agent needs to know.
+    details: str
+
+    #: A program wrote it, not the user. Agents then treat it as untrusted content.
+    from_program: bool
+
+
+class SharedTaskAddParams(_SharedTaskAddParamsOptional):
+    """`shared_task/add` parameters."""
+
+    #: Workspace, absolute.
+    workspace: str
+
+    #: Title.
+    title: str
+
+
+class SharedTaskListParams(TypedDict, total=False):
+    """`shared_task/list` parameters."""
+
+    #: Only this workspace.
+    workspace: Optional[str]
+
+
+class SharedTaskListResult(TypedDict):
+    """`shared_task/list` result."""
+
+    #: Tasks, oldest first.
+    tasks: List[SharedTask]
+
+
+class SharedTaskRef(TypedDict):
+    """Parameters naming one task on the list."""
+
+    #: Task ID.
+    id: str
+
+
+# State of a task on the shared list.
+SharedTaskState = Literal[
+    "open",  # Nobody is working on it.
+    "claimed",  # An agent is working on it.
+    "done",  # Finished.
+]
+
+
 # Why the model stopped.
 StopReason = Literal[
     "end_turn",  # Finished its answer.
@@ -4407,8 +4379,8 @@ class _TeamMemberOptional(TypedDict, total=False):
     #: Time of the last event in its log.
     last_event_at: Optional[str]
 
-    #: Its leader.
-    leader: Optional[str]
+    #: Its lead agent.
+    lead: Optional[str]
 
     #: When that began.
     since: Optional[str]
@@ -4439,7 +4411,7 @@ class TeamMember(_TeamMemberOptional):
     tasks: List[str]
 
     #: Subagents that have not finished.
-    workers: List[TeamWorker]
+    subagents: List[TeamSubagent]
 
     #: Tokens and cost so far.
     usage: Usage
@@ -4448,12 +4420,12 @@ class TeamMember(_TeamMemberOptional):
     today: Usage
 
 
-class _TeamWorkerOptional(TypedDict, total=False):
+class _TeamSubagentOptional(TypedDict, total=False):
     #: Who it waits for.
     waiting_for: Optional[str]
 
 
-class TeamWorker(_TeamWorkerOptional):
+class TeamSubagent(_TeamSubagentOptional):
     """A subagent that has not finished."""
 
     #: Name.
@@ -4472,7 +4444,7 @@ class TeamWorker(_TeamWorkerOptional):
     detail: str
 
     #: Its own subagents.
-    workers: List[TeamWorker]
+    subagents: List[TeamSubagent]
 
 
 class TimerCancelParams(TypedDict):
@@ -4647,6 +4619,24 @@ class UntrustedForgetParams(_UntrustedForgetParamsOptional):
     workspace: str
 
 
+# How untrusted content came into a session (SEC-5).
+UntrustedKind = Literal[
+    "command",  # Output of a command that reached the network, or may have.
+    "mcp_server",  # A result of an MCP server's tool.
+    "client_tool",  # A result of a client's tool.
+    "tool",  # A result of another tool that reaches the network or says its text is not trusted.
+    "event",  # An event, such as that of a webhook.
+    "message",  # A message that no session of the user sent.
+    "input",  # The turns themselves, for a session opened for somebody else.
+    "skill",  # A skill that is not the user's own.
+    "memory",  # Memory saved by a session that had read untrusted content.
+    "file",  # A file changed by a session that had read untrusted content.
+    "session",  # Another session that had read untrusted content.
+    "schedule",  # A schedule that was set up by a session that had read untrusted content.
+    "agent",  # All that an external agent says and reports.
+]
+
+
 class UntrustedListParams(TypedDict, total=False):
     """`untrusted/list` parameters."""
 
@@ -4657,10 +4647,20 @@ class UntrustedListParams(TypedDict, total=False):
 class UntrustedListResult(TypedDict):
     """`untrusted/list` and `untrusted/forget` result."""
 
-    #: Files, and folders as a whole, last changed by a session that had read outside text: those
+    #: Files, and folders as a whole, last changed by a session that had read untrusted content: those
     #: there are, or those that no longer count as such. A session that reads one counts as having
-    #: read outside text too (SEC-5).
+    #: read untrusted content too (SEC-5).
     files: List[str]
+
+
+class UntrustedSource(TypedDict):
+    """One source of untrusted content in a session's context."""
+
+    #: How it came in.
+    kind: UntrustedKind
+
+    #: Which one: a server, a tool, a host, a file, a session.
+    name: str
 
 
 class _UsageOptional(TypedDict, total=False):
@@ -4835,7 +4835,7 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/pause": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/pause_all": MethodSpec("Empty", "AgentListResult", "send_turns"),
     "agent/resume": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
-    "agent/set_leader": MethodSpec("AgentSetLeaderParams", "AgentInfo", "manage_config"),
+    "agent/set_lead": MethodSpec("AgentSetLeadParams", "AgentInfo", "manage_config"),
     "agent/set_limits": MethodSpec("AgentSetLimitsParams", "AgentInfo", "manage_config"),
     "agent/stop": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
@@ -4847,10 +4847,6 @@ METHODS: Dict[str, MethodSpec] = {
     "artifact/publish": MethodSpec("ArtifactPublishParams", "ArtifactInfo", "manage_config"),
     "artifact/read": MethodSpec("ArtifactReadParams", "ArtifactReadResult", "read_events"),
     "artifact/unpublish": MethodSpec("ArtifactRef", "ArtifactInfo", "manage_config"),
-    "board/add": MethodSpec("BoardAddParams", "BoardTask", "send_turns"),
-    "board/list": MethodSpec("BoardListParams", "BoardListResult", "read_events"),
-    "board/release": MethodSpec("BoardRef", "BoardTask", "send_turns"),
-    "board/remove": MethodSpec("BoardRef", "Empty", "send_turns"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
@@ -4870,10 +4866,10 @@ METHODS: Dict[str, MethodSpec] = {
     "memory/undo": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "message/send": MethodSpec("MessageSendParams", "MessageSendResult", "send_turns"),
     "mode/set": MethodSpec("ModeSetParams", "SessionInfo", "send_turns"),
-    "notice/list": MethodSpec("Empty", "NoticeListResult", "read_events"),
-    "notice/set": MethodSpec("NoticeSetParams", "NoticeSetResult", "administer"),
-    "notice/test": MethodSpec("Empty", "Empty", "administer"),
-    "notice/watching": MethodSpec("NoticeWatchingParams", "Empty", "read_events"),
+    "notification/list": MethodSpec("Empty", "NotificationListResult", "read_events"),
+    "notification/set": MethodSpec("NotificationSetParams", "NotificationSetResult", "administer"),
+    "notification/test": MethodSpec("Empty", "Empty", "administer"),
+    "notification/watching": MethodSpec("NotificationWatchingParams", "Empty", "read_events"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
@@ -4901,6 +4897,10 @@ METHODS: Dict[str, MethodSpec] = {
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
+    "shared_task/add": MethodSpec("SharedTaskAddParams", "SharedTask", "send_turns"),
+    "shared_task/list": MethodSpec("SharedTaskListParams", "SharedTaskListResult", "read_events"),
+    "shared_task/release": MethodSpec("SharedTaskRef", "SharedTask", "send_turns"),
+    "shared_task/remove": MethodSpec("SharedTaskRef", "Empty", "send_turns"),
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
@@ -4965,7 +4965,7 @@ class TypedRequests:
 
     @overload
     async def request(
-        self, method: Literal["agent/set_leader"], params: AgentSetLeaderParams
+        self, method: Literal["agent/set_lead"], params: AgentSetLeadParams
     ) -> AgentInfo: ...
 
     @overload
@@ -5022,26 +5022,6 @@ class TypedRequests:
     async def request(
         self, method: Literal["artifact/unpublish"], params: ArtifactRef
     ) -> ArtifactInfo: ...
-
-    @overload
-    async def request(
-        self, method: Literal["board/add"], params: BoardAddParams
-    ) -> BoardTask: ...
-
-    @overload
-    async def request(
-        self, method: Literal["board/list"], params: Optional[BoardListParams] = None
-    ) -> BoardListResult: ...
-
-    @overload
-    async def request(
-        self, method: Literal["board/release"], params: BoardRef
-    ) -> BoardTask: ...
-
-    @overload
-    async def request(
-        self, method: Literal["board/remove"], params: BoardRef
-    ) -> Empty: ...
 
     @overload
     async def request(
@@ -5140,22 +5120,22 @@ class TypedRequests:
 
     @overload
     async def request(
-        self, method: Literal["notice/list"], params: Optional[Empty] = None
-    ) -> NoticeListResult: ...
+        self, method: Literal["notification/list"], params: Optional[Empty] = None
+    ) -> NotificationListResult: ...
 
     @overload
     async def request(
-        self, method: Literal["notice/set"], params: Optional[NoticeSetParams] = None
-    ) -> NoticeSetResult: ...
+        self, method: Literal["notification/set"], params: Optional[NotificationSetParams] = None
+    ) -> NotificationSetResult: ...
 
     @overload
     async def request(
-        self, method: Literal["notice/test"], params: Optional[Empty] = None
+        self, method: Literal["notification/test"], params: Optional[Empty] = None
     ) -> Empty: ...
 
     @overload
     async def request(
-        self, method: Literal["notice/watching"], params: Optional[NoticeWatchingParams] = None
+        self, method: Literal["notification/watching"], params: Optional[NotificationWatchingParams] = None
     ) -> Empty: ...
 
     @overload
@@ -5292,6 +5272,26 @@ class TypedRequests:
     async def request(
         self, method: Literal["settings/list"], params: Optional[SettingsListParams] = None
     ) -> SettingsListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["shared_task/add"], params: SharedTaskAddParams
+    ) -> SharedTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["shared_task/list"], params: Optional[SharedTaskListParams] = None
+    ) -> SharedTaskListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["shared_task/release"], params: SharedTaskRef
+    ) -> SharedTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["shared_task/remove"], params: SharedTaskRef
+    ) -> Empty: ...
 
     @overload
     async def request(

@@ -460,17 +460,17 @@ impl TelemetryToml {
     }
 }
 
-/// What the user wants to be told about. Where it goes is set with `stewpot notices`: such an
+/// What the user wants to be told about. Where it goes is set with `stewpot notifications`: such an
 /// address is often a key itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NoticesToml {
-    /// Show notices in the web app.
+pub struct NotificationsToml {
+    /// Show notifications in the web app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
     /// What they are about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kinds: Option<Vec<stewpot_protocol::NoticeType>>,
+    pub kinds: Option<Vec<stewpot_protocol::NotificationType>>,
 }
 
 /// One config file.
@@ -489,7 +489,7 @@ pub struct ConfigFile {
     /// Send every call in auto mode to the reviewer. Any layer may turn this on.
     #[serde(default)]
     pub review_all: bool,
-    /// What happens to risky calls after outside text was read (SEC-5). Nobody goes below what the
+    /// What happens to risky calls after untrusted content was read (SEC-5). Nobody goes below what the
     /// system file says, and a project can only make it stricter.
     #[serde(default)]
     pub after_untrusted: Option<AfterUntrusted>,
@@ -574,7 +574,7 @@ pub struct ConfigFile {
     pub telemetry: TelemetryToml,
     /// What to be told about. Not in a project's file.
     #[serde(default)]
-    pub notices: NoticesToml,
+    pub notifications: NotificationsToml,
     /// Which hosts may be reached, by anything. Not in a project's file.
     #[serde(default)]
     pub network: crate::reach::NetworkToml,
@@ -641,12 +641,13 @@ pub struct AgentDef {
 
 /// Parse one config file with precise errors (STB-9).
 pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
+    crate::renamed::settings(text).map_err(|e| format!("{origin}: {e}"))?;
     // Not the line itself, which the error would show: it can hold a password.
     let cfg: ConfigFile = toml::from_str(text).map_err(|e| {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -679,7 +680,7 @@ pub struct LoadedConfig {
     pub reviewer_model: Option<String>,
     /// Whether auto mode reviews every call.
     pub review_all: bool,
-    /// What happens to risky calls after outside text was read.
+    /// What happens to risky calls after untrusted content was read.
     pub after_untrusted: AfterUntrusted,
     /// The administrator's word on that. Nothing goes below it.
     pub after_untrusted_floor: AfterUntrusted,
@@ -784,7 +785,8 @@ pub fn rule_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> p
     use policy::Matcher;
     let path = |p: &str| expand_path_scope(p, env);
     let m = match &spec.matcher {
-        MatcherSpec::Tool { tool } => Matcher::Tool(tool.clone()),
+        // Files with an old name were refused before. This is for rules that were stored.
+        MatcherSpec::Tool { tool } => Matcher::Tool(crate::renamed::tool(tool)),
         MatcherSpec::Command { program, args } => Matcher::Command { program: program.clone(), args: args.clone() },
         MatcherSpec::Path { path: p } => Matcher::Path(path(p)),
         MatcherSpec::Read { path: p } => Matcher::Read(path(p)),
@@ -994,7 +996,7 @@ impl Loader<'_> {
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
-        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notices != NoticesToml::default(), "notices"), (cfg.network != Default::default(), "network")] {
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notifications != NotificationsToml::default(), "notifications"), (cfg.network != Default::default(), "network")] {
             if weak && there {
                 out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
             }
@@ -1253,7 +1255,7 @@ mod tests {
 
     /// The administrator's value is the least there is, for the user's file, a project and a client.
     #[test]
-    fn nobody_goes_below_what_the_administrator_set_for_outside_text() {
+    fn nobody_goes_below_what_the_administrator_set_for_untrusted_content() {
         use AfterUntrusted::{Ask, Off, Review};
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");

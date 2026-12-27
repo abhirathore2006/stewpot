@@ -697,7 +697,7 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
     }
 
-    // Before the connection: what comes back is outside text, however it ends.
+    // Before the connection: what comes back is untrusted content, however it ends.
     if let Some(r) = &state.reached {
         r.reached(&normalize_host(&host));
     }

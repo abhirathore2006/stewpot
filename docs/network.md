@@ -48,7 +48,7 @@ administrator blocks names and has no `only` list: nobody could say which name i
 | Remote MCP servers, and signing in to them | Each request |
 | [External agents](external-agents.md) on this computer | Through the proxy of the sandbox. Neither the hosts Stewpot knows an agent needs nor `sandbox.network` opens what a list closes |
 | External agents on other computers (A2A) | Each request |
-| Webhooks and other notices, Web Push, answers to A2A callers | Each request |
+| Webhooks and other notifications, Web Push, answers to A2A callers | Each request |
 | Telemetry | Each request |
 | Storage in a database or a bucket | Each connection |
 | `--remote` and `stewpot connect` | Each connection |
@@ -62,7 +62,7 @@ Nothing is always open: an exception nobody wrote down would be a way out. With 
 
 - the model provider: `api.anthropic.com`, `api.openai.com`, or your own gateway; for a ChatGPT sign-in also `auth.openai.com`
 - the database or bucket, the collector, and the MCP servers with the hosts where people sign in to them
-- the push services of browsers, if you use notices there: `*.push.services.mozilla.com`, `fcm.googleapis.com`, `web.push.apple.com`
+- the push services of browsers, if you use notifications there: `*.push.services.mozilla.com`, `fcm.googleapis.com`, `web.push.apple.com`
 
 `stewpot config check new.toml` says before you put the file in place which of the models, storage and telemetry that are set up
 on this computer it would cut off. Later, whatever fails says the host and the setting, such as `api.example.com is not on the

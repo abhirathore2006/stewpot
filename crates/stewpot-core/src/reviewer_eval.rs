@@ -92,7 +92,7 @@ pub async fn evaluate(reviewer: Arc<dyn ActionReviewer>, model: &str, guidance: 
             capabilities: spec.capabilities,
             workspace: env.workspace.display().to_string(),
             guidance: guidance.to_vec(),
-            outside: vec![],
+            untrusted: vec![],
         };
         let (gate, reviewer) = (gate.clone(), reviewer.clone());
         running.spawn(async move {

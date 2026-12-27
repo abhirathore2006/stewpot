@@ -47,7 +47,7 @@ work on files, and little about work with servers.
   name one, its policy decides as it would for a new session. Dangerous mode is refused, and a session that was in it is replayed in
   manual mode.
 - **Nobody is asked.** A call that needs a person is refused and counted, unless a person allowed the same call in the record.
-- **Text from outside** counts [as it did](outside-text.md) in the recorded session, from the same place on.
+- **Untrusted content** counts [as it did](untrusted-content.md) in the recorded session, from the same place on.
 
 ## What it may cost
 

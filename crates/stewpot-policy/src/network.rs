@@ -1,7 +1,7 @@
 //! Where Stewpot and what it runs may connect to (NET-1 to NET-3, NET-5).
 //!
 //! There is one [`Network`], and every way out asks it: the proxy of commands, MCP servers, model
-//! providers, notices, telemetry, storage, sign-ins and connections to other computers.
+//! providers, notifications, telemetry, storage, sign-ins and connections to other computers.
 //!
 //! A host is judged by its name first and then by every address the name leads to, in the lookup
 //! that the connection itself uses. So a name that points to a blocked address is no way around.

@@ -161,9 +161,9 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     let scopes = call(&mut w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap(), "initialize", common::init_params()).await["result"]["scopes"].clone();
     assert_eq!(scopes, json!(["read_events", "send_turns", "answer_approvals", "change_mode", "manage_config", "manage_schedules"]), "only the scopes the app needs");
     assert_eq!(call(&mut ws, "schedule/list", json!({})).await["result"]["schedules"], json!([]));
-    // The app shows notices, but where they go is set on the computer itself.
-    assert_eq!(call(&mut ws, "notice/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded"], "notices": []}));
-    let set = call(&mut ws, "notice/set", json!({"webhook": {"url": "https://example.com/"}})).await;
+    // The app shows notifications, but where they go is set on the computer itself.
+    assert_eq!(call(&mut ws, "notification/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded"], "notifications": []}));
+    let set = call(&mut ws, "notification/set", json!({"webhook": {"url": "https://example.com/"}})).await;
     assert_eq!(common::err_code(&set).as_deref(), Some("forbidden"), "{set}");
 }
 
@@ -555,7 +555,7 @@ async fn start_push() -> Web {
 }
 
 #[tokio::test]
-async fn a_browser_gets_encrypted_notices_until_it_is_signed_out() {
+async fn a_browser_gets_encrypted_notifications_until_it_is_signed_out() {
     let (w, service) = (start_push().await, PushService::start().await);
     let (cookie, id) = w.sign_in("Phone").await;
     let state = |body: &str| serde_json::from_str::<Value>(body).unwrap();
@@ -579,8 +579,8 @@ async fn a_browser_gets_encrypted_notices_until_it_is_signed_out() {
     let token = head.split("vapid t=").nth(1).unwrap().split('.').nth(1).unwrap();
     let claims = state(std::str::from_utf8(&URL_SAFE_NO_PAD.decode(token).unwrap()).unwrap());
     assert_eq!((&claims["aud"], &claims["sub"]), (&json!(format!("http://{}", service.addr)), &json!("https://github.com/abhirathore2006/stewpot")));
-    assert!(!String::from_utf8_lossy(&body).contains("Notices"));
-    assert_eq!(browser.read(&body)["text"], "Notices reach this device");
+    assert!(!String::from_utf8_lossy(&body).contains("Notifications"));
+    assert_eq!(browser.read(&body)["text"], "Notifications reach this device");
 
     // Another choice for the same browser needs no new message.
     let mut other = sub.clone();
@@ -741,7 +741,7 @@ async fn a_browser_changes_settings_only_after_a_code_from_the_computer() {
     for method in ["settings/set", "settings/change", "settings/allow", "auth/settings"] {
         assert_eq!(call(&mut ws, method, plan.clone()).await["error"]["code"], -32601, "{method}");
     }
-    assert!(call(&mut ws, "notice/set", json!({})).await["error"]["message"].as_str().unwrap().contains("administer"));
+    assert!(call(&mut ws, "notification/set", json!({})).await["error"]["message"].as_str().unwrap().contains("administer"));
     // Signing out ends it.
     web.issuer.revoke_device(&id).unwrap();
     assert_eq!(web.post("/auth/settings", &me, plan).await.0, 401);

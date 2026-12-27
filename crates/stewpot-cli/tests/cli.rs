@@ -215,29 +215,29 @@ fn resume_picks_the_latest_session_in_this_folder() {
     }
 }
 
-/// Unattended work with a leader must wait for the leader instead of refusing at once.
+/// Unattended work with a lead agent must wait for the lead instead of refusing at once.
 #[test]
-fn without_input_an_approval_waits_for_the_leader() {
+fn without_input_an_approval_waits_for_the_lead() {
     let f = Fixture::new(json!({"steps": [
         {"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "x.txt", "new_string": "x"}}]},
         {"text": "undecided"}, {"text": "undecided"}
     ]}));
-    for args in [vec!["create", "boss"], vec!["create", "worker", "--leader", "boss"]] {
+    for args in [vec!["create", "planner"], vec!["create", "builder", "--lead", "planner"]] {
         let out = f.cmd().arg("agents").args(args).current_dir(f.ws()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
-    let mut c = f.cmd().args(["resume", "worker", "write x", "--plain"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut c = f.cmd().args(["resume", "builder", "write x", "--plain"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut seen = String::new();
     for line in BufReader::new(c.stderr.take().unwrap()).lines() {
         seen.push_str(&line.unwrap());
         seen.push('\n');
-        if seen.contains("waiting for boss") || seen.contains("rejecting") {
+        if seen.contains("waiting for planner") || seen.contains("rejecting") {
             break;
         }
     }
     let _ = c.kill();
     let _ = c.wait();
-    assert!(seen.contains("waiting for boss") && !seen.contains("rejecting"), "{seen}");
+    assert!(seen.contains("waiting for planner") && !seen.contains("rejecting"), "{seen}");
 }
 
 /// A program that is stopped when the test ends, also when it fails.
@@ -495,21 +495,21 @@ fn receiver(replies: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>)
 }
 
 #[test]
-fn notices_go_where_the_user_says_and_nowhere_else() {
+fn notifications_go_where_the_user_says_and_nowhere_else() {
     let f = Fixture::new(json!({"steps": []}));
     let run = |args: &[&str]| {
-        let o = f.cmd().arg("notices").args(args).stdin(Stdio::null()).output().unwrap();
+        let o = f.cmd().arg("notifications").args(args).stdin(Stdio::null()).output().unwrap();
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let (elsewhere, never) = receiver(vec!["200 OK\r\n".into()]);
     let (addr, got) = receiver(vec!["204 No Content\r\n".into(), format!("307 Temporary Redirect\r\nlocation: http://{elsewhere}/\r\n"), "410 Gone\r\n".into()]);
-    assert!(run(&["show"]).1.contains("Notices are off."));
+    assert!(run(&["show"]).1.contains("Notifications are off."));
     assert!(!run(&["test"]).0);
     let url = format!("http://{addr}/hush");
     for refused in [vec!["send-to", &url], vec!["send-to", "https://127.0.0.1/hush"], vec!["send-to", "https://localhost/hush"], vec!["send-to", "http://169.254.169.254/", "--allow-internal"]] {
         assert!(!run(&refused).0, "{refused:?}");
     }
-    assert!(run(&["show"]).1.contains("Notices are off."));
+    assert!(run(&["show"]).1.contains("Notifications are off."));
 
     let (ok, said) = run(&["send-to", &url, "--allow-internal"]);
     assert!(ok && said.contains("whsec_") && said.contains(&addr) && !said.contains("hush"), "{said}");
@@ -528,7 +528,7 @@ fn notices_go_where_the_user_says_and_nowhere_else() {
     assert!(!ok && said.contains("307"), "{said}");
     assert!(never.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "a redirect is not followed");
     assert!(run(&["test"]).1.contains("410"));
-    let kept = f.dir.path().join("data/auth/notices.json");
+    let kept = f.dir.path().join("data/auth/notifications.json");
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&kept).unwrap().permissions()) & 0o777, 0o600);
     assert!(std::fs::read_to_string(&kept).unwrap().contains("whsec_"));
@@ -537,28 +537,28 @@ fn notices_go_where_the_user_says_and_nowhere_else() {
     assert!(run(&["show"]).1.contains("They are about: permission, question, failed-run, limit."));
     assert!(run(&["kind", "finished", "on"]).1.contains("They are about: permission, question, failed-run, limit, finished."));
     assert!(run(&["kind", "limit", "off"]).1.contains("They are about: permission, question, failed-run, finished."));
-    assert!(run(&["browsers"]).1.contains("no browser gets notices"));
+    assert!(run(&["browsers"]).1.contains("no browser gets notifications"));
     let auth = stewpot_auth::TokenIssuer::open(&f.dir.path().join("data")).unwrap();
     let phone = |i: u32| {
         let owner = stewpot_auth::current_user();
         let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone").unwrap().1.id;
-        let kinds = vec![stewpot_protocol::NoticeType::AgentCompleted];
+        let kinds = vec![stewpot_protocol::NotificationType::AgentCompleted];
         auth.set_push(stewpot_auth::PushSubscription { device: id.clone(), endpoint: format!("https://push.example.net/hush{i}"), p256dh: String::new(), auth: String::new(), kinds, names: false, since: 0 }).unwrap();
         id
     };
     let (one, two, three) = (phone(1), phone(2), phone(3));
     let said = run(&["browsers"]).1;
     assert!(said.contains(&one) && said.contains("My phone  through push.example.net") && said.contains("about: finished") && !said.contains("hush"), "{said}");
-    assert!(run(&["show"]).1.contains("3 browsers get notices while the web app is closed"));
+    assert!(run(&["show"]).1.contains("3 browsers get notifications while the web app is closed"));
     assert!(!run(&["forget", "tok_nobody"]).0);
     assert!(run(&["forget", &one]).0);
     let said = run(&["browsers"]).1;
     assert!(!said.contains(&one) && said.contains(&two) && said.contains(&three), "{said}");
-    assert!(run(&["off"]).1.contains("Notices are off."));
-    assert!(run(&["browsers"]).1.contains("no browser gets notices"));
+    assert!(run(&["off"]).1.contains("Notifications are off."));
+    assert!(run(&["browsers"]).1.contains("no browser gets notifications"));
     assert_eq!(auth.devices().unwrap().len(), 3, "they stay signed in");
     assert!(!std::fs::read_to_string(&kept).unwrap().contains("whsec_"), "the address and the secret are forgotten");
-    let o = f.cmd().args(["--remote", "home", "notices", "show"]).output().unwrap();
+    let o = f.cmd().args(["--remote", "home", "notifications", "show"]).output().unwrap();
     assert!(!o.status.success());
 }
 
@@ -903,7 +903,7 @@ fn own_copies_from_the_command_line() {
 /// Something from the network came in, so an allow rule is no longer enough for a command with
 /// network, and nobody is there to ask (SEC-5).
 #[test]
-fn text_from_outside_makes_a_run_stricter() {
+fn untrusted_content_makes_a_run_stricter() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -927,7 +927,7 @@ fn text_from_outside_makes_a_run_stricter() {
         String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
     };
     let said = run(&["run", "go"]);
-    assert!(said.contains("Read text from outside: a command (") && said.contains("this session has read text from outside"), "{said}");
+    assert!(said.contains("Read untrusted content: a command (") && said.contains("this session has read untrusted content"), "{said}");
     assert_eq!(std::fs::read_to_string(f.ws().join("got.md")).unwrap(), "hello");
     assert!(!f.ws().join("second").exists(), "{said}");
 

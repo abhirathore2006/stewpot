@@ -29,12 +29,12 @@ On GitHub, choose the content type `application/json` and paste the secret. Its 
   folder if you trust it. `--mode` and `--model` choose the rest. The mode is `manual` without one, so it waits for you before anything that no allow rule covers.
   `auto` and `dangerous` need a working sandbox, as schedules do; so does an agent in one of those modes.
 
-Your `--do` text is the request. The event is added as data from outside, marked with the webhook's name, and the model is told
+Your `--do` text is the request. The event is added as untrusted content, marked with the webhook's name, and the model is told
 that it is not from you. It cannot change the mode, answer an approval or a question, add rules, or choose the folder, the model or the tools.
 It can still mislead a model, as any text can. Anyone who can open an issue writes part of such an event, so give the
 session no more than the work needs, and avoid `dangerous`.
 
-The model gets the first 64 KiB of a body. A run that fails sends the notice `scheduled_run_failed`, if [notices](notices.md) are on.
+The model gets the first 64 KiB of a body. A run that fails sends the notification `scheduled_run_failed`, if [notifications](notifications.md) are on.
 
 ## What is accepted
 

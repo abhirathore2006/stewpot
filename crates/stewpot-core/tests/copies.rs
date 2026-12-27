@@ -737,9 +737,9 @@ async fn who_may_do_what() {
     }
 }
 
-/// Checkpoints and notices about others work in a copy as in a project.
+/// Checkpoints and remarks about others work in a copy as in a project.
 #[tokio::test(flavor = "multi_thread")]
-async fn rewind_and_notices_in_a_copy() {
+async fn rewind_and_notifications_in_a_copy() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = at(dir.path());
     h.write("a", "a\n");

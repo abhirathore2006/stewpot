@@ -248,8 +248,9 @@ fn older_settings_are_taken_over_and_comments_stay() {
     let values = std::fs::read_to_string(c.at("data/auth/telemetry-headers.json")).unwrap();
     // me:p@ss
     assert!(values.contains("praline") && values.contains("Basic bWU6cEBzcw=="), "{values}");
-    let notices = std::fs::read_to_string(c.at("data/auth/notices.json")).unwrap();
-    assert!(notices.contains("hush") && notices.contains("whsec_x") && !notices.contains("budget_exceeded"), "{notices}");
+    let notifications = std::fs::read_to_string(c.at("data/auth/notifications.json")).unwrap();
+    assert!(notifications.contains("hush") && notifications.contains("whsec_x") && !notifications.contains("budget_exceeded"), "{notifications}");
+    assert!(!c.at("data/auth/notices.json").exists(), "the file has its new name");
 
     // What cannot be moved stays where it is and in use.
     assert!(c.say(&["telemetry", "off"]).0);
@@ -360,13 +361,13 @@ fn no_other_way_gets_around_a_lock() {
         ("storage.scratch", "[admin]\nlocked = [\"storage.scratch\"]", &["--scratch-dir", "/nowhere", "run", "ping"], "locked storage.scratch"),
         ("storage.copies", "[admin]\nlocked = [\"storage.copies\"]", &["run", "ping"], "locked storage.copies"),
         ("telemetry", "[admin]\nlocked = [\"telemetry\"]", &["telemetry", "send-to", "https://collector.example"], "locked telemetry"),
-        ("notices.web", "[admin]\nlocked = [\"notices\"]", &["notices", "app", "on"], "locked notices"),
+        ("notifications.web", "[admin]\nlocked = [\"notifications\"]", &["notifications", "app", "on"], "locked notifications"),
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
         "compaction_model", "review_all", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
+        "storage.postgres", "storage.s3", "notifications.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
@@ -477,7 +478,7 @@ fn nothing_that_stewpot_connects_to_gets_around_a_block() {
     assert!(!ok);
     quiet("telemetry");
     refused("telemetry", &text);
-    let (ok, text) = c.say(&["notices", "send-to", &at, "--allow-internal"]);
+    let (ok, text) = c.say(&["notifications", "send-to", &at, "--allow-internal"]);
     assert!(!ok);
     quiet("a webhook");
     refused("a webhook", &text);

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{value, Array, DocumentMut, Item, Table, TableLike};
 
 use crate::admin::Admin;
-use crate::config::{parse_config, user_file, NoticesToml, TelemetryToml};
+use crate::config::{parse_config, user_file, NotificationsToml, TelemetryToml};
 use crate::store::{FileStore, Store};
 
 /// Values of headers for telemetry, by name, in the `auth` folder.
@@ -314,18 +314,18 @@ fn take_over_telemetry(data_dir: &Path) -> io::Result<()> {
 }
 
 /// Write what the user wants to be told about.
-pub(crate) fn save_notices(data_dir: &Path, admin: &Admin, n: &NoticesToml) -> io::Result<()> {
-    let now = user_file(data_dir, &Admin::default()).map_err(bad)?.notices;
+pub(crate) fn save_notifications(data_dir: &Path, admin: &Admin, n: &NotificationsToml) -> io::Result<()> {
+    let now = user_file(data_dir, &Admin::default()).map_err(bad)?.notifications;
     if now == *n {
         return Ok(());
     }
-    for (key, changed) in [("notices.web", now.web != n.web), ("notices.kinds", now.kinds != n.kinds)] {
+    for (key, changed) in [("notifications.web", now.web != n.web), ("notifications.kinds", now.kinds != n.kinds)] {
         if changed {
             may_change(admin, key)?;
         }
     }
     edit(data_dir, |doc| {
-        let t = table(doc, "notices")?;
+        let t = table(doc, "notifications")?;
         put(t, "web", n.web.map(value));
         let names = n.kinds.iter().flatten().map(|k| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
         put(t, "kinds", n.kinds.is_some().then(|| value(names.collect::<Array>())));

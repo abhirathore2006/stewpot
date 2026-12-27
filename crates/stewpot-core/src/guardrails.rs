@@ -51,8 +51,8 @@ pub const SETS: &[(&str, &str)] = &[
     ("destructive-commands", "asks before commands that delete or overwrite much, such as rm -rf, git reset --hard or DROP TABLE"),
     ("publishing", "asks before commands that publish something, such as git push, npm publish or docker push"),
     ("personal-data", "asks before card numbers, bank accounts and national IDs go to a server or the network, and hides them in answers"),
-    ("prompt-injection", "asks when text from outside holds phrases that try to steer an agent"),
-    ("prompt-injection-model", "asks a model whether text from outside tries to steer an agent, and then you. It costs tokens"),
+    ("prompt-injection", "asks when untrusted content holds phrases that try to steer an agent"),
+    ("prompt-injection-model", "asks a model whether untrusted content tries to steer an agent, and then you. It costs tokens"),
 ];
 
 fn ready(set: &str) -> Option<Vec<GuardrailRule>> {

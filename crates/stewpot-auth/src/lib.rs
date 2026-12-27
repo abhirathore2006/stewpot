@@ -11,7 +11,7 @@
 //! - [`set_model_key`] keeps a key for a model provider.
 //! - [`Credential`] is one that agents' commands may use without having it.
 //! - [`McpSignIn`] is the user's sign-in to one MCP server.
-//! - [`PushSubscription`] is a browser that gets notices while the web app is closed.
+//! - [`PushSubscription`] is a browser that gets notifications while the web app is closed.
 //! - [`set_remote`] keeps this computer's sign-ins to Stewpot on other computers.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
 //!

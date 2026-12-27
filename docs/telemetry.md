@@ -103,6 +103,6 @@ Agents only add to a list in memory, and never wait for the collector. Spans are
 Up to 2,048 spans and as many audit records wait; what comes on top is dropped, with a line in the log. An answer of 429, 502, 503 or 504, or none, is
 tried again up to three times. When a command ends it waits up to 2 seconds for the last ones to leave.
 
-The [rules for addresses](threat-model.md) are those for notices: encrypted across the internet, internal addresses only with
+The [rules for addresses](threat-model.md) are those for notifications: encrypted across the internet, internal addresses only with
 `--allow-internal`, never the one where cloud machines hand out credentials, no redirects and no proxy. The lists of
 [network control](network.md) hold as well.

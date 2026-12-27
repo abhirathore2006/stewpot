@@ -83,7 +83,7 @@ pub(crate) const RESTARTED: &str = "The turn was interrupted by a restart.";
 /// Restore totals, and mark calls that the log does not finish as outcome unknown (STB-2, TASK-3).
 pub fn recover(s: &Session, cut: Cut) {
     let Ok(events) = s.log.read_from(1) else { return };
-    crate::outside::restore(s, &events);
+    crate::untrusted::restore(s, &events);
     *lock(&s.guard_usage) = crate::guardrails::used(&events);
     let mut open: Vec<(String, String, Option<String>)> = vec![];
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
@@ -497,7 +497,7 @@ pub async fn run_turn(
         let own = check_budgets(&s, &budgets, steps, max_steps, started);
         let daily = own.is_none();
         if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
-            crate::notices::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);
+            crate::notifications::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);
             s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
             break 'turn ("budget", Some(format!("Stopped: the {} budget was reached.", b.0)), None);
         }
@@ -1040,7 +1040,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     if go_on && logged && !ended.as_ref().is_some_and(|t| t.hold) {
         crate::extras::settle(rt, s, ended.and_then(|t| t.next));
     }
-    crate::notices::turn_ended(rt, s, reason);
+    crate::notifications::turn_ended(rt, s, reason);
 }
 
 impl crate::session::Live {
@@ -1386,7 +1386,7 @@ async fn handle_call(
     if let Some(hook) = changed {
         hook_says(s, &hook, "changed the input of a tool call before it was checked", &format!("{}: {input}", spec.name));
     }
-    // An agent may ask for a schedule, but no mode, rule, reviewer or leader stands in for the user.
+    // An agent may ask for a schedule, but no mode, rule, reviewer or lead stands in for the user.
     let mut only_user = None;
     if let Some(v) = crate::schedule::verdict(s, &spec, &input) {
         if let policy::HookOutcome::Ask(why) = &v.outcome {
@@ -1423,12 +1423,12 @@ async fn handle_call(
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let allowed_as = signature(&spec.name, &input);
 
-    // Once text from outside was read, a call that could do harm with it is not decided by a plain
+    // Once untrusted content was read, a call that could do harm with it is not decided by a plain
     // allow rule or by the mode alone (SEC-5).
-    let risk = crate::outside::risk(rt, s, &spec, &action, effect);
+    let risk = crate::untrusted::risk(rt, s, &spec, &action, effect);
     let look = || {
-        let taken = risk.as_ref().and_then(|_| crate::outside::taken(s, &spec, &action, &input));
-        (crate::outside::care(s, risk.as_deref(), taken.as_ref()), taken)
+        let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(s, &spec, &action, &input));
+        (crate::untrusted::care(s, risk.as_deref(), taken.as_ref()), taken)
     };
     let (mut care, mut taken) = look();
     // Which state of a file the user saw the change of.
@@ -1456,7 +1456,7 @@ async fn handle_call(
                                 effect,
                                 workspace: s.env.workspace.display().to_string(),
                                 guidance: s.cfg.reviewer_guidance.clone(),
-                                outside: if p.care().is_some() { crate::outside::kinds(s, taken.as_ref()) } else { vec![] },
+                                untrusted: if p.care().is_some() { crate::untrusted::kinds(s, taken.as_ref()) } else { vec![] },
                             };
                             let clock = CallClock::start();
                             let review = tokio::select! {
@@ -1486,7 +1486,7 @@ async fn handle_call(
                     d
                 }
                 Decision::NeedsUser(p) => {
-                    let allowed_as = crate::outside::approved_as(p.care().is_some(), &allowed_as);
+                    let allowed_as = crate::untrusted::approved_as(p.care().is_some(), &allowed_as);
                     let in_record = s.replay.as_ref().is_some_and(|r| r.allowed(&spec.name, &recorded_as(s, &spec.name, &input)));
                     let approved_before = in_record || !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
                     let answer = if approved_before {
@@ -1558,7 +1558,7 @@ async fn handle_call(
                 break;
             }
         }
-        // An answer can take days. If outside text has come into it since, it was an answer to
+        // An answer can take days. If untrusted content has come into it since, it was an answer to
         // something else.
         if with_care || !matches!(decision, Decision::Approved(_)) {
             break decision;
@@ -1629,9 +1629,9 @@ async fn handle_call(
 
     let running = Instant::now();
     let (result, outcome) = if client_side {
-        crate::outside::before(s, &spec, &action, &input);
+        crate::untrusted::before(s, &spec, &action, &input);
         let (result, outcome) = client_call(s, &meta, &spec, input.clone(), cancel).await;
-        crate::outside::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
+        crate::untrusted::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
         (result, outcome)
     } else {
         execute(rt, s, &meta, tool, &spec, input.clone(), (token, shown), cancel).await
@@ -1717,9 +1717,9 @@ pub(crate) async fn ask_user(
     let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk, only_person, call: tool.map(|t| (t.clone(), input.clone())) };
     lock(&s.approvals).insert(request_id.clone(), open);
     waits(s);
-    // A hook that asks wants the user, not the agent that leads this one. After outside text, too.
-    let leader = if only_person { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
-    let led = leader.is_some();
+    // A hook that asks wants the user, not the agent that leads this one. After untrusted content, too.
+    let lead = if only_person { None } else { crate::agents::ask_lead(rt, s, &request_id, input, reason) };
+    let led = lead.is_some();
     s.emit(
         EventKind::ApprovalRequested {
             request_id: request_id.clone(),
@@ -1728,11 +1728,11 @@ pub(crate) async fn ask_user(
             input: input.clone(),
             reason: reason.into(),
             timeout_ms: left.as_millis() as u64,
-            leader,
+            lead,
         },
         meta.clone(),
     );
-    crate::notices::approval_asked(rt, s, &request_id, led);
+    crate::notifications::approval_asked(rt, s, &request_id, led);
     // The log holds the question, so it must be on disk before a wait that can take days.
     let _ = s.log.sync();
     let elsewhere = async {
@@ -1837,7 +1837,7 @@ async fn execute(
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
     let action = token.into_action();
-    crate::outside::before(s, spec, &action, &input);
+    crate::untrusted::before(s, spec, &action, &input);
     crate::lsp::before(rt, s, &action).await;
     let mut profile = s.profile_for(spec);
     let wall = profile.limits.wall;
@@ -1860,7 +1860,7 @@ async fn execute(
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
-    profile.reached = crate::outside::watch(rt, Some(s), spec, &action, &profile);
+    profile.reached = crate::untrusted::watch(rt, Some(s), spec, &action, &profile);
     let (reached, network) = (profile.reached.clone(), profile.network.clone());
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
@@ -1892,7 +1892,7 @@ async fn execute(
     let _ = fwd.await;
     // What runs on in the background is looked at when it ends.
     if !res.as_ref().is_ok_and(|r| r.task_id.is_some()) {
-        crate::outside::after(rt, s, spec, &action, reached.as_ref(), &network, &res);
+        crate::untrusted::after(rt, s, spec, &action, reached.as_ref(), &network, &res);
         if let Some(r) = reached {
             r.release();
         }

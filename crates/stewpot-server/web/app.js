@@ -256,12 +256,12 @@ async function openRequests() {
   return { approvals, questions };
 }
 
-/** Where text from outside came from, in words. */
-const OUTSIDE = {
+/** Where untrusted content came from, in words. */
+const UNTRUSTED = {
   command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
   event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
-  memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
-  schedule: (n) => `the schedule ${n}, set up after outside text was read`, agent: (n) => `the external agent ${n}`,
+  memory: (n) => `memory ${n}, saved after untrusted content was read`, file: (n) => `the file ${n}, changed after untrusted content was read`, session: (n) => `session ${n}, which had read some`,
+  schedule: (n) => `the schedule ${n}, set up after untrusted content was read`, agent: (n) => `the external agent ${n}`,
 };
 /** How the project's checks ended, in the words that the terminal uses too. */
 function checksText(e) {
@@ -298,7 +298,7 @@ function lspText(e) {
   const what = n === 1 ? (e.unsure ? '1 error, perhaps not new' : '1 new error') : e.unsure ? `${n} errors, perhaps not all new` : `${n} new errors`;
   return `Language server ${e.server}: ${what}: ${first.path}:${first.line} ${firstLine(first.message).slice(0, 120)}${n > 1 ? ', and more' : ''}`;
 }
-const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
+const untrustedText = (s) => (UNTRUSTED[s.kind] || ((n) => n))(s.name);
 
 // ------------------------------------------------------------------ agents of other makers
 const EXTERNAL_MODEL = 'external/';
@@ -339,7 +339,7 @@ function approvalTicket(a, done) {
     el('h2', null, who(a), ` wants to use ${toolName(a.tool)}`),
     el('pre', null, a.summary),
     a.reason && el('p', null, el('strong', null, 'Why you are asked: '), a.reason),
-    a.leader && el('p', { class: 'small quiet' }, `${a.leader}, its leader, was asked too. The first answer counts.`),
+    a.lead && el('p', { class: 'small quiet' }, `${a.lead}, its lead agent, was asked too. The first answer counts.`),
     // A command is all in its summary. Anything else is not.
     change ? change.node : Code.sent(a.input, `d${key}`, a.tool !== 'core.shell'),
     mine.when,
@@ -450,8 +450,8 @@ const folderField = (workspaces, value) => [
 const pickField = (label, name, value, options, on) => el('label', null, label, el('select', { name, on }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t))));
 const MODES = [['manual', 'Ask before it changes anything'], ['plan', 'Only read and plan'], ['auto', 'Decide by itself, checked by a second model']];
 const modeField = (value) => pickField('What it may do', 'mode', value, MODES.some(([m]) => m === value) ? MODES : [...MODES, [value, 'Anything, without asking']]);
-const modelField = (value, outside = []) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off', ...(outside.length && { list: 'external-agents' }) }),
-  outside.length > 0 && el('datalist', { id: 'external-agents' }, outside.map((a) => el('option', { value: EXTERNAL_MODEL + a.name }, a.description))));
+const modelField = (value, external = []) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off', ...(external.length && { list: 'external-agents' }) }),
+  external.length > 0 && el('datalist', { id: 'external-agents' }, external.map((a) => el('option', { value: EXTERNAL_MODEL + a.name }, a.description))));
 const numberOr = (v) => (v === '' || v === undefined ? undefined : Number(v));
 
 // ------------------------------------------------------------------ team
@@ -470,13 +470,13 @@ const limitFields = (daily) => {
   return [
     el('label', null, 'Most US dollars a day', el('input', { type: 'number', name: 'cost', min: '0.01', step: '0.01', value: daily?.max_cost_usd ?? '' })),
     el('label', null, 'Most tokens a day', el('input', { type: 'number', name: 'tokens', min: '1', step: '1', value: daily?.max_tokens ?? '' })),
-    el('p', { class: 'small quiet' }, `Leave empty for no limit. Its helpers count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
+    el('p', { class: 'small quiet' }, `Leave empty for no limit. Its subagents count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
   ];
 };
 const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) }; return d.max_cost_usd || d.max_tokens ? d : undefined; };
 
 async function newAgent() {
-  const outside = await externalAgents();
+  const external = await externalAgents();
   const { workspaces } = await places();
   await ask({
     title: 'New agent', action: 'Create agent',
@@ -485,7 +485,7 @@ async function newAgent() {
       el('label', null, 'What is it for?', el('textarea', { name: 'description', rows: 3 }), el('span', { class: 'small quiet' }, 'The agent reads this too.')),
       folderField(workspaces),
       modeField('manual'),
-      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField('', outside), limitFields())),
+      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField('', external), limitFields())),
     ],
     work: async (f) => {
       await call('agent/create', {
@@ -513,9 +513,9 @@ const team = {
   load: async () => {
     const [{ members }, { agents }] = await Promise.all([call('agent/team'), call('agent/list')]);
     const models = agents.map((a) => [a.spec.name, a.spec.session.model || '']);
-    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), outside: Object.fromEntries(models.filter(([, m]) => m.startsWith(EXTERNAL_MODEL)).map(([n, m]) => [n, m.slice(EXTERNAL_MODEL.length)])) };
+    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), external: Object.fromEntries(models.filter(([, m]) => m.startsWith(EXTERNAL_MODEL)).map(([n, m]) => [n, m.slice(EXTERNAL_MODEL.length)])) };
   },
-  draw: ({ members, daily, outside }) => {
+  draw: ({ members, daily, external }) => {
     const limit = (m) => {
       const d = daily[m.name] || {};
       const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })].filter(Boolean);
@@ -529,17 +529,17 @@ const team = {
     };
     const row = (m, depth) => {
       const s = agentState(m);
-      const leads = members.some((x) => x.leader === m.name);
+      const leads = members.some((x) => x.lead === m.name);
       const step = m.state === 'paused' || m.state === 'stopped' ? ['Resume', 'agent/resume'] : ['Pause', 'agent/pause'];
       const li = el('li', null, el('div', { class: 'agent' },
         pot(s.look, s.text),
         el('div', { class: 'wrap' },
-          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.leader}`), outside[m.name] && el('small', { class: 'quiet' }, `, the external agent ${outside[m.name]}`)),
+          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.lead}`), external[m.name] && el('small', { class: 'quiet' }, `, the external agent ${external[m.name]}`)),
           el('p', null, el('span', { class: s.hot ? 'hot' : 'quiet' }, s.text), m.state === 'active' && el('span', { class: 'quiet' }, lasting(m.since))),
           m.detail && m.state === 'active' && el('p', { class: 'small' }, firstLine(m.detail)),
           m.tasks.map((t) => el('p', { class: 'small' }, `Task ${t}`)),
-          m.workers.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.workers.length, 'helper')}: ${m.workers.map((w) => w.name).join(', ')}`)),
-        el('div', { class: 'cost small' }, outside[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(m)),
+          m.subagents.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.subagents.length, 'subagent')}: ${m.subagents.map((s) => s.name).join(', ')}`)),
+        el('div', { class: 'cost small' }, external[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(m)),
         el('div', { class: 'row' },
           button('Limits', setLimits(m.name), 'plain', `l${m.name}`),
           button(step[0], set(m, step[1], false), '', `p${m.name}`),
@@ -552,10 +552,10 @@ const team = {
       if (seen.has(m.name)) return;
       seen.add(m.name);
       rows.push(row(m, depth));
-      members.filter((x) => x.leader === m.name).forEach((x) => add(x, depth + 1));
+      members.filter((x) => x.lead === m.name).forEach((x) => add(x, depth + 1));
     };
-    members.filter((m) => !members.some((x) => x.name === m.leader)).forEach((m) => add(m, 0));
-    members.forEach((m) => add(m, 0)); // leaders in a circle
+    members.filter((m) => !members.some((x) => x.name === m.lead)).forEach((m) => add(m, 0));
+    members.forEach((m) => add(m, 0)); // lead agents in a circle
     const active = members.filter((m) => m.state === 'active');
     const pauseAll = async () => {
       await call('agent/pause_all');
@@ -591,14 +591,14 @@ const sessions = {
   draw: ({ sessions: all, workspaces }) => {
     const start = async () => {
       let made = null;
-      const outside = await externalAgents();
+      const external = await externalAgents();
       const f = await ask({
         title: 'Start a session', action: 'Start session',
         fields: [
           folderField(workspaces),
           el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
-          outside.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), outside.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.protocol === 'a2a' ? ' (on another computer)' : a.sandboxed ? '' : ' (without a sandbox)'}`)))),
-          outside.length > 0 && el('p', { class: 'small quiet' }, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
+          external.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), external.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.protocol === 'a2a' ? ' (on another computer)' : a.sandboxed ? '' : ' (without a sandbox)'}`)))),
+          external.length > 0 && el('p', { class: 'small quiet' }, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
           el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'own' }), el('span', null, 'Work in its own copy of the folder', el('span', { class: 'small quiet' }, 'The folder stays as it is until you bring the changes back.'))),
           el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
         ],
@@ -694,7 +694,7 @@ function sessionScreen(id) {
       info.parent?.kind === 'replay' && ['A second run of ', el('a', { href: `#/session/${info.parent.session_id}` }, 'this session'), '.'],
       info.copy && ['Works in ', el('a', { href: `#/copy/${info.copy.copy_id}` }, 'its own copy'), ' of the project.'],
       info.external_agent && [`The external agent ${info.external_agent.name} works here. ${heldBy(info.external_agent)}`],
-      info.untrusted?.length > 0 && [button('Has read text from outside', () => outsideDialog(info.untrusted), 'plain')],
+      info.untrusted?.length > 0 && [button('Has read untrusted content', () => untrustedDialog(info.untrusted), 'plain')],
     ].filter(Boolean);
     facts.replaceChildren(...said.flatMap((x, i) => (i ? [' ', ...x] : x)));
     facts.hidden = !said.length;
@@ -768,8 +768,8 @@ function sessionScreen(id) {
       note({ accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question');
     },
     'message.received': (e) => note(`Message from ${e.from}: ${e.text}`),
-    'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
-    'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
+    'subagent.started': (e) => note(`Started subagent ${e.name}: ${firstLine(e.task)}`),
+    'subagent.finished': (e) => note(`Subagent ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
     'lsp.diagnostics': (e) => { const text = lspText(e); if (text) note(text, e.errors.length > 0); },
     'checks.started': (e) => note(`Checking: ${e.names.join(', ')}`),
@@ -781,7 +781,7 @@ function sessionScreen(id) {
     'setup.finished': (e) => note(setupText(e), e.results.some((r) => r.outcome !== 'succeeded')),
     'context.untrusted': (e) => {
       if (!(info.untrusted || []).some((x) => x.kind === e.source.kind && x.name === e.source.name)) info.untrusted = [...(info.untrusted || []), e.source];
-      note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);
+      note(`Read untrusted content: ${untrustedText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);
     },
     'session.started': (e) => { if (e.telemetry) note(`The administrator of this computer has telemetry${e.telemetry.content ? ' with prompts, answers and what tools read and write' : ', without prompts or answers,'} sent to ${e.telemetry.host}.`); },
     'network.refused': (e) => note(`A command could not reach ${e.host}: closed by ${e.rule}.`),
@@ -896,9 +896,9 @@ function tell(title, ...body) {
   d.showModal();
 }
 
-const outsideDialog = (sources) => tell('Text from outside',
+const untrustedDialog = (sources) => tell('Untrusted content',
   el('p', null, 'This session has read words that did not come from you. They could try to steer it, so risky actions are checked more strictly from then on, as your settings say.'),
-  el('ul', { class: 'paths', tabIndex: 0, 'aria-label': 'Where it came from' }, sources.map((s) => el('li', null, outsideText(s)))),
+  el('ul', { class: 'paths', tabIndex: 0, 'aria-label': 'Where it came from' }, sources.map((s) => el('li', null, untrustedText(s)))),
   el('p', { class: 'small quiet' }, 'The session keeps this mark. Files it changed since are marked too: ', el('a', { href: '#/untrusted', on: { click: () => $('ask').close() } }, 'see those files'), '.'));
 
 function sessionOptions(info) {
@@ -1308,9 +1308,9 @@ const review = (id) => {
   };
 };
 
-// ------------------------------------------------------------------ files with text from outside
+// ------------------------------------------------------------------ files with untrusted content
 const untrusted = {
-  title: 'Outside text',
+  title: 'Untrusted content',
   load: async () => { const [{ files }, { workspaces }] = await Promise.all([call('untrusted/list'), places()]); return { files, workspaces }; },
   draw: ({ files, workspaces }) => {
     const roots = [...workspaces].sort((a, b) => b.length - a.length);
@@ -1337,11 +1337,11 @@ const untrusted = {
       el('ul', { class: 'list' }, list.slice(0, 500).map((f) => el('li', { class: 'entry' }, el('span', { class: 'wrap' }, root && f !== root ? f.slice(root.replace(/[\\/]$/, '').length + 1) : f), button('Forget', forget([f], root), 'plain', f)))),
       list.length > 500 && el('p', { class: 'small quiet' }, `and ${list.length - 500} more`));
     return [
-      head('Outside text'),
-      el('p', null, 'These files were changed by a session that had read text from outside, such as a web page. What they hold may come from there, so a session that reads one is checked more strictly too.'),
+      head('Untrusted content'),
+      el('p', null, 'These files were changed by a session that had read untrusted content, such as a web page. What they hold may come from there, so a session that reads one is checked more strictly too.'),
       el('br'),
       files.length ? [...groups].map(([root, list]) => part(root, list))
-        : el('div', { class: 'empty' }, el('h2', null, 'No files are marked'), el('p', null, 'When a session changes files after it read text from outside, they show up here.')),
+        : el('div', { class: 'empty' }, el('h2', null, 'No files are marked'), el('p', null, 'When a session changes files after it read untrusted content, they show up here.')),
     ];
   },
 };
@@ -1350,7 +1350,7 @@ const folderOf = (path) => path.replace(/[\\/][^\\/]*$/, '') || '/';
 // ------------------------------------------------------------------ tasks
 const tasks = {
   title: 'Tasks',
-  load: async () => ({ ...(await call('board/list')), ...(await places()) }),
+  load: async () => ({ ...(await call('shared_task/list')), ...(await places()) }),
   draw: ({ tasks: all, workspaces, agents }) => {
     const add = async () => {
       const f = await ask({
@@ -1363,7 +1363,7 @@ const tasks = {
         ],
       });
       if (!f) return;
-      const t = await call('board/add', { title: f.title, details: f.details, workspace: f.workspace, assignee: f.assignee || undefined });
+      const t = await call('shared_task/add', { title: f.title, details: f.details, workspace: f.workspace, assignee: f.assignee || undefined });
       toast(`Added task ${t.id}`);
       refresh();
     };
@@ -1372,11 +1372,11 @@ const tasks = {
       const state = t.state === 'done' ? `Done by ${t.claimed_by || 'someone'}` : t.state === 'claimed' ? `${t.claimed_by} is on it` : waits.length ? `Waits for ${waits.join(', ')}` : t.assignee ? `Ready for ${t.assignee}` : 'Ready for anyone';
       const remove = async () => {
         if (!(await ask({ title: `Remove task ${t.id}?`, body: el('p', { class: 'wrap' }, t.title), action: 'Remove task', danger: true }))) return;
-        await call('board/remove', { id: t.id });
+        await call('shared_task/remove', { id: t.id });
         toast(`Removed task ${t.id}`);
         refresh();
       };
-      const release = async () => { await call('board/release', { id: t.id }); toast(`Task ${t.id} is free again`); refresh(); };
+      const release = async () => { await call('shared_task/release', { id: t.id }); toast(`Task ${t.id} is free again`); refresh(); };
       return el('li', { class: 'stack' },
         el('div', { class: 'entry' }, el('h3', { class: 'wrap' }, `${t.id}  ${t.title}`), el('span', { class: t.state === 'done' ? 'small good' : t.state === 'claimed' ? 'small hot' : 'small quiet' }, state)),
         t.details && el('p', { class: 'small text' }, t.details),
@@ -1621,7 +1621,7 @@ const schedules = {
         el('p', null, sayWhen(spec)),
         el('p', { class: 'quiet' }, paused ? `Paused since ${moment(paused)}` : next ? `Next: ${moment(next)}` : 'Does not run again')),
       el('p', { class: 'text' }, spec.prompt),
-      untrusted && el('p', { class: 'small wrap' }, `Text from outside may be behind these words: ${untrusted.map(outsideText).join('; ')}. Its runs are checked more strictly.`),
+      untrusted && el('p', { class: 'small wrap' }, `Untrusted content may be behind these words: ${untrusted.map(untrustedText).join('; ')}. Its runs are checked more strictly.`),
       el('p', { class: 'small quiet wrap' }, `In ${short(spec.workspace)}${spec.resume ? `, in the session of ${spec.resume}` : ''}. ${{ manual: 'It asks before it changes anything.', plan: 'It only reads and plans.', auto: 'It decides by itself, checked by a second model.' }[spec.mode] || 'It does anything without asking.'}`),
       history.length > 0 ? el('details', { 'data-key': `h${spec.name}` },
         el('summary', null, 'Last run ', ago(history[0].at), history[0].outcome !== 'ok' && el('span', { class: history[0].outcome === 'failed' ? 'bad' : 'quiet' }, `, ${outcome(history[0]).toLowerCase()}`)),
@@ -1765,9 +1765,9 @@ const settings = {
   },
 };
 
-// ------------------------------------------------------------------ notices
-// Whether this browser shows notices outside the page. Each browser decides for itself.
-const outside = () => 'Notification' in window && Notification.permission === 'granted' && localStorage.getItem('notices') === 'on';
+// ------------------------------------------------------------------ notifications
+// Whether this browser shows notifications outside the page. Each browser decides for itself.
+const desktop = () => 'Notification' in window && Notification.permission === 'granted' && (localStorage.getItem('notifications') ?? localStorage.getItem('notices')) === 'on';
 
 // Web Push: this browser is told while the app is closed. The browser's maker passes the messages on.
 const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -1823,7 +1823,7 @@ function pushPart(p) {
   const choose = async () => {
     const box = (name, text, on) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name, checked: on }), el('span', null, text));
     const f = await ask({
-      title: 'Notices on this device', action: p.on ? 'Save' : 'Turn on',
+      title: 'Notifications on this device', action: p.on ? 'Save' : 'Turn on',
       body: el('p', null, 'They come through the company that makes this browser. It learns when there is one, but cannot read it.'),
       fields: [
         el('fieldset', null, el('legend', null, 'Tell me when'), KINDS.map(([k, text]) => box(k, text, p.kinds.includes(k)))),
@@ -1831,47 +1831,47 @@ function pushPart(p) {
       ],
       work: (v) => startPush(p.key, { kinds: KINDS.map(([k]) => k).filter((k) => v[k]), names: !!v.names }, p.on),
     });
-    if (f) { toast(p.on ? 'Saved' : 'This device gets notices, also when Stewpot is closed'); refresh(true); }
+    if (f) { toast(p.on ? 'Saved' : 'This device gets notifications, also when Stewpot is closed'); refresh(true); }
   };
-  const stop = async () => { await endPush(); toast('This device gets no more notices when Stewpot is closed'); refresh(true); };
+  const stop = async () => { await endPush(); toast('This device gets no more notifications when Stewpot is closed'); refresh(true); };
   return [
     el('h2', null, 'When Stewpot is closed'),
-    el('p', { class: 'quiet' }, p.on ? 'This device gets notices.' : 'This device gets no notices.'),
+    el('p', { class: 'quiet' }, p.on ? 'This device gets notifications.' : 'This device gets no notifications.'),
     el('br'),
-    el('div', { class: 'row' }, p.on ? [button('Choose which ones', choose, '', 'push'), button('Turn off', stop, 'danger', 'push-off')] : button('Get notices on this device', choose, 'main', 'push')),
+    el('div', { class: 'row' }, p.on ? [button('Choose which ones', choose, '', 'push'), button('Turn off', stop, 'danger', 'push-off')] : button('Get notifications on this device', choose, 'main', 'push')),
     el('br'),
   ];
 }
 if (canPush) navigator.serviceWorker.addEventListener('message', (e) => { if (String(e.data?.page).startsWith('#/')) location.hash = e.data.page; });
 
-const noticeLink = (n) => (n.session_id ? `#/session/${encodeURIComponent(n.session_id)}` : '#/notices');
-const notices = {
-  title: 'Notices',
-  load: async () => { const [d, here] = await Promise.all([call('notice/list'), pushState()]); return { ...d, here }; },
+const notificationLink = (n) => (n.session_id ? `#/session/${encodeURIComponent(n.session_id)}` : '#/notifications');
+const notifications = {
+  title: 'Notifications',
+  load: async () => { const [d, here] = await Promise.all([call('notification/list'), pushState()]); return { ...d, here }; },
   draw: (d) => {
     const turn = (on) => async () => {
       if (on && (await Notification.requestPermission()) !== 'granted') throw new Error('The browser does not allow it. You can change that in its settings for this site.');
-      localStorage.setItem('notices', on ? 'on' : 'off');
-      toast(on ? 'This browser shows notices while Stewpot is open in it' : 'This browser shows no more notices outside the page');
+      localStorage.setItem('notifications', on ? 'on' : 'off');
+      toast(on ? 'This browser shows notifications while Stewpot is open in it' : 'This browser shows no more notifications outside the page');
       refresh(true);
     };
-    const to = d.webhook && (d.webhook.disabled ? `Sending to ${d.webhook.host} stopped, because the receiver wants no more.` : `Notices are ${d.web ? 'also ' : ''}sent to ${d.webhook.host}.`);
+    const to = d.webhook && (d.webhook.disabled ? `Sending to ${d.webhook.host} stopped, because the receiver wants no more.` : `Notifications are ${d.web ? 'also ' : ''}sent to ${d.webhook.host}.`);
     const sent = (n) => n.delivery && { pending: n.delivery.tries ? `Not sent yet, tried ${n.delivery.tries} times: ${n.delivery.error}` : 'Being sent', failed: `Could not be sent: ${n.delivery.error}`, delivered: 'Sent' }[n.delivery.state];
     return [
-      head('Notices'),
-      el('p', null, d.web ? `This app tells you when an agent needs you, a scheduled run fails or a limit is reached${d.kinds.includes('agent_completed') ? ', and when longer work is over' : ''}.` : 'Notices in the open app are off. To turn them on, run this on the computer that runs Stewpot:', to && ` ${to}`),
+      head('Notifications'),
+      el('p', null, d.web ? `This app tells you when an agent needs you, a scheduled run fails or a limit is reached${d.kinds.includes('agent_completed') ? ', and when longer work is over' : ''}.` : 'Notifications in the open app are off. To turn them on, run this on the computer that runs Stewpot:', to && ` ${to}`),
       el('br'),
-      !d.web && el('pre', null, 'stewpot notices app on'),
-      d.web && 'Notification' in window && [outside() ? button('Stop showing them outside this page', turn(false), '', 'outside') : button('Also show them outside this page', turn(true), 'main', 'outside'), el('br')],
+      !d.web && el('pre', null, 'stewpot notifications app on'),
+      d.web && 'Notification' in window && [desktop() ? button('Stop showing them outside this page', turn(false), '', 'outside') : button('Also show them outside this page', turn(true), 'main', 'outside'), el('br')],
       el('br'),
       pushPart(d.here),
-      d.notices.length ? el('ul', { class: 'list' }, d.notices.map((n) => el('li', null, el('a', { class: 'open', href: noticeLink(n) },
+      d.notifications.length ? el('ul', { class: 'list' }, d.notifications.map((n) => el('li', null, el('a', { class: 'open', href: notificationLink(n) },
         el('h3', null, n.message), el('p', { class: 'small quiet' }, [ago(n.created_at), sent(n)].filter(Boolean).join('. ')))))) : el('p', { class: 'quiet' }, 'Nothing yet.'),
     ];
   },
 };
 
-/** Notices that were there when the page opened are not news. */
+/** Notifications that were there when the page opened are not news. */
 let known = null;
 /** Says which session the user has before them, so that nobody tells them it is done. */
 let watching = null, saidAt = 0;
@@ -1881,23 +1881,23 @@ function sayWatching() {
   if (now === watching && (!now || Date.now() - saidAt < 20000)) return;
   watching = now;
   saidAt = Date.now();
-  raw('notice/watching', now ? { session_id: now } : {}).catch(() => { watching = null; });
+  raw('notification/watching', now ? { session_id: now } : {}).catch(() => { watching = null; });
 }
 async function news() {
-  const d = await call('notice/list').catch(() => null);
+  const d = await call('notification/list').catch(() => null);
   if (!d) return;
-  const fresh = known && d.web ? d.notices.filter((n) => !known.has(n.id) && (d.kinds.includes(n.notification_type) || n.notification_type === 'test')).reverse() : [];
-  known = new Set(d.notices.map((n) => n.id));
+  const fresh = known && d.web ? d.notifications.filter((n) => !known.has(n.id) && (d.kinds.includes(n.notification_type) || n.notification_type === 'test')).reverse() : [];
+  known = new Set(d.notifications.map((n) => n.id));
   const here = !document.hidden && document.hasFocus();
   for (const n of fresh) {
-    if (here && location.hash === noticeLink(n)) continue;
+    if (here && location.hash === notificationLink(n)) continue;
     toast(n.message);
     // With Web Push, the browser shows it by itself.
-    if (here || !outside() || (canPush && await subscription().catch(() => null))) continue;
+    if (here || !desktop() || (canPush && await subscription().catch(() => null))) continue;
     // The same tag in every tab, so that the system shows it once. Chrome on Android refuses this.
     try {
       const shown = new Notification('Stewpot', { body: clean(n.message), tag: n.id, icon: '/mark.svg' });
-      shown.onclick = () => { window.focus(); location.hash = noticeLink(n); shown.close(); };
+      shown.onclick = () => { window.focus(); location.hash = notificationLink(n); shown.close(); };
     } catch { /* the toast is there */ }
   }
 }
@@ -1905,9 +1905,9 @@ async function news() {
 const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
 
 // ------------------------------------------------------------------ screens
-const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts, memory, untrusted, notices, settings, devices, more };
+const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts, memory, untrusted, notifications, settings, devices, more };
 /** Screens that a phone shows under More. */
-const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notices', 'settings', 'devices'];
+const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notifications', 'settings', 'devices'];
 /** Screens about one thing. */
 const ONE = { artifact, copy, review, rewind };
 let screen = null, shown = '', round = 0, waitingCount = 0;

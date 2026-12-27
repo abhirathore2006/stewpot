@@ -82,7 +82,7 @@ the folder, and runs and writes nothing. Other tools that make copies or worktre
 | `timeout` | Seconds, 600 by default and at most 3600. The time also counts against the time limit of the turn |
 | `env` | Variables. `STEWPOT_ROOT_PATH` always has the folder of the project itself, which the command can read and not change |
 | `sandbox` | Hosts it may reach, and folders it may read or write besides the copy: `{ network = [], read = [], write = [] }`. Only in your file or the administrator's |
-| `after_untrusted` | `true` keeps its network also after text from outside, see below. Only in your file or the administrator's |
+| `after_untrusted` | `true` keeps its network also after untrusted content, see below. Only in your file or the administrator's |
 | `enabled` | `false` turns off one of this name |
 
 Several run one after the other, by name. If one fails, the others run all the same.
@@ -123,7 +123,7 @@ short by a crash, you are asked about every file of that copy.
   network = ["registry.npmjs.org"]
   ```
 - It runs in the sandbox, with your deny rules, the network rules and the limits, and what it prints is [masked](masking.md).
-- After [text from outside](outside-text.md) it gets no network, and without a sandbox it does not run. This is so when the session has read such text, and when any
+- After [untrusted content](untrusted-content.md) it gets no network, and without a sandbox it does not run. This is so when the session has read such text, and when any
   file of the project may hold some, because a session that had read some wrote it. An install can run every file of a project, so none is left out. The line then says which file. Look at it, and
   `stewpot untrusted forget` it. Most sessions
   have read nothing before their first turn, but a subagent counts as having read what its parent had. With `after_untrusted = true` under its name you say beforehand that it may; at the level `ask` that does not count either.

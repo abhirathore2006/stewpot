@@ -82,7 +82,7 @@ What it reports it did is shown as "did by itself", with the command or the file
 it. Some agents report a call as soon as their model begins to write it. Such a call is shown when the agent says what it is, or
 when it ends. Its changes to files are found by comparing the project before and after, so [going back](rewind.md) covers them.
 
-Everything it says counts as [text from outside](outside-text.md). It gets none of Stewpot's keys, and of your environment only
+Everything it says counts as [untrusted content](untrusted-content.md). It gets none of Stewpot's keys, and of your environment only
 `PATH`, `HOME`, the locale and the like, and what `env` says. The project's folder and your words are all it is told.
 
 ### What its commands can read
@@ -175,7 +175,7 @@ No sandbox holds it, and it can do nothing on your computer. What matters is wha
 
 - **Every message to it goes through your rules** as the tool `external.send`, and is shown to you before it is sent. To allow
   it always, add `{ id = "far", match = "host", host = "agents.example.com" }` to `allow`. A deny rule for the host stops it.
-- If the session has read [text from outside](outside-text.md), or another agent wrote the words, you are asked in spite of such
+- If the session has read [untrusted content](untrusted-content.md), or another agent wrote the words, you are asked in spite of such
   a rule, because something else may be behind them. The agent's own earlier answers do not count for what you type yourself.
 - It gets the words, its key, how deep agents are nested, and the trace if telemetry is on. Not your name, the project, its
   folder or the session's ID. So say in the task what it has to know; it cannot read your files.

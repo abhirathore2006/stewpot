@@ -102,9 +102,9 @@ impl Tool for HistoryTool {
         let hits = hits.await.map_err(|e| ToolError::Failed(e.to_string()))?;
         // The answers of a session can repeat what it read.
         let from: std::collections::BTreeMap<SessionId, String> = hits.iter().take(limit).map(|x| (x.id.clone(), x.session.clone())).collect();
-        let marked = tokio::task::spawn_blocking(move || from.into_iter().filter(|(id, _)| rt2.meta(id).is_none_or(|m| crate::outside::was_marked(&rt2, &m))).collect::<Vec<_>>());
+        let marked = tokio::task::spawn_blocking(move || from.into_iter().filter(|(id, _)| rt2.meta(id).is_none_or(|m| crate::untrusted::was_marked(&rt2, &m))).collect::<Vec<_>>());
         for (_, name) in marked.await.map_err(|e| ToolError::Failed(e.to_string()))? {
-            h.session.mark(stewpot_protocol::OutsideKind::Session, &name);
+            h.session.mark(stewpot_protocol::UntrustedKind::Session, &name);
         }
         let short = |s: &str| match s.char_indices().nth(SHOWN) {
             Some((i, _)) => format!("{}…", &s[..i]),

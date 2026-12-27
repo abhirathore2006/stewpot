@@ -92,7 +92,7 @@ pub struct RunArgs {
     /// Your own guidance for the auto-mode reviewer, e.g. "never touch the infra folder".
     #[arg(long, value_name = "TEXT")]
     pub reviewer_guidance: Option<String>,
-    /// What happens to risky calls after text from outside was read: off, review or ask
+    /// What happens to risky calls after untrusted content was read: off, review or ask
     /// (default: from config, or review).
     #[arg(long, value_name = "HOW", value_parser = ["off", "review", "ask"])]
     pub after_untrusted: Option<String>,
@@ -373,22 +373,22 @@ impl Client {
             if opts.json {
                 println!("{}", serde_json::to_string(&e)?);
             }
-            if let EventKind::SubagentStarted { child, .. } = &e.kind {
+            if let EventKind::SubagentStarted { subagent, .. } = &e.kind {
                 // Its approval requests arrive on its own session.
-                self.call("events/subscribe", json!({"session_id": child, "from_seq": 1})).await?;
+                self.call("events/subscribe", json!({"session_id": subagent, "from_seq": 1})).await?;
             }
-            if let EventKind::ApprovalRequested { request_id, tool, input, reason, leader, .. } = &e.kind {
+            if let EventKind::ApprovalRequested { request_id, tool, input, reason, lead, .. } = &e.kind {
                 let decision = if !self.still_open(request_id).await? {
                     None
                 } else if opts.approve_all {
                     Some("allow_once".to_string())
                 } else {
-                    self.ask(request_id, tool, input, reason, leader.as_deref(), &mut at_line_start).await?
+                    self.ask(request_id, tool, input, reason, lead.as_deref(), &mut at_line_start).await?
                 };
                 if let Some(decision) = decision {
                     let answer = json!({"session_id": e.session_id, "request_id": request_id, "decision": decision});
                     match self.try_call("approval/respond", answer).await? {
-                        // Its leader, or the owner on another device, answered a moment earlier.
+                        // Its lead agent, or the owner on another device, answered a moment earlier.
                         Err(e) if e.kind() == ErrorCode::NotFound => {}
                         r => _ = r.map_err(|e| anyhow!("{}", e.message))?,
                     }
@@ -420,8 +420,8 @@ impl Client {
         }
     }
 
-    /// Ask the user about a call. `None` means its leader, or the time limit, settled it first.
-    async fn ask(&mut self, request: &str, tool: &str, input: &Value, reason: &str, leader: Option<&str>, at_line_start: &mut bool) -> Result<Option<String>> {
+    /// Ask the user about a call. `None` means its lead agent, or the time limit, settled it first.
+    async fn ask(&mut self, request: &str, tool: &str, input: &Value, reason: &str, lead: Option<&str>, at_line_start: &mut bool) -> Result<Option<String>> {
         if !*at_line_start {
             eprintln!();
             *at_line_start = true;
@@ -433,7 +433,7 @@ impl Client {
             eprintln!("  {k}: {}", v.replace('\n', "\n    "));
         }
         eprintln!("  {}", self.term.dim(&clean(reason)));
-        if let Some(l) = leader {
+        if let Some(l) = lead {
             eprintln!("  {}", self.term.dim(&format!("{} was asked too", clean(l))));
         }
         let mut typing = true;
@@ -447,7 +447,7 @@ impl Client {
             let line = tokio::select! {
                 line = self.input.get_or_insert_with(stdin_lines).recv(), if typing => line,
                 _ = tokio::signal::ctrl_c() => bail!(self.left()),
-                n = self.rx.recv(), if leader.is_some() || self.backend.remote().is_some() => {
+                n = self.rx.recv(), if lead.is_some() || self.backend.remote().is_some() => {
                     let n = n.ok_or_else(|| anyhow!("engine stopped"))?;
                     if n.method == LINK {
                         // The question stays open there, and an answer waits for the link.
@@ -466,7 +466,7 @@ impl Client {
                 }
             };
             let Some(line) = line else {
-                if let Some(l) = leader {
+                if let Some(l) = lead {
                     eprintln!("\n  {}", self.term.dim(&format!("no input: waiting for {}", clean(l))));
                     (typing, prompt) = (false, false);
                     continue;
@@ -721,7 +721,7 @@ impl Client {
             EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", clean(&change.path)))),
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
             EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
-            EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", outside(source, *after_untrusted)))),
+            EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", read_untrusted(source, *after_untrusted)))),
             EventKind::NetworkRefused { host, rule } => line(t.dim(&format!("  {}", not_reached(host, rule)))),
             EventKind::GuardrailChecked { at, tool, results, .. } => {
                 if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
@@ -873,14 +873,14 @@ pub fn external_call(input: &Value) -> String {
     clean(&std::iter::once(title).chain(files).collect::<Vec<_>>().join(" "))
 }
 
-/// That text from outside came into the context, and what it changes.
-pub fn outside(source: &stewpot_protocol::OutsideSource, then: AfterUntrusted) -> String {
+/// That untrusted content came into the context, and what it changes.
+pub fn read_untrusted(source: &stewpot_protocol::UntrustedSource, then: AfterUntrusted) -> String {
     let then = match then {
         AfterUntrusted::Off => "",
         AfterUntrusted::Review => ". Risky calls are checked more strictly now",
         AfterUntrusted::Ask => ". A person is asked about every risky call now",
     };
-    format!("Read text from outside: {}{then}.", fit(&clean(&source.to_string()), 200))
+    format!("Read untrusted content: {}{then}.", fit(&clean(&source.to_string()), 200))
 }
 
 /// `stewpot run`.

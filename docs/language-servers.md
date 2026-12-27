@@ -103,7 +103,7 @@ A language server is not a reader that does nothing: it runs build scripts, macr
   ```
 
   `write` and `off = true` are there too, as for [MCP servers](mcp.md).
-- **After text from outside** came into the session, into another open session in the same folder, or into a file of the project, no
+- **After untrusted content** came into the session, into another open session in the same folder, or into a file of the project, no
   server there has network: one that runs with it is ended at once and starts again without. A command counts as soon as it reaches a host, not when it
   ends, and with open network (`"*"`) before it starts. A call of an MCP server counts before it is made. So where commands may use the
   network, expect servers to lose theirs with the first `git pull` or download. `stewpot lsp test` follows the same rule, and says so.
@@ -111,10 +111,10 @@ A language server is not a reader that does nothing: it runs build scripts, macr
 - **Without a sandbox**, on Windows or with `off = true`, nobody sees where a server gets its words from. So the first thing that it
   says marks the session, and from then on none runs there without a sandbox. To keep using one, you have to set `after_untrusted = "off"`.
 - **What this does not see:** what the [setup of a copy](copies.md), your hooks and programs that you run yourself fetch, and what an MCP
-  server writes before a session calls it. Another Stewpot process, such as `stewpot run` beside the service, notices text from outside
+  server writes before a session calls it. Another Stewpot process, such as `stewpot run` beside the service, notices untrusted content
   only when it next starts or uses its server.
-- **What it says can be text from outside.** Once a server reached a host, or any file of the project holds [such
-  text](outside-text.md), its errors, descriptions and messages mark the session, because an error in one file can quote another and does not
+- **What it says can be untrusted content.** Once a server reached a host, or any file of the project holds [such
+  text](untrusted-content.md), its errors, descriptions and messages mark the session, because an error in one file can quote another and does not
   say so. Only places, for `definition` and `references`, count by the files that they name: Stewpot reads those lines itself.
 - **What it says** is data for the agent, [masked](masking.md) and limited in size, number and nesting. Addresses of files are read strictly. A place
   in a file that a deny rule closes is not shown. Of a place outside the project only the path is shown, not what is there.
@@ -141,6 +141,6 @@ administrator's count. `lsp = false` under `[flags]` turns the others off.
 ## What it does not do
 
 - It does not rename or repair anything. The agent changes files with its own tools.
-- Without a sandbox, as on Windows, nothing holds a server to what is said above but the rules about trust and outside text.
+- Without a sandbox, as on Windows, nothing holds a server to what is said above but the rules about trust and untrusted content.
 - On errors that a server reports by itself and slowly, as rust-analyzer does with those of the compiler, a step waits no longer
   than the timeout. In a large project most of them come after a later step.

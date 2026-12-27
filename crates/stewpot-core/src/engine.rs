@@ -69,14 +69,14 @@ pub struct EngineConfig {
     pub store: Option<Arc<dyn crate::store::Store>>,
     /// Opens the databases and object storage that `[storage]` in the config can name.
     pub backends: Option<Arc<dyn crate::interfaces::Backends>>,
-    /// Sends notices to the address the user set. `None`: only the web app can show them.
+    /// Sends notifications to the address the user set. `None`: only the web app can show them.
     pub webhooks: Option<Arc<dyn crate::interfaces::WebhookSender>>,
     /// Reaches browsers while the web app is closed. `None`: nothing does.
     pub push: Option<Arc<dyn crate::interfaces::PushSender>>,
-    /// How long an approval request waits before the user gets a notice.
-    pub notice_delay: std::time::Duration,
-    /// Work that was over sooner than this makes no notice.
-    pub notice_worth: std::time::Duration,
+    /// How long an approval request waits before the user gets a notification.
+    pub notification_delay: std::time::Duration,
+    /// Work that was over sooner than this makes no notification.
+    pub notification_worth: std::time::Duration,
     /// Telemetry sinks.
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
     /// Extra tools every session may enable by name.
@@ -141,8 +141,8 @@ impl EngineConfig {
             backends: None,
             webhooks: None,
             push: None,
-            notice_delay: std::time::Duration::from_secs(6),
-            notice_worth: std::time::Duration::from_secs(60),
+            notification_delay: std::time::Duration::from_secs(6),
+            notification_worth: std::time::Duration::from_secs(60),
             telemetry: vec![],
             extra_tools: vec![],
             admin: Default::default(),

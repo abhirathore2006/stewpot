@@ -305,30 +305,30 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: ScheduleRef = params(p)?;
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
         }
-        m if m.starts_with("notice/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "notice/list" => ok(crate::notices::list(rt, &client.owner)),
-        "notice/set" => ok(crate::notices::set(rt, &client.owner, params(p)?).await?),
-        "notice/test" => {
-            crate::notices::test(rt, &client.owner).await?;
+        m if m.starts_with("notification/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "notification/list" => ok(crate::notifications::list(rt, &client.owner)),
+        "notification/set" => ok(crate::notifications::set(rt, &client.owner, params(p)?).await?),
+        "notification/test" => {
+            crate::notifications::test(rt, &client.owner).await?;
             ok(Empty {})
         }
-        "notice/watching" => {
-            let session = params::<NoticeWatchingParams>(p)?.session_id;
+        "notification/watching" => {
+            let session = params::<NotificationWatchingParams>(p)?.session_id;
             if let Some(id) = &session {
                 check_visible(rt, client, id)?;
             }
-            crate::notices::watching(rt, &client.client_id, session);
+            crate::notifications::watching(rt, &client.client_id, session);
             ok(Empty {})
         }
         "agent/create" => ok(crate::agents::create(rt, client, params(p)?).await?),
         "agent/list" => ok(crate::agents::list(rt, client)),
         "agent/get" => ok(crate::agents::get(rt, client, &params::<AgentRef>(p)?.name)?),
-        "agent/set_leader" => {
-            let r: AgentSetLeaderParams = params(p)?;
-            ok(crate::agents::lead(rt, client, &r.name, r.leader)?)
+        "agent/set_lead" => {
+            let r: AgentSetLeadParams = params(p)?;
+            ok(crate::agents::lead(rt, client, &r.name, r.lead)?)
         }
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
-        "board/list" | "board/add" | "board/release" | "board/remove" if client.sessions.is_some() => {
+        "shared_task/list" | "shared_task/add" | "shared_task/release" | "shared_task/remove" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
         m if m.starts_with("artifact/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
@@ -384,7 +384,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "untrusted/list" => {
             let r: UntrustedListParams = params(p)?;
             let ws = r.workspace.map(|w| crate::paths::normalize(std::path::Path::new(&w)));
-            ok(UntrustedListResult { files: crate::outside::list(rt, &client.owner, ws.as_deref()) })
+            ok(UntrustedListResult { files: crate::untrusted::list(rt, &client.owner, ws.as_deref()) })
         }
         "untrusted/forget" => {
             let r: UntrustedForgetParams = params(p)?;
@@ -392,17 +392,17 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             if !ws.is_absolute() {
                 return Err(RpcError::invalid_params("the workspace must be an absolute path"));
             }
-            let gone = crate::outside::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
+            let gone = crate::untrusted::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
             ok(UntrustedListResult { files: gone.map_err(|e| RpcError::internal(e.to_string()))? })
         }
         "guardrails/try" => ok(guardrails_try(rt, client, params(p)?).await?),
         "masking/try" => ok(masking_try(rt, client, params(p)?)?),
-        "board/list" => {
-            let r: BoardListParams = params(p)?;
-            ok(BoardListResult { tasks: crate::board::list(rt, &client.owner, r.workspace.as_deref()) })
+        "shared_task/list" => {
+            let r: SharedTaskListParams = params(p)?;
+            ok(SharedTaskListResult { tasks: crate::shared_tasks::list(rt, &client.owner, r.workspace.as_deref()) })
         }
-        "board/add" => {
-            let mut r: BoardAddParams = params(p)?;
+        "shared_task/add" => {
+            let mut r: SharedTaskAddParams = params(p)?;
             let from_program = r.from_program;
             let by = if from_program { "a program" } else { "user" };
             // Agents look under the folder's real path.
@@ -410,15 +410,15 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
                 return Err(RpcError::not_found(format!("there is no agent {a}")));
             }
-            let (t, start) = crate::board::add(rt, &client.owner, by, r, from_program)?;
+            let (t, start) = crate::shared_tasks::add(rt, &client.owner, by, r, from_program)?;
             if start {
-                crate::board::tell(rt, &client.owner, by, 0, &t).await;
+                crate::shared_tasks::tell(rt, &client.owner, by, 0, &t).await;
             }
             ok(t)
         }
-        "board/release" => ok(crate::board::release(rt, &client.owner, None, &params::<BoardRef>(p)?.id, None, |_| true)?),
-        "board/remove" => {
-            crate::board::remove(rt, &client.owner, &params::<BoardRef>(p)?.id)?;
+        "shared_task/release" => ok(crate::shared_tasks::release(rt, &client.owner, None, &params::<SharedTaskRef>(p)?.id, None, |_| true)?),
+        "shared_task/remove" => {
+            crate::shared_tasks::remove(rt, &client.owner, &params::<SharedTaskRef>(p)?.id)?;
             ok(Empty {})
         }
         "agent/team" => ok(crate::team::list(rt, client)),
@@ -475,7 +475,7 @@ async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta,
     }
     m.closed = false;
     let s = open_session(rt, m, OpenKind::Resume { confirm_dangerous }, Some(client.client_id.clone())).await?;
-    crate::outside::enter(rt, &s);
+    crate::untrusted::enter(rt, &s);
     Ok(s)
 }
 
@@ -519,8 +519,8 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         // A client that may not loosen the mode does not get a looser one from config either.
         p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
         p.model = p.model.or(cfg.model);
-        let outside = p.model.as_deref().and_then(crate::external_agents::name_in).and_then(|n| cfg.external_agents.agents.get(n));
-        p.own_copy = p.own_copy.or((cfg.own_copy || outside.is_some_and(|a| a.own_copy)).then_some(true));
+        let external = p.model.as_deref().and_then(crate::external_agents::name_in).and_then(|n| cfg.external_agents.agents.get(n));
+        p.own_copy = p.own_copy.or((cfg.own_copy || external.is_some_and(|a| a.own_copy)).then_some(true));
         if let Some(b) = cfg.budgets {
             p.budgets.fill_from(&b);
         }
@@ -601,7 +601,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     approved(rt, &meta.model)?;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     prepared.taken();
-    crate::outside::enter(rt, &s);
+    crate::untrusted::enter(rt, &s);
     Ok(s.info())
 }
 
@@ -711,13 +711,13 @@ async fn fork_from(
     crate::agent::recover(&s, crate::agent::Cut::Fork);
     // An older log implies marks without holding them.
     let read: Vec<Event> = events.iter().filter(|e| e.seq <= upto).cloned().collect();
-    crate::outside::marks_in(&read).into_iter().for_each(|m| s.mark(m.kind, &m.name));
-    // Its scratch files are those of now, also when it starts from before the outside text.
-    if !crate::outside::marks_in(events).is_empty() {
-        crate::outside::add_files(&*rt.store, &parent.owner, &s.env.scratch, [s.env.scratch.clone()]);
+    crate::untrusted::marks_in(&read).into_iter().for_each(|m| s.mark(m.kind, &m.name));
+    // Its scratch files are those of now, also when it starts from before the untrusted content.
+    if !crate::untrusted::marks_in(events).is_empty() {
+        crate::untrusted::add_files(&*rt.store, &parent.owner, &s.env.scratch, [s.env.scratch.clone()]);
     }
     let _ = s.log.sync();
-    crate::outside::enter(rt, &s);
+    crate::untrusted::enter(rt, &s);
     Ok(s.info())
 }
 
@@ -812,7 +812,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         if let Some(p) = prepared {
             p.taken();
         }
-        crate::outside::enter(rt, &s);
+        crate::untrusted::enter(rt, &s);
         s
     };
     let (put_back, left_out) = match p.tools {
@@ -1174,9 +1174,9 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     let action = to_action("explain", &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
-    let risk = crate::outside::risk(rt, &s, &spec, &action, effect);
-    let taken = risk.as_ref().and_then(|_| crate::outside::taken(&s, &spec, &action, &p.input));
-    let care = crate::outside::care(&s, risk.as_deref(), taken.as_ref());
+    let risk = crate::untrusted::risk(rt, &s, &spec, &action, effect);
+    let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(&s, &spec, &action, &p.input));
+    let care = crate::untrusted::care(&s, risk.as_deref(), taken.as_ref());
     let pol = lock(&s.live).policy.clone().with_care(care);
     let mut asks: Vec<_> = crate::schedule::verdict(&s, &spec, &p.input).into_iter().collect();
     if let Some(why) = plan.person.filter(|_| pol.mode() != stewpot_policy::Mode::Dangerous) {
@@ -1198,7 +1198,7 @@ async fn message_send(rt: &Arc<Runtime>, client: &ClientCtx, p: MessageSendParam
     };
     let message_id = p.message_id.unwrap_or_else(|| new_id("msg"));
     // A session's words count as what it has read. Who wrote any other message is not known.
-    let outside = p.from.as_ref().is_none_or(|f| rt.meta(f).is_none_or(|m| crate::outside::was_marked(rt, &m)));
-    crate::messaging::post(rt, &to.owner, &to, &message_id, &from, &p.text, 0, outside).await.map_err(RpcError::conflict)?;
+    let untrusted = p.from.as_ref().is_none_or(|f| rt.meta(f).is_none_or(|m| crate::untrusted::was_marked(rt, &m)));
+    crate::messaging::post(rt, &to.owner, &to, &message_id, &from, &p.text, 0, untrusted).await.map_err(RpcError::conflict)?;
     Ok(MessageSendResult { message_id })
 }

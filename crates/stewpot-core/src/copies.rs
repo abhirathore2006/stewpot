@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Matcher, PathPattern};
 use stewpot_protocol::{
     CapabilityDecl, ConfigSource, CopyApplyParams, CopyApplyResult, CopyChange, CopyDiffResult, CopyInfo, CopyRef, Effect, EventKind,
-    FileChange, LeftOut, OutsideSource, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, SetupResult, ToolKind, ToolSpec,
+    FileChange, LeftOut, UntrustedSource, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, SetupResult, ToolKind, ToolSpec,
 };
 
 use crate::engine::ClientCtx;
@@ -179,8 +179,8 @@ struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     broken: Vec<SetupResult>,
     /// Where text in their output may come from.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    outside: Vec<OutsideSource>,
+    #[serde(default, alias = "outside", skip_serializing_if = "Vec::is_empty")]
+    untrusted: Vec<UntrustedSource>,
     /// The commands that are over, while others are due.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     done: BTreeSet<String>,
@@ -1085,7 +1085,7 @@ fn record_of(m: &SessionMeta, place: &InCopy) -> Record {
         setup: Setup::Due,
         by_setup: BySetup::default(),
         broken: vec![],
-        outside: vec![],
+        untrusted: vec![],
         done: BTreeSet::new(),
         cut: BTreeSet::new(),
     }
@@ -1342,7 +1342,7 @@ pub(crate) struct Unprepared {
 /// What a session finds in its copy.
 pub(crate) enum Ready {
     /// The setup is over. What of it did not work, and where text in that may come from.
-    Over(Vec<SetupResult>, Vec<OutsideSource>),
+    Over(Vec<SetupResult>, Vec<UntrustedSource>),
     /// This session has to run it.
     Now(Box<Unprepared>),
     /// Another session runs it.
@@ -1355,7 +1355,7 @@ pub(crate) async fn ready(rt: &Arc<Runtime>, place: &InCopy) -> Result<Ready, St
     aside(move || {
         let c = &rt.copies;
         let gone = || say("nothing is known about the copy any more");
-        let over = |r: Record| (r.setup == Setup::Over).then_some(Ready::Over(r.broken, r.outside));
+        let over = |r: Record| (r.setup == Setup::Over).then_some(Ready::Over(r.broken, r.untrusted));
         if let Some(o) = over(c.record(&id)?.ok_or_else(gone)?) {
             return Ok(o);
         }
@@ -1384,7 +1384,7 @@ pub(crate) struct Outcome {
     /// Those that did not work.
     pub broken: Vec<SetupResult>,
     /// Where text in what they printed may come from.
-    pub outside: Vec<OutsideSource>,
+    pub untrusted: Vec<UntrustedSource>,
     /// Some have to run before the next turn.
     pub again: bool,
 }
@@ -1422,9 +1422,9 @@ impl Unprepared {
         self.r.done.extend(o.done);
         self.r.cut.extend(o.cut);
         self.r.broken.extend(o.broken);
-        for from in o.outside {
-            if !self.r.outside.contains(&from) {
-                self.r.outside.push(from);
+        for from in o.untrusted {
+            if !self.r.untrusted.contains(&from) {
+                self.r.untrusted.push(from);
             }
         }
         aside(move || {
@@ -1553,7 +1553,7 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
         let done = rt.copies.apply(&r, &rules, &want, &|_| true)?;
         shared.note(&r.session, &[], done.brought().map(|i| (i.path.clone(), i.mine.clone(), false)))?;
         let files: Vec<String> = done.brought().map(|i| i.path.clone()).collect();
-        crate::outside::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), files.iter().map(String::as_str));
+        crate::untrusted::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), files.iter().map(String::as_str));
         let conflicts = done.items.iter().filter(|i| i.conflict.is_some()).map(|i| i.path.clone()).take(MAX_LISTED).collect();
         note(&rt, &r, EventKind::CopyApplied { copy_id: r.place.id.clone(), files: files.iter().take(MAX_LISTED).cloned().collect(), conflicts });
         Ok(CopyApplyResult { files, changes: changes(&done.items, None, &mask), left_out: short(done.left_out), replaced: done.replaced.map(|p| p.display().to_string()) })
@@ -1764,8 +1764,8 @@ impl Tool for CopyTool {
         let (rt, r) = self.one(&input, &env)?;
         // The subagent may still be at work, so its answer has not told of what it read.
         if let (Some(h), Some(m)) = (crate::extras::current(), rt.meta(&r.session)) {
-            if matches!(act.as_str(), "diff" | "take") && crate::outside::was_marked(&rt, &m) {
-                h.session.mark(stewpot_protocol::OutsideKind::Session, &crate::outside::name_of(&m));
+            if matches!(act.as_str(), "diff" | "take") && crate::untrusted::was_marked(&rt, &m) {
+                h.session.mark(stewpot_protocol::UntrustedKind::Session, &crate::untrusted::name_of(&m));
             }
         }
         let want = wanted(&input);
@@ -1793,7 +1793,7 @@ impl Tool for CopyTool {
                     let texts: BTreeMap<String, String> = before.iter().map(|i| (i.path.clone(), diff(i, &mine, &theirs))).collect();
                     let done = rt.copies.apply(&r, &rules, &want, &|p| ctx.check_write(p).is_ok())?;
                     let took: Vec<&str> = done.brought().map(|i| i.path.as_str()).collect();
-                    crate::outside::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), took);
+                    crate::untrusted::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), took);
                     let hash = |s: &State| match s {
                         State::File { hash, .. } => Some(hash.clone()),
                         _ => None,
@@ -1828,6 +1828,16 @@ mod tests {
 
     fn place(path: &str, of: &[&str]) -> InCopy {
         InCopy { id: "copy_x".into(), path: path.into(), of: of.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// Text of others in a copy that an earlier version made still counts.
+    #[test]
+    fn a_record_of_an_earlier_version_keeps_its_mark() {
+        let old = serde_json::json!({
+            "place": place("/c", &["/p"]), "owner": "o", "session": "s1", "project": "/p", "created_at": "", "ready": true,
+            "config_sources": [], "deny": [], "outside": [{"kind": "command", "name": "npm"}],
+        });
+        assert_eq!(serde_json::from_value::<Record>(old).unwrap().untrusted[0].name, "npm");
     }
 
     #[test]

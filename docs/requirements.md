@@ -454,12 +454,12 @@ Subagents, background work and messages between sessions share two mechanisms: a
 
 ### Subagents
 |ID |Requirement |
-|SUB-1 |A subagent MUST be a child session with its own context, tool set, model and budget. It returns a summary and artifacts to its parent. |
-|SUB-2 |A child’s policy MUST NOT be looser than its parent’s. It inherits the deny list, and its mode is at most as permissive. |
+|SUB-1 |A subagent MUST be a session of its own, a child of the one that started it, with its own context, tool set, model and budget. It returns a summary and artifacts to its parent. |
+|SUB-2 |A subagent’s policy MUST NOT be looser than its parent’s. It inherits the deny list, and its mode is at most as permissive. |
 |SUB-3 |Subagents MUST be definable declaratively (name, description, prompt, tools, model). |
 |SUB-4 |Nesting depth and fan-out MUST be limited by configuration. |
 |SUB-5 |Parallel subagents that edit the same repository SHOULD each work in a separate git worktree. |
-|SUB-6 |Child events MUST link to the parent turn so a client can follow the whole tree. |
+|SUB-6 |Events of a subagent MUST link to the parent turn so a client can follow the whole tree. |
 
 ### Background tasks
 |ID |Requirement |
@@ -599,7 +599,7 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |ID |Requirement |
 |CPS-1 |The administrator, the user and a trusted project MUST be able to name commands that prepare a new copy, with a time limit, variables and the files that say whether a project needs them. |
 |CPS-2 |A command of a project MUST need the same trust as its hooks, and MUST NOT replace one of the user or the administrator. What the administrator locked MUST run. |
-|CPS-3 |They MUST run in the sandbox, with deny rules, masking and limits, and write only in the copy and where the user or the administrator said. The network MUST be closed unless one of them named hosts, and closed after text from outside unless they said otherwise beforehand. |
+|CPS-3 |They MUST run in the sandbox, with deny rules, masking and limits, and write only in the copy and where the user or the administrator said. The network MUST be closed unless one of them named hosts, and closed after untrusted content unless they said otherwise beforehand. |
 |CPS-4 |They MUST be over before the agent starts. How each ended MUST be an event with name, command, outcome, time and output, and MUST be shown. A failure MUST reach the agent as data, and whoever started it. |
 |CPS-5 |They MUST run once in each copy, also when several sessions start in it at the same time. Interrupted ones MUST end with all they started, and run again before the next turn. |
 |CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. When a file comes back that they changed too, that MUST be shown before, and when an agent brings it back a person MUST decide unless the mode is dangerous. |
@@ -613,7 +613,7 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |REV-1 |A person MUST be able to see everything a session changed in one place, by file, from before its first change until now, or for an own copy against the project. Subagents in the same folder and the session it was forked from count. |
 |REV-2 |Who else changed a file, and what cannot be shown, MUST be said with the reason. Stewpot MUST NOT guess. Deny rules and masking MUST hold there. |
 |REV-3 |Comments on lines and files MUST wait, also through a reload and a restart, until the person sends them, and reach the agent as one message. |
-|REV-4 |The comments are the user's words. File names and quoted lines are the project's: they MUST be read from the file by Stewpot, go to the agent as data, and mark the session when the file holds text from outside. |
+|REV-4 |The comments are the user's words. File names and quoted lines are the project's: they MUST be read from the file by Stewpot, go to the agent as data, and mark the session when the file holds untrusted content. |
 |REV-5 |When the file changed since, the person and the agent MUST be told so, and no other line MUST be named instead. |
 |REV-6 |A person MUST be able to commit picked files from there. The commit MUST hold exactly what was shown, compared with the last commit, or be refused. What else is staged MUST stay as it is. |
 |REV-7 |Only a person MUST be able to commit: at a terminal, or in a signed-in browser on a page of the app. No method of the protocol and no tool MUST lead there. What masking knows as a key MUST need a clear yes. |
@@ -627,7 +627,7 @@ Programs that read a project as an editor does, and say what is wrong in it. The
 |LSP-1 |After a step in which files changed, errors that a language server newly reports for them MUST go to the agent as data, limited in number and size. When it is not known which were there before, that MUST be said. |
 |LSP-2 |A step MUST NOT wait for a server longer than a limit that can be set. When nothing is known because the server was not ready, or less because something in it does not work, that MUST be said. |
 |LSP-3 |Servers MUST be configurable by the administrator, the user and a trusted project. One that nobody configured MUST NOT start, and none in a folder that is not trusted. A project MUST NOT replace another's or open the sandbox, and what the administrator locked MUST stay as it is. |
-|LSP-4 |A server MUST run in the sandbox: it reads the project, writes only in its own folder and where the user allows it, and has no network unless the user gives it some. Deny rules MUST hold. After text from outside it MUST NOT have network, also when the text came into another session in that folder, when the command that brings it still runs, and when a person only tries the server. Words of a server that no sandbox holds MUST count as text from outside. |
+|LSP-4 |A server MUST run in the sandbox: it reads the project, writes only in its own folder and where the user allows it, and has no network unless the user gives it some. Deny rules MUST hold. After untrusted content it MUST NOT have network, also when the text came into another session in that folder, when the command that brings it still runs, and when a person only tries the server. Words of a server that no sandbox holds MUST count as untrusted content. |
 |LSP-5 |What was found MUST be an event with server, file, line and message, and MUST be shown to people in one line. |
 |LSP-6 |A command MUST list the servers of a folder, suggest some from what the project has, and try one, without installing any. |
 |LSP-7 |An agent MUST be able to ask for definitions, uses, symbols, descriptions and errors. That MUST change nothing, and MUST NOT show anything of files that deny rules close or that are outside the project. |
@@ -639,7 +639,7 @@ The sandbox closes the network to commands (SBX-3, SBX-5). This is about one pol
 |ID |Requirement |
 |NET-1 |The administrator MUST be able to allow only named hosts. The user, a project, a plugin or a credential MUST NOT be able to add to them. |
 |NET-2 |The administrator and the user MUST be able to block hosts, with wildcards. A block MUST win over every permission. |
-|NET-3 |Both lists MUST hold for every way out: commands, tools, MCP servers, model providers, webhooks, notices, telemetry and credentials. |
+|NET-3 |Both lists MUST hold for every way out: commands, tools, MCP servers, model providers, webhooks, notifications, telemetry and credentials. |
 |NET-4 |The administrator SHOULD be able to say which model providers, models and MCP servers may be used. |
 |NET-5 |A refused connection MUST be in the log with the rule that refused it. A command MUST say whether an address may be reached, and why. |
 
@@ -717,7 +717,7 @@ Source: the Rattle repository (README, language guide and threat model).
 - A deny-list match rejects in every mode.
 - No approval token exists without a completed pipeline run for that exact call.
 - Output from a hook, plugin or reviewer can move a decision only toward rejection.
-- A child session’s policy is never looser than its parent’s.
+- A subagent’s policy is never looser than its parent’s.
 - A switch to a less strict mode has a user or client origin.
 
 ### What this does not cover

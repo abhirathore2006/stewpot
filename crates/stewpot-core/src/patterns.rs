@@ -1,4 +1,4 @@
-//! `core.team`: ready-made ways to split work over subagents (CLD-38). Every worker is an ordinary
+//! `core.team`: ready-made ways to split work over subagents (CLD-38). Every one is an ordinary
 //! subagent, so its rules are never looser than its parent's and it counts towards the same limits.
 
 use std::sync::Arc;
@@ -8,11 +8,11 @@ use futures::future::join_all;
 use serde_json::{json, Value};
 use stewpot_protocol::{CapabilityDecl, Effect, ToolKind, ToolSpec};
 
-use crate::subagent::{run_to_end, MAX_CHILDREN};
+use crate::subagent::{run_to_end, MAX_SUBAGENTS};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 const PATTERNS: [&str; 3] = ["fan_out", "pipeline", "review"];
-/// Most times a worker is sent back in `review`.
+/// Most times a subagent is sent back in `review`.
 const MAX_ROUNDS: u64 = 5;
 const APPROVED: &str = "APPROVED";
 
@@ -53,7 +53,7 @@ impl Tool for TeamTool {
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "enum": PATTERNS},
-                    "tasks": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_CHILDREN},
+                    "tasks": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_SUBAGENTS},
                     "agent": {"type": "string", "description": "Name of a configured subagent to do the tasks. Leave out for a general one"},
                     "combine": {"type": "string", "description": "fan_out: how to merge the results"},
                     "criteria": {"type": "string", "description": "review: what the result must meet"},
@@ -88,7 +88,7 @@ impl Tool for TeamTool {
             return bad("review needs exactly one task, and criteria");
         }
         let first: String = tasks[0].chars().take(80).collect();
-        // Like core.agent: starting a worker changes nothing, and what it does is checked by itself.
+        // Like core.agent: starting a subagent changes nothing, and what it does is checked by itself.
         Ok(CallPlan { summary: format!("{pattern}, {} tasks: {first}", tasks.len()), effect: Some(Effect::ReadOnly), ..Default::default() })
     }
 

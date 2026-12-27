@@ -687,10 +687,10 @@ async fn servers_end() {
     }
 }
 
-/// After text from outside came in, no server has network: one that runs with it ends at once, and the
+/// After untrusted content came in, no server has network: one that runs with it ends at once, and the
 /// next one starts without.
 #[tokio::test]
-async fn text_from_outside_closes_the_network() {
+async fn untrusted_content_closes_the_network() {
     let net = "sandbox = { network = [\"example.com\"] }";
     let hosts = NetworkAccess::Hosts(vec!["example.com".into()]);
     for off in ["", "after_untrusted = \"off\"\n"] {
@@ -715,10 +715,10 @@ async fn text_from_outside_closes_the_network() {
     }
 }
 
-/// A server reads the whole project by itself. So text from outside in a file there counts before the
+/// A server reads the whole project by itself. So untrusted content in a file there counts before the
 /// session has read it, and such a file in an answer marks the session.
 #[tokio::test]
-async fn text_from_outside_in_the_project_counts() {
+async fn untrusted_content_in_the_project_counts() {
     let mut h = harness(&toy("toy", PUSH, "sandbox = { network = [\"example.com\"] }"));
     let other = h.open(json!({"untrusted_input": true})).await;
     h.turn(&other, vec![shell("echo 'def one' > theirs.toy"), write("more.toy", "def two")]).await;
@@ -732,9 +732,9 @@ async fn text_from_outside_in_the_project_counts() {
 }
 
 /// A server reads what changes on the disk. So its network goes as soon as another session can write
-/// text from outside there, and not when this session needs it the next time.
+/// untrusted content there, and not when this session needs it the next time.
 #[tokio::test]
-async fn text_from_outside_in_another_session_closes_the_network() {
+async fn untrusted_content_in_another_session_closes_the_network() {
     let mut h = harness(&toy("toy", PUSH, "sandbox = { network = [\"example.com\"] }"));
     let id = h.open(json!({})).await;
     h.turn(&id, vec![write("a.toy", "x")]).await;
@@ -750,7 +750,7 @@ async fn text_from_outside_in_another_session_closes_the_network() {
     assert!(marks(&e).is_empty() && h.held().last().unwrap().network == NetworkAccess::None);
 }
 
-/// A command that brings text from outside has it on the disk before it ends, where servers read it. So
+/// A command that brings untrusted content has it on the disk before it ends, where servers read it. So
 /// their network goes when it reaches a host, or before it starts where nothing can tell.
 #[tokio::test]
 async fn a_command_closes_the_network_while_it_runs() {
@@ -784,7 +784,7 @@ async fn a_command_closes_the_network_while_it_runs() {
     assert_eq!((ran["results"][0]["outcome"].as_str(), marks(&e).len()), (Some("passed"), 1), "{ran}");
 }
 
-/// Files that wait before a session with outside text is written down, until they are told to go on.
+/// Files that wait before a session with untrusted content is written down, until they are told to go on.
 struct Slow {
     files: FileStore,
     hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -829,7 +829,7 @@ impl Store for Slow {
     }
 }
 
-/// A server that started while a session with outside text was being opened does not keep its network.
+/// A server that started while a session with untrusted content was being opened does not keep its network.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_is_being_opened_counts() {
     let (there, comes) = std::sync::mpsc::channel();
@@ -851,7 +851,7 @@ async fn a_session_that_is_being_opened_counts() {
 
 /// Trying a server gives it no more than a session there would.
 #[tokio::test]
-async fn trying_a_server_opens_no_network_after_outside_text() {
+async fn trying_a_server_opens_no_network_after_untrusted_content() {
     let net = "sandbox = { network = [\"example.com\"] }";
     for (more, sandbox, open) in [("", net, false), ("after_untrusted = \"off\"\n", net, true), ("", "sandbox = { off = true }", false)] {
         let mut h = harness(&format!("{more}{}", toy("toy", PUSH, sandbox)));
@@ -873,7 +873,7 @@ async fn trying_a_server_opens_no_network_after_outside_text() {
 /// Nobody sees where a server without a sandbox gets its words from. So they mark the session, and it
 /// does not run on.
 #[tokio::test]
-async fn words_of_a_server_without_a_sandbox_count_as_from_outside() {
+async fn words_of_a_server_without_a_sandbox_count_as_untrusted() {
     for (off, enforcing) in [("sandbox = { off = true }", true), ("", false)] {
         for care in ["", "after_untrusted = \"off\"\n"] {
             let mut h = harness_in(&format!("{care}{}", toy("toy", PUSH, off)), enforcing, true);
@@ -936,9 +936,9 @@ async fn old_folders_of_servers_go() {
     assert!(used.exists());
 }
 
-/// Without a sandbox nothing holds a server. Then it does not run any more once outside text is there.
+/// Without a sandbox nothing holds a server. Then it does not run any more once untrusted content is there.
 #[tokio::test]
-async fn without_a_sandbox_none_runs_after_outside_text() {
+async fn without_a_sandbox_none_runs_after_untrusted_content() {
     let mut h = harness_in(&toy("toy", PUSH, ""), false, true);
     let id = h.open(json!({})).await;
     assert_eq!(told(&h.turn(&id, vec![write("a.toy", "BAD")]).await).len(), 1);

@@ -24,8 +24,8 @@ use crate::watch::{self, Link, Tell};
 pub const POT: &str = "pot";
 pub const PLACES: &str = "places";
 
-/// Notices that can wait for a click at the same time.
-const WAITING_NOTICES: usize = 20;
+/// Notifications that can wait for a click at the same time.
+const WAITING_NOTIFICATIONS: usize = 20;
 
 pub struct State {
     dir: PathBuf,
@@ -41,7 +41,7 @@ pub struct State {
     opening: Mutex<()>,
     wanted: AtomicU64,
     pause: AtomicBool,
-    notices: AtomicUsize,
+    notifications: AtomicUsize,
     browser: Mutex<Option<Instant>>,
 }
 
@@ -62,7 +62,7 @@ impl State {
             opening: Mutex::default(),
             wanted: AtomicU64::new(0),
             pause: AtomicBool::new(false),
-            notices: AtomicUsize::new(0),
+            notifications: AtomicUsize::new(0),
             browser: Mutex::default(),
         }
     }
@@ -493,11 +493,11 @@ fn count<R: Runtime>(app: &AppHandle<R>, n: usize) {
     });
 }
 
-/// Show a notice outside the window. A click opens its page.
+/// Show a notification outside the window. A click opens its page.
 fn tell<R: Runtime>(app: &AppHandle<R>, t: Tell) {
     let state = app.state::<State>();
-    if state.notices.fetch_add(1, Ordering::SeqCst) >= WAITING_NOTICES {
-        state.notices.fetch_sub(1, Ordering::SeqCst);
+    if state.notifications.fetch_add(1, Ordering::SeqCst) >= WAITING_NOTIFICATIONS {
+        state.notifications.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     note("told", &t.text);
@@ -513,15 +513,15 @@ fn tell<R: Runtime>(app: &AppHandle<R>, t: Tell) {
         }
         #[cfg(not(target_os = "macos"))]
         n.appname("Stewpot").icon("stewpot").action("default", "Open");
-        // Without a program that shows notices there is nothing to do: the window has it all.
+        // Without a program that shows notifications there is nothing to do: the window has it all.
         if let Ok(shown) = n.show() {
             wait_for_click(shown, || clicked(&app, turn, &t.page));
         }
-        app.state::<State>().notices.fetch_sub(1, Ordering::SeqCst);
+        app.state::<State>().notifications.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
-/// Text for programs that take the text of a notice for markup.
+/// Text for programs that take the text of a notification for markup.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn escaped(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_is_only_text() {
+    fn a_notification_is_only_text() {
         assert_eq!(escaped("<a href=\"x\">R&D</a>"), "&lt;a href=\"x\"&gt;R&amp;D&lt;/a&gt;");
     }
 

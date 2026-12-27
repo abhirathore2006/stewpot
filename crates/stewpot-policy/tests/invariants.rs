@@ -172,16 +172,16 @@ proptest! {
         }
     }
 
-    /// Invariant 4: a child is never looser than its parent.
+    /// Invariant 4: a subagent is never looser than its parent.
     #[test]
-    fn child_not_looser(a in action(), parent_mode in mode(), requested in mode(), allow_all in any::<bool>()) {
+    fn subagent_not_looser(a in action(), parent_mode in mode(), requested in mode(), allow_all in any::<bool>()) {
         let mut parent = policy(parent_mode, allow_all);
         parent.add_deny(Rule::new("no-ssh", Layer::System, Matcher::Path(PathPattern::Under("/home/u/.ssh".into()))));
-        let child = parent.derive_child(requested, vec![]);
-        prop_assert!(child.mode().strictness() >= parent.mode().strictness());
-        prop_assert!(child.deny().len() >= parent.deny().len());
-        if is_rejected(&decide(&parent, &open_caps(), &a, &[])) && parent.mode() == child.mode() {
-            prop_assert!(is_rejected(&decide(&child, &open_caps(), &a, &[])));
+        let sub = parent.derive_subagent(requested, vec![]);
+        prop_assert!(sub.mode().strictness() >= parent.mode().strictness());
+        prop_assert!(sub.deny().len() >= parent.deny().len());
+        if is_rejected(&decide(&parent, &open_caps(), &a, &[])) && parent.mode() == sub.mode() {
+            prop_assert!(is_rejected(&decide(&sub, &open_caps(), &a, &[])));
         }
     }
 
@@ -226,7 +226,7 @@ proptest! {
         prop_assert!(!matches!(decide(&p, &open_caps(), &a, &[]), Decision::Approved(_)));
     }
 
-    /// Extra care after outside text never loosens anything: what was refused stays refused, and no
+    /// Extra care after untrusted content never loosens anything: what was refused stays refused, and no
     /// call runs that did not run before (SEC-5).
     #[test]
     fn care_only_tightens(a in action(), m in mode(), allow_all in any::<bool>(), always_ask in any::<bool>()) {

@@ -4,7 +4,7 @@
 //! - The configuration of the user, or of a project the user trusts, names each server. A server
 //!   runs code of the project as soon as it reads it, so none starts in a folder that is not trusted.
 //! - It runs in the sandbox like an MCP server: it reads the project, writes in a folder of its own,
-//!   and has no network unless the user gave it some, which ends when text from outside came in.
+//!   and has no network unless the user gave it some, which ends when untrusted content came in.
 //! - What it says is data. It is limited, masked, and only about files that the session may read.
 //! - Each session has its own. They differ in what they may read, and in what is open in them.
 
@@ -300,7 +300,7 @@ impl Site<'_> {
         let from = if server.origin == "project" { Whose::Folder(ws.clone()) } else { Whose::User };
         let run = crate::confine::lsp_server(&around, &Loaded { spec, from, own: vec![] }, &server.name, lent);
         if closed && (run.sandbox.is_none() || !rt.cfg.sandbox.is_enforcing()) {
-            return Err("text from outside is in the session or its folder, and no sandbox holds the server".into());
+            return Err("untrusted content is in the session or its folder, and no sandbox holds the server".into());
         }
         let held = match run.sandbox.as_ref().and_then(|c| c.home()) {
             Some(home) => {
@@ -405,7 +405,7 @@ impl Slot {
         let mut held = self.client.lock().await;
         if let Some(c) = held.take() {
             if c.around.open && barred(rt, s) {
-                c.cut(OUTSIDE, false);
+                c.cut(UNTRUSTED, false);
             }
             if c.alive() {
                 *held = Some(c.clone());
@@ -442,11 +442,11 @@ impl Slot {
         *held = Some(c.clone());
         *lock(&self.now) = Some(c.clone());
         if c.around.open && s.cfg.after_untrusted != AfterUntrusted::Off {
-            opened(&c, crate::outside::roots(s));
+            opened(&c, crate::untrusted::roots(s));
         }
         if c.around.open && barred(rt, s) || s.lsp.over.load(Ordering::SeqCst) {
-            c.cut(OUTSIDE, false);
-            return Err(OUTSIDE.into());
+            c.cut(UNTRUSTED, false);
+            return Err(UNTRUSTED.into());
         }
         Ok(c)
     }
@@ -465,20 +465,20 @@ impl Slot {
 }
 
 /// Told when a server is tried that would have network otherwise.
-const CLOSED: &str = " Its hosts are closed, because a file of the project may hold text from outside, or a session there read some; `stewpot untrusted` lists such files.";
+const CLOSED: &str = " Its hosts are closed, because a file of the project may hold untrusted content, or a session there read some; `stewpot untrusted` lists such files.";
 
-const OUTSIDE: &str = "it had network, and the session has read text from outside; it is started again without";
+const UNTRUSTED: &str = "it had network, and the session has read untrusted content; it is started again without";
 
 /// Those that can send something out, of all sessions, with the folders that they read. Not of sessions
-/// that take no care of outside text.
+/// that take no care of untrusted content.
 #[allow(clippy::type_complexity)]
 static OPEN: Mutex<Vec<(Weak<Client>, Vec<String>)>> = Mutex::new(vec![]);
 
-/// Text from outside is in one of these files or folders, or may come there at any time: the servers
+/// Untrusted content is in one of these files or folders, or may come there at any time: the servers
 /// that read them and can send something out end at once, whose session it may be (LSP-4). They read
 /// what changes on the disk by themselves.
-pub(crate) fn outside_in(places: &[PathBuf]) {
-    use crate::outside::{key, under};
+pub(crate) fn untrusted_in(places: &[PathBuf]) {
+    use crate::untrusted::{key, under};
     let places: Vec<String> = places.iter().map(|p| key(p)).collect();
     let mut found = vec![];
     lock(&OPEN).retain(|(c, roots)| {
@@ -486,7 +486,7 @@ pub(crate) fn outside_in(places: &[PathBuf]) {
         found.extend(c.upgrade().filter(|_| hit));
         !hit && c.strong_count() > 0
     });
-    found.iter().for_each(|c| c.cut(OUTSIDE, false));
+    found.iter().for_each(|c| c.cut(UNTRUSTED, false));
 }
 
 /// The language servers of a session.
@@ -530,19 +530,19 @@ pub(crate) async fn close(s: &Session) {
     futures::future::join_all(s.lsp.slots.iter().map(one)).await;
 }
 
-/// Whether a server must not have network: text from outside is in the session, or in the project,
+/// Whether a server must not have network: untrusted content is in the session, or in the project,
 /// which the server reads by itself, or in another session that can write it there.
 fn barred(rt: &Runtime, s: &Session) -> bool {
-    s.cfg.after_untrusted != AfterUntrusted::Off && (s.has_outside() || folder_barred(rt, &crate::outside::roots(s)))
+    s.cfg.after_untrusted != AfterUntrusted::Off && (s.has_untrusted() || folder_barred(rt, &crate::untrusted::roots(s)))
 }
 
 /// The same for a folder and what it is a copy of, whoever starts a server there.
 fn folder_barred(rt: &Runtime, roots: &[String]) -> bool {
-    crate::outside::beside(rt, roots) || crate::outside::in_project(&*rt.store, roots).is_some()
+    crate::untrusted::beside(rt, roots) || crate::untrusted::in_project(&*rt.store, roots).is_some()
 }
 
-/// Write down one that can send something out, for [`outside_in`]. Ask once more afterwards whether it
-/// may: text from outside can have come in meanwhile, and whoever saw that knew nothing of this one.
+/// Write down one that can send something out, for [`untrusted_in`]. Ask once more afterwards whether it
+/// may: untrusted content can have come in meanwhile, and whoever saw that knew nothing of this one.
 fn opened(c: &Arc<Client>, roots: Vec<String>) {
     let mut open = lock(&OPEN);
     open.retain(|(c, _)| c.upgrade().is_some_and(|c| c.alive()));
@@ -903,7 +903,7 @@ fn heard(s: &Session, slot: &Slot, known: Option<&str>) {
         // Nothing keeps it from any host.
         Some(None) => (&NetworkAccess::Any, None),
     };
-    crate::outside::from_server(s, &slot.server.name, network, reached, known);
+    crate::untrusted::from_server(s, &slot.server.name, network, reached, known);
 }
 
 // ------------------------------------------------------------------ for people
@@ -960,13 +960,13 @@ impl crate::Engine {
         let clean = |t: &str| mask.at(stewpot_protocol::MaskPlace::Stored).text(t).into_owned();
         let site = Site { rt, project: env.workspace.clone(), env: &env, copy: None, owner: owner.into(), deny, limits: cfg.command_limits(), idle: Duration::from_secs(600) };
         // As in a session there: the server runs what is in the project (LSP-4).
-        let (careful, roots) = (cfg.after_untrusted != AfterUntrusted::Off, vec![crate::outside::key(&env.workspace)]);
+        let (careful, roots) = (cfg.after_untrusted != AfterUntrusted::Off, vec![crate::untrusted::key(&env.workspace)]);
         let closed = careful && folder_barred(rt, &roots);
         let c = site.start(&server, closed).map_err(|e| clean(&e))?;
         if careful && c.around.open {
             opened(&c, roots.clone());
             if folder_barred(rt, &roots) {
-                c.cut(OUTSIDE, false);
+                c.cut(UNTRUSTED, false);
             }
         }
         let had = closed && server.def.sandbox.as_ref().is_some_and(|b| !b.network.is_empty());

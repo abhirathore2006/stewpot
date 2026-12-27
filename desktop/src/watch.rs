@@ -17,10 +17,10 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use url::Url;
 
 const ANSWER: Duration = Duration::from_secs(20);
-/// How long a request waits before it is news, as for the notices of the service: someone who is
-/// looking has answered by then, and a leading agent gets time to decide.
+/// How long a request waits before it is news, as for the notifications of the service: someone who is
+/// looking has answered by then, and a lead agent gets time to decide.
 const PATIENCE: u64 = 6;
-const LEADER_PATIENCE: u64 = 120;
+const LEAD_PATIENCE: u64 = 120;
 
 /// Something to show outside the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +110,7 @@ pub struct Seen {
     sessions: HashMap<String, u64>,
     /// Open requests, with when they were first seen, and whether they were told.
     asked: HashMap<String, (u64, bool)>,
-    notices: HashSet<String>,
+    notifications: HashSet<String>,
 }
 
 /// Names come from the other side: one line, of a bearable length.
@@ -137,7 +137,7 @@ fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 pub struct Now {
     pub sessions: Value,
     pub approvals: Value,
-    pub notices: Value,
+    pub notifications: Value,
 }
 
 /// Idle sessions in which something happened since the last look: ID, and the last event known.
@@ -180,29 +180,29 @@ pub fn news(seen: &mut Option<Seen>, now: &Now, how: &HashMap<String, String>, c
     // Approvals, and questions, for which the session waits without one.
     let approvals = list(&now.approvals, "approvals");
     let asks: HashSet<&str> = approvals.iter().filter_map(|a| a["session_id"].as_str()).collect();
-    let approvals = approvals.iter().map(|a| (a["request_id"].as_str().unwrap_or_default().to_string(), a, a["leader"].is_string(), "needs your permission"));
+    let approvals = approvals.iter().map(|a| (a["request_id"].as_str().unwrap_or_default().to_string(), a, a["lead"].is_string(), "needs your permission"));
     let waits = |s: &&Value| s["state"] == "waiting" && !asks.contains(s["session_id"].as_str().unwrap_or_default());
     let questions = sessions.iter().filter(waits).map(|s| (format!("{} {}", s["session_id"], s["last_seq"]), s, false, "has a question for you"));
-    for (key, who, leader, what) in approvals.chain(questions) {
+    for (key, who, lead, what) in approvals.chain(questions) {
         let (since, mut told) = old.asked.get(&key).copied().unwrap_or((clock, false));
-        if !told && clock.saturating_sub(since) >= if leader { LEADER_PATIENCE } else { PATIENCE } {
+        if !told && clock.saturating_sub(since) >= if lead { LEAD_PATIENCE } else { PATIENCE } {
             told = true;
             out.push(Tell { text: format!("{} {what}", name(who)), page: "#/requests".into() });
         }
         new.asked.insert(key, (since, told));
     }
 
-    for n in list(&now.notices, "notices") {
+    for n in list(&now.notifications, "notifications") {
         let id = n["id"].as_str().unwrap_or_default().to_string();
         // The others are told above.
         let told_here = matches!(n["notification_type"].as_str(), Some("scheduled_run_failed" | "budget_exceeded" | "test"));
-        if !first && told_here && !old.notices.contains(&id) {
-            let page = n["session_id"].as_str().map_or("#/notices".into(), page);
-            // One thing is told once, and the notice says more.
-            out.retain(|t: &Tell| t.page != page || page == "#/notices");
+        if !first && told_here && !old.notifications.contains(&id) {
+            let page = n["session_id"].as_str().map_or("#/notifications".into(), page);
+            // One thing is told once, and the notification says more.
+            out.retain(|t: &Tell| t.page != page || page == "#/notifications");
             out.push(Tell { text: plain(n["message"].as_str().unwrap_or_default()), page });
         }
-        new.notices.insert(id);
+        new.notifications.insert(id);
     }
     let open = new.asked.len();
     *seen = Some(new);
@@ -214,7 +214,7 @@ pub async fn look(link: &mut Link, seen: &mut Option<Seen>, clock: u64) -> Resul
     let now = Now {
         sessions: link.call("session/list", json!({})).await?,
         approvals: link.call("approval/list", json!({})).await?,
-        notices: link.call("notice/list", json!({})).await?,
+        notifications: link.call("notification/list", json!({})).await?,
     };
     let mut how = HashMap::new();
     if let Some(s) = seen {
@@ -233,8 +233,8 @@ pub async fn look(link: &mut Link, seen: &mut Option<Seen>, clock: u64) -> Resul
 mod tests {
     use super::*;
 
-    fn now(sessions: Value, approvals: Value, notices: Value) -> Now {
-        Now { sessions: json!({"sessions": sessions}), approvals: json!({"approvals": approvals}), notices: json!({"notices": notices}) }
+    fn now(sessions: Value, approvals: Value, notifications: Value) -> Now {
+        Now { sessions: json!({"sessions": sessions}), approvals: json!({"approvals": approvals}), notifications: json!({"notifications": notifications}) }
     }
     fn texts(t: Vec<Tell>) -> Vec<String> {
         t.into_iter().map(|t| format!("{} {}", t.text, t.page)).collect()
@@ -272,15 +272,15 @@ mod tests {
 
     #[test]
     fn requests_are_counted_at_once_and_told_after_a_while() {
-        let ask = |leader: Value| now(json!([{"session_id": "s-1", "agent": "a", "state": "waiting", "last_seq": 7}]), json!([{"request_id": "r", "session_id": "s-1", "agent": "a", "leader": leader}]), json!([]));
+        let ask = |lead: Value| now(json!([{"session_id": "s-1", "agent": "a", "state": "waiting", "last_seq": 7}]), json!([{"request_id": "r", "session_id": "s-1", "agent": "a", "lead": lead}]), json!([]));
         let mut seen = None;
         assert_eq!(news(&mut seen, &ask(Value::Null), &HashMap::new(), 10), (vec![], 1));
         assert_eq!(texts(news(&mut seen, &ask(Value::Null), &HashMap::new(), 16).0), ["a needs your permission #/requests"]);
         assert_eq!(news(&mut seen, &ask(Value::Null), &HashMap::new(), 30), (vec![], 1));
         let mut seen = None;
-        news(&mut seen, &ask(json!("boss")), &HashMap::new(), 0);
-        assert!(news(&mut seen, &ask(json!("boss")), &HashMap::new(), 119).0.is_empty());
-        assert_eq!(news(&mut seen, &ask(json!("boss")), &HashMap::new(), 120).0.len(), 1);
+        news(&mut seen, &ask(json!("planner")), &HashMap::new(), 0);
+        assert!(news(&mut seen, &ask(json!("planner")), &HashMap::new(), 119).0.is_empty());
+        assert_eq!(news(&mut seen, &ask(json!("planner")), &HashMap::new(), 120).0.len(), 1);
         let question = now(json!([{"session_id": "s-1", "state": "waiting", "last_seq": 7}]), json!([]), json!([]));
         assert_eq!(news(&mut seen, &question, &HashMap::new(), 200), (vec![], 1));
         assert_eq!(texts(news(&mut seen, &question, &HashMap::new(), 206).0), ["A session has a question for you #/requests"]);
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn a_failed_schedule_is_told_once_and_names_stay_harmless() {
         let failed = json!({"id": "n1", "notification_type": "scheduled_run_failed", "message": "The run of report\u{202e}\n failed", "session_id": "s-1"});
-        let at = |seq: u64, notices: Value| now(json!([{"session_id": "s-1", "name": "x", "state": "idle", "last_seq": seq}]), json!([]), notices);
+        let at = |seq: u64, notifications: Value| now(json!([{"session_id": "s-1", "name": "x", "state": "idle", "last_seq": seq}]), json!([]), notifications);
         let mut seen = None;
         news(&mut seen, &at(1, json!([])), &HashMap::new(), 0);
         let both = news(&mut seen, &at(2, json!([failed, {"id": "n2", "notification_type": "permission_prompt", "message": "x"}])), &HashMap::from([("s-1".into(), "error".into())]), 3).0;

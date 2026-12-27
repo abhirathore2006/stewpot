@@ -21,7 +21,7 @@
       ]
     },
     "AfterUntrusted": {
-      "description": "What happens to risky calls once text from outside is in a session's context (SEC-5). The later\nones are stricter.",
+      "description": "What happens to risky calls once untrusted content is in a session's context (SEC-5). The later\nones are stricter.",
       "oneOf": [
         {
           "const": "off",
@@ -83,11 +83,11 @@
       ],
       "type": "object"
     },
-    "AgentLeader": {
+    "AgentLead": {
       "description": "Who leads an agent, and how far that goes.",
       "properties": {
         "agent": {
-          "description": "Name of the leading agent.",
+          "description": "Name of the lead agent.",
           "type": "string"
         },
         "destructive": {
@@ -130,19 +130,19 @@
       ],
       "type": "object"
     },
-    "AgentSetLeaderParams": {
-      "description": "`agent/set_leader` parameters.",
+    "AgentSetLeadParams": {
+      "description": "`agent/set_lead` parameters.",
       "properties": {
-        "leader": {
+        "lead": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AgentLeader"
+              "$ref": "#/$defs/AgentLead"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Its new leader. Absent: only the user decides."
+          "description": "Its new lead. Absent: only the user decides."
         },
         "name": {
           "description": "Agent to change.",
@@ -207,10 +207,10 @@
           "description": "What it is for. The agent sees this too.",
           "type": "string"
         },
-        "leader": {
+        "lead": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AgentLeader"
+              "$ref": "#/$defs/AgentLead"
             },
             {
               "type": "null"
@@ -314,8 +314,8 @@
         "input": {
           "description": "Tool input."
         },
-        "leader": {
-          "description": "The leading agent that was asked too.",
+        "lead": {
+          "description": "The lead agent that was asked too.",
           "type": [
             "string",
             "null"
@@ -722,182 +722,6 @@
         "sha256",
         "created_at",
         "session_id"
-      ],
-      "type": "object"
-    },
-    "BoardAddParams": {
-      "description": "`board/add` parameters.",
-      "properties": {
-        "after": {
-          "default": [],
-          "description": "Tasks that must be done first.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "assignee": {
-          "description": "Agent it is meant for. It is told when the task is ready.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "details": {
-          "default": "",
-          "description": "What the agent needs to know.",
-          "type": "string"
-        },
-        "from_program": {
-          "description": "A program wrote it, not the user. Agents then treat it as text from outside.",
-          "type": "boolean"
-        },
-        "title": {
-          "description": "Title.",
-          "type": "string"
-        },
-        "workspace": {
-          "description": "Workspace, absolute.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "workspace",
-        "title"
-      ],
-      "type": "object"
-    },
-    "BoardListParams": {
-      "description": "`board/list` parameters.",
-      "properties": {
-        "workspace": {
-          "description": "Only this workspace.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "BoardListResult": {
-      "description": "`board/list` result.",
-      "properties": {
-        "tasks": {
-          "description": "Tasks, oldest first.",
-          "items": {
-            "$ref": "#/$defs/BoardTask"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "tasks"
-      ],
-      "type": "object"
-    },
-    "BoardRef": {
-      "description": "Parameters naming one task on the list.",
-      "properties": {
-        "id": {
-          "description": "Task ID.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
-    "BoardState": {
-      "description": "State of a task on the shared list.",
-      "oneOf": [
-        {
-          "const": "open",
-          "description": "Nobody is working on it.",
-          "type": "string"
-        },
-        {
-          "const": "claimed",
-          "description": "An agent is working on it.",
-          "type": "string"
-        },
-        {
-          "const": "done",
-          "description": "Finished.",
-          "type": "string"
-        }
-      ]
-    },
-    "BoardTask": {
-      "description": "A task on the list that named agents in one workspace share.",
-      "properties": {
-        "after": {
-          "default": [],
-          "description": "Tasks that must be done first.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "assignee": {
-          "description": "Agent it is meant for.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "claimed_by": {
-          "description": "Agent working on it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "created_at": {
-          "description": "Creation time, RFC 3339.",
-          "type": "string"
-        },
-        "created_by": {
-          "description": "Agent that added it, or `user`.",
-          "type": "string"
-        },
-        "details": {
-          "default": "",
-          "description": "What the agent needs to know.",
-          "type": "string"
-        },
-        "id": {
-          "description": "ID, such as `t7`.",
-          "type": "string"
-        },
-        "result": {
-          "description": "Its result, once done.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "state": {
-          "$ref": "#/$defs/BoardState",
-          "description": "State."
-        },
-        "title": {
-          "description": "Title.",
-          "type": "string"
-        },
-        "workspace": {
-          "description": "Workspace.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "title",
-        "workspace",
-        "state",
-        "created_by",
-        "created_at"
       ],
       "type": "object"
     },
@@ -2039,7 +1863,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What happens to risky calls after outside text is read. Absent in logs written before\nthat was kept."
+              "description": "What happens to risky calls after untrusted content is read. Absent in logs written before\nthat was kept."
             },
             "agent": {
               "description": "Agent it belongs to.",
@@ -2517,8 +2341,8 @@
             "input": {
               "description": "Tool input."
             },
-            "leader": {
-              "description": "Name of the leading agent that was asked too, if any.",
+            "lead": {
+              "description": "Name of the lead agent that was asked too, if any.",
               "type": [
                 "string",
                 "null"
@@ -2566,7 +2390,7 @@
           "description": "An approval request was answered or timed out.",
           "properties": {
             "by": {
-              "description": "Name of the leading agent that answered. Absent when the user did.",
+              "description": "Name of the lead agent that answered. Absent when the user did.",
               "type": [
                 "string",
                 "null"
@@ -2577,7 +2401,7 @@
               "description": "Answer."
             },
             "reason": {
-              "description": "The leader's reason.",
+              "description": "The lead's reason.",
               "type": [
                 "string",
                 "null"
@@ -3024,7 +2848,7 @@
           "type": "object"
         },
         {
-          "description": "Text from outside is about to enter the context. From here on risky calls are stricter\n(SEC-5). Each source is written once, and nothing takes it back.",
+          "description": "Untrusted content is about to enter the context. From here on risky calls are stricter\n(SEC-5). Each source is written once, and nothing takes it back.",
           "properties": {
             "after_untrusted": {
               "$ref": "#/$defs/AfterUntrusted",
@@ -3032,7 +2856,7 @@
               "description": "What happens to risky calls in this session now."
             },
             "source": {
-              "$ref": "#/$defs/OutsideSource",
+              "$ref": "#/$defs/UntrustedSource",
               "description": "Where it comes from."
             },
             "type": {
@@ -3498,13 +3322,13 @@
         {
           "description": "A subagent started.",
           "properties": {
-            "child": {
-              "$ref": "#/$defs/SessionId",
-              "description": "Child session."
-            },
             "name": {
               "description": "Subagent name.",
               "type": "string"
+            },
+            "subagent": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The subagent's session."
             },
             "task": {
               "description": "Task given to it.",
@@ -3517,7 +3341,7 @@
           },
           "required": [
             "type",
-            "child",
+            "subagent",
             "name",
             "task"
           ],
@@ -3526,13 +3350,13 @@
         {
           "description": "A subagent finished.",
           "properties": {
-            "child": {
-              "$ref": "#/$defs/SessionId",
-              "description": "Child session."
-            },
             "ok": {
               "description": "True when it ended well.",
               "type": "boolean"
+            },
+            "subagent": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The subagent's session."
             },
             "summary": {
               "description": "Summary returned to the parent.",
@@ -3545,7 +3369,7 @@
           },
           "required": [
             "type",
-            "child",
+            "subagent",
             "summary",
             "ok"
           ],
@@ -5536,65 +5360,8 @@
       ],
       "type": "object"
     },
-    "Notice": {
-      "description": "Something the user should know. It says who and what kind, never what an agent did.",
-      "properties": {
-        "agent": {
-          "description": "Agent, or `schedule:<name>`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "created_at": {
-          "description": "When, RFC 3339.",
-          "type": "string"
-        },
-        "delivery": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/NoticeDelivery"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How the webhook went; absent when none was to be sent."
-        },
-        "id": {
-          "description": "ID, also sent as `webhook-id`.",
-          "type": "string"
-        },
-        "message": {
-          "description": "One sentence.",
-          "type": "string"
-        },
-        "notification_type": {
-          "$ref": "#/$defs/NoticeType",
-          "description": "Kind."
-        },
-        "session_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Session."
-        }
-      },
-      "required": [
-        "id",
-        "notification_type",
-        "message",
-        "created_at"
-      ],
-      "type": "object"
-    },
-    "NoticeDelivery": {
-      "description": "The delivery of one notice.",
+    "NotificationDelivery": {
+      "description": "The delivery of one notification.",
       "properties": {
         "error": {
           "description": "What went wrong last.",
@@ -5620,33 +5387,90 @@
       ],
       "type": "object"
     },
-    "NoticeListResult": {
-      "description": "`notice/list` result.",
+    "NotificationInfo": {
+      "description": "Something the user should know. It says who and what kind, never what an agent did.",
+      "properties": {
+        "agent": {
+          "description": "Agent, or `schedule:<name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the webhook went; absent when none was to be sent."
+        },
+        "id": {
+          "description": "ID, also sent as `webhook-id`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "One sentence.",
+          "type": "string"
+        },
+        "notification_type": {
+          "$ref": "#/$defs/NotificationType",
+          "description": "Kind."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Session."
+        }
+      },
+      "required": [
+        "id",
+        "notification_type",
+        "message",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "NotificationListResult": {
+      "description": "`notification/list` result.",
       "properties": {
         "kinds": {
           "default": [],
           "description": "Kinds the web app shows and the webhook gets.",
           "items": {
-            "$ref": "#/$defs/NoticeType"
+            "$ref": "#/$defs/NotificationType"
           },
           "type": "array"
         },
-        "notices": {
-          "description": "The latest notices, newest first.",
+        "notifications": {
+          "description": "The latest notifications, newest first.",
           "items": {
-            "$ref": "#/$defs/Notice"
+            "$ref": "#/$defs/NotificationInfo"
           },
           "type": "array"
         },
         "push": {
-          "description": "Browsers that get notices while the web app is closed.",
+          "description": "Browsers that get notifications while the web app is closed.",
           "items": {
             "$ref": "#/$defs/PushDevice"
           },
           "type": "array"
         },
         "web": {
-          "description": "The web app shows notices.",
+          "description": "The web app shows notifications.",
           "type": "boolean"
         },
         "webhook": {
@@ -5663,17 +5487,17 @@
       },
       "required": [
         "web",
-        "notices"
+        "notifications"
       ],
       "type": "object"
     },
-    "NoticeSetParams": {
-      "description": "`notice/set` parameters. What is absent stays as it is.",
+    "NotificationSetParams": {
+      "description": "`notification/set` parameters. What is absent stays as it is.",
       "properties": {
         "kinds": {
           "description": "Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.",
           "items": {
-            "$ref": "#/$defs/NoticeType"
+            "$ref": "#/$defs/NotificationType"
           },
           "type": [
             "array",
@@ -5688,7 +5512,7 @@
           "type": "array"
         },
         "web": {
-          "description": "Show notices in the web app.",
+          "description": "Show notifications in the web app.",
           "type": [
             "boolean",
             "null"
@@ -5713,14 +5537,14 @@
       },
       "type": "object"
     },
-    "NoticeSetResult": {
-      "description": "`notice/set` result.",
+    "NotificationSetResult": {
+      "description": "`notification/set` result.",
       "properties": {
         "kinds": {
           "default": [],
           "description": "Kinds the web app shows and the webhook gets.",
           "items": {
-            "$ref": "#/$defs/NoticeType"
+            "$ref": "#/$defs/NotificationType"
           },
           "type": "array"
         },
@@ -5732,7 +5556,7 @@
           ]
         },
         "web": {
-          "description": "The web app shows notices.",
+          "description": "The web app shows notifications.",
           "type": "boolean"
         },
         "webhook": {
@@ -5752,8 +5576,8 @@
       ],
       "type": "object"
     },
-    "NoticeType": {
-      "description": "What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude\nCode's names; the others are Stewpot's own.",
+    "NotificationType": {
+      "description": "What a notification is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude\nCode's names; the others are Stewpot's own.",
       "oneOf": [
         {
           "const": "permission_prompt",
@@ -5782,13 +5606,13 @@
         },
         {
           "const": "test",
-          "description": "Sent by `notice/test`.",
+          "description": "Sent by `notification/test`.",
           "type": "string"
         }
       ]
     },
-    "NoticeWatchingParams": {
-      "description": "`notice/watching` parameters: what the user has before them now.",
+    "NotificationWatchingParams": {
+      "description": "`notification/watching` parameters: what the user has before them now.",
       "properties": {
         "session_id": {
           "anyOf": [
@@ -5853,94 +5677,6 @@
           "type": "string"
         }
       ]
-    },
-    "OutsideKind": {
-      "description": "How text from outside came into a session (SEC-5).",
-      "oneOf": [
-        {
-          "const": "command",
-          "description": "Output of a command that reached the network, or may have.",
-          "type": "string"
-        },
-        {
-          "const": "mcp_server",
-          "description": "A result of an MCP server's tool.",
-          "type": "string"
-        },
-        {
-          "const": "client_tool",
-          "description": "A result of a client's tool.",
-          "type": "string"
-        },
-        {
-          "const": "tool",
-          "description": "A result of another tool that reaches the network or says its text is not trusted.",
-          "type": "string"
-        },
-        {
-          "const": "event",
-          "description": "An event, such as that of a webhook.",
-          "type": "string"
-        },
-        {
-          "const": "message",
-          "description": "A message that no session of the user sent.",
-          "type": "string"
-        },
-        {
-          "const": "input",
-          "description": "The turns themselves, for a session opened for somebody else.",
-          "type": "string"
-        },
-        {
-          "const": "skill",
-          "description": "A skill that is not the user's own.",
-          "type": "string"
-        },
-        {
-          "const": "memory",
-          "description": "Memory saved by a session that had read outside text.",
-          "type": "string"
-        },
-        {
-          "const": "file",
-          "description": "A file changed by a session that had read outside text.",
-          "type": "string"
-        },
-        {
-          "const": "session",
-          "description": "Another session that had read outside text.",
-          "type": "string"
-        },
-        {
-          "const": "schedule",
-          "description": "A schedule that was set up by a session that had read outside text.",
-          "type": "string"
-        },
-        {
-          "const": "agent",
-          "description": "All that an external agent says and reports.",
-          "type": "string"
-        }
-      ]
-    },
-    "OutsideSource": {
-      "description": "One source of outside text in a session's context.",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/OutsideKind",
-          "description": "How it came in."
-        },
-        "name": {
-          "description": "Which one: a server, a tool, a host, a file, a session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "name"
-      ],
-      "type": "object"
     },
     "ParentKind": {
       "description": "Kind of parent link.",
@@ -6052,7 +5788,7 @@
         "after_untrusted": {
           "$ref": "#/$defs/AfterUntrusted",
           "default": "review",
-          "description": "What happens to risky calls after outside text was read."
+          "description": "What happens to risky calls after untrusted content was read."
         },
         "allow": {
           "description": "Allow rule IDs, with their layer.",
@@ -6141,16 +5877,16 @@
       ]
     },
     "PushDevice": {
-      "description": "A browser that gets notices while the web app is closed.",
+      "description": "A browser that gets notifications while the web app is closed.",
       "properties": {
         "id": {
           "description": "ID of the signed-in device.",
           "type": "string"
         },
         "kinds": {
-          "description": "Kinds of notices it gets.",
+          "description": "Kinds of notifications it gets.",
           "items": {
-            "$ref": "#/$defs/NoticeType"
+            "$ref": "#/$defs/NotificationType"
           },
           "type": "array"
         },
@@ -6163,7 +5899,7 @@
           "type": "boolean"
         },
         "problem": {
-          "description": "Why the latest notice did not get there.",
+          "description": "Why the latest notification did not get there.",
           "type": [
             "string",
             "null"
@@ -6950,7 +6686,7 @@
       ],
       "properties": {
         "after_untrusted": {
-          "description": "For an allow rule: it also counts for risky calls after outside text was read, unless the\nsetting is `ask` (SEC-5). A project's rule cannot say this.",
+          "description": "For an allow rule: it also counts for risky calls after untrusted content was read, unless the\nsetting is `ask` (SEC-5). A project's rule cannot say this.",
           "type": "boolean"
         },
         "id": {
@@ -7094,9 +6830,9 @@
           "description": "Definition."
         },
         "untrusted": {
-          "description": "The outside text that the session which proposed it had read, and that may be behind its\nwords. Its runs count as having read outside text from the start. An update keeps this.",
+          "description": "The untrusted content that the session which proposed it had read, and that may be behind its\nwords. Its runs count as having read untrusted content from the start. An update keeps this.",
           "items": {
-            "$ref": "#/$defs/OutsideSource"
+            "$ref": "#/$defs/UntrustedSource"
           },
           "type": "array"
         }
@@ -7171,7 +6907,7 @@
               "type": "null"
             }
           ],
-          "description": "How strict runs are after outside text (SEC-5); what the user set when absent. Anything but\n`ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is."
+          "description": "How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but\n`ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is."
         },
         "allow": {
           "description": "Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals\nin advance. What the administrator and the user deny when a run starts still wins.",
@@ -7459,7 +7195,7 @@
               "type": "null"
             }
           ],
-          "description": "What happens to risky calls after outside text is read (SEC-5). Defaults to the configured\none. Anything but `ask` needs the change_mode scope, and nothing goes below what the\nadministrator set."
+          "description": "What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured\none. Anything but `ask` needs the change_mode scope, and nothing goes below what the\nadministrator set."
         },
         "agent": {
           "description": "Agent this session belongs to.",
@@ -7631,7 +7367,7 @@
           ]
         },
         "untrusted_input": {
-          "description": "Somebody other than the user writes the turns, such as another company's agent. The session\nthen counts as having read outside text from its start.",
+          "description": "Somebody other than the user writes the turns, such as another company's agent. The session\nthen counts as having read untrusted content from its start.",
           "type": "boolean"
         },
         "workspace": {
@@ -7757,9 +7493,9 @@
           "description": "Current state."
         },
         "untrusted": {
-          "description": "Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).",
+          "description": "Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).",
           "items": {
-            "$ref": "#/$defs/OutsideSource"
+            "$ref": "#/$defs/UntrustedSource"
           },
           "type": "array"
         },
@@ -8393,6 +8129,182 @@
       ],
       "type": "object"
     },
+    "SharedTask": {
+      "description": "A task on the list that named agents in one workspace share.",
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "Tasks that must be done first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assignee": {
+          "description": "Agent it is meant for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claimed_by": {
+          "description": "Agent working on it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "created_by": {
+          "description": "Agent that added it, or `user`.",
+          "type": "string"
+        },
+        "details": {
+          "default": "",
+          "description": "What the agent needs to know.",
+          "type": "string"
+        },
+        "id": {
+          "description": "ID, such as `t7`.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Its result, once done.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SharedTaskState",
+          "description": "State."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspace",
+        "state",
+        "created_by",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "SharedTaskAddParams": {
+      "description": "`shared_task/add` parameters.",
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "Tasks that must be done first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assignee": {
+          "description": "Agent it is meant for. It is told when the task is ready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "details": {
+          "default": "",
+          "description": "What the agent needs to know.",
+          "type": "string"
+        },
+        "from_program": {
+          "description": "A program wrote it, not the user. Agents then treat it as untrusted content.",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "title"
+      ],
+      "type": "object"
+    },
+    "SharedTaskListParams": {
+      "description": "`shared_task/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only this workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SharedTaskListResult": {
+      "description": "`shared_task/list` result.",
+      "properties": {
+        "tasks": {
+          "description": "Tasks, oldest first.",
+          "items": {
+            "$ref": "#/$defs/SharedTask"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "SharedTaskRef": {
+      "description": "Parameters naming one task on the list.",
+      "properties": {
+        "id": {
+          "description": "Task ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SharedTaskState": {
+      "description": "State of a task on the shared list.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Nobody is working on it.",
+          "type": "string"
+        },
+        {
+          "const": "claimed",
+          "description": "An agent is working on it.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished.",
+          "type": "string"
+        }
+      ]
+    },
     "StopReason": {
       "description": "Why the model stopped.",
       "oneOf": [
@@ -8606,8 +8518,8 @@
             "null"
           ]
         },
-        "leader": {
-          "description": "Its leader.",
+        "lead": {
+          "description": "Its lead agent.",
           "type": [
             "string",
             "null"
@@ -8632,6 +8544,13 @@
           "$ref": "#/$defs/AgentState",
           "description": "State."
         },
+        "subagents": {
+          "description": "Subagents that have not finished.",
+          "items": {
+            "$ref": "#/$defs/TeamSubagent"
+          },
+          "type": "array"
+        },
         "tasks": {
           "description": "Tasks it has claimed on the shared list.",
           "items": {
@@ -8653,13 +8572,6 @@
             "string",
             "null"
           ]
-        },
-        "workers": {
-          "description": "Subagents that have not finished.",
-          "items": {
-            "$ref": "#/$defs/TeamWorker"
-          },
-          "type": "array"
         }
       },
       "required": [
@@ -8669,13 +8581,13 @@
         "activity",
         "detail",
         "tasks",
-        "workers",
+        "subagents",
         "usage",
         "today"
       ],
       "type": "object"
     },
-    "TeamWorker": {
+    "TeamSubagent": {
       "description": "A subagent that has not finished.",
       "properties": {
         "activity": {
@@ -8694,6 +8606,13 @@
           "$ref": "#/$defs/SessionId",
           "description": "Its session."
         },
+        "subagents": {
+          "description": "Its own subagents.",
+          "items": {
+            "$ref": "#/$defs/TeamSubagent"
+          },
+          "type": "array"
+        },
         "task": {
           "description": "Its task, shortened.",
           "type": "string"
@@ -8704,13 +8623,6 @@
             "string",
             "null"
           ]
-        },
-        "workers": {
-          "description": "Its own subagents.",
-          "items": {
-            "$ref": "#/$defs/TeamWorker"
-          },
-          "type": "array"
         }
       },
       "required": [
@@ -8719,7 +8631,7 @@
         "task",
         "activity",
         "detail",
-        "workers"
+        "subagents"
       ],
       "type": "object"
     },
@@ -9062,6 +8974,76 @@
       ],
       "type": "object"
     },
+    "UntrustedKind": {
+      "description": "How untrusted content came into a session (SEC-5).",
+      "oneOf": [
+        {
+          "const": "command",
+          "description": "Output of a command that reached the network, or may have.",
+          "type": "string"
+        },
+        {
+          "const": "mcp_server",
+          "description": "A result of an MCP server's tool.",
+          "type": "string"
+        },
+        {
+          "const": "client_tool",
+          "description": "A result of a client's tool.",
+          "type": "string"
+        },
+        {
+          "const": "tool",
+          "description": "A result of another tool that reaches the network or says its text is not trusted.",
+          "type": "string"
+        },
+        {
+          "const": "event",
+          "description": "An event, such as that of a webhook.",
+          "type": "string"
+        },
+        {
+          "const": "message",
+          "description": "A message that no session of the user sent.",
+          "type": "string"
+        },
+        {
+          "const": "input",
+          "description": "The turns themselves, for a session opened for somebody else.",
+          "type": "string"
+        },
+        {
+          "const": "skill",
+          "description": "A skill that is not the user's own.",
+          "type": "string"
+        },
+        {
+          "const": "memory",
+          "description": "Memory saved by a session that had read untrusted content.",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "A file changed by a session that had read untrusted content.",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "Another session that had read untrusted content.",
+          "type": "string"
+        },
+        {
+          "const": "schedule",
+          "description": "A schedule that was set up by a session that had read untrusted content.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "All that an external agent says and reports.",
+          "type": "string"
+        }
+      ]
+    },
     "UntrustedListParams": {
       "description": "`untrusted/list` parameters.",
       "properties": {
@@ -9079,7 +9061,7 @@
       "description": "`untrusted/list` and `untrusted/forget` result.",
       "properties": {
         "files": {
-          "description": "Files, and folders as a whole, last changed by a session that had read outside text: those\nthere are, or those that no longer count as such. A session that reads one counts as having\nread outside text too (SEC-5).",
+          "description": "Files, and folders as a whole, last changed by a session that had read untrusted content: those\nthere are, or those that no longer count as such. A session that reads one counts as having\nread untrusted content too (SEC-5).",
           "items": {
             "type": "string"
           },
@@ -9088,6 +9070,24 @@
       },
       "required": [
         "files"
+      ],
+      "type": "object"
+    },
+    "UntrustedSource": {
+      "description": "One source of untrusted content in a session's context.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/UntrustedKind",
+          "description": "How it came in."
+        },
+        "name": {
+          "description": "Which one: a server, a tool, a host, a file, a session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
       ],
       "type": "object"
     },
@@ -9312,7 +9312,7 @@
     },
     {
       "default": true,
-      "description": "Child sessions started by the agent",
+      "description": "Sessions of their own that the agent starts for parts of the work",
       "name": "subagents",
       "owner": "core",
       "remove_by": "1.0",
@@ -9494,10 +9494,10 @@
       },
       "scope": "send_turns"
     },
-    "agent/set_leader": {
+    "agent/set_lead": {
       "keyed": false,
       "params": {
-        "$ref": "#/$defs/AgentSetLeaderParams"
+        "$ref": "#/$defs/AgentSetLeadParams"
       },
       "result": {
         "$ref": "#/$defs/AgentInfo"
@@ -9613,46 +9613,6 @@
         "$ref": "#/$defs/ArtifactInfo"
       },
       "scope": "manage_config"
-    },
-    "board/add": {
-      "keyed": true,
-      "params": {
-        "$ref": "#/$defs/BoardAddParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BoardTask"
-      },
-      "scope": "send_turns"
-    },
-    "board/list": {
-      "keyed": false,
-      "params": {
-        "$ref": "#/$defs/BoardListParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BoardListResult"
-      },
-      "scope": "read_events"
-    },
-    "board/release": {
-      "keyed": true,
-      "params": {
-        "$ref": "#/$defs/BoardRef"
-      },
-      "result": {
-        "$ref": "#/$defs/BoardTask"
-      },
-      "scope": "send_turns"
-    },
-    "board/remove": {
-      "keyed": true,
-      "params": {
-        "$ref": "#/$defs/BoardRef"
-      },
-      "result": {
-        "$ref": "#/$defs/Empty"
-      },
-      "scope": "send_turns"
     },
     "config/explain": {
       "keyed": false,
@@ -9844,27 +9804,27 @@
       },
       "scope": "send_turns"
     },
-    "notice/list": {
+    "notification/list": {
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
       },
       "result": {
-        "$ref": "#/$defs/NoticeListResult"
+        "$ref": "#/$defs/NotificationListResult"
       },
       "scope": "read_events"
     },
-    "notice/set": {
+    "notification/set": {
       "keyed": false,
       "params": {
-        "$ref": "#/$defs/NoticeSetParams"
+        "$ref": "#/$defs/NotificationSetParams"
       },
       "result": {
-        "$ref": "#/$defs/NoticeSetResult"
+        "$ref": "#/$defs/NotificationSetResult"
       },
       "scope": "administer"
     },
-    "notice/test": {
+    "notification/test": {
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -9874,10 +9834,10 @@
       },
       "scope": "administer"
     },
-    "notice/watching": {
+    "notification/watching": {
       "keyed": false,
       "params": {
-        "$ref": "#/$defs/NoticeWatchingParams"
+        "$ref": "#/$defs/NotificationWatchingParams"
       },
       "result": {
         "$ref": "#/$defs/Empty"
@@ -10153,6 +10113,46 @@
         "$ref": "#/$defs/SettingsListResult"
       },
       "scope": "manage_config"
+    },
+    "shared_task/add": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/SharedTaskAddParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SharedTask"
+      },
+      "scope": "send_turns"
+    },
+    "shared_task/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SharedTaskListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SharedTaskListResult"
+      },
+      "scope": "read_events"
+    },
+    "shared_task/release": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/SharedTaskRef"
+      },
+      "result": {
+        "$ref": "#/$defs/SharedTask"
+      },
+      "scope": "send_turns"
+    },
+    "shared_task/remove": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/SharedTaskRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
     },
     "task/cancel": {
       "keyed": true,

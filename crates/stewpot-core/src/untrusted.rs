@@ -1,12 +1,12 @@
-//! Text from outside, and what it changes (SEC-5).
+//! Untrusted content, and what it changes (SEC-5).
 //!
 //! A web page, an issue or the result of an MCP server can hold words that try to steer the agent.
 //! Nothing can tell those words from harmless ones, so this module does not try. It writes down that
 //! such text entered a session's context, and from then on asks more before a call that could do
 //! harm with it: one that can send data out, run a command that reaches the network, or write
-//! outside the project. `docs/outside-text.md` has the rules in words.
+//! outside the project. `docs/untrusted-content.md` has the rules in words.
 //!
-//! - A **mark** says where outside text came from. It is an event in the log, written before the
+//! - A **mark** says where untrusted content came from. It is an event in the log, written before the
 //!   text, so it holds after a restart, after compaction and in a fork that has the text. Nothing
 //!   takes it back.
 //! - A marked session passes it on: to its subagents and back, to sessions it writes to, to memory,
@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use stewpot_policy as policy;
-use stewpot_protocol::{AfterUntrusted, Effect, Event, EventKind, OutsideKind, OutsideSource, Provenance, ToolKind, ToolSpec};
+use stewpot_protocol::{AfterUntrusted, Effect, Event, EventKind, UntrustedKind, UntrustedSource, Provenance, ToolKind, ToolSpec};
 
 use crate::eventlog::EventMeta;
 use crate::paths::to_policy_path;
@@ -39,24 +39,27 @@ const MAX_NAME: usize = 120;
 const MAX_FILES: usize = 5000;
 /// The record with the files.
 pub(crate) const FILES: &str = "untrusted.json";
-/// Starts the signature of a call that a person approved for the session knowing that outside text
+/// Starts the signature of a call that a person approved for the session knowing that untrusted content
 /// had been read. One approved before that does not count for a risky call.
 const APPROVED: &str = "after_untrusted:";
-/// What memory's origin says when the entry was written with outside text in the context, and when
+/// What memory's origin says when the entry was written with untrusted content in the context, and when
 /// it was not although another untrusted kind was.
-const IN_MEMORY: &str = "outside text";
-const NOT_IN_MEMORY: &str = "no outside text";
+const IN_MEMORY: &str = "untrusted content";
+const NOT_IN_MEMORY: &str = "no untrusted content";
+/// The same two in entries that earlier versions wrote.
+const OLD_IN_MEMORY: &str = "outside text";
+const OLD_NOT_IN_MEMORY: &str = "no outside text";
 
 // ------------------------------------------------------------------ marks
 
 impl Session {
-    /// Outside text is about to enter the context. Call it before the text is written anywhere.
-    pub(crate) fn mark(&self, kind: OutsideKind, name: &str) {
+    /// Untrusted content is about to enter the context. Call it before the text is written anywhere.
+    pub(crate) fn mark(&self, kind: UntrustedKind, name: &str) {
         let name = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
-        self.mark_as(OutsideSource { kind, name });
+        self.mark_as(UntrustedSource { kind, name });
     }
 
-    fn mark_as(&self, source: OutsideSource) {
+    fn mark_as(&self, source: UntrustedSource) {
         let first = {
             let mut live = lock(&self.live);
             if live.untrusted.len() >= MAX_SOURCES || live.untrusted.contains(&source) {
@@ -68,15 +71,15 @@ impl Session {
         self.emit(EventKind::ContextUntrusted { source, after_untrusted: self.cfg.after_untrusted }, EventMeta::default().with_provenance(Provenance::System));
         if first {
             // From now on it can write that text into its folder, where servers of others read it too.
-            crate::lsp::outside_in(std::slice::from_ref(&self.env.workspace));
+            crate::lsp::untrusted_in(std::slice::from_ref(&self.env.workspace));
             // Its scratch files can hold the text too, and commands write there unseen.
             let owner = lock(&self.meta).owner.clone();
             add_files(&*self.store, &owner, &self.env.scratch, [self.env.scratch.clone()]);
         }
     }
 
-    /// Whether outside text is in the context.
-    pub(crate) fn has_outside(&self) -> bool {
+    /// Whether untrusted content is in the context.
+    pub(crate) fn has_untrusted(&self) -> bool {
         !lock(&self.live).untrusted.is_empty()
     }
 
@@ -88,8 +91,8 @@ impl Session {
 
     /// Words of another session enter the context.
     pub(crate) fn heard(&self, from: &Session) {
-        if from.has_outside() {
-            self.mark(OutsideKind::Session, &name_of(&lock(&from.meta)));
+        if from.has_untrusted() {
+            self.mark(UntrustedKind::Session, &name_of(&lock(&from.meta)));
         }
     }
 }
@@ -100,8 +103,8 @@ pub(crate) fn name_of(m: &SessionMeta) -> String {
 
 /// The marks in a log. One written before there were marks says less: then results of MCP servers
 /// and clients' tools, events and messages count.
-pub(crate) fn marks_in(events: &[Event]) -> Vec<OutsideSource> {
-    let mut out: Vec<OutsideSource> = vec![];
+pub(crate) fn marks_in(events: &[Event]) -> Vec<UntrustedSource> {
+    let mut out: Vec<UntrustedSource> = vec![];
     let mut kept = false;
     for e in events {
         let found = match &e.kind {
@@ -112,15 +115,15 @@ pub(crate) fn marks_in(events: &[Event]) -> Vec<OutsideSource> {
             EventKind::ContextUntrusted { source, .. } => Some(source.clone()),
             _ if kept => None,
             EventKind::ToolFinished { tool, .. } => match e.provenance {
-                Provenance::McpServer => Some((OutsideKind::McpServer, tool)),
-                Provenance::ClientTool => Some((OutsideKind::ClientTool, tool)),
-                Provenance::Web => Some((OutsideKind::Tool, tool)),
+                Provenance::McpServer => Some((UntrustedKind::McpServer, tool)),
+                Provenance::ClientTool => Some((UntrustedKind::ClientTool, tool)),
+                Provenance::Web => Some((UntrustedKind::Tool, tool)),
                 _ => None,
             }
-            .map(|(kind, name)| OutsideSource { kind, name: name.clone() }),
+            .map(|(kind, name)| UntrustedSource { kind, name: name.clone() }),
             EventKind::MessageReceived { from, .. } => {
-                let kind = if e.provenance == Provenance::Trigger { OutsideKind::Event } else { OutsideKind::Message };
-                Some(OutsideSource { kind, name: from.clone() })
+                let kind = if e.provenance == Provenance::Trigger { UntrustedKind::Event } else { UntrustedKind::Message };
+                Some(UntrustedSource { kind, name: from.clone() })
             }
             _ => None,
         };
@@ -144,15 +147,15 @@ pub(crate) fn restore(s: &Session, events: &[Event]) {
         }
     }
     marks_in(events).into_iter().for_each(|m| s.mark_as(m));
-    if s.has_outside() {
-        crate::lsp::outside_in(std::slice::from_ref(&s.env.workspace));
+    if s.has_untrusted() {
+        crate::lsp::untrusted_in(std::slice::from_ref(&s.env.workspace));
     }
 }
 
-/// Whether outside text had entered a session that need not be open.
+/// Whether untrusted content had entered a session that need not be open.
 pub(crate) fn was_marked(rt: &Runtime, m: &SessionMeta) -> bool {
     match rt.live(&m.session_id) {
-        Some(s) => s.has_outside(),
+        Some(s) => s.has_untrusted(),
         // A log that cannot be read says nothing good.
         None => rt.events(&m.session_id).map_or(true, |e| !marks_in(&e).is_empty()),
     }
@@ -162,19 +165,19 @@ pub(crate) fn was_marked(rt: &Runtime, m: &SessionMeta) -> bool {
 pub(crate) fn at_start(s: &Session) {
     let meta = lock(&s.meta).clone();
     if meta.params.untrusted_input {
-        s.mark(OutsideKind::Input, meta.agent.as_deref().unwrap_or("somebody other than the user"));
+        s.mark(UntrustedKind::Input, meta.agent.as_deref().unwrap_or("somebody other than the user"));
     }
     for m in s.cfg.memory.iter().filter(|m| in_memory(&m.origin)) {
-        s.mark(OutsideKind::Memory, &format!("{}/{}", m.scope, m.id));
+        s.mark(UntrustedKind::Memory, &format!("{}/{}", m.scope, m.id));
     }
     if !s.cfg.instruction_files.is_empty() || !s.cfg.skills.is_empty() {
         let files = Files::load(&*s.store);
         for f in s.cfg.instruction_files.iter().filter(|f| files.cover(f)) {
-            s.mark(OutsideKind::File, &f.display().to_string());
+            s.mark(UntrustedKind::File, &f.display().to_string());
         }
         // The prompt has the names and descriptions of skills. Those of others are said to be so there.
         for k in s.cfg.skills.iter().filter(|k| !k.user_only && files.cover(&k.file)) {
-            s.mark(OutsideKind::File, &k.file.display().to_string());
+            s.mark(UntrustedKind::File, &k.file.display().to_string());
         }
     }
 }
@@ -183,27 +186,27 @@ pub(crate) fn at_start(s: &Session) {
 
 /// What to add to the origin of a memory entry.
 pub(crate) fn for_memory(s: &Session, kinds: &[String]) -> Option<&'static str> {
-    match s.has_outside() {
+    match s.has_untrusted() {
         true => Some(IN_MEMORY),
         false => kinds.iter().any(|k| !matches!(k.as_str(), "tool" | "hook")).then_some(NOT_IN_MEMORY),
     }
 }
 
-/// Whether a memory entry was written with outside text in the context. Entries from before that was
-/// kept name the kinds of untrusted content, and count if any of them may be from outside.
+/// Whether a memory entry was written with untrusted content in the context. Entries from before that was
+/// kept name the kinds of untrusted content, and count if any of them may be of others.
 pub(crate) fn in_memory(origin: &str) -> bool {
     origin.split("; updated by ").any(|part| {
-        if part.contains(NOT_IN_MEMORY) {
+        if part.contains(NOT_IN_MEMORY) || part.contains(OLD_NOT_IN_MEMORY) {
             return false;
         }
         let kinds = part.split_once("untrusted context: ").map_or("", |(_, k)| k.split(';').next().unwrap_or(k));
-        part.contains(IN_MEMORY) || kinds.split(',').map(str::trim).any(|k| !matches!(k, "" | "tool" | "hook"))
+        part.contains(IN_MEMORY) || part.contains(OLD_IN_MEMORY) || kinds.split(',').map(str::trim).any(|k| !matches!(k, "" | "tool" | "hook"))
     })
 }
 
 // ------------------------------------------------------------------ files
 
-/// Files that sessions with outside text changed, by owner. A folder stands for all that is in it.
+/// Files that sessions with untrusted content changed, by owner. A folder stands for all that is in it.
 #[derive(Debug, Default)]
 pub(crate) struct Files {
     /// By their name in small letters, with the name as it is.
@@ -258,7 +261,7 @@ pub(crate) fn under(p: &str, root: &str) -> bool {
     p.strip_prefix(root).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
-/// Write down files below `root` that hold, or may hold, outside text.
+/// Write down files below `root` that hold, or may hold, untrusted content.
 pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl IntoIterator<Item = PathBuf>) {
     let files: Vec<PathBuf> = files.into_iter().collect();
     let new: Vec<String> = files.iter().map(|p| to_policy_path(p)).collect();
@@ -279,15 +282,15 @@ pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl
         }
     });
     if let Err(e) = done {
-        tracing::error!("could not write down which files hold outside text: {e}");
+        tracing::error!("could not write down which files hold untrusted content: {e}");
     }
     // Afterwards, so that one that starts meanwhile finds them on the list.
-    crate::lsp::outside_in(&files);
+    crate::lsp::untrusted_in(&files);
 }
 
 /// The session changed these files, by their path in its folder.
 pub(crate) fn wrote<'a>(s: &Session, files: impl IntoIterator<Item = &'a str>) {
-    if !s.has_outside() {
+    if !s.has_untrusted() {
         return;
     }
     let owner = lock(&s.meta).owner.clone();
@@ -464,7 +467,7 @@ pub(crate) fn watch(rt: &Runtime, s: Option<&Arc<Session>>, spec: &ToolSpec, act
         unseen(rt, s, action, &p.network);
         if let Some(r) = &seen {
             let s = Arc::downgrade(s);
-            r.tell(move |host| _ = s.upgrade().map(|s| s.mark(OutsideKind::Command, host)));
+            r.tell(move |host| _ = s.upgrade().map(|s| s.mark(UntrustedKind::Command, host)));
         }
     }
     seen
@@ -476,19 +479,19 @@ fn unseen(rt: &Runtime, s: &Session, action: &policy::Action, network: &NetworkA
     if *network == NetworkAccess::Any || !rt.cfg.sandbox.is_enforcing() {
         if let Some(p) = action.commands().find(|c| !crate::tools::shell::is_local(c)) {
             let name = p.first().map_or("a command", |p| p.rsplit('/').next().unwrap_or(p));
-            s.mark(OutsideKind::Command, &format!("{name}, which may have reached the network"));
+            s.mark(UntrustedKind::Command, &format!("{name}, which may have reached the network"));
         }
     }
 }
 
-/// The outside text that a call would bring into a session without any: a file on the list that it
+/// The untrusted content that a call would bring into a session without any: a file on the list that it
 /// reads, or that is named to a program or to somebody else's tool. This changes nothing, so it can
 /// be asked before the call is decided, and also about a call that is never made.
-pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) -> Option<OutsideSource> {
-    if s.has_outside() {
+pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) -> Option<UntrustedSource> {
+    if s.has_untrusted() {
         return None;
     }
-    let source = |name: &str| Some(OutsideSource { kind: OutsideKind::File, name: name.into() });
+    let source = |name: &str| Some(UntrustedSource { kind: UntrustedKind::File, name: name.into() });
     let files = Files::load(&*s.store);
     if files.lost {
         return source("unknown, because the list of such files cannot be read");
@@ -517,8 +520,8 @@ pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input
 /// connected program brings can be in the folder before it answers.
 pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) {
     match spec.kind {
-        ToolKind::Mcp => s.mark(OutsideKind::McpServer, action.mcp.as_ref().map_or(&spec.name, |m| &m.server)),
-        ToolKind::Client => s.mark(OutsideKind::ClientTool, &spec.name),
+        ToolKind::Mcp => s.mark(UntrustedKind::McpServer, action.mcp.as_ref().map_or(&spec.name, |m| &m.server)),
+        ToolKind::Client => s.mark(UntrustedKind::ClientTool, &spec.name),
         _ => {}
     }
     if let Some(t) = taken(s, spec, action, input) {
@@ -549,14 +552,14 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
     if runs(spec) {
         let output = result.as_ref().map_or("", |r| r.output.as_str());
         after_command(rt, s, action, reached, network, output);
-    } else if matches!(spec.name.as_str(), "core.search" | "core.lsp") && !s.has_outside() {
+    } else if matches!(spec.name.as_str(), "core.search" | "core.lsp") && !s.has_untrusted() {
         if let Some(p) = result.as_ref().ok().and_then(|r| shown(s, &Files::load(&*s.store), &r.output)) {
-            s.mark(OutsideKind::File, &p);
+            s.mark(UntrustedKind::File, &p);
         }
     }
     let says = result.as_ref().ok().and_then(|r| r.provenance);
     if !own && (!spec.capabilities.network.is_empty() || matches!(says, Some(Provenance::Web | Provenance::McpServer | Provenance::ClientTool))) {
-        s.mark(OutsideKind::Tool, &spec.name);
+        s.mark(UntrustedKind::Tool, &spec.name);
     }
 }
 
@@ -564,21 +567,21 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
 /// started meanwhile can have network.
 pub(crate) fn enter(rt: &Runtime, s: &Arc<Session>) {
     lock(&rt.sessions).insert(s.id.clone(), s.clone());
-    if s.has_outside() {
-        crate::lsp::outside_in(std::slice::from_ref(&s.env.workspace));
+    if s.has_untrusted() {
+        crate::lsp::untrusted_in(std::slice::from_ref(&s.env.workspace));
     }
 }
 
-/// Whether an open session with outside text works in one of these folders, and may write it there.
+/// Whether an open session with untrusted content works in one of these folders, and may write it there.
 pub(crate) fn beside(rt: &Runtime, here: &[String]) -> bool {
     let all: Vec<_> = lock(&rt.sessions).values().cloned().collect();
     all.iter().any(|o| {
         let at = key(&o.env.workspace);
-        o.has_outside() && here.iter().any(|r| under(&at, r) || under(r, &at))
+        o.has_untrusted() && here.iter().any(|r| under(&at, r) || under(r, &at))
     })
 }
 
-/// A file of a folder that holds outside text, for a program that reads the whole folder. `roots`: that
+/// A file of a folder that holds untrusted content, for a program that reads the whole folder. `roots`: that
 /// first, and what it is a copy of.
 pub(crate) fn in_project(store: &dyn Store, roots: &[String]) -> Option<String> {
     let files = Files::load(store);
@@ -592,19 +595,19 @@ pub(crate) fn in_project(store: &dyn Store, roots: &[String]) -> Option<String> 
 /// of the project without saying which file its words are from. `known`: they name their files.
 pub(crate) fn from_server(s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>, known: Option<&str>) {
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
-        s.mark(OutsideKind::Command, &h);
+        s.mark(UntrustedKind::Command, &h);
     }
     // Nothing saw where it went.
     if *network == NetworkAccess::Any {
-        s.mark(OutsideKind::Command, &format!("the language server {name}, which may have reached the network"));
+        s.mark(UntrustedKind::Command, &format!("the language server {name}, which may have reached the network"));
     }
-    if !s.has_outside() {
+    if !s.has_untrusted() {
         let file = match known {
             Some(text) => shown(s, &Files::load(&*s.store), text),
             None => in_project(&*s.store, &roots(s)),
         };
         if let Some(f) = file {
-            s.mark(OutsideKind::File, &f);
+            s.mark(UntrustedKind::File, &f);
         }
     }
 }
@@ -615,18 +618,18 @@ pub(crate) fn after_command(rt: &Runtime, s: &Session, action: &policy::Action, 
         s.emit(EventKind::NetworkRefused { host, rule }, EventMeta::default().with_provenance(Provenance::System));
     }
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
-        s.mark(OutsideKind::Command, &h);
+        s.mark(UntrustedKind::Command, &h);
     }
     unseen(rt, s, action, network);
-    if !s.has_outside() && !action.commands().all(|c| only_names(c)) {
+    if !s.has_untrusted() && !action.commands().all(|c| only_names(c)) {
         let files = Files::load(&*s.store);
         if let Some(p) = shown(s, &files, output) {
-            s.mark(OutsideKind::File, &p);
+            s.mark(UntrustedKind::File, &p);
         }
     }
 }
 
-/// What a call could do with outside text that a person or the reviewer should look at first, for
+/// What a call could do with untrusted content that a person or the reviewer should look at first, for
 /// people. `None` for the rest: reading, and changing files of the project without network.
 pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::Action, effect: Effect) -> Option<String> {
     let reads = effect == Effect::ReadOnly;
@@ -678,22 +681,22 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
 }
 
 /// What the policy is told about a call. `taken` is what the call itself would bring in.
-pub(crate) fn care(s: &Session, risk: Option<&str>, taken: Option<&OutsideSource>) -> Option<policy::Care> {
+pub(crate) fn care(s: &Session, risk: Option<&str>, taken: Option<&UntrustedSource>) -> Option<policy::Care> {
     let level = s.cfg.after_untrusted;
     let risk = risk.filter(|_| level != AfterUntrusted::Off)?;
     let marks = lock(&s.live).untrusted.clone();
     let reason = match taken {
-        _ if !marks.is_empty() => format!("{risk}, and this session has read text from outside that may be behind it: {}", say(&marks)),
-        Some(t) => format!("{risk}, and it takes text from outside with it: {t}"),
+        _ if !marks.is_empty() => format!("{risk}, and this session has read untrusted content that may be behind it: {}", say(&marks)),
+        Some(t) => format!("{risk}, and it takes untrusted content with it: {t}"),
         None => return None,
     };
     Some(policy::Care { reason, always_ask: level == AfterUntrusted::Ask })
 }
 
-/// Whether a leader may not decide on another agent's call, because one of the two has read outside text.
-pub(crate) fn barred(leader: &Session, worker: &Session, risk: Option<&str>) -> bool {
-    let level = leader.cfg.after_untrusted.max(worker.cfg.after_untrusted);
-    risk.is_some() && level != AfterUntrusted::Off && (leader.has_outside() || worker.has_outside())
+/// Whether a lead agent may not decide on another agent's call, because one of the two has read untrusted content.
+pub(crate) fn barred(lead: &Session, member: &Session, risk: Option<&str>) -> bool {
+    let level = lead.cfg.after_untrusted.max(member.cfg.after_untrusted);
+    risk.is_some() && level != AfterUntrusted::Off && (lead.has_untrusted() || member.has_untrusted())
 }
 
 /// The signature under which an approval for the session is kept.
@@ -701,22 +704,22 @@ pub(crate) fn approved_as(care: bool, signature: &str) -> String {
     if care { format!("{APPROVED}{signature}") } else { signature.to_string() }
 }
 
-/// The outside text of a session in words, if there is any.
+/// The untrusted content of a session in words, if there is any.
 pub(crate) fn described(s: &Session) -> Option<String> {
     let marks = lock(&s.live).untrusted.clone();
     (!marks.is_empty()).then(|| say(&marks))
 }
 
 /// The first sources in words, and how many more there are.
-fn say(all: &[OutsideSource]) -> String {
+fn say(all: &[UntrustedSource]) -> String {
     let first: Vec<String> = all.iter().take(3).map(|s| s.to_string()).collect();
     let more = all.len() - first.len();
     first.join("; ") + &if more > 0 { format!("; and {more} more") } else { String::new() }
 }
 
-/// The kinds of outside text behind a call, for the reviewer. It gets no names, which outsiders can
+/// The kinds of untrusted content behind a call, for the reviewer. It gets no names, which outsiders can
 /// choose (POL-12).
-pub(crate) fn kinds(s: &Session, taken: Option<&OutsideSource>) -> Vec<String> {
+pub(crate) fn kinds(s: &Session, taken: Option<&UntrustedSource>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for m in lock(&s.live).untrusted.iter().chain(taken) {
         let k = serde_json::to_value(m.kind).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
@@ -748,15 +751,18 @@ mod tests {
     }
 
     #[test]
-    fn memory_says_whether_outside_text_was_there() {
-        for yes in ["agent; untrusted context: mcp_server", "agent; untrusted context: tool,web", "agent; untrusted context: tool; outside text", "user; updated by agent; outside text"] {
+    fn memory_says_whether_untrusted_content_was_there() {
+        for yes in ["agent; untrusted context: mcp_server", "agent; untrusted context: tool,web", "agent; untrusted context: tool; untrusted content", "user; updated by agent; untrusted content"] {
             assert!(in_memory(yes), "{yes}");
         }
-        for no in ["user", "agent", "agent; untrusted context: tool", "agent; untrusted context: tool,hook", "agent; untrusted context: other_session; no outside text"] {
+        for no in ["user", "agent", "agent; untrusted context: tool", "agent; untrusted context: tool,hook", "agent; untrusted context: other_session; no untrusted content"] {
             assert!(!in_memory(no), "{no}");
         }
+        // What earlier versions wrote.
+        assert!(in_memory("agent; untrusted context: tool; outside text") && !in_memory("agent; untrusted context: other_session; no outside text"));
+        assert!(in_memory("agent; outside text; updated by agent; untrusted context: other_session; no untrusted content"));
         // An update by a session that is clean does not wash an entry.
-        assert!(in_memory("agent; outside text; updated by agent; untrusted context: other_session; no outside text"));
+        assert!(in_memory("agent; untrusted content; updated by agent; untrusted context: other_session; no untrusted content"));
     }
 
     #[test]

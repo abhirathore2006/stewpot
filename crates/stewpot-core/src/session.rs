@@ -47,6 +47,7 @@ pub struct SessionMeta {
     /// Creation time.
     pub created_at: String,
     /// Model spec.
+    #[serde(deserialize_with = "crate::renamed::model")]
     pub model: String,
     /// Current mode.
     pub mode: Mode,
@@ -86,11 +87,11 @@ pub struct SessionMeta {
     /// The recorded session it runs again (TEL-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<crate::replay::ReplayOf>,
-    /// Where outside text in its context came from, for lists of sessions. The log decides.
+    /// Where untrusted content in its context came from, for lists of sessions. The log decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub untrusted: Vec<stewpot_protocol::OutsideSource>,
+    pub untrusted: Vec<stewpot_protocol::UntrustedSource>,
     /// The external agent that works in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "outside", skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<stewpot_protocol::ExternalAgentRef>,
 }
 
@@ -157,8 +158,8 @@ pub struct Live {
     pub fresh: Option<bool>,
     /// A hook wants the turn to end, and what to tell the user.
     pub hook_stop: Option<String>,
-    /// Where outside text in the context came from (SEC-5). Only ever grows; see `outside`.
-    pub untrusted: Vec<stewpot_protocol::OutsideSource>,
+    /// Where untrusted content in the context came from (SEC-5). Only ever grows; see `untrusted`.
+    pub untrusted: Vec<stewpot_protocol::UntrustedSource>,
     /// The words about to be sent to a remote agent are all the user's own.
     pub(crate) typed: bool,
 }
@@ -173,7 +174,7 @@ pub struct OpenApproval {
     pub effect: stewpot_protocol::Effect,
     /// What the tool declares it may do.
     pub capabilities: stewpot_protocol::CapabilityDecl,
-    /// What it could do with outside text, if anything (SEC-5).
+    /// What it could do with untrusted content, if anything (SEC-5).
     pub risk: Option<String>,
     /// It is for the user, and no other agent may allow it.
     pub only_person: bool,
@@ -185,7 +186,7 @@ pub struct OpenApproval {
 pub struct ApprovalAnswer {
     /// The decision.
     pub decision: ApprovalDecision,
-    /// The leading agent that gave it, if the user did not.
+    /// The lead agent that gave it, if the user did not.
     pub by: Option<String>,
     /// That agent's reason.
     pub reason: Option<String>,
@@ -243,7 +244,7 @@ pub struct Input {
     pub client: Option<String>,
     /// Last event in the log when it arrived.
     after: u64,
-    /// An event from outside, which belongs to the turn it started. The log has it, as messages.
+    /// An event of a webhook, which belongs to the turn it started. The log has it, as messages.
     #[serde(default)]
     pub(crate) event: bool,
     /// The prompt hooks let it through.
@@ -848,8 +849,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         let _ = pol.add_allow(here(r));
     }
     if meta.agent.is_some() && meta.parent.is_none() {
-        // Naming a leader is the user's permission for it to answer; each answer is checked in `agents`.
-        let _ = pol.add_allow(policy::Rule::new("leader-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
+        // Naming a lead agent is the user's permission for it to answer; each answer is checked in `agents`.
+        let _ = pol.add_allow(policy::Rule::new("lead-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
     }
     for r in &meta.params.allow {
         let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, &at_project)));
@@ -977,7 +978,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     builtins.extend(eco.builtins);
     if meta.agent.is_some() && meta.parent.is_none() {
         builtins.push(Arc::new(crate::agents::DecideTool));
-        builtins.push(Arc::new(crate::board::BoardTool));
+        builtins.push(Arc::new(crate::shared_tasks::SharedTasksTool));
     }
     // A subagent has narrower limits than its session, which a schedule would not keep.
     if stewpot_protocol::flags::is_on(&flags, "schedules") && meta.parent.as_ref().is_none_or(|p| p.kind != stewpot_protocol::ParentKind::Subagent) {
@@ -1002,9 +1003,10 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         builtins.push(Arc::new(crate::lsp::LspTool));
     }
     let replay = meta.replay.as_ref().map(|of| crate::replay::Replay::load(rt, of, &env));
+    let wanted: Option<Vec<String>> = meta.params.tools.as_ref().map(|w| w.iter().map(|t| crate::renamed::tool(t)).collect());
     let tools = match &replay {
         Some(r) => r.tool_set(builtins),
-        None => select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items),
+        None => select_tools(builtins, custom, wanted.as_deref(), &mut cfg.items),
     };
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();
@@ -1110,7 +1112,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         },
         EventMeta::default().with_provenance(Provenance::System).with_client(client_id.clone()),
     );
-    crate::outside::at_start(&session);
+    crate::untrusted::at_start(&session);
     session.lsp.begin(session.log.last_seq());
     let (items, skipped) = (session.cfg.items.clone(), session.cfg.skipped.clone());
     if !items.is_empty() || !skipped.is_empty() {

@@ -24,7 +24,7 @@ use serde_json::json;
 use stewpot_auth::{AuthError, PushSubscription, TokenIssuer};
 use stewpot_core::interfaces::{PushMessage, PushSender, WebhookError};
 use stewpot_net::{cause, guarded};
-use stewpot_protocol::{NoticeType, PushDevice};
+use stewpot_protocol::{NotificationType, PushDevice};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -55,8 +55,8 @@ pub struct PushRequest {
     pub p256dh: String,
     /// The shared secret, base64url.
     pub auth: String,
-    /// Kinds of notices it wants.
-    pub kinds: Vec<NoticeType>,
+    /// Kinds of notifications it wants.
+    pub kinds: Vec<NotificationType>,
     /// Name agents and schedules in the text.
     pub names: bool,
 }
@@ -106,7 +106,7 @@ impl WebPush {
     }
 
     /// What a device chose, if it gets messages.
-    pub fn choice(&self, owner: &str, device: &str) -> Option<(Vec<NoticeType>, bool)> {
+    pub fn choice(&self, owner: &str, device: &str) -> Option<(Vec<NotificationType>, bool)> {
         self.subscription(owner, device).map(|s| (s.kinds, s.names))
     }
 
@@ -119,7 +119,7 @@ impl WebPush {
             return vec![];
         }
         self.issuer().and_then(|i| i.push_subscriptions(owner)).unwrap_or_else(|e| {
-            tracing::error!("could not read who gets notices by Web Push: {e}");
+            tracing::error!("could not read who gets notifications by Web Push: {e}");
             vec![]
         })
     }
@@ -131,10 +131,10 @@ impl WebPush {
         let bad = || "the browser sent a subscription that cannot be used".to_string();
         point(&r.p256dh).ok_or_else(bad)?;
         secret(&r.auth).ok_or_else(bad)?;
-        if r.kinds.is_empty() || r.kinds.contains(&NoticeType::Test) {
-            return Err("choose at least one kind of notice".into());
+        if r.kinds.is_empty() || r.kinds.contains(&NotificationType::Test) {
+            return Err("choose at least one kind of notification".into());
         }
-        let kinds = NoticeType::CHOICES.into_iter().filter(|k| r.kinds.contains(k)).collect();
+        let kinds = NotificationType::CHOICES.into_iter().filter(|k| r.kinds.contains(k)).collect();
         let since = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or_default();
         let old = self.subscription(owner, device);
         let same = old.as_ref().is_some_and(|o| (&o.endpoint, &o.p256dh, &o.auth) == (&r.endpoint, &r.p256dh, &r.auth));
@@ -148,8 +148,8 @@ impl WebPush {
             since: old.filter(|_| same).map_or(since, |o| o.since),
         };
         if !same {
-            let hello = PushMessage { id: format!("hello-{since}"), text: "Notices reach this device".into(), page: "#/notices".into(), urgent: false };
-            self.post(&s, &hello).await.map_err(|e| format!("the first notice did not get through: {e}"))?;
+            let hello = PushMessage { id: format!("hello-{since}"), text: "Notifications reach this device".into(), page: "#/notifications".into(), urgent: false };
+            self.post(&s, &hello).await.map_err(|e| format!("the first notification did not get through: {e}"))?;
         }
         self.issuer().and_then(|i| i.set_push(s)).map_err(|e| e.to_string())
     }
@@ -172,7 +172,7 @@ impl WebPush {
         // Its reasons are written for webhooks and name an option that does not exist here.
         let (url, client) = guarded(&s.endpoint, self.local, TIMEOUT).map_err(|_| failed("its push service has an address that nothing is sent to".into()))?;
         let text = json!({"id": m.id, "text": m.text, "page": m.page}).to_string();
-        let body = seal(&s.p256dh, &s.auth, text.as_bytes()).ok_or_else(|| failed("the subscription is damaged; turn notices off and on again in that browser".into()))?;
+        let body = seal(&s.p256dh, &s.auth, text.as_bytes()).ok_or_else(|| failed("the subscription is damaged; turn notifications off and on again in that browser".into()))?;
         let at = OffsetDateTime::now_utc();
         let proof = self.key().ok().and_then(|k| proof(&k, &url.origin().ascii_serialization(), at.unix_timestamp() + PROOF_SECS));
         let answer = client
@@ -380,7 +380,7 @@ mod tests {
                 endpoint: url.into(),
                 p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
                 auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
-                kinds: NoticeType::usual(),
+                kinds: NotificationType::usual(),
                 names: false,
             };
             let e = push.subscribe("me", "tok_x", r).await.unwrap_err();

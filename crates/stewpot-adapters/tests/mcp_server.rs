@@ -306,7 +306,7 @@ async fn it_stays_in_its_folders_and_out_of_the_users_sessions() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("nothing marks the message as one from outside");
+    panic!("nothing marks the message as untrusted");
 }
 
 #[tokio::test]

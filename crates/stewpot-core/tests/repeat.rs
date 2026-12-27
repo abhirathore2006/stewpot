@@ -101,11 +101,11 @@ async fn the_same_call_happens_once_also_after_a_restart() {
     assert_eq!(sessions(&e, &c).await, 2);
     // Other methods, owners and tokens have keys of their own.
     let task = json!({"workspace": dir.path().join("ws"), "title": "paint", "idempotency_key": "k"});
-    e.handle(&c, "board/add", task.clone()).await.unwrap();
-    e.handle(&client("other"), "board/add", task.clone()).await.unwrap();
-    e.handle(&c, "board/add", task).await.unwrap();
+    e.handle(&c, "shared_task/add", task.clone()).await.unwrap();
+    e.handle(&client("other"), "shared_task/add", task.clone()).await.unwrap();
+    e.handle(&c, "shared_task/add", task).await.unwrap();
     for owner in ["me", "other"] {
-        assert_eq!(e.handle(&client(owner), "board/list", json!({})).await.unwrap()["tasks"].as_array().unwrap().len(), 1, "{owner}");
+        assert_eq!(e.handle(&client(owner), "shared_task/list", json!({})).await.unwrap()["tasks"].as_array().unwrap().len(), 1, "{owner}");
     }
     let limited = ClientCtx { sessions: Some(vec![serde_json::from_value(s).unwrap()]), ..client("me") };
     assert_ne!(e.handle(&limited, "session/fork", fork).await.map(|v| v["session_id"].clone()).ok(), Some(first["session_id"].clone()));
@@ -137,13 +137,13 @@ async fn a_call_cut_short_by_a_crash_is_not_guessed_at() {
     assert!(r.message.contains("may or may not"), "{}", r.message);
     assert_eq!(sessions(&e, &c).await, 2);
     // What does no harm twice is done again.
-    let id = e.handle(&c, "board/add", json!({"workspace": dir.path().join("ws"), "title": "t"})).await.unwrap()["id"].clone();
+    let id = e.handle(&c, "shared_task/add", json!({"workspace": dir.path().join("ws"), "title": "t"})).await.unwrap()["id"].clone();
     std::fs::remove_file(&records(dir.path())[0]).unwrap();
     let remove = json!({"id": id, "idempotency_key": "r"});
-    e.handle(&c, "board/remove", remove.clone()).await.unwrap();
-    e.handle(&c, "board/remove", remove.clone()).await.unwrap();
+    e.handle(&c, "shared_task/remove", remove.clone()).await.unwrap();
+    e.handle(&c, "shared_task/remove", remove.clone()).await.unwrap();
     change(&records(dir.path())[0], |v| v["result"] = Value::Null);
-    let r = e.handle(&c, "board/remove", remove).await.unwrap_err();
+    let r = e.handle(&c, "shared_task/remove", remove).await.unwrap_err();
     assert!(r.message.contains("there is no task"), "{}", r.message);
 }
 

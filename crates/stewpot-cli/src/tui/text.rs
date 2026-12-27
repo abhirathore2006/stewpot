@@ -1,4 +1,4 @@
-//! Styled text: colours, wrapping, Markdown, and cleaning of text from outside.
+//! Styled text: colours, wrapping, Markdown, and cleaning of untrusted content.
 
 use pulldown_cmark::{CodeBlockKind, Event as Md, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -526,7 +526,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn outside_text_cannot_control_the_terminal() {
+    fn untrusted_content_cannot_control_the_terminal() {
         assert_eq!(clean("\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07ok\u{202e}x\x1b[2J"), "red\nokx");
         assert_eq!(reveal("rm -rf ~ \x1b[2K\rls\u{202e}"), "rm -rf ~ <1b>[2K<d>ls<202e>");
         let link = flat(&markdown("[bank.com](http://evil.test)", 60));

@@ -482,27 +482,27 @@ async fn deny_rules_hold_for_checks() {
     assert_eq!(r[0].outcome, CheckOutcome::Refused);
 }
 
-/// With words from outside in the session, code the agent wrote gets no way out through a check.
+/// With untrusted content in the session, code the agent wrote gets no way out through a check.
 #[tokio::test]
-async fn checks_have_no_network_after_outside_text() {
+async fn checks_have_no_network_after_untrusted_content() {
     for (level, open) in [("review", false), ("ask", false), ("off", true)] {
         let mut h = harness(&format!("after_untrusted = \"{level}\"\n[checks.a]\nrun = \"true\"\n[sandbox]\nnetwork = [\"crates.test\"]\n"));
-        for outside in [false, true] {
+        for untrusted in [false, true] {
             h.sandbox.0.lock().unwrap().clear();
-            let id = h.open(json!({"untrusted_input": outside})).await;
-            let e = h.turn(&id, vec![write(if outside { "a.txt" } else { "b.txt" }, "x")]).await;
+            let id = h.open(json!({"untrusted_input": untrusted})).await;
+            let e = h.turn(&id, vec![write(if untrusted { "a.txt" } else { "b.txt" }, "x")]).await;
             assert_eq!(told(&e), ["done: a passed"]);
             let hosts = NetworkAccess::Hosts(vec!["crates.test".into()]);
-            let want = if !outside || open { hosts } else { NetworkAccess::None };
-            assert_eq!(h.sandbox.0.lock().unwrap().last().unwrap().1, want, "{level} {outside}");
-            assert_eq!(results(&e)[0]["note"].as_str().is_some_and(|n| n.contains("without network")), outside && !open);
+            let want = if !untrusted || open { hosts } else { NetworkAccess::None };
+            assert_eq!(h.sandbox.0.lock().unwrap().last().unwrap().1, want, "{level} {untrusted}");
+            assert_eq!(results(&e)[0]["note"].as_str().is_some_and(|n| n.contains("without network")), untrusted && !open);
         }
     }
 }
 
-/// A script that holds words from outside takes them into a new session, before it runs.
+/// A script that holds untrusted content takes it into a new session, before it runs.
 #[tokio::test]
-async fn a_check_with_outside_text_has_no_network() {
+async fn a_check_with_untrusted_content_has_no_network() {
     let mut h = harness("[checks.a]\nrun = \"sh test.sh\"\n[sandbox]\nnetwork = [\"crates.test\"]\n");
     let id = h.open(json!({"untrusted_input": true})).await;
     h.turn(&id, vec![write("test.sh", "true")]).await;
@@ -629,8 +629,8 @@ async fn subagents_are_checked_where_they_work() {
         let mut input = json!({"agent": "w", "task": "t"});
         input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         let e = h.turn(&id, vec![call("core__agent", input), write("a.txt", "x"), say("child"), say("parent")]).await;
-        let child = e.iter().find(|e| e["type"] == "subagent.started").unwrap()["child"].clone();
-        let theirs = h.call("events/read", json!({"session_id": child})).await.unwrap()["events"].as_array().unwrap().clone();
+        let subagent = e.iter().find(|e| e["type"] == "subagent.started").unwrap()["subagent"].clone();
+        let theirs = h.call("events/read", json!({"session_id": subagent})).await.unwrap()["events"].as_array().unwrap().clone();
         assert_eq!((started(&e).len(), started(&theirs).len()), if copy { (0, 1) } else { (1, 0) }, "{more}");
         let out = e.iter().find(|e| e["type"] == "tool.finished").unwrap()["output"].as_str().unwrap().to_string();
         assert_eq!(out.contains("Checked: pwd passed"), copy, "{out}");
@@ -649,6 +649,6 @@ async fn subagents_are_checked_where_they_work() {
         all.push(h.next().await);
     }
     assert_eq!(told(&all), ["done: pwd passed"]);
-    let child = all.iter().find(|e| e["type"] == "subagent.started").unwrap()["child"].clone();
-    assert!(started(h.call("events/read", json!({"session_id": child})).await.unwrap()["events"].as_array().unwrap()).is_empty());
+    let subagent = all.iter().find(|e| e["type"] == "subagent.started").unwrap()["subagent"].clone();
+    assert!(started(h.call("events/read", json!({"session_id": subagent})).await.unwrap()["events"].as_array().unwrap()).is_empty());
 }

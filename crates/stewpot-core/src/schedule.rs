@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AfterUntrusted, CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, OutsideKind, OutsideSource, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
+    AfterUntrusted, CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, UntrustedKind, UntrustedSource, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
     SessionInfo, ToolKind, ToolSpec,
 };
 use time::OffsetDateTime;
@@ -353,7 +353,7 @@ fn service_running(rt: &Runtime) -> bool {
     lock(&rt.longrun.scheduler.lock).is_some() || matches!(rt.store.try_lock(LOCK), Ok(None))
 }
 
-/// True when this process is the one that runs schedules and sends notices.
+/// True when this process is the one that runs schedules and sends notifications.
 pub(crate) fn is_service(rt: &Runtime) -> bool {
     lock(&rt.longrun.scheduler.lock).is_some()
 }
@@ -413,7 +413,7 @@ fn named(rt: &Runtime, owner: &str, name: &str) -> Option<SessionMeta> {
 
 /// A session that exists already keeps its own rules, so a schedule that would limit it more cannot
 /// use it.
-fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[OutsideSource]) -> Result<(), RpcError> {
+fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[UntrustedSource]) -> Result<(), RpcError> {
     let p = &m.params;
     let least = spec.after_untrusted.or((!untrusted.is_empty()).then(AfterUntrusted::default));
     // One that is not open may still get a stricter one from the configuration: see `fire`.
@@ -428,9 +428,9 @@ fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[O
     }
 }
 
-/// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the outside text that may be
+/// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the untrusted content that may be
 /// behind it. What a schedule already has of that stays, whoever changes it (SEC-5).
-pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<OutsideSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
+pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<UntrustedSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
     let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
     if !stewpot_protocol::flags::is_on(&flags, "schedules") {
         return Err(RpcError::new(ErrorCode::Unavailable, "schedules are turned off"));
@@ -483,7 +483,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut 
             paused_at = old.paused_at;
             let was = old.spec.after_untrusted;
             if spec.after_untrusted.is_some_and(|v| v < was.unwrap_or_default()) {
-                return Err(RpcError::conflict("a change cannot make a schedule less strict after outside text; remove it and create a new one"));
+                return Err(RpcError::conflict("a change cannot make a schedule less strict after untrusted content; remove it and create a new one"));
             }
             spec.after_untrusted = spec.after_untrusted.or(was);
             untrusted.splice(0..0, old.untrusted);
@@ -668,7 +668,7 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo
         let meta = lock(&s.meta).clone();
         same_rules(rt, &meta, spec, &st.info.untrusted)?;
         if !st.info.untrusted.is_empty() {
-            s.mark(OutsideKind::Schedule, &spec.name);
+            s.mark(UntrustedKind::Schedule, &spec.name);
         }
     }
     crate::extras::call(rt, &client, "turn/send", json!({"session_id": info.session_id, "text": spec.prompt})).await?;
@@ -715,7 +715,7 @@ async fn fire_and_record(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<
             }
             record_run(rt, &st.owner, &name, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: outcome.into() });
             if outcome == "failed" {
-                crate::notices::run_failed(rt, &st.owner, &format!("schedule:{name}"), None).await;
+                crate::notifications::run_failed(rt, &st.owner, &format!("schedule:{name}"), None).await;
             }
             Err(e)
         }
@@ -740,11 +740,11 @@ fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: Sessio
         if let Some(rt) = weak.upgrade() {
             tracing::warn!(schedule = %name, owner = %owner, "scheduled run ended with {reason}");
             set_outcome(&rt, &owner, &name, &session, "failed");
-            // The user stopped or paused it, or a budget did, which has its own notice. A run also
+            // The user stopped or paused it, or a budget did, which has its own notification. A run also
             // ends as `paused` after three rejected calls: when nobody was there to approve them.
             let by_user = reason == "interrupted" || reason == "paused" && rt.meta(&session).is_some_and(|m| crate::agents::held(&rt, &m));
             if !by_user && reason != "budget" {
-                crate::notices::run_failed(&rt, &owner, &format!("schedule:{name}"), Some(session)).await;
+                crate::notifications::run_failed(&rt, &owner, &format!("schedule:{name}"), Some(session)).await;
             }
         }
     });
@@ -899,7 +899,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
         }
     }
     let weak = Arc::downgrade(rt);
-    handle.spawn(crate::notices::run(weak.clone()));
+    handle.spawn(crate::notifications::run(weak.clone()));
     handle.spawn(async move {
         if let Some(rt) = weak.upgrade() {
             for m in crate::timers::sessions_with_timers(&rt) {
@@ -1022,10 +1022,10 @@ pub(crate) fn question(s: &Session, input: &Value) -> Result<String, String> {
         0 => "asking you for what no rule allows".to_string(),
         _ => format!("without asking for what this session's rules allow: {}", p.allow.iter().filter_map(|r| serde_json::to_string(&r.matcher).ok()).collect::<Vec<_>>().join(", ")),
     };
-    // With another setting the policy says it, see `outside::risk`.
-    let outside = Some(s).filter(|s| s.cfg.after_untrusted == AfterUntrusted::Off).and_then(crate::outside::described);
-    let outside = outside.map(|o| format!(". This session has read text from outside that may be behind it: {o}")).unwrap_or_default();
-    Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}{outside}"))
+    // With another setting the policy says it, see `untrusted::risk`.
+    let untrusted = Some(s).filter(|s| s.cfg.after_untrusted == AfterUntrusted::Off).and_then(crate::untrusted::described);
+    let untrusted = untrusted.map(|o| format!(". This session has read untrusted content that may be behind it: {o}")).unwrap_or_default();
+    Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}{untrusted}"))
 }
 
 /// What a call of [`ScheduleTool`] needs before anything else is asked: the user.

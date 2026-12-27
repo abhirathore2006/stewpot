@@ -84,7 +84,7 @@ impl WebhookSender for HttpWebhooks {
         match answer.status() {
             s if s.is_success() => Ok(()),
             reqwest::StatusCode::GONE => Err(WebhookError::Gone),
-            s if s.is_redirection() => Err(failed(format!("the receiver answered {} and wants to send the notice elsewhere, which is not followed", s.as_u16()))),
+            s if s.is_redirection() => Err(failed(format!("the receiver answered {} and wants to send the notification elsewhere, which is not followed", s.as_u16()))),
             s => Err(WebhookError::Failed {
                 reason: format!("the receiver answered {}", s.as_u16()),
                 retry_after: answer.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, at)),

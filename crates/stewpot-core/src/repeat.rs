@@ -45,7 +45,7 @@ fn kind(method: &str) -> Option<Kind> {
     Some(match method {
         "session/create" | "turn/send" => Kind::Own,
         "approval/respond" | "question/respond" | "tool/result" => Kind::Settles,
-        "turn/steer" | "message/send" | "session/fork" | "session/replay" | "session/rewind" | "schedule/run" | "board/add" | "memory/undo" | "review/comment" | "review/send" => Kind::Once,
+        "turn/steer" | "message/send" | "session/fork" | "session/replay" | "session/rewind" | "schedule/run" | "shared_task/add" | "memory/undo" | "review/comment" | "review/send" => Kind::Once,
         m if stewpot_protocol::KEYED.contains(&m) => Kind::Again,
         _ => return None,
     })
@@ -191,9 +191,9 @@ mod tests {
             assert!(info.scope.is_some_and(|s| s != stewpot_protocol::Scope::ReadEvents), "{m}");
             assert!(kind(m).is_some_and(|k| k != Kind::Own), "{m}");
         }
-        for m in ["approval/respond", "tool/result", "turn/steer", "message/send", "session/fork", "session/rewind", "schedule/run", "board/add", "memory/undo"] {
+        for m in ["approval/respond", "tool/result", "turn/steer", "message/send", "session/fork", "session/rewind", "schedule/run", "shared_task/add", "memory/undo"] {
             assert!(stewpot_protocol::KEYED.contains(&m), "{m}");
         }
-        assert!(kind("session/list").is_none() && kind("notice/set").is_none());
+        assert!(kind("session/list").is_none() && kind("notification/set").is_none());
     }
 }

@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use stewpot_core::{ClientCtx, Engine};
 use stewpot_protocol::{
-    decode_event, ApprovalListResult, Event, EventKind, Mode, OutsideKind, RpcError, Scope, SessionId, SessionInfo, SessionListResult, SessionState,
+    decode_event, ApprovalListResult, Event, EventKind, Mode, UntrustedKind, RpcError, Scope, SessionId, SessionInfo, SessionListResult, SessionState,
     TurnSendResult,
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -615,7 +615,7 @@ impl McpServer {
 
     async fn run(&self, c: &Caller<'_>, tool: &ToolDef, a: &Args<'_>) -> Result<Outcome, String> {
         // The mark that a session has carried since a program started it.
-        let ours = |i: &SessionInfo| i.untrusted.iter().any(|s| s.kind == OutsideKind::Input);
+        let ours = |i: &SessionInfo| i.untrusted.iter().any(|s| s.kind == UntrustedKind::Input);
         match tool.name {
             "start" => {
                 if c.depth >= stewpot_core::external_agents::MAX_DEPTH {
@@ -713,7 +713,7 @@ impl McpServer {
                 Ok(Outcome::Now(json!({"sessions": all.sessions.iter().take(MAX_PAGE).map(one).collect::<Vec<_>>(), "not_shown": more})))
             }
             "team" => Ok(Outcome::Now(json!({"team": self.members(c, Some(&self.folder(a)?)).await?}))),
-            "tasks" => Ok(Outcome::Now(ask::<Value>(c, "board/list", json!({"workspace": self.folder(a)?})).await?)),
+            "tasks" => Ok(Outcome::Now(ask::<Value>(c, "shared_task/list", json!({"workspace": self.folder(a)?})).await?)),
             "add_task" => {
                 let mut p = json!({"workspace": self.folder(a)?, "title": a.text("title"), "details": a.text("details").unwrap_or_default(), "from_program": true});
                 if let Some(who) = a.text("assignee") {
@@ -725,7 +725,7 @@ impl McpServer {
                 if let Some(after) = a.0.get("after") {
                     p["after"] = after.clone();
                 }
-                Ok(Outcome::Now(json!({"task": ask::<Value>(c, "board/add", p).await?})))
+                Ok(Outcome::Now(json!({"task": ask::<Value>(c, "shared_task/add", p).await?})))
             }
             other => Err(format!("there is no tool {other}")),
         }
@@ -741,7 +741,7 @@ impl McpServer {
                 continue;
             }
             out.push(json!({
-                "name": m.name, "session": m.session_id, "state": snake(m.state), "leader": m.leader, "doing": snake(m.activity),
+                "name": m.name, "session": m.session_id, "state": snake(m.state), "lead": m.lead, "doing": snake(m.activity),
                 "detail": cut(&m.detail, MAX_ENTRY), "tasks": m.tasks, "folder": info.workspace, "other_agent": info.external_agent.map(|o| o.name),
             }));
         }
@@ -854,7 +854,7 @@ impl McpServer {
                     // Nothing is ever asked of the caller, so there is nothing to take.
                     "tasks/update" => Ok(json!({})),
                     _ => {
-                        let ours = info.untrusted.iter().any(|s| s.kind == OutsideKind::Input);
+                        let ours = info.untrusted.iter().any(|s| s.kind == UntrustedKind::Input);
                         if !c.scopes.contains(&Scope::SendTurns) || !ours {
                             return Err(failed(INVALID_PARAMS, "this task is not yours to stop"));
                         }

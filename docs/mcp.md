@@ -123,9 +123,9 @@ gives a server an `Authorization` header, that is used and signing in is refused
 
 A server can ask you something in the middle of a call: to fill in a short form, to say yes or no, or to open a web page.
 The question names the server and shows up where you follow the session: in the terminal interface, in the plain one, and
-in the web app under Requests. With [notices](notices.md) on, you hear of it when it has waited 6 seconds.
+in the web app under Requests. With [notifications](notifications.md) on, you hear of it when it has waited 6 seconds.
 
-- **Only you answer.** No model, no leader, no mode and no rule does, nor `--approve-all`, nor a script on standard input.
+- **Only you answer.** No model, no lead agent, no mode and no rule does, nor `--approve-all`, nor a script on standard input.
 - You see everything before it is sent, and can change it, decline, or close the question. An answer counts once.
 - What you fill in goes to the server. The session's log only says whether you answered. A server can repeat your answer in
   its result, which the model then reads.

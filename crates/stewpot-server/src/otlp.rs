@@ -599,7 +599,7 @@ impl Otlp {
             }
             EventKind::ApprovalResolved { request_id, decision, timed_out, by, reason } => {
                 why = reason.as_ref().map(|r| json!(r));
-                (false, json!({"stewpot.approval.id": request_id, "stewpot.approval.decision": decision, "stewpot.approval.timed_out": timed_out, "stewpot.approval.by": if by.is_some() { "leader" } else { "user" }}))
+                (false, json!({"stewpot.approval.id": request_id, "stewpot.approval.decision": decision, "stewpot.approval.timed_out": timed_out, "stewpot.approval.by": if by.is_some() { "lead" } else { "user" }}))
             }
             EventKind::ModeChanged { from, to, origin } => (*to == stewpot_protocol::Mode::Dangerous, json!({"stewpot.mode.from": from, "stewpot.mode.to": to, "stewpot.origin": origin})),
             EventKind::ConfigChanged { what, origin } => {
@@ -721,9 +721,9 @@ impl TelemetrySink for Otlp {
                     s.agent = agent.clone();
                 }
             }
-            EventKind::SubagentStarted { child, name, .. } => {
+            EventKind::SubagentStarted { subagent, name, .. } => {
                 let under = st.turns.get(&turn_key()).map(|t| (t.trace.clone(), st.calls.get(&call_key()).map_or(&t.span, |c| &c.span).clone()));
-                let s = st.sessions.entry(child.clone()).or_default();
+                let s = st.sessions.entry(subagent.clone()).or_default();
                 s.agent = Some(name.clone());
                 s.under = under;
             }
@@ -829,7 +829,7 @@ impl TelemetrySink for Otlp {
                     ApprovalDecision::AllowSession => "allow_session",
                     ApprovalDecision::Reject => "reject",
                 };
-                let by = if by.is_some() { "leader" } else { "user" };
+                let by = if by.is_some() { "lead" } else { "user" };
                 st.count("stewpot.approvals", "{approval}", json!({"stewpot.approval.decision": answer, "stewpot.approval.by": by}), 1);
             }
             EventKind::ToolStarted { tool } => {
@@ -1046,7 +1046,7 @@ mod tests {
         rec("s", "t", c, 300, policy("approved", "reviewer"));
         rec("s", "t", c, 301, json!({"type": "tool.started", "tool": "mcp.x.look"}));
         let trace = o.traceparent(&s, "c1").unwrap();
-        rec("s", "t", c, 302, json!({"type": "subagent.started", "child": "kid", "name": "helper", "task": "SECRET-TASK"}));
+        rec("s", "t", c, 302, json!({"type": "subagent.started", "subagent": "kid", "name": "checker", "task": "SECRET-TASK"}));
         rec("kid", "t2", None, 303, json!({"type": "turn.started", "text": "SECRET-TASK"}));
         rec("kid", "t2", None, 400, json!({"type": "turn.finished", "reason": "error", "result": "SECRET-ANSWER"}));
         rec("s", "t", c, 500, json!({"type": "tool.finished", "tool": "mcp.x.look", "outcome": "ok", "output": "SECRET-OUTPUT walnut-key", "duration_ms": 199}));
@@ -1076,7 +1076,7 @@ mod tests {
         o.flush().await;
         let all = spans(&got);
         let named = |n: &str| all.iter().find(|s| s["name"] == n).unwrap_or_else(|| panic!("no span {n}"));
-        let (turn, chat, tool, kid) = (named("invoke_agent"), named("chat m"), named("execute_tool mcp.x.look"), named("invoke_agent helper"));
+        let (turn, chat, tool, kid) = (named("invoke_agent"), named("chat m"), named("execute_tool mcp.x.look"), named("invoke_agent checker"));
         // One trace, also for the subagent, which hangs under the call that started it.
         assert!(all.iter().all(|s| s["traceId"] == turn["traceId"]));
         assert_eq!((turn["traceId"].as_str().unwrap().len(), turn["spanId"].as_str().unwrap().len()), (32, 16));

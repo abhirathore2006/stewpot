@@ -19,7 +19,7 @@ Decided by the owner:
 - Access from the web, our CLI and a custom desktop app. (Requirements v1 listed a desktop GUI as out of scope; this
   replaces that.)
 - Agents and sessions communicate, so orchestration works out of the box.
-- The user can make one agent the leader, and the leader can take decisions.
+- The user can make one agent the lead, and the lead can take decisions.
 - In auto mode a model the user chooses checks commands before they run.
 
 ```
@@ -53,12 +53,12 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts. Created in the web app too | Own credentials; change settings other than limits and leader after creation |
-| CLD-10 | **Schedules** | Built. Cron with named time zones that stay right when clocks change, missed-run and overlap rules, and a notice when a run fails. `stewpot schedules` adds, shows, changes, pauses, runs and removes them, also with `--remote`, and so does the web app. Rules and tools of its own; an agent can propose one, and you approve it. See [notices.md](notices.md) | Rules in the web app; MCP servers for a run |
+| CLD-13 | **Named agents** | Mostly built. `agent/*` methods and `stewpot agents`: create, pause, resume, stop, delete; own mode, models, rules and budgets; kept across restarts. Created in the web app too | Own credentials; change settings other than limits and lead after creation |
+| CLD-10 | **Schedules** | Built. Cron with named time zones that stay right when clocks change, missed-run and overlap rules, and a notification when a run fails. `stewpot schedules` adds, shows, changes, pauses, runs and removes them, also with `--remote`, and so does the web app. Rules and tools of its own; an agent can propose one, and you approve it. See [notifications.md](notifications.md) | Rules in the web app; MCP servers for a run |
 | CLD-11 | **Inbound webhooks** | Built. `stewpot webhook` and `service --webhooks`: from GitHub or by Standard Webhooks, to an agent or a new session. Signed only, taken once, saved before the answer, content treated as untrusted. Off by default. See [webhooks.md](webhooks.md) | Choosing by kind of event; showing them in the web app; starting a failed one again |
 | CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `stewpot approvals` lists every open one of the service and answers them one by one, at a terminal only, also with `--remote` | Requests of subagents and scripts across a restart |
-| CLD-12 | **Notifications** | Mostly built. `stewpot notices`: approval needed, question asked, scheduled run failed, limit reached and longer work over, by signed webhook (Standard Webhooks), in the open web app, and by Web Push to phones and browsers when it is closed; a `Notification` hook. Off by default. See [notices.md](notices.md) | A try with a real phone and the real push services; formats of chat services |
-| CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`, or the web app). `agent/pause_all` stops everything, subagents included | One budget for a leader and the agents it leads |
+| CLD-12 | **Notifications** | Mostly built. `stewpot notifications`: approval needed, question asked, scheduled run failed, limit reached and longer work over, by signed webhook (Standard Webhooks), in the open web app, and by Web Push to phones and browsers when it is closed; a `Notification` hook. Off by default. See [notifications.md](notifications.md) | A try with a real phone and the real push services; formats of chat services |
+| CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`, or the web app). `agent/pause_all` stops everything, subagents included | One budget for a lead agent and the agents it leads |
 | CLD-4 | **No blind repeats after a crash** | Built. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row. Calls that change something take a key, so that sending one again after a lost connection or a restart does it once ([repeating-calls.md](repeating-calls.md)) | The web app does not use keys: it repeats nothing by itself |
 
 ### Orchestration
@@ -66,18 +66,18 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-36 | **Agents that message each other** | Mostly built. By name or session, with hop and message limits and a list of allowed peers. An agent can wait for the answer; two that would wait for each other are refused. Messages for a stopped or paused agent, or one open in another process, are kept | Waiting for an answer across processes; an idle agent in a process that is not the service sees kept messages at its next turn |
-| CLD-37 | **Shared task list** | Built. `core.board` and `board/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too. In the web app | A view in the terminal interface (CLD-39) |
-| CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or worker and reviewer; a lead with workers uses named agents and the task list | Starting a pattern from the SDKs without a model |
+| CLD-37 | **Shared task list** | Built. `core.shared_tasks` and `shared_task/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too. In the web app | A view in the terminal interface (CLD-39) |
+| CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or author and reviewer; a lead agent and the agents it leads use named agents and the task list | Starting a pattern from the SDKs without a model |
 | CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team`. The web app shows it live | |
 | CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
-| CLD-50 | **A leader that takes decisions** | Built. `agent/set_leader`: a leader answers its workers' approval requests, within the limits below | Answer workers' questions; work across processes; assign work through the shared task list (CLD-37) |
+| CLD-50 | **A lead agent that takes decisions** | Built. `agent/set_lead`: a lead agent answers the approval requests of the agents it leads, within the limits below | Answer their questions; work across processes; assign work through the shared task list (CLD-37) |
 
-**What a leader may do.** Plan, assign and reorder work, start and stop workers, answer their questions, accept or
-return results, and approve worker actions inside the authority the user gave it.
+**What a lead agent may do.** Plan, assign and reorder work, start and stop agents, answer their questions, accept or
+return results, and approve their actions inside the authority the user gave it.
 
 **What it may not do.** Approve something it could not do itself, change deny rules or modes, raise a budget, or widen
 its own authority. Destructive actions and publishing go to the user unless the user has delegated them. The auto mode check
-still applies to approved actions. Each decision is logged as the leader's, with its reason, and the user can overrule it.
+still applies to approved actions. Each decision is logged as the lead's, with its reason, and the user can overrule it.
 
 ### Safe auto mode
 
@@ -192,7 +192,7 @@ Change any of these; the first two are costly to change later.
   was found in the Rust engine.
 - **Test for these reported problems:** an unanswered approval blocking later scheduled runs ([#228][ow228]); failed
   runs recorded as "ok" ([#655][ow655]); a loop that scanned every idle session each second ([#1040][ow1040]);
-  waiting on a blocked child using up the lead's budget ([#1074][ow1074]); "no, don't approve" read as approval
+  waiting on a blocked subagent using up the lead's budget ([#1074][ow1074]); "no, don't approve" read as approval
   ([#520][ow520]).
 
 ## Other sources

@@ -384,7 +384,7 @@ async fn a_sandboxed_command_over_its_limits_is_ended() {
     assert!(started.elapsed() < Duration::from_secs(12), "nothing is left that keeps the output open");
 }
 
-/// What marks a session as having read text from outside (SEC-5): the hosts one command reached, and
+/// What marks a session as having read untrusted content (SEC-5): the hosts one command reached, and
 /// not those it was refused, nor those of another command at the same time.
 #[tokio::test]
 async fn each_command_says_which_hosts_it_reached() {

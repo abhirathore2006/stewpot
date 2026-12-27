@@ -16,7 +16,7 @@ use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::settings::{Change, Refused};
 use stewpot_core::{ClientCtx, CommitParams, Engine};
-use stewpot_protocol::{ErrorCode, NoticeType, Scope};
+use stewpot_protocol::{ErrorCode, NotificationType, Scope};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -52,7 +52,7 @@ pub struct WebConfig {
     pub behind_proxy: bool,
     /// Limits per connection.
     pub conn: ConnConfig,
-    /// Lets signed-in browsers get notices while the app is closed.
+    /// Lets signed-in browsers get notifications while the app is closed.
     pub push: Option<Arc<WebPush>>,
 }
 
@@ -333,7 +333,7 @@ impl App {
                     Ok(key) => {
                         let chosen = push.choice(&me.owner, &me.id);
                         let on = chosen.is_some();
-                        let (kinds, names) = chosen.unwrap_or_else(|| (NoticeType::usual(), false));
+                        let (kinds, names) = chosen.unwrap_or_else(|| (NotificationType::usual(), false));
                         Reply::json("200 OK", json!({ "on": on, "key": key, "kinds": kinds, "names": names }))
                     }
                     Err(e) => Reply::failed(&e),
@@ -484,13 +484,13 @@ impl App {
             };
         }
         let text = |k: &str| body[k].as_str().unwrap_or_default().to_string();
-        let Ok(kinds) = serde_json::from_value(body["kinds"].clone()) else { return Reply::error("400 Bad Request", "unknown kind of notice") };
+        let Ok(kinds) = serde_json::from_value(body["kinds"].clone()) else { return Reply::error("400 Bad Request", "unknown kind of notification") };
         let asked = PushRequest { endpoint: text("endpoint"), p256dh: text("p256dh"), auth: text("auth"), kinds, names: body["names"] == true };
         let Ok(_one) = self.subscribing.try_lock() else { return Reply::error("429 Too Many Requests", "another device is being set up; try again in a moment") };
         // This runs on a thread for work that blocks.
         match tokio::runtime::Handle::current().block_on(push.subscribe(&me.owner, &me.id, asked)) {
             Ok(()) => {
-                tracing::info!(device = %me.id, "browser gets notices by Web Push");
+                tracing::info!(device = %me.id, "browser gets notifications by Web Push");
                 Reply::json("200 OK", json!({}))
             }
             Err(e) => Reply::error("400 Bad Request", &e),

@@ -1,4 +1,4 @@
-//! Notices: telling the user that an agent waits for them, a scheduled run failed, a limit was
+//! Notifications: telling the user that an agent waits for them, a scheduled run failed, a limit was
 //! reached, or work is over (CLD-10, CLD-12).
 //!
 //! Names, fields and timing follow Claude Code's `Notification` hook where it has the same thing:
@@ -7,7 +7,7 @@
 //! the user asked for, but only to those who chose it: most turns end while someone looks on, are
 //! short, or are one of many. See [`turn_ended`] for what is left out. `scheduled_run_failed` and
 //! `budget_exceeded` are Stewpot's own; neither Claude Code nor Codex has a name for them. A
-//! `Notification` hook of the session runs for each notice, whether or not notices are turned on.
+//! `Notification` hook of the session runs for each notification, whether or not notifications are turned on.
 //!
 //! What leaves the machine is a webhook as described by Standard Webhooks: `type`, `timestamp` and
 //! `data`, signed, with the same ID on every try. `data` names the agent and links to the web app.
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_protocol::{
-    DeliveryState, ErrorCode, Event, EventKind, Notice, NoticeDelivery, NoticeListResult, NoticeSetParams, NoticeSetResult, NoticeType, ParentKind,
+    DeliveryState, ErrorCode, Event, EventKind, NotificationInfo, NotificationDelivery, NotificationListResult, NotificationSetParams, NotificationSetResult, NotificationType, ParentKind,
     Provenance, PushDevice, RpcError, SessionId, TaskKind, TaskState, WebhookInfo,
 };
 use time::OffsetDateTime;
@@ -39,11 +39,11 @@ use crate::ids::{new_id, now, parse_time};
 use crate::interfaces::{PushMessage, Webhook, WebhookError, WebhookFormat};
 use crate::runtime::Runtime;
 use crate::session::{lock, Session, SessionMeta};
-use crate::store::{self, FileStore, Store};
+use crate::store::{self, FileStore};
 use crate::timers::fmt_time;
 
 /// Waits before each new try, from the schedule Standard Webhooks suggests. Its later tries are
-/// left out: a notice more than a day old helps nobody.
+/// left out: a notification more than a day old helps nobody.
 const RETRIES: [Duration; 6] = [
     Duration::from_secs(5),
     Duration::from_secs(5 * 60),
@@ -56,8 +56,8 @@ const RETRIES: [Duration; 6] = [
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// The same schedule or agent does not send the same kind again within this time.
 const QUIET: time::Duration = time::Duration::hours(1);
-/// How much longer to wait when a leader was asked too: two minutes instead of six seconds.
-const LEADER_FACTOR: u32 = 20;
+/// How much longer to wait when a lead agent was asked too: two minutes instead of six seconds.
+const LEAD_FACTOR: u32 = 20;
 /// Finished work is told together with what else finishes within this many times the usual wait: 30
 /// seconds.
 const TOGETHER: u32 = 5;
@@ -66,16 +66,17 @@ const WATCHED: Duration = Duration::from_secs(45);
 /// Tries of a Web Push message after the first. The service of the browser's maker keeps it for a
 /// phone that is off, so only that service has to be reached.
 const PUSH_RETRIES: u32 = 3;
-/// Notices kept.
+/// Notifications kept.
 const KEPT: usize = 100;
-const SETTINGS: &str = "notices.json";
+/// In the `auth` folder. Its old name is read as that of the record with the queue is.
+const SETTINGS: &str = store::NOTIFICATIONS_RECORD;
 /// The hook event, by the name Claude Code gives it.
 const HOOK: &str = "Notification";
 
-/// Where the user wants notices.
+/// Where the user wants notifications.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Settings {
-    /// Only this owner's agents send notices.
+    /// Only this owner's agents send notifications.
     owner: String,
     /// Show them in the web app. Kept in `config.toml`; here only from an earlier version.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -84,12 +85,12 @@ struct Settings {
     webhook: Option<Endpoint>,
     /// Kinds for the two above. `None`: the usual ones. Kept in `config.toml` as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    kinds: Option<Vec<NoticeType>>,
+    kinds: Option<Vec<NotificationType>>,
 }
 
 impl Settings {
-    fn kinds(&self) -> Vec<NoticeType> {
-        self.kinds.clone().unwrap_or_else(NoticeType::usual)
+    fn kinds(&self) -> Vec<NotificationType> {
+        self.kinds.clone().unwrap_or_else(NotificationType::usual)
     }
 }
 
@@ -105,13 +106,14 @@ struct Endpoint {
     disabled: bool,
 }
 
-/// One notice and where it is on its way.
+/// One notification and where it is on its way.
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued {
     owner: String,
     /// What it is about, so that it is sent once.
     key: String,
-    notice: Notice,
+    #[serde(alias = "notice")]
+    notification: NotificationInfo,
     /// Link to the web app.
     #[serde(default)]
     url: Option<String>,
@@ -126,7 +128,7 @@ struct Queued {
     push: Vec<PushTry>,
 }
 
-/// How far a notice is on its way to one browser.
+/// How far a notification is on its way to one browser.
 #[derive(Clone, Serialize, Deserialize)]
 struct PushTry {
     device: String,
@@ -147,9 +149,9 @@ struct Ended {
     since: Instant,
 }
 
-/// Notice state kept on the runtime.
+/// Notification state kept on the runtime.
 #[derive(Default)]
-pub struct NoticeState {
+pub struct NotificationState {
     /// Serialises read-modify-write of the queue.
     io: Mutex<()>,
     /// Something may have to be sent.
@@ -168,13 +170,13 @@ fn auth_store(data_dir: &Path) -> FileStore {
 
 fn settings(rt: &Runtime) -> Settings {
     let mut s: Settings = store::get_json(&auth_store(&rt.cfg.data_dir), SETTINGS).unwrap_or_default();
-    let set = rt.admin().and_then(|a| Ok((crate::config::user_file(&rt.cfg.data_dir, &a)?.notices, a.cfg.notices)));
+    let set = rt.admin().and_then(|a| Ok((crate::config::user_file(&rt.cfg.data_dir, &a)?.notifications, a.cfg.notifications)));
     match set {
         Ok((user, admin)) => {
             s.web = user.web.or(admin.web).unwrap_or(s.web);
             s.kinds = user.kinds.or(admin.kinds).or(s.kinds);
         }
-        Err(e) => tracing::warn!("notices go as before, because the settings cannot be read: {e}"),
+        Err(e) => tracing::warn!("notifications go as before, because the settings cannot be read: {e}"),
     }
     s
 }
@@ -182,7 +184,7 @@ fn settings(rt: &Runtime) -> Settings {
 /// What an earlier version kept with the address goes to `config.toml`, once.
 pub(crate) fn take_over(data_dir: &Path) {
     if let Err(e) = move_settings(data_dir) {
-        tracing::warn!("the settings for notices stay in the auth folder, because they could not be moved to config.toml: {e}");
+        tracing::warn!("the settings for notifications stay in the auth folder, because they could not be moved to config.toml: {e}");
     }
 }
 
@@ -193,72 +195,71 @@ fn move_settings(data_dir: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let nobody = Default::default();
-    let mut n = crate::config::user_file(data_dir, &nobody).map_err(std::io::Error::other)?.notices;
+    let mut n = crate::config::user_file(data_dir, &nobody).map_err(std::io::Error::other)?.notifications;
     // What is there already is newer.
     n.web = n.web.or(old.web.then_some(true));
     n.kinds = n.kinds.take().or(old.kinds.take());
-    crate::user_config::save_notices(data_dir, &nobody, &n)?;
+    crate::user_config::save_notifications(data_dir, &nobody, &n)?;
     old.web = false;
-    auth.put(SETTINGS, &serde_json::to_vec_pretty(&old)?)
+    store::put_json(&auth, SETTINGS, &old)
 }
 
 fn save_settings(rt: &Runtime, s: &Settings) -> Result<(), RpcError> {
     // Only the owner, the address and its secret are kept here.
     let own = Settings { web: false, kinds: None, ..s.clone() };
-    let bytes = serde_json::to_vec_pretty(&own).map_err(|e| RpcError::internal(e.to_string()))?;
-    auth_store(&rt.cfg.data_dir).put(SETTINGS, &bytes).map_err(|e| RpcError::internal(format!("could not save the notice settings: {e}")))
+    store::put_json(&auth_store(&rt.cfg.data_dir), SETTINGS, &own).map_err(|e| RpcError::internal(format!("could not save the notification settings: {e}")))
 }
 
 fn queue(rt: &Runtime) -> Vec<Queued> {
-    store::get_json(&*rt.store, store::NOTICES_RECORD).unwrap_or_default()
+    store::get_json(&*rt.store, store::NOTIFICATIONS_RECORD).unwrap_or_default()
 }
 
 /// Change the queue. Only the service does this, so a lock in this process is enough.
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Queued>) -> T) -> T {
-    let _g = lock(&rt.longrun.notices.io);
-    let mut q = match store::read_json(&*rt.store, store::NOTICES_RECORD) {
+    let _g = lock(&rt.longrun.notifications.io);
+    let mut q = match store::read_json(&*rt.store, store::NOTIFICATIONS_RECORD) {
         Ok(q) => q,
         Err(e) => {
-            tracing::error!("could not read the notices: {e}");
+            tracing::error!("could not read the notifications: {e}");
             return f(&mut vec![]);
         }
     };
     let out = f(&mut q);
     q.truncate(KEPT);
-    if let Err(e) = store::put_json(&*rt.store, store::NOTICES_RECORD, &q) {
-        tracing::error!("could not save notices: {e}");
+    if let Err(e) = store::put_json(&*rt.store, store::NOTIFICATIONS_RECORD, &q) {
+        tracing::error!("could not save notifications: {e}");
     }
     out
 }
 
-/// A name as it is put in a notice. A client can name a session anything, and chat services give
+/// A name as it is put in a notification. A client can name a session anything, and chat services give
 /// some characters a meaning.
 fn plain(name: &str) -> String {
     name.chars().take(64).map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | ':') { c } else { '_' }).collect()
 }
 
-fn message(kind: NoticeType, agent: Option<&str>) -> String {
+fn message(kind: NotificationType, agent: Option<&str>) -> String {
     let who = match agent {
         Some(a) => match a.split_once(':') {
             Some(("schedule", s)) => format!("Scheduled run {s}"),
             Some(("webhook", s)) => format!("Webhook run {s}"),
             _ => a.to_string(),
         },
-        None if kind == NoticeType::ScheduledRunFailed => "A scheduled run".into(),
+        None if kind == NotificationType::ScheduledRunFailed => "A scheduled run".into(),
         None => "A session".into(),
     };
     match kind {
-        NoticeType::PermissionPrompt => format!("{who} needs your permission"),
-        NoticeType::AgentNeedsInput => format!("{who} needs your input"),
-        NoticeType::ScheduledRunFailed => format!("{who} failed"),
-        NoticeType::BudgetExceeded => format!("{who} reached a limit and stopped"),
-        NoticeType::AgentCompleted => format!("{who} finished"),
-        NoticeType::Test => "This is a test notice from Stewpot".into(),
+        NotificationType::PermissionPrompt => format!("{who} needs your permission"),
+        NotificationType::AgentNeedsInput => format!("{who} needs your input"),
+        NotificationType::ScheduledRunFailed => format!("{who} failed"),
+        NotificationType::BudgetExceeded => format!("{who} reached a limit and stopped"),
+        NotificationType::AgentCompleted => format!("{who} finished"),
+        NotificationType::Test => "This is a test notification from Stewpot".into(),
     }
 }
 
 struct Raised<'a> {
-    kind: NoticeType,
+    kind: NotificationType,
     owner: &'a str,
     agent: Option<String>,
     session: Option<SessionId>,
@@ -271,7 +272,7 @@ fn pushes(rt: &Runtime, owner: &str) -> Vec<PushDevice> {
     rt.cfg.push.as_ref().map(|p| p.devices(owner)).unwrap_or_default()
 }
 
-/// Put a notice in the queue, if the user wants notices. `skip` looks at earlier ones.
+/// Put a notification in the queue, if the user wants notifications. `skip` looks at earlier ones.
 fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
     if !crate::schedule::is_service(rt) {
         return;
@@ -288,7 +289,7 @@ fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
         return;
     }
     let agent = r.agent.as_deref().map(plain);
-    let url = lock(&rt.longrun.notices.web_url).as_ref().map(|u| match &r.session {
+    let url = lock(&rt.longrun.notifications.web_url).as_ref().map(|u| match &r.session {
         Some(id) => format!("{u}/#/session/{id}"),
         None => format!("{u}/"),
     });
@@ -297,26 +298,26 @@ fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
             return;
         }
         let (text, bare) = r.text.unwrap_or_else(|| (message(r.kind, agent.as_deref()), message(r.kind, None)));
-        let notice = Notice {
+        let notification = NotificationInfo {
             id: new_id("msg"),
             notification_type: r.kind,
             message: text,
             agent,
             session_id: r.session,
             created_at: now(),
-            delivery: send.then_some(NoticeDelivery { state: DeliveryState::Pending, tries: 0, error: None }),
+            delivery: send.then_some(NotificationDelivery { state: DeliveryState::Pending, tries: 0, error: None }),
         };
-        q.insert(0, Queued { owner: r.owner.into(), key: r.key, notice, url, next_try: send.then(now), bare, push });
+        q.insert(0, Queued { owner: r.owner.into(), key: r.key, notification, url, next_try: send.then(now), bare, push });
     });
-    rt.longrun.notices.pending.store(true, Ordering::SeqCst);
+    rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
 }
 
-/// Run the session's `Notification` hooks. They cannot stop or change a notice.
-async fn hooks(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NoticeType, agent: Option<&str>) {
+/// Run the session's `Notification` hooks. They cannot stop or change a notification.
+async fn hooks(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NotificationType, agent: Option<&str>) {
     hooks_say(rt, s, kind, message(kind, agent)).await;
 }
 
-async fn hooks_say(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NoticeType, text: String) {
+async fn hooks_say(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NotificationType, text: String) {
     let input = json!({"message": text, "notification_type": kind.as_str()});
     let moment = crate::hooks::Moment { shared: Some((HOOK, input)), subject: vec![kind.as_str().into()], ..Default::default() };
     crate::hooks::fire(rt, s, &EventMeta::default(), &Default::default(), moment).await;
@@ -329,26 +330,26 @@ fn name_of(rt: &Runtime, meta: &SessionMeta) -> Option<String> {
 
 /// An approval request was made. An agent that leads this one (`led`) gets some minutes to decide.
 pub(crate) fn approval_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, led: bool) {
-    waits_for_user(rt, s, request_id, NoticeType::PermissionPrompt, if led { LEADER_FACTOR } else { 1 });
+    waits_for_user(rt, s, request_id, NotificationType::PermissionPrompt, if led { LEAD_FACTOR } else { 1 });
 }
 
 /// The user was asked a question, which nobody else may answer.
 pub(crate) fn question_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str) {
-    waits_for_user(rt, s, request_id, NoticeType::AgentNeedsInput, 1);
+    waits_for_user(rt, s, request_id, NotificationType::AgentNeedsInput, 1);
 }
 
-/// Whether the request a notice is about still waits.
-fn is_open(s: &Session, kind: NoticeType, request: &str) -> bool {
+/// Whether the request a notification is about still waits.
+fn is_open(s: &Session, kind: NotificationType, request: &str) -> bool {
     match kind {
-        NoticeType::PermissionPrompt => lock(&s.approvals).contains_key(request),
-        NoticeType::AgentNeedsInput => lock(&s.questions).contains_key(request),
+        NotificationType::PermissionPrompt => lock(&s.approvals).contains_key(request),
+        NotificationType::AgentNeedsInput => lock(&s.questions).contains_key(request),
         _ => false,
     }
 }
 
 /// Someone at the screen answers within seconds, so wait first.
-fn waits_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, kind: NoticeType, factor: u32) {
-    let (delay, stopping) = (rt.cfg.notice_delay * factor, rt.stopping.clone());
+fn waits_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, kind: NotificationType, factor: u32) {
+    let (delay, stopping) = (rt.cfg.notification_delay * factor, rt.stopping.clone());
     let (rt, s, request) = (Arc::downgrade(rt), Arc::downgrade(s), request_id.to_string());
     tokio::spawn(async move {
         tokio::select! {
@@ -362,16 +363,16 @@ fn waits_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, kind: N
         let meta = lock(&s.meta).clone();
         let agent = name_of(&rt, &meta);
         let raised = Raised { kind, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key: request, text: None };
-        // One notice of a kind for all that a session asks at once.
-        raise(&rt, raised, |q| q.iter().any(|n| n.notice.notification_type == kind && n.notice.session_id.as_ref() == Some(&s.id) && is_open(&s, kind, &n.key)));
+        // One notification of a kind for all that a session asks at once.
+        raise(&rt, raised, |q| q.iter().any(|n| n.notification.notification_type == kind && n.notification.session_id.as_ref() == Some(&s.id) && is_open(&s, kind, &n.key)));
         hooks(&rt, &s, kind, agent.as_deref()).await;
     });
 }
 
-fn lately(q: &[Queued], kind: NoticeType, agent: Option<&str>, session: Option<&SessionId>) -> bool {
+fn lately(q: &[Queued], kind: NotificationType, agent: Option<&str>, session: Option<&SessionId>) -> bool {
     let since = OffsetDateTime::now_utc() - QUIET;
-    let same = |n: &Notice| if agent.is_some() { n.agent.as_deref() == agent } else { n.session_id.as_ref() == session };
-    q.iter().map(|n| &n.notice).filter(|n| n.notification_type == kind && same(n)).any(|n| parse_time(&n.created_at).is_some_and(|t| t > since))
+    let same = |n: &NotificationInfo| if agent.is_some() { n.agent.as_deref() == agent } else { n.session_id.as_ref() == session };
+    q.iter().map(|n| &n.notification).filter(|n| n.notification_type == kind && same(n)).any(|n| parse_time(&n.created_at).is_some_and(|t| t > since))
 }
 
 /// A budget ended a turn. `daily` is the agent's limit for the day, which ends every turn until
@@ -385,11 +386,11 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
     let agent = name_of(rt, &meta);
     let key = if daily { format!("daily:{}:{}", agent.as_deref().unwrap_or_default(), &now()[..10]) } else { turn.to_string() };
     let shown = agent.as_deref().map(plain);
-    let raised = Raised { kind: NoticeType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key, text: None };
-    raise(rt, raised, |q| lately(q, NoticeType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
+    let raised = Raised { kind: NotificationType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key, text: None };
+    raise(rt, raised, |q| lately(q, NotificationType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
     let s = s.clone();
     let rt = rt.clone();
-    tokio::spawn(async move { hooks(&rt, &s, NoticeType::BudgetExceeded, agent.as_deref()).await });
+    tokio::spawn(async move { hooks(&rt, &s, NotificationType::BudgetExceeded, agent.as_deref()).await });
 }
 
 /// A run nobody started by hand could not start or did not end well. `agent` is `schedule:` or
@@ -397,10 +398,10 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
 pub(crate) async fn run_failed(rt: &Arc<Runtime>, owner: &str, agent: &str, session: Option<SessionId>) {
     let agent = agent.to_string();
     let live = session.as_ref().and_then(|id| rt.live(id));
-    let raised = Raised { kind: NoticeType::ScheduledRunFailed, owner, agent: Some(agent.clone()), session, key: new_id("run"), text: None };
-    raise(rt, raised, |q| lately(q, NoticeType::ScheduledRunFailed, Some(&agent), None));
+    let raised = Raised { kind: NotificationType::ScheduledRunFailed, owner, agent: Some(agent.clone()), session, key: new_id("run"), text: None };
+    raise(rt, raised, |q| lately(q, NotificationType::ScheduledRunFailed, Some(&agent), None));
     if let Some(s) = live {
-        hooks(rt, &s, NoticeType::ScheduledRunFailed, Some(&agent)).await;
+        hooks(rt, &s, NotificationType::ScheduledRunFailed, Some(&agent)).await;
     }
 }
 
@@ -409,7 +410,7 @@ pub(crate) async fn run_failed(rt: &Arc<Runtime>, owner: &str, agent: &str, sess
 /// A client says which session the user has before them. It has to be said again before
 /// [`WATCHED`] is over.
 pub(crate) fn watching(rt: &Runtime, client: &str, session: Option<SessionId>) {
-    let mut all = lock(&rt.longrun.notices.watched);
+    let mut all = lock(&rt.longrun.notifications.watched);
     all.retain(|c, (_, at)| c != client && at.elapsed() < WATCHED);
     if let Some(id) = session {
         all.insert(client.into(), (id, Instant::now()));
@@ -417,19 +418,19 @@ pub(crate) fn watching(rt: &Runtime, client: &str, session: Option<SessionId>) {
 }
 
 fn is_watched(rt: &Runtime, id: &SessionId) -> bool {
-    lock(&rt.longrun.notices.watched).values().any(|(s, at)| s == id && at.elapsed() < WATCHED)
+    lock(&rt.longrun.notifications.watched).values().any(|(s, at)| s == id && at.elapsed() < WATCHED)
 }
 
 /// A turn ended. That is news when the work the user asked for is over and they do not know it, so
-/// these make no notice:
+/// these make no notification:
 ///
-/// - a turn the user stopped, and one a budget ended, which has its own notice;
+/// - a turn the user stopped, and one a budget ended, which has its own notification;
 /// - subagents, and turns that a schedule or a webhook started: a run that failed has its own;
 /// - a session that goes on, or whose subagents still work;
-/// - work that took less than `notice_worth` since the user asked;
+/// - work that took less than `notification_worth` since the user asked;
 /// - a session the user has on the screen, or a paused agent.
 ///
-/// What finishes within half a minute is one notice, and what the user asked for is told once,
+/// What finishes within half a minute is one notification, and what the user asked for is told once,
 /// however many turns it takes afterwards.
 pub(crate) fn turn_ended(rt: &Arc<Runtime>, s: &Arc<Session>, reason: &str) {
     let subagent = lock(&s.meta).parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent);
@@ -437,13 +438,13 @@ pub(crate) fn turn_ended(rt: &Arc<Runtime>, s: &Arc<Session>, reason: &str) {
         return;
     }
     let ended = Ended { session: Arc::downgrade(s), id: s.id.clone(), failed: reason != "end_turn", at: OffsetDateTime::now_utc(), since: Instant::now() };
-    let mut all = lock(&rt.longrun.notices.ended);
+    let mut all = lock(&rt.longrun.notifications.ended);
     all.retain(|e| e.id != s.id);
     all.push(ended);
     if all.len() > 1 {
         return;
     }
-    let (delay, stopping, weak) = (rt.cfg.notice_delay, rt.stopping.clone(), Arc::downgrade(rt));
+    let (delay, stopping, weak) = (rt.cfg.notification_delay, rt.stopping.clone(), Arc::downgrade(rt));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -453,7 +454,7 @@ pub(crate) fn turn_ended(rt: &Arc<Runtime>, s: &Arc<Session>, reason: &str) {
             }
             let Some(rt) = weak.upgrade() else { return };
             let due = {
-                let mut all = lock(&rt.longrun.notices.ended);
+                let mut all = lock(&rt.longrun.notifications.ended);
                 if all.iter().all(|e| e.since.elapsed() < delay * TOGETHER) {
                     vec![]
                 } else {
@@ -463,7 +464,7 @@ pub(crate) fn turn_ended(rt: &Arc<Runtime>, s: &Arc<Session>, reason: &str) {
                 }
             };
             tell_ended(&rt, due);
-            if lock(&rt.longrun.notices.ended).is_empty() {
+            if lock(&rt.longrun.notifications.ended).is_empty() {
                 return;
             }
         }
@@ -478,7 +479,7 @@ fn asked(events: &[Event]) -> Option<(String, OffsetDateTime)> {
     (!by_itself).then(|| Some((format!("done:{}:{}", e.session_id, e.seq), parse_time(&e.ts)?)))?
 }
 
-/// Sort out what is news, and make one notice of it for each owner.
+/// Sort out what is news, and make one notification of it for each owner.
 fn tell_ended(rt: &Arc<Runtime>, due: Vec<Ended>) {
     struct News {
         session: Arc<Session>,
@@ -497,7 +498,7 @@ fn tell_ended(rt: &Arc<Runtime>, due: Vec<Ended>) {
             continue;
         }
         let Some((key, at)) = asked(&s.log.read_from(1).unwrap_or_default()) else { continue };
-        if e.at - at < rt.cfg.notice_worth || told.iter().any(|n| n.key.split(' ').any(|k| k == key)) {
+        if e.at - at < rt.cfg.notification_worth || told.iter().any(|n| n.key.split(' ').any(|k| k == key)) {
             continue;
         }
         let agent = name_of(rt, &meta);
@@ -508,21 +509,21 @@ fn tell_ended(rt: &Arc<Runtime>, due: Vec<Ended>) {
         let raised = if let [one] = &all[..] {
             let shown = one.agent.as_deref().map(plain);
             let text = (ended_text(shown.as_deref(), one.failed), ended_text(None, one.failed));
-            Raised { kind: NoticeType::AgentCompleted, owner: &owner, agent: one.agent.clone(), session: Some(one.session.id.clone()), key, text: Some(text) }
+            Raised { kind: NotificationType::AgentCompleted, owner: &owner, agent: one.agent.clone(), session: Some(one.session.id.clone()), key, text: Some(text) }
         } else {
             let text = together_text(all.len(), all.iter().filter(|n| n.failed).count());
-            Raised { kind: NoticeType::AgentCompleted, owner: &owner, agent: None, session: None, key, text: Some((text.clone(), text)) }
+            Raised { kind: NotificationType::AgentCompleted, owner: &owner, agent: None, session: None, key, text: Some((text.clone(), text)) }
         };
         raise(rt, raised, |_| false);
         for n in all {
             let rt = rt.clone();
-            tokio::spawn(async move { hooks_say(&rt, &n.session, NoticeType::AgentCompleted, ended_text(n.agent.as_deref(), n.failed)).await });
+            tokio::spawn(async move { hooks_say(&rt, &n.session, NotificationType::AgentCompleted, ended_text(n.agent.as_deref(), n.failed)).await });
         }
     }
 }
 
 fn ended_text(agent: Option<&str>, failed: bool) -> String {
-    let good = message(NoticeType::AgentCompleted, agent);
+    let good = message(NotificationType::AgentCompleted, agent);
     match good.strip_suffix(" finished") {
         Some(who) if failed => format!("{who} stopped before it was done"),
         _ => good,
@@ -539,7 +540,7 @@ fn together_text(all: usize, failed: usize) -> String {
 
 // ------------------------------------------------------------------ sending
 
-fn webhook(to: &Endpoint, n: &Notice, url: Option<&str>) -> Webhook {
+fn webhook(to: &Endpoint, n: &NotificationInfo, url: Option<&str>) -> Webhook {
     let mut data = json!({"notification_type": n.notification_type, "message": n.message});
     if let Some(a) = &n.agent {
         data["agent"] = json!(a);
@@ -552,7 +553,7 @@ fn webhook(to: &Endpoint, n: &Notice, url: Option<&str>) -> Webhook {
     Webhook { url: to.url.clone(), allow_internal: to.allow_internal, body: body.to_string(), format }
 }
 
-/// Up to a fifth more or less, so that many notices do not come back at the same moment.
+/// Up to a fifth more or less, so that many notifications do not come back at the same moment.
 fn jitter(d: Duration) -> Duration {
     d.mul_f64(rand::Rng::gen_range(&mut rand::thread_rng(), 0.8..1.2))
 }
@@ -565,12 +566,12 @@ pub fn retry_wait(tries: u32, retry_after: Option<Duration>) -> Option<Duration>
 /// Send what is due: webhooks and Web Push side by side, so that neither waits for the other.
 async fn send_due(weak: &Weak<Runtime>) {
     let Some(rt) = weak.upgrade() else { return };
-    rt.longrun.notices.pending.store(false, Ordering::SeqCst);
+    rt.longrun.notifications.pending.store(false, Ordering::SeqCst);
     let waiting: Vec<Queued> = queue(&rt).into_iter().filter(|n| n.next_try.is_some() || n.push.iter().any(|p| p.next_try.is_some())).rev().collect();
     if waiting.is_empty() {
         return;
     }
-    rt.longrun.notices.pending.store(true, Ordering::SeqCst);
+    rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
     let stopping = rt.stopping.clone();
     drop(rt);
     tokio::join!(send_webhooks(weak, &waiting, &stopping), send_pushes(weak, &waiting, &stopping));
@@ -582,12 +583,12 @@ fn is_due(at: Option<&str>) -> bool {
 
 /// The request was answered: nobody is needed any more.
 fn is_answered(rt: &Runtime, n: &Queued) -> bool {
-    let kind = n.notice.notification_type;
-    matches!(kind, NoticeType::PermissionPrompt | NoticeType::AgentNeedsInput)
-        && n.notice.session_id.as_ref().and_then(|id| rt.live(id)).is_some_and(|s| !is_open(&s, kind, &n.key))
+    let kind = n.notification.notification_type;
+    matches!(kind, NotificationType::PermissionPrompt | NotificationType::AgentNeedsInput)
+        && n.notification.session_id.as_ref().and_then(|id| rt.live(id)).is_some_and(|s| !is_open(&s, kind, &n.key))
 }
 
-/// Send to the browsers: one notice after the other, each to all of them at once.
+/// Send to the browsers: one notification after the other, each to all of them at once.
 async fn send_pushes(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &CancellationToken) {
     for n in waiting {
         let due: Vec<PushTry> = n.push.iter().filter(|p| is_due(p.next_try.as_deref())).cloned().collect();
@@ -613,11 +614,11 @@ async fn send_pushes(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Cancel
             _ = stopping.cancelled() => return,
         };
         let Some(rt) = weak.upgrade() else { return };
-        settle(&rt, &n.notice.id, |q| {
+        settle(&rt, &n.notification.id, |q| {
             for (p, sent) in sent {
                 let Some(at) = q.push.iter_mut().find(|x| x.device == p.device) else { continue };
                 if let Err(e) = &sent {
-                    tracing::warn!(notice = %n.notice.id, device = %p.device, "could not reach a browser: {e}");
+                    tracing::warn!(notification = %n.notification.id, device = %p.device, "could not reach a browser: {e}");
                 }
                 let wait = match &sent {
                     Err(WebhookError::Failed { retry_after, .. }) if p.tries < PUSH_RETRIES => retry_wait(p.tries, *retry_after),
@@ -630,13 +631,13 @@ async fn send_pushes(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Cancel
 }
 
 fn push_message(n: &Queued, named: bool) -> PushMessage {
-    let page = match &n.notice.session_id {
+    let page = match &n.notification.session_id {
         Some(id) => format!("#/session/{id}"),
-        None if n.notice.notification_type == NoticeType::AgentCompleted => "#/sessions".into(),
-        None => "#/notices".into(),
+        None if n.notification.notification_type == NotificationType::AgentCompleted => "#/sessions".into(),
+        None => "#/notifications".into(),
     };
-    let urgent = matches!(n.notice.notification_type, NoticeType::PermissionPrompt | NoticeType::AgentNeedsInput);
-    PushMessage { id: n.notice.id.clone(), text: if named { n.notice.message.clone() } else { n.bare.clone() }, page, urgent }
+    let urgent = matches!(n.notification.notification_type, NotificationType::PermissionPrompt | NotificationType::AgentNeedsInput);
+    PushMessage { id: n.notification.id.clone(), text: if named { n.notification.message.clone() } else { n.bare.clone() }, page, urgent }
 }
 
 /// Send webhooks, one after the other.
@@ -646,16 +647,16 @@ async fn send_webhooks(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Canc
         if !is_due(n.next_try.as_deref()) {
             continue;
         }
-        let tries = n.notice.delivery.as_ref().map_or(0, |d| d.tries);
+        let tries = n.notification.delivery.as_ref().map_or(0, |d| d.tries);
         let to = settings(&rt).webhook.filter(|w| !w.disabled);
         let answered = tries > 0 && is_answered(&rt, n);
         let (Some(to), Some(sender), false) = (to, rt.cfg.webhooks.clone(), answered) else {
-            settle(&rt, &n.notice.id, |q| (q.next_try, q.notice.delivery) = (None, None));
+            settle(&rt, &n.notification.id, |q| (q.next_try, q.notification.delivery) = (None, None));
             continue;
         };
         // Not held while waiting for the receiver.
         drop(rt);
-        let hook = webhook(&to, &n.notice, n.url.as_deref());
+        let hook = webhook(&to, &n.notification, n.url.as_deref());
         let sent = tokio::select! {
             r = sender.send(&hook) => r,
             // Sent again after the restart, with the same ID.
@@ -674,15 +675,15 @@ async fn send_webhooks(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Canc
             }
         }
         if let Err(e) = &sent {
-            tracing::warn!(notice = %n.notice.id, "could not deliver a notice: {e}");
+            tracing::warn!(notification = %n.notification.id, "could not deliver a notification: {e}");
         }
-        settle(&rt, &n.notice.id, |q| {
+        settle(&rt, &n.notification.id, |q| {
             let state = match (&sent, wait) {
                 (Ok(()), _) => DeliveryState::Delivered,
                 (Err(_), Some(_)) => DeliveryState::Pending,
                 (Err(_), None) => DeliveryState::Failed,
             };
-            q.notice.delivery = Some(NoticeDelivery { state, tries: tries + 1, error: sent.as_ref().err().map(|e| e.to_string()) });
+            q.notification.delivery = Some(NotificationDelivery { state, tries: tries + 1, error: sent.as_ref().err().map(|e| e.to_string()) });
             q.next_try = wait.map(|d| fmt_time(OffsetDateTime::now_utc() + d));
         });
     }
@@ -690,21 +691,21 @@ async fn send_webhooks(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Canc
 
 fn settle(rt: &Runtime, id: &str, f: impl FnOnce(&mut Queued)) {
     change(rt, |q| {
-        if let Some(n) = q.iter_mut().find(|n| n.notice.id == id) {
+        if let Some(n) = q.iter_mut().find(|n| n.notification.id == id) {
             f(n);
         }
     });
 }
 
-/// Send notices for as long as the service runs.
+/// Send notifications for as long as the service runs.
 pub(crate) async fn run(weak: Weak<Runtime>) {
     if let Some(rt) = weak.upgrade() {
-        rt.longrun.notices.pending.store(true, Ordering::SeqCst);
+        rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
     }
     loop {
         match weak.upgrade() {
             Some(rt) if rt.stopping.is_cancelled() => return,
-            Some(rt) if !rt.longrun.notices.pending.load(Ordering::SeqCst) => {}
+            Some(rt) if !rt.longrun.notifications.pending.load(Ordering::SeqCst) => {}
             Some(rt) => {
                 drop(rt);
                 send_due(&weak).await;
@@ -726,47 +727,47 @@ fn describe(set: &Settings) -> (bool, Option<WebhookInfo>) {
     (set.web, set.webhook.as_ref().map(info))
 }
 
-/// Notices of an owner, newest first, and where they go.
-pub(crate) fn list(rt: &Runtime, owner: &str) -> NoticeListResult {
+/// Notifications of an owner, newest first, and where they go.
+pub(crate) fn list(rt: &Runtime, owner: &str) -> NotificationListResult {
     let set = settings(rt);
     let (web, webhook) = if set.owner == owner { describe(&set) } else { (false, None) };
-    let kinds = if set.owner == owner { set.kinds() } else { NoticeType::usual() };
+    let kinds = if set.owner == owner { set.kinds() } else { NotificationType::usual() };
     let mine: Vec<Queued> = queue(rt).into_iter().filter(|n| n.owner == owner).collect();
     let mut push = pushes(rt, owner);
     for d in &mut push {
         d.problem = mine.iter().find_map(|n| n.push.iter().find(|p| p.device == d.id)).and_then(|p| p.error.clone());
     }
-    NoticeListResult { web, kinds, push, webhook, notices: mine.into_iter().map(|n| n.notice).collect() }
+    NotificationListResult { web, kinds, push, webhook, notifications: mine.into_iter().map(|n| n.notification).collect() }
 }
 
-/// Change where notices go.
-pub(crate) async fn set(rt: &Runtime, owner: &str, p: NoticeSetParams) -> Result<NoticeSetResult, RpcError> {
-    if p.kinds.as_ref().is_some_and(|k| k.contains(&NoticeType::Test)) {
+/// Change where notifications go.
+pub(crate) async fn set(rt: &Runtime, owner: &str, p: NotificationSetParams) -> Result<NotificationSetResult, RpcError> {
+    if p.kinds.as_ref().is_some_and(|k| k.contains(&NotificationType::Test)) {
         return Err(RpcError::invalid_params("a test is always sent; it is not a kind to choose"));
     }
     for id in &p.push_off {
         let removed = rt.cfg.push.as_ref().map_or(Ok(false), |s| s.remove(owner, id)).map_err(RpcError::internal)?;
         if !removed {
-            return Err(RpcError::not_found("no browser with that ID gets notices"));
+            return Err(RpcError::not_found("no browser with that ID gets notifications"));
         }
     }
     let mut set = settings(rt);
     // Each browser with Web Push belongs to its own user, whoever set the rest.
-    if p == (NoticeSetParams { push_off: p.push_off.clone(), ..Default::default() }) {
+    if p == (NotificationSetParams { push_off: p.push_off.clone(), ..Default::default() }) {
         let (web, webhook) = if set.owner == owner { describe(&set) } else { (false, None) };
-        return Ok(NoticeSetResult { web, kinds: set.kinds(), webhook, secret: None });
+        return Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, secret: None });
     }
     if !set.owner.is_empty() && set.owner != owner {
-        return Err(RpcError::conflict("another user of this Stewpot has set where notices go"));
+        return Err(RpcError::conflict("another user of this Stewpot has set where notifications go"));
     }
     set.owner = owner.into();
     let admin = rt.admin().map_err(RpcError::conflict)?;
-    let mut own = crate::config::user_file(&rt.cfg.data_dir, &Default::default()).map_err(RpcError::conflict)?.notices;
+    let mut own = crate::config::user_file(&rt.cfg.data_dir, &Default::default()).map_err(RpcError::conflict)?.notifications;
     if let Some(w) = p.web {
         (set.web, own.web) = (w, Some(w));
     }
     if let Some(k) = p.kinds {
-        set.kinds = Some(NoticeType::CHOICES.into_iter().filter(|c| k.contains(c)).collect());
+        set.kinds = Some(NotificationType::CHOICES.into_iter().filter(|c| k.contains(c)).collect());
         own.kinds.clone_from(&set.kinds);
     }
     let mut secret = None;
@@ -780,32 +781,32 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NoticeSetParams) -> Result
         secret = Some(new.clone());
         set.webhook = Some(Endpoint { url: w.url, secret: new, allow_internal: w.allow_internal, disabled: false });
     }
-    crate::user_config::save_notices(&rt.cfg.data_dir, &admin, &own).map_err(|e| match e.kind() {
+    crate::user_config::save_notifications(&rt.cfg.data_dir, &admin, &own).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => RpcError::forbidden(e.to_string()),
-        _ => RpcError::internal(format!("could not save the notice settings: {e}")),
+        _ => RpcError::internal(format!("could not save the notification settings: {e}")),
     })?;
     save_settings(rt, &set)?;
     let (web, webhook) = describe(&set);
-    Ok(NoticeSetResult { web, kinds: set.kinds(), webhook, secret })
+    Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, secret })
 }
 
-/// Send one test notice now to everywhere outside the web app, and say how it went.
+/// Send one test notification now to everywhere outside the web app, and say how it went.
 pub(crate) async fn test(rt: &Runtime, owner: &str) -> Result<(), RpcError> {
     let set = settings(rt);
     let to = set.webhook.filter(|_| set.owner == owner);
     let browsers = pushes(rt, owner);
     if to.is_none() && browsers.is_empty() {
-        return Err(RpcError::conflict("no webhook address is set, and no browser gets notices while the web app is closed"));
+        return Err(RpcError::conflict("no webhook address is set, and no browser gets notifications while the web app is closed"));
     }
-    let kind = NoticeType::Test;
-    let n = Notice { id: new_id("msg"), notification_type: kind, message: message(kind, None), agent: None, session_id: None, created_at: now(), delivery: None };
-    let failed = |e: String| RpcError::new(ErrorCode::Unavailable, format!("the notice did not arrive: {e}"));
+    let kind = NotificationType::Test;
+    let n = NotificationInfo { id: new_id("msg"), notification_type: kind, message: message(kind, None), agent: None, session_id: None, created_at: now(), delivery: None };
+    let failed = |e: String| RpcError::new(ErrorCode::Unavailable, format!("the notification did not arrive: {e}"));
     if let Some(to) = to {
         let sender = rt.cfg.webhooks.as_ref().ok_or_else(|| RpcError::new(ErrorCode::Unavailable, "this build cannot send webhooks"))?;
         sender.send(&webhook(&to, &n, None)).await.map_err(|e| failed(e.to_string()))?;
     }
     if let Some(sender) = &rt.cfg.push {
-        let m = PushMessage { id: n.id, text: n.message, page: "#/notices".into(), urgent: false };
+        let m = PushMessage { id: n.id, text: n.message, page: "#/notifications".into(), urgent: false };
         for d in browsers {
             sender.send(owner, &d.id, &m).await.map_err(|e| failed(format!("{}: {e}", d.label)))?;
         }
@@ -814,22 +815,34 @@ pub(crate) async fn test(rt: &Runtime, owner: &str) -> Result<(), RpcError> {
 }
 
 impl crate::Engine {
-    /// Remember where the web app is, for the links in notices.
+    /// Remember where the web app is, for the links in notifications.
     pub fn set_web_url(&self, url: &str) {
-        *lock(&self.inner.longrun.notices.web_url) = Some(url.trim_end_matches('/').to_string());
+        *lock(&self.inner.longrun.notifications.web_url) = Some(url.trim_end_matches('/').to_string());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store as _;
+
+    /// What was still on its way when Stewpot was updated is sent, to where the user said.
+    #[test]
+    fn what_an_earlier_version_kept_is_read() {
+        let n = NotificationInfo { id: "msg_1".into(), notification_type: NotificationType::Test, message: "m".into(), agent: None, session_id: None, created_at: now(), delivery: None };
+        let queued = serde_json::json!([{"owner": "o", "key": "k", "notice": n}]);
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_store(dir.path());
+        auth.put("notices.json", &serde_json::to_vec(&queued).unwrap()).unwrap();
+        assert_eq!(store::get_json::<Vec<Queued>>(&auth, store::NOTIFICATIONS_RECORD).unwrap()[0].notification.id, "msg_1");
+    }
 
     #[test]
     fn a_name_cannot_carry_markup() {
         assert_eq!(plain("<!channel> *x*\n@all"), "__channel_ _x___all");
-        assert_eq!(message(NoticeType::ScheduledRunFailed, Some("schedule:nightly")), "Scheduled run nightly failed");
-        assert_eq!(message(NoticeType::PermissionPrompt, None), "A session needs your permission");
-        assert_eq!(message(NoticeType::ScheduledRunFailed, None), "A scheduled run failed");
+        assert_eq!(message(NotificationType::ScheduledRunFailed, Some("schedule:nightly")), "Scheduled run nightly failed");
+        assert_eq!(message(NotificationType::PermissionPrompt, None), "A session needs your permission");
+        assert_eq!(message(NotificationType::ScheduledRunFailed, None), "A scheduled run failed");
         assert_eq!((ended_text(Some("ann finished"), true), ended_text(None, false)), ("ann finished stopped before it was done".into(), "A session finished".into()));
         assert_eq!((together_text(3, 0), together_text(3, 1), together_text(2, 2)), ("3 sessions finished".into(), "2 of 3 sessions finished, 1 stopped before".into(), "2 sessions stopped before they were done".into()));
     }

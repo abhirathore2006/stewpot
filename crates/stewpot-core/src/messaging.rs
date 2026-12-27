@@ -63,9 +63,9 @@ struct Mail {
     from: String,
     text: String,
     hops: u32,
-    /// Outside text may be in it (SEC-5). Unknown for one kept before that was written down.
-    #[serde(default = "yes")]
-    outside: bool,
+    /// Untrusted content may be in it (SEC-5). Unknown for one kept before that was written down.
+    #[serde(default = "yes", alias = "outside")]
+    untrusted: bool,
 }
 
 fn yes() -> bool {
@@ -81,13 +81,13 @@ pub(crate) enum Posted {
 }
 
 /// Send a message to a session, or keep it when the session is stopped or open in another process.
-/// `outside`: whether outside text may be in it.
+/// `untrusted`: whether untrusted content may be in it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &str, from: &str, text: &str, hops: u32, outside: bool) -> Result<Posted, String> {
+pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &str, from: &str, text: &str, hops: u32, untrusted: bool) -> Result<Posted, String> {
     let client = crate::extras::system_client(owner, "message", vec![Scope::SendTurns]);
     let e = match crate::dispatch::live_session(rt, &client, &to.session_id).await {
         Ok(s) => {
-            crate::extras::deliver_and_wake(rt, &s, id, from, text, hops, outside);
+            crate::extras::deliver_and_wake(rt, &s, id, from, text, hops, untrusted);
             return Ok(Posted::Delivered(s));
         }
         Err(e) => e,
@@ -101,7 +101,7 @@ pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &
     if all.iter().filter(|m| m.to == to.session_id).count() >= MAX_KEPT {
         return Err(format!("{MAX_KEPT} messages are already waiting for it"));
     }
-    all.push(Mail { to: to.session_id.clone(), id: id.into(), from: from.into(), text: text.into(), hops, outside });
+    all.push(Mail { to: to.session_id.clone(), id: id.into(), from: from.into(), text: text.into(), hops, untrusted });
     store::put_json(&*rt.store, MAIL, &all).map_err(|e| e.to_string())?;
     drop(kept);
     Ok(Posted::Kept)
@@ -117,7 +117,7 @@ pub(crate) fn collect(rt: &Runtime, s: &Session) {
     let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return };
     // Into the log first: after a crash in between, the message ID stops a second delivery.
     for m in all.iter().filter(|m| mine(m)) {
-        crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops, m.outside);
+        crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops, m.untrusted);
     }
     let _ = s.log.sync();
     all.retain(|m| !mine(m));
@@ -306,7 +306,7 @@ impl Tool for MessageTool {
         };
         let sent = if wait { format!("{text}{REPLY_HINT}") } else { text.to_string() };
         let (message_id, from) = (new_id("msg"), h.session.id.0.as_str());
-        let other = match post(&h.rt, &owner, &target, &message_id, from, &sent, hops, h.session.has_outside()).await {
+        let other = match post(&h.rt, &owner, &target, &message_id, from, &sent, hops, h.session.has_untrusted()).await {
             Err(e) => return Ok(ToolResult::error(format!("Not sent: {e}"))),
             Ok(Posted::Kept) => return Ok(ToolResult::ok(format!("Message {message_id} is kept for {to}, who will get it later. No answer will come now."))),
             Ok(Posted::Delivered(s)) => {
@@ -329,5 +329,19 @@ impl Tool for MessageTool {
             Ok(a) => ToolResult::ok(crate::context::label_untrusted("other_session", &a)),
             Err(_) => ToolResult::ok(format!("No answer after {secs} seconds. {to} has the message and may still act on it.")),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message that waits since an earlier version still says whether text of others is in it.
+    #[test]
+    fn mail_of_an_earlier_version_keeps_its_mark() {
+        for was in [true, false] {
+            let old = serde_json::json!({"to": "s1", "id": "m", "from": "ann", "text": "t", "hops": 0, "outside": was});
+            assert_eq!(serde_json::from_value::<Mail>(old).unwrap().untrusted, was);
+        }
     }
 }

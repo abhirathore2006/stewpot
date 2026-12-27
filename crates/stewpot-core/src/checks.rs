@@ -272,7 +272,7 @@ fn changed_by(rt: &Runtime, s: &Session, events: &[Event], checks_too: bool) -> 
             EventKind::TaskUpdated { task } if !known && task.kind == TaskKind::Shell && task.state.is_terminal() => out.unknown = Some(e.seq),
             // One that ran in the background in this same folder left its changes in its own log.
             // Without checkpoints, so did one that this session waited for.
-            EventKind::SubagentFinished { child, .. } if (e.call_id.is_none() || !known) && rt.meta(child).is_some_and(|m| m.copy == own) => match rt.events(child) {
+            EventKind::SubagentFinished { subagent, .. } if (e.call_id.is_none() || !known) && rt.meta(subagent).is_some_and(|m| m.copy == own) => match rt.events(subagent) {
                 Ok(theirs) => {
                     let theirs = changed_by(rt, s, &theirs, checks_too);
                     out.files.extend(theirs.files.into_keys().map(|f| (f, e.seq)));
@@ -394,7 +394,7 @@ impl Place<'_> {
         let own = Duration::from_secs(c.def.timeout.unwrap_or(TIMEOUT));
         let left = left();
         profile.limits.wall = left.map_or(own, |l| l.min(own));
-        profile.reached = crate::outside::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
+        profile.reached = crate::untrusted::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
         ran.reached.clone_from(&profile.reached);
         ran.action = Some(action.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -504,14 +504,14 @@ fn end_of(text: &str, cut: bool) -> String {
 fn place<'a>(rt: &'a Runtime, s: &Arc<Session>) -> Place<'a> {
     let mut profile = s.profile_for(&shell());
     let (mut closed, mut refused) = (None, None);
-    // The agent may have written what runs here, with words from outside behind it, and nobody is
+    // The agent may have written what runs here, with untrusted content behind it, and nobody is
     // asked. So it gets no way out (SEC-5).
-    if s.has_outside() && s.cfg.after_untrusted != AfterUntrusted::Off {
+    if s.has_untrusted() && s.cfg.after_untrusted != AfterUntrusted::Off {
         if !rt.cfg.sandbox.is_enforcing() {
-            refused = Some("this session has read text from outside, and no sandbox holds the command; run it yourself with `stewpot checks run`".to_string());
+            refused = Some("this session has read untrusted content, and no sandbox holds the command; run it yourself with `stewpot checks run`".to_string());
         } else if profile.network != NetworkAccess::None {
             profile.network = NetworkAccess::None;
-            closed = Some("it ran without network, because this session has read text from outside".to_string());
+            closed = Some("it ran without network, because this session has read untrusted content".to_string());
         }
     }
     let policy = lock(&s.live).policy.clone();
@@ -533,11 +533,11 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
     let own = meta.clone().with_cause(Some(CAUSE.into()));
     let busy = crate::checkpoint::others_run(s);
     let mut around = crate::checkpoint::around(rt, s, &own, "a check".into()).await;
-    // A command that takes text from outside with it counts before it runs, as with any other: it
+    // A command that takes untrusted content with it counts before it runs, as with any other: it
     // decides about the network below.
     for c in checks {
         if let Ok(plan) = ShellTool.plan(&json!({"command": c.def.run}), &s.env) {
-            crate::outside::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &json!({"command": c.def.run}));
+            crate::untrusted::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &json!({"command": c.def.run}));
         }
     }
     let ran = place(rt, s).run_all(checks, &|| left(s), cancel).await;
@@ -545,7 +545,7 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
     for r in ran {
         if let Some(a) = &r.action {
             // It can show text of a file that somebody else wrote, as any command can.
-            crate::outside::after(rt, s, &spec, a, r.reached.as_ref(), &r.network, &Ok(ToolResult::ok(r.raw)));
+            crate::untrusted::after(rt, s, &spec, a, r.reached.as_ref(), &r.network, &Ok(ToolResult::ok(r.raw)));
         }
         if let Some(r) = r.reached {
             r.release();

@@ -323,10 +323,10 @@ async fn an_event_is_data_and_cannot_loosen_approve_or_choose() {
 
     let seen = s.model.0.lock().unwrap()[0].messages[0].content.iter().map(|b| serde_json::to_value(b).unwrap()["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
     let all = seen.join("\n");
-    let (user, outside) = all.split_once("<untrusted source=\"trigger\">").expect(&all);
+    let (user, untrusted) = all.split_once("<untrusted source=\"trigger\">").expect(&all);
     assert!(user.contains("Sum up what happened.") && user.contains("webhook repo") && !user.contains("dangerous"), "{user}");
-    assert!(outside.contains("webhook:repo") && outside.contains("Event: issues") && outside.contains("dangerous"), "{outside}");
-    assert_eq!(outside.matches("</untrusted>").count(), 1, "{outside}");
+    assert!(untrusted.contains("webhook:repo") && untrusted.contains("Event: issues") && untrusted.contains("dangerous"), "{untrusted}");
+    assert_eq!(untrusted.matches("</untrusted>").count(), 1, "{untrusted}");
     let events = s.call("events/read", json!({"session_id": id, "from_seq": 1})).await;
     let got = events["events"].as_array().unwrap().iter().find(|e| e["type"] == "message.received").unwrap_or_else(|| panic!("{events}"));
     assert_eq!(got["provenance"], "trigger");

@@ -34,7 +34,7 @@ Compose file. It has to be writable for user ID 1000. The image has git and curl
 **From other devices.** The app is published to the server itself only (`127.0.0.1:7343`). Either forward the port,
 `ssh -L 7343:127.0.0.1:7343 server`, or put a proxy with HTTPS in front and set
 `STEWPOT_WEB_URL=https://pot.example.com`. The proxy has to pass on the Host header and WebSockets.
-Only with HTTPS can a phone get [notices while the app is closed](notices.md#on-a-phone-or-with-the-app-closed). For those the
+Only with HTTPS can a phone get [notifications while the app is closed](notifications.md#on-a-phone-or-with-the-app-closed). For those the
 service has to reach the browsers' push services on the internet, on port 443.
 
 **Upgrade:** `git pull`, make a backup, then `up --build -d --wait` again. Running turns get 20 seconds to finish their step;

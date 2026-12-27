@@ -160,9 +160,9 @@ def main(tmp):
     wait("the count", lambda: note("title") == "(1) Stewpot")
     if LINUX:
         wait("the news", lambda: "needs your permission" in note("told"))
-        wait("the notice", lambda: run("dunstctl", "count", "displayed", env=env).strip() != "0")
+        wait("the notification", lambda: run("dunstctl", "count", "displayed", env=env).strip() != "0")
         run("dunstctl", "action", env=env)
-        wait("a click on the notice to bring the window back", lambda: windows("Stewpot$"))
+        wait("a click on the notification to bring the window back", lambda: windows("Stewpot$"))
         time.sleep(1)
         shot("requests")
 

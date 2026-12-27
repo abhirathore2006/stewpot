@@ -24,9 +24,9 @@ pub enum AgentCmd {
         /// Agent to change.
         name: String,
         /// The agent in charge of it. Leave out to have only you decide.
-        leader: Option<String>,
-        /// Let the leader approve destructive actions and publishing too.
-        #[arg(long, requires = "leader")]
+        lead: Option<String>,
+        /// Let the lead approve destructive actions and publishing too.
+        #[arg(long, requires = "lead")]
         destructive: bool,
     },
     /// Set an agent's limits. What you leave out is lifted.
@@ -134,10 +134,10 @@ pub struct CreateArgs {
     max_tokens: Option<u64>,
     /// Agent that may answer its approval requests, besides you.
     #[arg(long)]
-    leader: Option<String>,
-    /// Let that leader approve destructive actions and publishing too.
-    #[arg(long, requires = "leader")]
-    leader_destructive: bool,
+    lead: Option<String>,
+    /// Let that lead approve destructive actions and publishing too.
+    #[arg(long, requires = "lead")]
+    lead_destructive: bool,
     /// Let its shell commands use this stored credential, without seeing it. May be repeated.
     #[arg(long = "credential", value_name = "NAME")]
     credentials: Vec<String>,
@@ -161,8 +161,8 @@ fn print(agents: &[AgentInfo]) {
     }
     for a in agents {
         let cost = a.usage.cost_usd.map(|c| format!("  ${c:.2}")).unwrap_or_default();
-        let leader = a.spec.leader.as_ref().map(|l| format!("  led by {}", l.agent)).unwrap_or_default();
-        println!("{:<16} {:<8} {} tokens{cost}{leader}  {}", a.spec.name, state(a), a.usage.input_tokens + a.usage.output_tokens, a.spec.description);
+        let lead = a.spec.lead.as_ref().map(|l| format!("  led by {}", l.agent)).unwrap_or_default();
+        println!("{:<16} {:<8} {} tokens{cost}{lead}  {}", a.spec.name, state(a), a.usage.input_tokens + a.usage.output_tokens, a.spec.description);
     }
 }
 
@@ -172,21 +172,21 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
     let (method, params) = match cmd {
         AgentCmd::Create(a) => {
             let ws = backend.folder(a.workspace.as_deref())?;
-            let leader = a.leader.map(|l| json!({"agent": l, "destructive": a.leader_destructive}));
+            let lead = a.lead.map(|l| json!({"agent": l, "destructive": a.lead_destructive}));
             let session = json!({
                 "workspace": ws, "mode": a.mode, "model": a.model, "reviewer_model": a.reviewer_model,
                 "credentials": a.credentials,
                 "budgets": {"max_cost_usd": a.max_cost, "max_tokens": a.max_tokens},
                 "acknowledge_no_sandbox": a.acknowledge_no_sandbox, "config_sources": [{"kind": "user"}, {"kind": "project"}],
             });
-            ("agent/create", json!({"name": a.name, "description": a.description, "session": session, "leader": leader}))
+            ("agent/create", json!({"name": a.name, "description": a.description, "session": session, "lead": lead}))
         }
         AgentCmd::List { json } => {
             as_json = json;
             ("agent/list", json!({}))
         }
-        AgentCmd::Lead { name, leader, destructive } => {
-            ("agent/set_leader", json!({"name": name, "leader": leader.map(|l| json!({"agent": l, "destructive": destructive}))}))
+        AgentCmd::Lead { name, lead, destructive } => {
+            ("agent/set_lead", json!({"name": name, "lead": lead.map(|l| json!({"agent": l, "destructive": destructive}))}))
         }
         AgentCmd::Limits { name, daily_cost, daily_tokens, peers } => {
             let daily = (daily_cost.is_some() || daily_tokens.is_some()).then(|| json!({"max_cost_usd": daily_cost, "max_tokens": daily_tokens}));
@@ -198,11 +198,11 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         }
         AgentCmd::Tasks { json } => {
             as_json = json;
-            ("board/list", json!({}))
+            ("shared_task/list", json!({}))
         }
         AgentCmd::AddTask { title, details, assignee, after, workspace } => {
             let ws = backend.folder(workspace.as_deref())?;
-            ("board/add", json!({"workspace": ws, "title": title, "details": details, "assignee": assignee, "after": after}))
+            ("shared_task/add", json!({"workspace": ws, "title": title, "details": details, "assignee": assignee, "after": after}))
         }
         AgentCmd::Pause { name: Some(name), team, .. } => ("agent/pause", json!({"name": name, "team": team})),
         AgentCmd::Pause { name: None, .. } => ("agent/pause_all", json!({})),
@@ -227,7 +227,7 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         if as_json {
             println!("{}", serde_json::to_string_pretty(list)?);
         } else {
-            for t in serde_json::from_value::<Vec<stewpot_protocol::BoardTask>>(list.clone())? {
+            for t in serde_json::from_value::<Vec<stewpot_protocol::SharedTask>>(list.clone())? {
                 let who = t.claimed_by.or(t.assignee).unwrap_or_default();
                 println!("{:<5} {:<8} {who:<16} {}", t.id, format!("{:?}", t.state).to_lowercase(), crate::tui::clean(&t.title).replace('\n', " "));
             }

@@ -421,7 +421,7 @@ async fn refused_words_take_the_quotes_with_them() {
 }
 
 #[tokio::test]
-async fn a_quoted_file_from_outside_marks_the_session() {
+async fn a_quoted_untrusted_file_marks_the_session() {
     let t = tempfile::tempdir().unwrap();
     let mut h = at(t.path());
     let id = h.create(json!({})).await;

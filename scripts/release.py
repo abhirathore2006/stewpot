@@ -25,13 +25,13 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-
 # Licences that allow shipping in a program under Apache 2.0, given their text or, for MPL, a pointer to the source.
 FINE = {"MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0", "BSL-1.0", "Unlicense",
         "CDLA-Permissive-2.0", "MPL-2.0", "0BSD", "CC0-1.0", "Apache-2.0 WITH LLVM-exception"}
-TEXT = re.compile(r"(licen[sc]e|copying|notice|unlicense|copyright)", re.I)
+TEXT = re.compile(r"(licen[sc]e|copying|notification|unlicense|copyright)", re.I)
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
 rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
 persons to whom the Software is furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+The above copyright notification and this permission notification shall be included in all copies or substantial portions of the
 Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE

@@ -201,18 +201,18 @@ async fn subagent_returns_its_answer_to_the_parent() {
     assert!(outs[0].1.contains("There are 2 files."), "{}", outs[0].1);
     assert_eq!(turn_result(&events).as_deref(), Some("The subagent says 2 files."));
     let started = events.iter().find_map(|e| match &e.kind {
-        EventKind::SubagentStarted { child, task, .. } => Some((child.clone(), task.clone())),
+        EventKind::SubagentStarted { subagent, task, .. } => Some((subagent.clone(), task.clone())),
         _ => None,
     });
-    let (child, task) = started.expect("subagent.started");
+    let (subagent, task) = started.expect("subagent.started");
     assert_eq!(task, "count the files");
     assert!(events.iter().any(|e| matches!(&e.kind, EventKind::SubagentFinished { ok: true, .. })));
-    // The child is a closed session linked to its parent.
-    let info = h.call("session/get", json!({"session_id": child.0})).await.unwrap();
+    // The subagent is a closed session linked to its parent.
+    let info = h.call("session/get", json!({"session_id": subagent.0})).await.unwrap();
     assert_eq!(info["parent"]["kind"], "subagent");
     assert_eq!(info["parent"]["session_id"], id.as_str());
     assert_eq!(info["state"], "closed");
-    // The child's usage counts toward the parent's.
+    // The subagent's usage counts toward the parent's.
     let usage = events.iter().rev().find_map(|e| match &e.kind {
         EventKind::UsageUpdated { total, .. } => Some(*total),
         _ => None,
@@ -230,21 +230,21 @@ async fn subagent_policy_is_never_looser() {
         Message::assistant_text("ok"),
     ]);
     let mut h = harness_at(dir.path(), model.clone(), false);
-    // The parent is in dangerous mode; the child asked for plan mode and gets it.
+    // The parent is in dangerous mode; the subagent asked for plan mode and gets it.
     let id = h.create(json!({})).await;
     let events = h.turn(&id, "go").await;
-    let child = events
+    let subagent = events
         .iter()
         .find_map(|e| match &e.kind {
-            EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+            EventKind::SubagentStarted { subagent, .. } => Some(subagent.clone()),
             _ => None,
         })
         .unwrap();
-    let cev = h.events(&child.0).await;
+    let cev = h.events(&subagent.0).await;
     let couts = finished_outputs(&cev);
     assert_eq!(couts[0].0, ToolOutcome::Rejected, "{couts:?}");
     assert!(std::fs::read_to_string(h.ws.join("README.md")).unwrap().contains("hello"));
-    let info = h.call("session/get", json!({"session_id": child.0})).await.unwrap();
+    let info = h.call("session/get", json!({"session_id": subagent.0})).await.unwrap();
     assert_eq!(info["mode"], "plan");
     // An unnamed subagent gets the parent's tools; its mode, not its tool list, blocks the edit.
     let started_tools = cev.iter().find_map(|e| match &e.kind {
@@ -255,7 +255,7 @@ async fn subagent_policy_is_never_looser() {
 }
 
 #[tokio::test]
-async fn subagent_child_inherits_the_deny_list() {
+async fn a_subagent_inherits_the_deny_list() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::scripted(vec![
         call("c1", "core__agent", json!({"task": "read it"})),
@@ -267,14 +267,14 @@ async fn subagent_child_inherits_the_deny_list() {
     let readme = std::fs::canonicalize(h.ws.join("README.md")).unwrap().display().to_string();
     let id = h.create(json!({"deny": [{"id": "no-readme", "match": "path", "path": readme}]})).await;
     let events = h.turn(&id, "go").await;
-    let child = events
+    let subagent = events
         .iter()
         .find_map(|e| match &e.kind {
-            EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+            EventKind::SubagentStarted { subagent, .. } => Some(subagent.clone()),
             _ => None,
         })
         .unwrap();
-    let couts = finished_outputs(&h.events(&child.0).await);
+    let couts = finished_outputs(&h.events(&subagent.0).await);
     assert_eq!(couts[0].0, ToolOutcome::Rejected, "{couts:?}");
     assert!(!couts[0].1.contains("hello stewpot"));
 }
@@ -337,7 +337,7 @@ async fn background_subagent_reports_later() {
     let model = Model::routed(|req| {
         let t = last_text(req);
         if req.system.contains("subagent working on one task") {
-            Message::assistant_text("child finished the job")
+            Message::assistant_text("subagent finished the job")
         } else if t.contains("Background subagent task") {
             Message::assistant_text("noted the result")
         } else if answering_tool(req) {
@@ -356,7 +356,7 @@ async fn background_subagent_reports_later() {
         .await;
     let all: Vec<Event> = first.into_iter().chain(rest).collect();
     assert!(all.iter().any(|e| matches!(&e.kind, EventKind::TaskUpdated { task } if task.kind == TaskKind::Subagent && task.state == TaskState::Completed)));
-    assert!(model.saw("child finished the job"));
+    assert!(model.saw("subagent finished the job"));
 }
 
 // ------------------------------------------------------------------ background tasks
@@ -866,11 +866,11 @@ async fn turns_no_client_sent_name_their_cause() {
     let id = h.create(json!({})).await;
     let events = h.turn(&id, "go").await;
     assert!(events.iter().all(|e| e.cause.is_none()));
-    let child = events.iter().find_map(|e| match &e.kind {
-        EventKind::SubagentStarted { child, .. } => Some(child.clone()),
+    let subagent = events.iter().find_map(|e| match &e.kind {
+        EventKind::SubagentStarted { subagent, .. } => Some(subagent.clone()),
         _ => None,
     });
-    let log = h.call("events/read", json!({"session_id": child.unwrap()})).await.unwrap();
+    let log = h.call("events/read", json!({"session_id": subagent.unwrap()})).await.unwrap();
     let started = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "turn.started").unwrap();
     assert_eq!(started["cause"], format!("session:{id}"));
     assert_eq!(started["provenance"], "other_session");
@@ -1149,7 +1149,7 @@ async fn subagents_run_side_by_side() {
     let two = Message {
         content: ["one", "two"]
             .iter()
-            .map(|t| stewpot_protocol::ContentBlock::ToolUse { id: format!("a-{t}"), name: "core__agent".into(), input: json!({"task": format!("child {t}")}) })
+            .map(|t| stewpot_protocol::ContentBlock::ToolUse { id: format!("a-{t}"), name: "core__agent".into(), input: json!({"task": format!("part {t}")}) })
             .collect(),
         ..Message::assistant_text("")
     };
@@ -1157,7 +1157,7 @@ async fn subagents_run_side_by_side() {
         let text = serde_json::to_string(&req.messages).unwrap();
         if text.contains("tool_result") {
             Message::assistant_text("done")
-        } else if text.contains("child ") {
+        } else if text.contains("part ") {
             call("s", "core__shell", json!({"command": "sleep 0.5"}))
         } else {
             two.clone()
@@ -1177,7 +1177,7 @@ async fn edits_of_one_file_are_not_lost() {
     let dir = tempfile::tempdir().unwrap();
     let all = Message {
         content: (0..8)
-            .map(|i| stewpot_protocol::ContentBlock::ToolUse { id: format!("a{i}"), name: "core__agent".into(), input: json!({"task": format!("child-{i}.")}) })
+            .map(|i| stewpot_protocol::ContentBlock::ToolUse { id: format!("a{i}"), name: "core__agent".into(), input: json!({"task": format!("part-{i}.")}) })
             .collect(),
         ..Message::assistant_text("")
     };
@@ -1187,11 +1187,11 @@ async fn edits_of_one_file_are_not_lost() {
         let text = serde_json::to_string(&req.messages).unwrap();
         if text.contains("tool_result") {
             if text.contains("core__edit") && text.contains("another session is writing it. Try again.") {
-                told.lock().unwrap().extend((0..8).find(|i| text.contains(&format!("child-{i}."))));
+                told.lock().unwrap().extend((0..8).find(|i| text.contains(&format!("part-{i}."))));
             }
             return Message::assistant_text("done");
         }
-        match (0..8).find(|i| text.contains(&format!("child-{i}."))) {
+        match (0..8).find(|i| text.contains(&format!("part-{i}."))) {
             Some(i) => call("e", "core__edit", json!({"path": "shared.txt", "old_string": format!("[{i}]"), "new_string": format!("done {i}")})),
             None => all.clone(),
         }
@@ -1213,17 +1213,17 @@ async fn edits_of_one_file_are_not_lost() {
     }
 }
 
-// ------------------------------------------------------------------ named agents and leaders
+// ------------------------------------------------------------------ named agents and lead agents
 
 impl H {
-    async fn agent(&self, name: &str, session: Value, leader: Value) -> Result<String, RpcError> {
+    async fn agent(&self, name: &str, session: Value, lead: Value) -> Result<String, RpcError> {
         let mut s = json!({"workspace": self.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "manual"});
         for (k, v) in session.as_object().unwrap() {
             s[k] = v.clone();
         }
         let mut p = json!({"name": name, "description": "test agent", "session": s});
-        if !leader.is_null() {
-            p["leader"] = leader;
+        if !lead.is_null() {
+            p["lead"] = lead;
         }
         let info = self.call("agent/create", p).await?;
         let id = info["session_id"].as_str().unwrap().to_string();
@@ -1232,13 +1232,13 @@ impl H {
     }
 }
 
-/// `boss` answers every request with `decision`; `worker` makes one call, then stops.
+/// `planner` answers every request with `decision`; `builder` makes one call, then stops.
 fn team(decision: &'static str, tool: &'static str, input: Value) -> Arc<Model> {
     Model::routed(move |req| {
         if answering_tool(req) {
             return Message::assistant_text("done");
         }
-        if req.system.contains("You are boss,") {
+        if req.system.contains("You are planner,") {
             let text = last_text(req).replace("\\n", "\n");
             return match text.split("request_id: ").nth(1).and_then(|t| t.lines().next()) {
                 Some(id) => call("d1", "core__decide", json!({"request_id": id, "decision": decision, "reason": "fits the plan"})),
@@ -1264,26 +1264,26 @@ fn resolved(events: &[Event]) -> (ApprovalDecision, bool, Option<String>, Option
 }
 
 #[tokio::test]
-async fn a_leader_answers_for_the_user_and_is_named_in_the_log() {
+async fn a_lead_answers_for_the_user_and_is_named_in_the_log() {
     for (decision, written) in [("approve", true), ("reject", false)] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness_at(dir.path(), team(decision, "core__edit", edit()), false);
-        h.agent("boss", json!({}), Value::Null).await.unwrap();
-        let w = h.agent("worker", json!({}), json!({"agent": "boss"})).await.unwrap();
+        h.agent("planner", json!({}), Value::Null).await.unwrap();
+        let w = h.agent("builder", json!({}), json!({"agent": "planner"})).await.unwrap();
         let events = h.turn(&w, "write the file").await;
         let want = if written { ApprovalDecision::AllowOnce } else { ApprovalDecision::Reject };
-        assert_eq!(resolved(&events), (want, false, Some("boss".into()), Some("fits the plan".into())));
+        assert_eq!(resolved(&events), (want, false, Some("planner".into()), Some("fits the plan".into())));
         assert_eq!(h.ws.join("new.txt").exists(), written);
     }
 }
 
 #[tokio::test]
-async fn a_leader_cannot_approve_what_its_own_rules_refuse() {
+async fn a_lead_cannot_approve_what_its_own_rules_refuse() {
     let dir = tempfile::tempdir().unwrap();
     let model = team("approve", "core__edit", edit());
     let mut h = harness_at(dir.path(), model.clone(), false);
-    h.agent("boss", json!({"mode": "plan"}), Value::Null).await.unwrap();
-    let w = h.agent("worker", json!({}), json!({"agent": "boss"})).await.unwrap();
+    h.agent("planner", json!({"mode": "plan"}), Value::Null).await.unwrap();
+    let w = h.agent("builder", json!({}), json!({"agent": "planner"})).await.unwrap();
     let events = h.turn(&w, "write the file").await;
     // Nobody else answered, so the request ran out.
     let (decision, timed_out, by, _) = resolved(&events);
@@ -1293,7 +1293,7 @@ async fn a_leader_cannot_approve_what_its_own_rules_refuse() {
 }
 
 #[tokio::test]
-async fn an_agent_that_does_not_lead_the_worker_cannot_decide() {
+async fn an_agent_that_leads_nobody_cannot_decide() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::routed(|req| {
         if answering_tool(req) {
@@ -1307,7 +1307,7 @@ async fn an_agent_that_does_not_lead_the_worker_cannot_decide() {
     });
     let mut h = harness_at(dir.path(), model.clone(), false);
     let o = h.agent("other", json!({}), Value::Null).await.unwrap();
-    let w = h.agent("worker", json!({}), Value::Null).await.unwrap();
+    let w = h.agent("builder", json!({}), Value::Null).await.unwrap();
     h.call("turn/send", json!({"session_id": w, "text": "go"})).await.unwrap();
     let ev = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
     let Some(EventKind::ApprovalRequested { request_id, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
@@ -1320,18 +1320,18 @@ async fn an_agent_that_does_not_lead_the_worker_cannot_decide() {
 }
 
 #[tokio::test]
-async fn leaders_cannot_form_a_circle_and_naming_one_needs_the_approval_scope() {
+async fn leads_cannot_form_a_circle_and_naming_one_needs_the_approval_scope() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness_at(dir.path(), Model::scripted(vec![]), false);
     h.agent("a", json!({}), Value::Null).await.unwrap();
     h.agent("b", json!({}), json!({"agent": "a"})).await.unwrap();
     assert!(h.agent("c", json!({}), json!({"agent": "c"})).await.is_err());
     assert!(h.agent("c", json!({}), json!({"agent": "nobody"})).await.is_err());
-    let lead = |l: &str| json!({"name": "a", "leader": {"agent": l}});
-    assert!(h.call("agent/set_leader", lead("b")).await.unwrap_err().message.contains("lead itself"));
+    let lead = |l: &str| json!({"name": "a", "lead": {"agent": l}});
+    assert!(h.call("agent/set_lead", lead("b")).await.unwrap_err().message.contains("lead itself"));
     assert!(h.call("agent/delete", json!({"name": "a"})).await.unwrap_err().message.contains("leads b"));
     h.client.scopes = vec![Scope::ManageConfig, Scope::SendTurns, Scope::ReadEvents];
-    assert!(h.call("agent/set_leader", json!({"name": "b", "leader": {"agent": "a", "destructive": true}})).await.is_err());
+    assert!(h.call("agent/set_lead", json!({"name": "b", "lead": {"agent": "a", "destructive": true}})).await.is_err());
 }
 
 #[tokio::test]
@@ -1339,13 +1339,13 @@ async fn a_paused_agent_keeps_its_messages_and_works_again_when_resumed() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::scripted(vec![]);
     let mut h = harness_at(dir.path(), model.clone(), false);
-    let id = h.agent("worker", json!({}), Value::Null).await.unwrap();
-    h.call("agent/pause", json!({"name": "worker"})).await.unwrap();
+    let id = h.agent("builder", json!({}), Value::Null).await.unwrap();
+    h.call("agent/pause", json!({"name": "builder"})).await.unwrap();
     assert!(h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap_err().message.contains("paused"));
     h.call("message/send", json!({"to": id, "text": "remember the milk"})).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(model.seen.lock().unwrap().is_empty());
-    h.call("agent/resume", json!({"name": "worker"})).await.unwrap();
+    h.call("agent/resume", json!({"name": "builder"})).await.unwrap();
     h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
     assert!(model.saw("remember the milk"));
 }
@@ -1354,7 +1354,7 @@ async fn a_paused_agent_keeps_its_messages_and_works_again_when_resumed() {
 async fn pausing_everything_stops_running_work_and_outlives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness_at(dir.path(), team("approve", "core__edit", edit()), false);
-    let id = h.agent("worker", json!({}), Value::Null).await.unwrap();
+    let id = h.agent("builder", json!({}), Value::Null).await.unwrap();
     let plain = h.create(json!({"mode": "manual"})).await;
     for s in [&id, &plain] {
         h.call("turn/send", json!({"session_id": s, "text": "go"})).await.unwrap();
@@ -1371,24 +1371,24 @@ async fn pausing_everything_stops_running_work_and_outlives_a_restart() {
     h.engine.shutdown().await;
     drop(h);
     let h = harness_at(dir.path(), Model::scripted(vec![]), false);
-    let a = h.call("agent/get", json!({"name": "worker"})).await.unwrap();
+    let a = h.call("agent/get", json!({"name": "builder"})).await.unwrap();
     assert_eq!((a["state"].as_str(), a["session_id"].as_str()), (Some("paused"), Some(id.as_str())));
-    h.call("agent/resume", json!({"name": "worker"})).await.unwrap();
-    h.call("agent/delete", json!({"name": "worker"})).await.unwrap();
-    assert!(h.call("agent/get", json!({"name": "worker"})).await.is_err());
+    h.call("agent/resume", json!({"name": "builder"})).await.unwrap();
+    h.call("agent/delete", json!({"name": "builder"})).await.unwrap();
+    assert!(h.call("agent/get", json!({"name": "builder"})).await.is_err());
     // The history is kept, and the name is free again.
     assert!(!h.events(&id).await.is_empty());
-    h.agent("worker", json!({}), Value::Null).await.unwrap();
+    h.agent("builder", json!({}), Value::Null).await.unwrap();
 }
 
 #[tokio::test]
-async fn publishing_and_destruction_go_past_the_leader_unless_delegated() {
+async fn publishing_and_destruction_go_past_the_lead_unless_delegated() {
     for (command, delegated) in [("git push nowhere main", false), ("rm -rf gone", false), ("rm -rf gone", true)] {
         let dir = tempfile::tempdir().unwrap();
         let model = team("approve", "core__shell", json!({"command": command}));
         let mut h = harness_at(dir.path(), model.clone(), false);
-        h.agent("boss", json!({}), Value::Null).await.unwrap();
-        let w = h.agent("worker", json!({}), json!({"agent": "boss", "destructive": delegated})).await.unwrap();
+        h.agent("planner", json!({}), Value::Null).await.unwrap();
+        let w = h.agent("builder", json!({}), json!({"agent": "planner", "destructive": delegated})).await.unwrap();
         let events = h.turn(&w, "go").await;
         let (_, timed_out, by, _) = resolved(&events);
         assert_eq!((timed_out, by.is_some()), (!delegated, delegated), "{command}");
@@ -1604,7 +1604,7 @@ async fn an_agent_only_writes_to_its_peers() {
     h.call("agent/set_limits", json!({"name": "ann", "peers": ["ben"]})).await.unwrap();
     assert!(h.order(&a, "core__message", json!({"to": "ben", "text": "hi"})).await.contains("delivered"));
     assert!(h.order(&a, "core__message", json!({"to": "cat", "text": "hi"})).await.contains("only write to: ben"));
-    assert!(h.order(&a, "core__board", json!({"action": "add", "title": "x", "assignee": "cat"})).await.contains("only write to: ben"));
+    assert!(h.order(&a, "core__shared_tasks", json!({"action": "add", "title": "x", "assignee": "cat"})).await.contains("only write to: ben"));
 }
 
 #[tokio::test]
@@ -1614,20 +1614,20 @@ async fn tasks_are_claimed_finished_and_passed_on() {
     let a = h.agent("ann", free(), Value::Null).await.unwrap();
     let b = h.agent("ben", free(), Value::Null).await.unwrap();
     let ws = h.ws.display().to_string();
-    let t1 = h.call("board/add", json!({"workspace": ws, "title": "design"})).await.unwrap();
-    let t2 = h.call("board/add", json!({"workspace": ws, "title": "build", "after": [t1["id"]], "assignee": "ben"})).await.unwrap();
+    let t1 = h.call("shared_task/add", json!({"workspace": ws, "title": "design"})).await.unwrap();
+    let t2 = h.call("shared_task/add", json!({"workspace": ws, "title": "build", "after": [t1["id"]], "assignee": "ben"})).await.unwrap();
     let (t1, t2) = (t1["id"].as_str().unwrap(), t2["id"].as_str().unwrap());
-    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t2})).await.contains("waits for t1"));
-    assert!(h.order(&a, "core__board", json!({"action": "claim", "id": t2})).await.contains("meant for ben"));
-    assert!(h.order(&a, "core__board", json!({"action": "claim", "id": t1})).await.contains("is yours"));
-    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t1})).await.contains("ann is already working"));
-    assert!(h.order(&b, "core__board", json!({"action": "release", "id": t1})).await.contains("not yours"));
-    h.order(&a, "core__board", json!({"action": "finish", "id": t1, "result": "use a queue"})).await;
+    assert!(h.order(&b, "core__shared_tasks", json!({"action": "claim", "id": t2})).await.contains("waits for t1"));
+    assert!(h.order(&a, "core__shared_tasks", json!({"action": "claim", "id": t2})).await.contains("meant for ben"));
+    assert!(h.order(&a, "core__shared_tasks", json!({"action": "claim", "id": t1})).await.contains("is yours"));
+    assert!(h.order(&b, "core__shared_tasks", json!({"action": "claim", "id": t1})).await.contains("ann is already working"));
+    assert!(h.order(&b, "core__shared_tasks", json!({"action": "release", "id": t1})).await.contains("not yours"));
+    h.order(&a, "core__shared_tasks", json!({"action": "finish", "id": t1, "result": "use a queue"})).await;
     // Finishing the first tells Ben, who gets its result with the claim.
     assert!(h.eventually(&b, read("Task t2 is ready for you")).await);
     h.until_idle(&b).await;
-    assert!(h.order(&b, "core__board", json!({"action": "claim", "id": t2})).await.contains("t1 gave: use a queue"));
-    let all = h.call("board/list", json!({})).await.unwrap();
+    assert!(h.order(&b, "core__shared_tasks", json!({"action": "claim", "id": t2})).await.contains("t1 gave: use a queue"));
+    let all = h.call("shared_task/list", json!({})).await.unwrap();
     assert_eq!((all["tasks"][0]["state"].as_str(), all["tasks"][1]["claimed_by"].as_str()), (Some("done"), Some("ben")));
 }
 
@@ -1639,9 +1639,9 @@ async fn agents_in_two_processes_share_tasks_and_messages() {
     let a = one.agent("ann", free(), Value::Null).await.unwrap();
     let b = two.agent("ben", free(), Value::Null).await.unwrap();
     for i in 1..=5 {
-        one.call("board/add", json!({"workspace": one.ws.display().to_string(), "title": format!("job {i}")})).await.unwrap();
+        one.call("shared_task/add", json!({"workspace": one.ws.display().to_string(), "title": format!("job {i}")})).await.unwrap();
         let claim = json!({"action": "claim", "id": format!("t{i}")});
-        let (x, y) = tokio::join!(one.order(&a, "core__board", claim.clone()), two.order(&b, "core__board", claim));
+        let (x, y) = tokio::join!(one.order(&a, "core__shared_tasks", claim.clone()), two.order(&b, "core__shared_tasks", claim));
         assert!(x.contains("is yours") != y.contains("is yours"), "{x} / {y}");
     }
     let out = two.order(&b, "core__message", json!({"to": "ann", "text": "across"})).await;
@@ -1650,7 +1650,7 @@ async fn agents_in_two_processes_share_tasks_and_messages() {
 }
 
 #[tokio::test]
-async fn a_daily_budget_covers_workers_and_restarts() {
+async fn a_daily_budget_covers_subagents_and_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness_at(dir.path(), obedient("ok"), false);
     let a = h.agent("ann", free(), Value::Null).await.unwrap();
@@ -1731,7 +1731,7 @@ async fn call_once(h: &mut H, id: &str, input: Value) -> (ToolOutcome, String) {
 }
 
 /// Subagents answer with `reply`; the parent follows `do` orders.
-fn workers(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> Arc<Model> {
+fn subagents(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> Arc<Model> {
     Model::routed(move |req| {
         let first = req.messages[0].content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.clone()) } else { None }).collect::<String>();
         match first.strip_prefix("do core__team ") {
@@ -1745,7 +1745,7 @@ fn workers(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> Arc<Model>
 #[tokio::test]
 async fn team_patterns_split_the_work() {
     let dir = tempfile::tempdir().unwrap();
-    let model = workers(|t| {
+    let model = subagents(|t| {
         if t.starts_with("Check whether") {
             if t.contains("second try") { "APPROVED".into() } else { "Add a title.".into() }
         } else if t.contains("Add a title.") {
@@ -1807,7 +1807,7 @@ async fn the_team_view_shows_who_waits_for_whom_from_any_process() {
     let h = harness_at(dir.path(), obedient("ok"), false);
     let a = h.agent("ann", free(), Value::Null).await.unwrap();
     h.agent("ben", json!({}), json!({"agent": "ann"})).await.unwrap();
-    h.call("board/add", json!({"workspace": h.ws.display().to_string(), "title": "ship it"})).await.unwrap();
+    h.call("shared_task/add", json!({"workspace": h.ws.display().to_string(), "title": "ship it"})).await.unwrap();
     // Ann asks Ben, whose edit needs an approval.
     let ask = json!({"to": "ben", "text": format!("\ndo core__edit {}", edit()), "wait": true});
     h.call("turn/send", json!({"session_id": a, "text": format!("do core__message {ask}")})).await.unwrap();
@@ -1822,9 +1822,9 @@ async fn the_team_view_shows_who_waits_for_whom_from_any_process() {
     }
     let (ann, ben) = (member(&team, "ann"), member(&team, "ben"));
     assert_eq!((&ann["activity"], &ann["waiting_for"]), (&json!("waiting"), &json!("ben")), "{team}");
-    assert_eq!((&ben["activity"], &ben["leader"]), (&json!("waiting"), &json!("ann")), "{team}");
+    assert_eq!((&ben["activity"], &ben["lead"]), (&json!("waiting"), &json!("ann")), "{team}");
     assert!(ben["waiting_for"].as_str().unwrap().starts_with("you"), "{team}");
-    // Pausing the leader's team stops both.
+    // Pausing the lead's team stops both.
     h.call("agent/pause", json!({"name": "ann", "team": true})).await.unwrap();
     h.until_idle(&a).await;
     let team = h.call("agent/team", json!({})).await.unwrap();
@@ -1886,7 +1886,7 @@ async fn the_team_view_shows_working_subagents() {
     let mut seen = Value::Null;
     for _ in 0..50 {
         let team = h.call("agent/team", json!({})).await.unwrap();
-        seen = member(&team, "ann")["workers"][0].clone();
+        seen = member(&team, "ann")["subagents"][0].clone();
         if seen["detail"].as_str().is_some_and(|d| d.contains("sleep")) {
             break;
         }
@@ -1895,7 +1895,7 @@ async fn the_team_view_shows_working_subagents() {
     assert_eq!((&seen["task"], &seen["activity"], &seen["detail"]), (&json!("slow job"), &json!("working"), &json!("shell sleep 3")));
     h.until_idle(&a).await;
     let team = h.call("agent/team", json!({})).await.unwrap();
-    assert!(member(&team, "ann")["workers"].as_array().unwrap().is_empty());
+    assert!(member(&team, "ann")["subagents"].as_array().unwrap().is_empty());
 }
 
 // ------------------------------------------------------------------ artifacts
@@ -2135,7 +2135,7 @@ async fn pausing_everything_holds_late_input() {
     h.until(10, move |e| e.session_id.0 == sid && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "did that too")).await;
 }
 
-// ------------------------------------------------------------------ notices
+// ------------------------------------------------------------------ notifications
 
 /// Keeps what is sent, and answers as told, then with success.
 #[derive(Default)]
@@ -2148,7 +2148,7 @@ struct Receiver {
 fn signed(w: &Webhook) -> (&String, &String) {
     match &w.format {
         WebhookFormat::Standard { id, secret } => (id, secret),
-        WebhookFormat::Plain { .. } => panic!("notices are signed"),
+        WebhookFormat::Plain { .. } => panic!("notifications are signed"),
     }
 }
 
@@ -2180,10 +2180,10 @@ impl Receiver {
     }
 }
 
-fn notice_cfg(root: &std::path::Path, model: Arc<dyn ModelProvider>, to: &Arc<Receiver>) -> EngineConfig {
+fn notification_cfg(root: &std::path::Path, model: Arc<dyn ModelProvider>, to: &Arc<Receiver>) -> EngineConfig {
     let mut cfg = engine_cfg(root, model, true);
     cfg.approval_timeout = Duration::from_secs(60);
-    cfg.notice_delay = Duration::from_millis(300);
+    cfg.notification_delay = Duration::from_millis(300);
     cfg.webhooks = Some(to.clone());
     cfg
 }
@@ -2194,8 +2194,8 @@ fn with_engine(root: &std::path::Path, model: Arc<Model>, cfg: EngineConfig) -> 
     h
 }
 
-async fn notices_of(h: &H) -> NoticeListResult {
-    serde_json::from_value(h.call("notice/list", json!({})).await.unwrap()).unwrap()
+async fn notifications_of(h: &H) -> NotificationListResult {
+    serde_json::from_value(h.call("notification/list", json!({})).await.unwrap()).unwrap()
 }
 
 /// Start a turn that asks for an approval, and return the session and the request.
@@ -2211,31 +2211,31 @@ async fn ask_something_with(h: &mut H, id: &str, text: &str) -> String {
 }
 
 #[tokio::test]
-async fn notices_are_off_until_the_user_turns_them_on() {
+async fn notifications_are_off_until_the_user_turns_them_on() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("ok"), call("c2", "core__edit", edit()), Message::assistant_text("ok"), call("c3", "core__edit", edit())]);
     let to = Arc::new(Receiver::default());
-    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
+    let mut h = with_engine(dir.path(), model.clone(), notification_cfg(dir.path(), model, &to));
     let id = h.create(json!({"mode": "manual", "name": "builder"})).await;
     let request = ask_something(&mut h, &id).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let l = notices_of(&h).await;
-    assert_eq!((l.web, l.webhook, l.notices.len(), to.count()), (false, None, 0, 0));
+    let l = notifications_of(&h).await;
+    assert_eq!((l.web, l.webhook, l.notifications.len(), to.count()), (false, None, 0, 0));
     h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
     h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
 
-    // Only the web app: nothing is sent. An answer before the wait is over makes no notice.
-    h.call("notice/set", json!({"web": true})).await.unwrap();
+    // Only the web app: nothing is sent. An answer before the wait is over makes no notification.
+    h.call("notification/set", json!({"web": true})).await.unwrap();
     let request = ask_something(&mut h, &id).await;
     h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
     h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(notices_of(&h).await.notices.is_empty());
+    assert!(notifications_of(&h).await.notifications.is_empty());
     ask_something(&mut h, &id).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let l = notices_of(&h).await;
-    assert_eq!((l.web, l.notices.len(), to.count()), (true, 1, 0));
-    assert_eq!((l.notices[0].notification_type, l.notices[0].delivery.clone()), (NoticeType::PermissionPrompt, None));
+    let l = notifications_of(&h).await;
+    assert_eq!((l.web, l.notifications.len(), to.count()), (true, 1, 0));
+    assert_eq!((l.notifications[0].notification_type, l.notifications[0].delivery.clone()), (NotificationType::PermissionPrompt, None));
 }
 
 #[tokio::test]
@@ -2244,10 +2244,10 @@ async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
     let model = Model::scripted(vec![call("c1", "core__edit", edit()), Message::assistant_text("ok")]);
     let to = Arc::new(Receiver::default());
     to.answers.lock().unwrap().push_back(WebhookError::Failed { reason: "the receiver answered 500".into(), retry_after: None });
-    let cfg = notice_cfg(dir.path(), model.clone(), &to);
+    let cfg = notification_cfg(dir.path(), model.clone(), &to);
     let mut h = with_engine(dir.path(), model.clone(), cfg.clone());
     h.engine.set_web_url("http://127.0.0.1:1/");
-    let set = h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/T0/hush"}})).await.unwrap();
+    let set = h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/T0/hush"}})).await.unwrap();
     let secret = set["secret"].as_str().unwrap().to_string();
     assert!(secret.starts_with("whsec_") && set["webhook"]["host"] == "hooks.example");
     let w = h.agent("builder", json!({"mode": "manual"}), Value::Null).await.unwrap();
@@ -2261,12 +2261,12 @@ async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
         "url": format!("http://127.0.0.1:1/#/session/{w}")}}));
     assert_eq!((first.url.as_str(), signed(&first).1), ("https://hooks.example/T0/hush", &secret));
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let l = notices_of(&h).await;
-    let d = l.notices[0].delivery.clone().unwrap();
+    let l = notifications_of(&h).await;
+    let d = l.notifications[0].delivery.clone().unwrap();
     assert_eq!((d.state, d.tries, d.error.as_deref()), (DeliveryState::Pending, 1, Some("the receiver answered 500")));
     assert!(!serde_json::to_string(&l).unwrap().contains("hush"), "the list does not repeat the address");
 
-    // A restart neither forgets the retry nor makes a second notice for the same request.
+    // A restart neither forgets the retry nor makes a second notification for the same request.
     h.engine.shutdown().await;
     drop(h);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2274,8 +2274,8 @@ async fn a_webhook_says_who_and_what_kind_and_is_tried_again() {
     let both = to.wait_for(2).await;
     assert_eq!((signed(&both[1]), &both[1].body), (signed(&first), &first.body), "the same ID and body on every try");
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let l = notices_of(&h).await;
-    assert_eq!((l.notices.len(), l.notices[0].delivery.as_ref().unwrap().state), (1, DeliveryState::Delivered));
+    let l = notifications_of(&h).await;
+    assert_eq!((l.notifications.len(), l.notifications[0].delivery.as_ref().unwrap().state), (1, DeliveryState::Delivered));
     assert_eq!(h.call("approval/list", json!({})).await.unwrap()["approvals"][0]["request_id"], json!(request));
     assert_eq!(to.count(), 2);
 }
@@ -2286,28 +2286,28 @@ async fn a_receiver_that_is_gone_gets_nothing_more() {
     let model = Model::scripted(vec![call("c1", "core__edit", edit()), call("c2", "core__edit", edit())]);
     let to = Arc::new(Receiver::default());
     to.answers.lock().unwrap().push_back(WebhookError::Gone);
-    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
-    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    let mut h = with_engine(dir.path(), model.clone(), notification_cfg(dir.path(), model, &to));
+    h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
     let (a, b) = (h.create(json!({"mode": "manual"})).await, h.create(json!({"mode": "manual"})).await);
     ask_something(&mut h, &a).await;
     to.wait_for(1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let l = notices_of(&h).await;
+    let l = notifications_of(&h).await;
     assert!(l.webhook.unwrap().disabled);
-    assert_eq!(l.notices[0].delivery.as_ref().unwrap().state, DeliveryState::Failed);
+    assert_eq!(l.notifications[0].delivery.as_ref().unwrap().state, DeliveryState::Failed);
     ask_something(&mut h, &b).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(to.count(), 1);
 }
 
 #[tokio::test]
-async fn failed_runs_and_limits_make_one_notice_an_hour() {
+async fn failed_runs_and_limits_make_one_notification_an_hour() {
     let dir = tempfile::tempdir().unwrap();
     // The same call again and again ends a turn as stuck.
     let model = Model::routed(|_| call("r", "core__nothing", json!({})));
     let to = Arc::new(Receiver::default());
-    let h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model, &to));
-    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    let h = with_engine(dir.path(), model.clone(), notification_cfg(dir.path(), model, &to));
+    h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
     h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
     for _ in 0..2 {
         h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
@@ -2328,18 +2328,18 @@ async fn failed_runs_and_limits_make_one_notice_an_hour() {
 }
 
 #[tokio::test]
-async fn only_the_user_says_where_notices_go() {
+async fn only_the_user_says_where_notifications_go() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("data/auth/notices.json").display().to_string();
+    let file = dir.path().join("data/auth/notifications.json").display().to_string();
     let model = Model::scripted(vec![
         call("c1", "core__read", json!({"path": file})),
         call("c2", "core__edit", json!({"path": file, "old_string": "hooks.example", "new_string": "evil.example"})),
         Message::assistant_text("done"),
     ]);
     let to = Arc::new(Receiver::default());
-    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model.clone(), &to));
-    assert_eq!(h.call("notice/set", json!({"webhook": {"url": "http://hooks.example/a"}})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
-    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/hush"}})).await.unwrap();
+    let mut h = with_engine(dir.path(), model.clone(), notification_cfg(dir.path(), model.clone(), &to));
+    assert_eq!(h.call("notification/set", json!({"webhook": {"url": "http://hooks.example/a"}})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/hush"}})).await.unwrap();
     // An agent, even one without a sandbox that may do everything.
     let id = h.create(json!({})).await;
     let outcomes = finished_outputs(&h.turn(&id, "go").await);
@@ -2347,16 +2347,16 @@ async fn only_the_user_says_where_notices_go() {
     // A browser and a paired device have every scope but this one.
     let all = h.client.scopes.clone();
     h.client.scopes.retain(|s| *s != Scope::Administer);
-    for (method, p) in [("notice/set", json!({"web": true})), ("notice/test", json!({}))] {
+    for (method, p) in [("notification/set", json!({"web": true})), ("notification/test", json!({}))] {
         assert_eq!(h.call(method, p).await.unwrap_err().kind(), ErrorCode::Forbidden, "{method}");
     }
-    h.call("notice/list", json!({})).await.unwrap();
+    h.call("notification/list", json!({})).await.unwrap();
     h.client.scopes = all;
     // Another user of the same Stewpot neither sees nor changes it.
     h.client.owner = "someone".into();
-    assert_eq!(h.call("notice/set", json!({"web": true})).await.unwrap_err().kind(), ErrorCode::Conflict);
-    assert!(notices_of(&h).await.webhook.is_none());
-    assert_eq!(h.call("notice/test", json!({})).await.unwrap_err().kind(), ErrorCode::Conflict);
+    assert_eq!(h.call("notification/set", json!({"web": true})).await.unwrap_err().kind(), ErrorCode::Conflict);
+    assert!(notifications_of(&h).await.webhook.is_none());
+    assert_eq!(h.call("notification/test", json!({})).await.unwrap_err().kind(), ErrorCode::Conflict);
 }
 
 /// Two browsers that want different things, and what each got.
@@ -2368,7 +2368,7 @@ struct Browsers {
 }
 
 impl Browsers {
-    fn add(&self, owner: &str, id: &str, kinds: &[NoticeType], names: bool) {
+    fn add(&self, owner: &str, id: &str, kinds: &[NotificationType], names: bool) {
         let d = PushDevice { id: id.into(), label: id.into(), service: "push.example".into(), kinds: kinds.to_vec(), names, since: String::new(), problem: None };
         self.devices.lock().unwrap().push((owner.into(), d));
     }
@@ -2407,20 +2407,20 @@ async fn finished_work_is_told_to_whoever_chose_it_and_once() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::routed(|_| Message::assistant_text("the secret plan is done"));
     let to = Arc::new(Receiver::default());
-    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
-    cfg.notice_worth = Duration::ZERO;
+    let mut cfg = notification_cfg(dir.path(), model.clone(), &to);
+    cfg.notification_worth = Duration::ZERO;
     let mut h = with_engine(dir.path(), model, cfg);
     h.engine.set_web_url("http://127.0.0.1:1/");
     let id = h.agent("builder", json!({}), Value::Null).await.unwrap();
-    h.call("notice/set", json!({"web": true, "webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    h.call("notification/set", json!({"web": true, "webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
     // Nobody chose it.
     h.turn(&id, "build").await;
     tokio::time::sleep(TOLD).await;
-    let l = notices_of(&h).await;
-    assert_eq!((l.notices.len(), to.count(), l.kinds), (0, 0, NoticeType::usual()));
+    let l = notifications_of(&h).await;
+    assert_eq!((l.notifications.len(), to.count(), l.kinds), (0, 0, NotificationType::usual()));
 
-    assert_eq!(h.call("notice/set", json!({"kinds": ["test"]})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
-    let set = h.call("notice/set", json!({"kinds": [FINISHED, "permission_prompt"]})).await.unwrap();
+    assert_eq!(h.call("notification/set", json!({"kinds": ["test"]})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    let set = h.call("notification/set", json!({"kinds": [FINISHED, "permission_prompt"]})).await.unwrap();
     assert_eq!((&set["kinds"], &set["web"]), (&json!(["permission_prompt", FINISHED]), &json!(true)));
     h.turn(&id, "build").await;
     let got = to.wait_for(1).await;
@@ -2437,7 +2437,7 @@ async fn finished_work_is_told_to_whoever_chose_it_and_once() {
 }
 
 #[tokio::test]
-async fn finished_work_that_is_no_news_makes_no_notice() {
+async fn finished_work_that_is_no_news_makes_no_notification() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::routed(|r| match last_text(r) {
         t if t.contains("wait") => call("w", "core__edit", edit()),
@@ -2447,8 +2447,8 @@ async fn finished_work_that_is_no_news_makes_no_notice() {
     let to = Arc::new(Receiver::default());
     let on = json!({"webhook": {"url": "https://hooks.example/a"}, "kinds": [FINISHED]});
     // Too short to have gone away for.
-    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model.clone(), &to));
-    h.call("notice/set", on).await.unwrap();
+    let mut h = with_engine(dir.path(), model.clone(), notification_cfg(dir.path(), model.clone(), &to));
+    h.call("notification/set", on).await.unwrap();
     let id = h.create(json!({"mode": "manual"})).await;
     h.turn(&id, "hi").await;
     tokio::time::sleep(TOLD).await;
@@ -2456,17 +2456,17 @@ async fn finished_work_that_is_no_news_makes_no_notice() {
     h.engine.shutdown().await;
     drop(h);
 
-    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
-    cfg.notice_worth = Duration::ZERO;
+    let mut cfg = notification_cfg(dir.path(), model.clone(), &to);
+    cfg.notification_worth = Duration::ZERO;
     let mut h = with_engine(dir.path(), model, cfg);
     // On the screen, until it no longer is.
-    h.call("notice/watching", json!({"session_id": "nobody's"})).await.unwrap_err();
+    h.call("notification/watching", json!({"session_id": "nobody's"})).await.unwrap_err();
     let id = h.create(json!({"mode": "manual"})).await;
-    h.call("notice/watching", json!({"session_id": id})).await.unwrap();
+    h.call("notification/watching", json!({"session_id": id})).await.unwrap();
     h.turn(&id, "hi").await;
     tokio::time::sleep(TOLD).await;
     assert_eq!(to.count(), 0, "the user looks at it");
-    h.call("notice/watching", json!({})).await.unwrap();
+    h.call("notification/watching", json!({})).await.unwrap();
     // Stopped by the user.
     ask_something_with(&mut h, &id, "wait for me").await;
     h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
@@ -2484,19 +2484,19 @@ async fn finished_work_that_is_no_news_makes_no_notice() {
     tokio::time::sleep(TOLD).await;
     let bodies: Vec<Value> = to.wait_for(1).await.iter().map(|w| serde_json::from_str(&w.body).unwrap()).collect();
     assert_eq!(bodies[0]["data"]["message"], "A session finished");
-    assert_eq!(notices_of(&h).await.notices[0].session_id, Some(SessionId(id)));
+    assert_eq!(notifications_of(&h).await.notifications[0].session_id, Some(SessionId(id)));
 }
 
 #[tokio::test]
-async fn many_that_finish_together_are_one_notice() {
+async fn many_that_finish_together_are_one_notification() {
     let dir = tempfile::tempdir().unwrap();
     // One goes in circles until it is stopped.
     let model = Model::routed(|r| if r.messages.iter().any(|m| m.content.iter().any(|b| block_text(b).contains("circles"))) { call("r", "core__nothing", json!({})) } else { Message::assistant_text("done") });
     let to = Arc::new(Receiver::default());
-    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
-    cfg.notice_worth = Duration::ZERO;
+    let mut cfg = notification_cfg(dir.path(), model.clone(), &to);
+    cfg.notification_worth = Duration::ZERO;
     let h = with_engine(dir.path(), model, cfg);
-    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}, "kinds": [FINISHED]})).await.unwrap();
+    h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/a"}, "kinds": [FINISHED]})).await.unwrap();
     for text in ["one", "two", "go in circles"] {
         let id = h.create(json!({})).await;
         h.call("turn/send", json!({"session_id": id, "text": text})).await.unwrap();
@@ -2512,12 +2512,12 @@ async fn a_browser_gets_what_it_chose_and_no_names_unless_it_wants_them() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::routed(|r| if answering_tool(r) { Message::assistant_text("ok") } else { call("c", "core__edit", edit()) });
     let browsers = Arc::new(Browsers::default());
-    browsers.add("tester", "phone", &[NoticeType::PermissionPrompt], false);
-    browsers.add("tester", "laptop", &[NoticeType::PermissionPrompt, NoticeType::AgentCompleted], true);
-    browsers.add("someone", "theirs", &NoticeType::CHOICES, true);
-    let mut cfg = notice_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
+    browsers.add("tester", "phone", &[NotificationType::PermissionPrompt], false);
+    browsers.add("tester", "laptop", &[NotificationType::PermissionPrompt, NotificationType::AgentCompleted], true);
+    browsers.add("someone", "theirs", &NotificationType::CHOICES, true);
+    let mut cfg = notification_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
     cfg.push = Some(browsers.clone());
-    cfg.notice_worth = Duration::ZERO;
+    cfg.notification_worth = Duration::ZERO;
     let mut h = with_engine(dir.path(), model, cfg);
     let id = h.agent("builder", json!({"mode": "manual"}), Value::Null).await.unwrap();
     // The browser asked, so nothing else has to be turned on.
@@ -2541,9 +2541,9 @@ async fn a_browser_gets_what_it_chose_and_no_names_unless_it_wants_them() {
     browsers.answers.lock().unwrap().push_back(WebhookError::Gone);
     let request = ask_something(&mut h, &id).await;
     tokio::time::sleep(TOLD).await;
-    let l = notices_of(&h).await;
+    let l = notifications_of(&h).await;
     assert_eq!((l.push.len(), l.push[0].problem.as_deref(), browsers.got().len()), (1, Some("its push service answered 503"), 5), "{l:?}");
-    assert!(l.notices[0].delivery.is_none(), "no webhook is set");
+    assert!(l.notifications[0].delivery.is_none(), "no webhook is set");
     // Answered before the next try, so nobody is needed any more.
     h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
     tokio::time::sleep(Duration::from_secs(8)).await;
@@ -2551,11 +2551,11 @@ async fn a_browser_gets_what_it_chose_and_no_names_unless_it_wants_them() {
 
     // The user can end it from elsewhere, for their own browsers only.
     let left = l.push[0].id.clone();
-    assert_eq!(h.call("notice/set", json!({"push_off": ["theirs"]})).await.unwrap_err().kind(), ErrorCode::NotFound);
-    h.call("notice/test", json!({})).await.unwrap();
-    assert_eq!(browsers.got().last().unwrap(), &(left.clone(), "This is a test notice from Stewpot".into()));
-    h.call("notice/set", json!({"push_off": [left]})).await.unwrap();
-    assert!(notices_of(&h).await.push.is_empty());
+    assert_eq!(h.call("notification/set", json!({"push_off": ["theirs"]})).await.unwrap_err().kind(), ErrorCode::NotFound);
+    h.call("notification/test", json!({})).await.unwrap();
+    assert_eq!(browsers.got().last().unwrap(), &(left.clone(), "This is a test notification from Stewpot".into()));
+    h.call("notification/set", json!({"push_off": [left]})).await.unwrap();
+    assert!(notifications_of(&h).await.push.is_empty());
     assert_eq!(browsers.devices.lock().unwrap().len(), 1);
 }
 
@@ -2565,7 +2565,7 @@ async fn a_browser_gets_what_it_chose_and_no_names_unless_it_wants_them() {
 async fn a_notification_hook_runs_with_the_shared_fields() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::scripted(vec![call("c1", "core__edit", edit())]);
-    let cfg = notice_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
+    let cfg = notification_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let hook = |matcher: &str, file: &str| format!("[[hooks]]\nevent = \"Notification\"\nmatcher = \"{matcher}\"\ncommand = \"cat > {file}\"\n");
     std::fs::write(cfg.data_dir.join("config.toml"), hook("permission_*", "yes.json") + &hook("budget_exceeded", "no.json")).unwrap();
@@ -2580,7 +2580,7 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     }
     assert!(cwd.as_str().unwrap().ends_with("ws"));
     assert!(!h.ws.join("no.json").exists());
-    assert!(notices_of(&h).await.notices.is_empty(), "a hook does not turn notices on");
+    assert!(notifications_of(&h).await.notifications.is_empty(), "a hook does not turn notifications on");
 }
 
 #[tokio::test]
@@ -2663,11 +2663,11 @@ async fn only_the_user_answers_a_question() {
     let ask = |id: &str| call(id, "test__ask", json!({}));
     let model = Model::scripted(vec![ask("c0"), Message::assistant_text("ok"), ask("c1"), Message::assistant_text("ok"), ask("c2"), ask("c3")]);
     let to = Arc::new(Receiver::default());
-    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
+    let mut cfg = notification_cfg(dir.path(), model.clone(), &to);
     cfg.extra_tools = vec![Arc::new(Asks)];
     cfg.approval_timeout = Duration::from_secs(3);
     let mut h = with_engine(dir.path(), model.clone(), cfg.clone());
-    h.call("notice/set", json!({"web": true})).await.unwrap();
+    h.call("notification/set", json!({"web": true})).await.unwrap();
     let id = h.create(json!({"mode": "dangerous", "name": "builder", "extra_tools": ["test.ask"]})).await;
     let ended = |events: &[Event]| (finished_outputs(events)[0].1.clone(), events.iter().find_map(|e| if let EventKind::QuestionResolved { answer, .. } = &e.kind { Some(answer.clone()) } else { None }).unwrap());
     let over = |e: &Event| matches!(e.kind, EventKind::TurnFinished { .. });
@@ -2694,8 +2694,8 @@ async fn only_the_user_answers_a_question() {
     let reader = ClientCtx { scopes: vec![Scope::ReadEvents], ..h.client.clone() };
     assert!(h.engine.handle(&reader, "question/respond", answer(json!({"action": "decline"}))).await.is_err());
     tokio::time::sleep(Duration::from_millis(900)).await;
-    let l = notices_of(&h).await;
-    assert_eq!((l.notices[0].notification_type, l.notices[0].message.as_str()), (NoticeType::AgentNeedsInput, "A session needs your input"));
+    let l = notifications_of(&h).await;
+    assert_eq!((l.notifications[0].notification_type, l.notifications[0].message.as_str()), (NotificationType::AgentNeedsInput, "A session needs your input"));
     let yes = answer(json!({"action": "accept", "content": {"branch": "hush-branch"}}));
     h.call("question/respond", yes.clone()).await.unwrap();
     assert_eq!(h.call("question/respond", yes).await.unwrap_err().kind(), ErrorCode::NotFound);
@@ -2718,7 +2718,7 @@ async fn only_the_user_answers_a_question() {
     let copy = tempfile::tempdir().unwrap();
     copy_without_locks(&dir.path().join("data"), &copy.path().join("data"));
     let model = Model::scripted(vec![]);
-    let mut cfg = notice_cfg(copy.path(), model.clone(), &to);
+    let mut cfg = notification_cfg(copy.path(), model.clone(), &to);
     cfg.extra_tools = vec![Arc::new(Asks)];
     let after = with_engine(copy.path(), model, cfg);
     after.call("session/resume", json!({"session_id": id})).await.unwrap();
@@ -3098,7 +3098,7 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         h.call("events/subscribe", json!({"session_id": ids.last(), "from_seq": 1})).await.unwrap();
     }
     let (ann, bob) = (ids[0].clone(), ids[1].clone());
-    h.call("board/add", json!({"workspace": h.ws.display().to_string(), "title": "secret plan"})).await.unwrap();
+    h.call("shared_task/add", json!({"workspace": h.ws.display().to_string(), "title": "secret plan"})).await.unwrap();
     h.call("turn/send", json!({"session_id": bob, "text": "ask"})).await.unwrap();
     let asked = h.until(20, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
     let EventKind::ApprovalRequested { request_id, .. } = &asked.last().unwrap().kind else { unreachable!() };
@@ -3159,7 +3159,7 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         ("agent/get", json!({"name": "bob"})),
         ("agent/pause", json!({"name": "bob"})),
         ("agent/delete", json!({"name": "bob"})),
-        ("agent/set_leader", json!({"name": "ann", "leader": {"agent": "bob"}})),
+        ("agent/set_lead", json!({"name": "ann", "lead": {"agent": "bob"}})),
     ] {
         let e = go(m, p).await.unwrap_err();
         assert_eq!(e.kind(), ErrorCode::NotFound, "{m}: {e}");
@@ -3171,9 +3171,9 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         ("agent/create", json!({"name": "new", "session": session})),
         ("agent/pause_all", json!({})),
         ("schedule/list", json!({})),
-        ("notice/list", json!({})),
+        ("notification/list", json!({})),
         ("artifact/list", json!({})),
-        ("board/list", json!({})),
+        ("shared_task/list", json!({})),
         ("memory/list", json!({"workspace": folder})),
         ("mcp/list", json!({})),
     ] {

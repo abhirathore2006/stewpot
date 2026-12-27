@@ -1,7 +1,7 @@
-//! Subagents (SUB-1 to SUB-6): `core.agent` starts a child session that works on
+//! Subagents (SUB-1 to SUB-6): `core.agent` starts a subagent, a session of its own that works on
 //! one task and returns its final answer to the parent.
 //!
-//! The child's policy is derived from the parent's and can never be looser
+//! The subagent's policy is derived from the parent's and can never be looser
 //! (SUB-2): it inherits the deny list, its mode is at most as permissive, and its
 //! tools are a subset of the parent's. Depth and fan-out are limited (SUB-4).
 
@@ -26,7 +26,7 @@ use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 /// Deepest nesting of subagents below a top-level session (SUB-4).
 pub const MAX_DEPTH: usize = 3;
 /// Most subagents one session may start while it is open (SUB-4).
-pub const MAX_CHILDREN: u32 = 16;
+pub const MAX_SUBAGENTS: u32 = 16;
 
 /// The `core.agent` tool.
 pub struct AgentTool;
@@ -58,8 +58,8 @@ fn parse_mode(v: &Value) -> Option<Mode> {
     serde_json::from_value(v.clone()).ok()
 }
 
-/// A started child and what the parent needs to report on it.
-struct Child {
+/// A started subagent and what the parent needs to report on it.
+struct Started {
     session: Arc<Session>,
     name: String,
     /// It has a copy of its own, about which the parent is told at the end.
@@ -71,8 +71,8 @@ pub(crate) fn wants_copy(s: &Session, input: &Value) -> bool {
     let def = input["agent"].as_str().and_then(|a| s.cfg.agents.get(a));
     // Nobody sees what an external agent does before it happens, so only the user lets it work in the
     // project itself (ADP-12).
-    let outside = def.and_then(|d| d.model.as_deref()).and_then(crate::external_agents::name_in).and_then(|n| s.cfg.external_agents.agents.get(n));
-    if outside.is_some_and(|a| a.own_copy) {
+    let external = def.and_then(|d| d.model.as_deref()).and_then(crate::external_agents::name_in).and_then(|n| s.cfg.external_agents.agents.get(n));
+    if external.is_some_and(|a| a.own_copy) {
         return true;
     }
     let configured = || def.is_some_and(|a| a.own_copy);
@@ -85,7 +85,7 @@ pub(crate) fn new_copy(rt: &Runtime, s: &Session) -> InCopy {
 }
 
 /// `shared`: a copy that several subagents work in, one after the other.
-async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: Option<&InCopy>) -> Result<Child, String> {
+async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: Option<&InCopy>) -> Result<Started, String> {
     let pmeta = lock(&parent.meta).clone();
     if depth(rt, &pmeta) >= MAX_DEPTH {
         return Err(format!("Subagents may nest at most {MAX_DEPTH} deep; do this task yourself."));
@@ -99,10 +99,10 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         None => None,
     };
     {
-        let mut children = lock(&rt.longrun.children);
-        let n = children.entry(parent.id.clone()).or_insert(0);
-        if *n >= MAX_CHILDREN {
-            return Err(format!("This session has already started {MAX_CHILDREN} subagents."));
+        let mut started = lock(&rt.longrun.subagents);
+        let n = started.entry(parent.id.clone()).or_insert(0);
+        if *n >= MAX_SUBAGENTS {
+            return Err(format!("This session has already started {MAX_SUBAGENTS} subagents."));
         }
         *n += 1;
     }
@@ -176,43 +176,43 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;
-    let child = {
+    let sub = {
         let _g = rt.open_lock.lock().await;
         open_session(rt, meta, OpenKind::Create, None).await.map_err(|e| failed(e.message))?
     };
     prepared.taken();
     {
-        let mut live = lock(&child.live);
+        let mut live = lock(&sub.live);
         let mut pdeny = pdeny;
         let mut ppol = ppol;
         if place.is_some() {
-            // What the parent may do in its folder, the child may do in its copy of that.
-            let (from, to) = (&parent.env.workspace, &child.env.workspace);
+            // What the parent may do in its folder, the subagent may do in its copy of that.
+            let (from, to) = (&parent.env.workspace, &sub.env.workspace);
             pdeny.extend(crate::copies::also(&pdeny, from, to));
             pdeny.iter().for_each(|r| ppol.add_deny(r.clone()));
             ppol = ppol.in_folder(crate::paths::to_policy_path(to), |r| crate::copies::instead(r, to, from));
         }
         let own: Vec<_> = live.deny_rules.iter().filter(|r| !pdeny.iter().any(|d| d.id == r.id)).cloned().collect();
-        live.policy = ppol.derive_child(mode_to_policy(mode), own.clone());
+        live.policy = ppol.derive_subagent(mode_to_policy(mode), own.clone());
         let mut deny = pdeny;
         deny.extend(own);
         live.deny_rules = deny;
         live.tools.retain(|n, _| allowed.contains(n));
     }
-    child.emit(
+    sub.emit(
         EventKind::ConfigChanged { what: format!("subagent policy derived from {}; tools: {}", parent.id, allowed.join(", ")), origin: stewpot_protocol::Origin::Config },
         EventMeta::default(),
     );
-    // Its task is written by a session that has read outside text, and so may be what that text wants.
-    child.inherit(parent);
-    child.save_meta();
-    crate::outside::enter(rt, &child);
-    Ok(Child { session: child, name, copy: own })
+    // Its task is written by a session that has read untrusted content, and so may be what that text wants.
+    sub.inherit(parent);
+    sub.save_meta();
+    crate::untrusted::enter(rt, &sub);
+    Ok(Started { session: sub, name, copy: own })
 }
 
-/// Run the child's one turn and report back to the parent. Returns (ok, summary).
-async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task: String, meta: EventMeta, cancel: CancellationToken) -> (bool, String) {
-    let c = &child.session;
+/// Run the subagent's one turn and report back to the parent. Returns (ok, summary).
+async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: String, meta: EventMeta, cancel: CancellationToken) -> (bool, String) {
+    let c = &sub.session;
     let turn_id = new_id("turn");
     *lock(&c.turn) = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
     crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, TurnOrigin::caused(Provenance::OtherSession, format!("session:{}", parent.id)), cancel).await;
@@ -240,19 +240,19 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     };
     // Its answer is about to enter the parent's context.
     parent.heard(c);
-    // The child's spending counts toward the parent's budget.
-    let child_usage = lock(&c.live).usage;
+    // The subagent's spending counts toward the parent's budget.
+    let spent = lock(&c.live).usage;
     let total = {
         let mut live = lock(&parent.live);
-        live.usage.add(&child_usage);
+        live.usage.add(&spent);
         live.usage
     };
-    parent.emit(EventKind::UsageUpdated { call: child_usage, total, cache_broken: false }, meta.clone());
-    parent.emit(EventKind::SubagentFinished { child: c.id.clone(), summary: summary.clone(), ok }, meta);
+    parent.emit(EventKind::UsageUpdated { call: spent, total, cache_broken: false }, meta.clone());
+    parent.emit(EventKind::SubagentFinished { subagent: c.id.clone(), summary: summary.clone(), ok }, meta);
     let owner = lock(&c.meta).owner.clone();
     let client = crate::extras::system_client(&owner, "subagent", vec![Scope::SendTurns]);
     let _ = crate::extras::call(rt, &client, "session/close", json!({"session_id": c.id})).await;
-    match &child.copy {
+    match &sub.copy {
         Some(place) => (ok, format!("{summary}\n\n{}", crate::copies::report(rt, place).await)),
         None => (ok, summary),
     }
@@ -260,16 +260,16 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
 
 /// Start a subagent as `core.agent` would, wait for it, and return whether it finished and its answer.
 pub(crate) async fn run_to_end(h: &crate::extras::Harness, input: &Value, shared: Option<InCopy>, cancel: CancellationToken) -> (bool, String) {
-    let child = match start_child(&h.rt, &h.session, input, shared.as_ref()).await {
+    let sub = match start(&h.rt, &h.session, input, shared.as_ref()).await {
         Ok(c) => c,
         Err(e) => return (false, e),
     };
     let task = input.get("task").and_then(Value::as_str).unwrap_or_default().to_string();
-    h.session.emit(EventKind::SubagentStarted { child: child.session.id.clone(), name: child.name.clone(), task: task.clone() }, h.meta.clone());
-    // Run in its own task so an interrupt of the parent still lets the child stop cleanly, report
+    h.session.emit(EventKind::SubagentStarted { subagent: sub.session.id.clone(), name: sub.name.clone(), task: task.clone() }, h.meta.clone());
+    // Run in its own task so an interrupt of the parent still lets the subagent stop cleanly, report
     // and close, even though this call returns at once.
     let (rt, parent, meta) = (h.rt.clone(), h.session.clone(), h.meta.clone());
-    tokio::spawn(async move { run_child(&rt, &parent, &child, task, meta, cancel).await })
+    tokio::spawn(async move { run(&rt, &parent, &sub, task, meta, cancel).await })
         .await
         .unwrap_or_else(|e| (false, format!("The subagent failed: {e}")))
 }
@@ -279,7 +279,7 @@ impl Tool for AgentTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "core.agent".into(),
-            description: "Start a subagent: a child session with its own context that works on one task and returns \
+            description: "Start a subagent: a session with its own context that works on one task and returns \
                           its final answer to you. Its permissions and tools are never wider than yours. Give a \
                           complete, self-contained task. Optionally name a configured agent. With background: true it \
                           runs as a task and its result arrives later. With own_copy: true it works in its own copy of \
@@ -291,7 +291,7 @@ impl Tool for AgentTool {
                 "properties": {
                     "task": {"type": "string", "description": "Complete instruction for the subagent"},
                     "agent": {"type": "string", "description": "Name of a configured subagent"},
-                    "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the child"},
+                    "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the subagent"},
                     "background": {"type": "boolean", "description": "Run as a background task"},
                     "own_copy": {"type": "boolean", "description": "Work in an own copy of the project"}
                 },
@@ -326,17 +326,17 @@ impl Tool for AgentTool {
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("subagents are not available here".into()))?;
         let task = input.get("task").and_then(Value::as_str).unwrap_or_default().to_string();
-        let child = match start_child(&h.rt, &h.session, &input, None).await {
+        let sub = match start(&h.rt, &h.session, &input, None).await {
             Ok(c) => c,
             Err(e) => return Ok(ToolResult::error(e)),
         };
-        h.session.emit(EventKind::SubagentStarted { child: child.session.id.clone(), name: child.name.clone(), task: task.clone() }, h.meta.clone());
+        h.session.emit(EventKind::SubagentStarted { subagent: sub.session.id.clone(), name: sub.name.clone(), task: task.clone() }, h.meta.clone());
         if input.get("background").and_then(Value::as_bool) == Some(true) {
-            let (task_id, token) = crate::tasks::register(&h.rt, &h.session, TaskKind::Subagent, format!("subagent {}", child.name));
+            let (task_id, token) = crate::tasks::register(&h.rt, &h.session, TaskKind::Subagent, format!("subagent {}", sub.name));
             let (rt, parent, tid) = (h.rt.clone(), h.session.clone(), task_id.clone());
-            let (child_id, child_name) = (child.session.id.clone(), child.name.clone());
+            let (sub_id, sub_name) = (sub.session.id.clone(), sub.name.clone());
             tokio::spawn(async move {
-                let (ok, summary) = run_child(&rt, &parent, &child, task, EventMeta::default(), token.clone()).await;
+                let (ok, summary) = run(&rt, &parent, &sub, task, EventMeta::default(), token.clone()).await;
                 let state = if token.is_cancelled() {
                     TaskState::Cancelled
                 } else if ok {
@@ -344,25 +344,25 @@ impl Tool for AgentTool {
                 } else {
                     TaskState::Failed
                 };
-                let notice = format!("Background subagent task {tid} (session {}) finished:\n{summary}", child.session.id.0);
+                let notice = format!("Background subagent task {tid} (session {}) finished:\n{summary}", sub.session.id.0);
                 let short: String = summary.chars().take(200).collect();
-                let info = TaskInfo { task_id: tid, kind: TaskKind::Subagent, state, title: format!("subagent {}", child.name), progress: None, result_ref: None, summary: Some(short) };
+                let info = TaskInfo { task_id: tid, kind: TaskKind::Subagent, state, title: format!("subagent {}", sub.name), progress: None, result_ref: None, summary: Some(short) };
                 crate::tasks::finish(&rt, &parent, info, notice);
             });
             return Ok(ToolResult {
-                output: format!("Started subagent {child_name} (session {}) as background task {task_id}. You will be told when it finishes.", child_id.0),
+                output: format!("Started subagent {sub_name} (session {}) as background task {task_id}. You will be told when it finishes.", sub_id.0),
                 task_id: Some(task_id),
                 ..Default::default()
             });
         }
-        // Run in its own task so an interrupt of the parent still lets the child stop
+        // Run in its own task so an interrupt of the parent still lets the subagent stop
         // cleanly, report and close, even though this call returns at once.
         let (rt, parent, meta, cancel) = (h.rt.clone(), h.session.clone(), h.meta.clone(), ctx.cancel.child_token());
-        let name = child.name.clone();
-        let child_id = child.session.id.clone();
-        let (ok, summary) = tokio::spawn(async move { run_child(&rt, &parent, &child, task, meta, cancel).await })
+        let name = sub.name.clone();
+        let sub_id = sub.session.id.clone();
+        let (ok, summary) = tokio::spawn(async move { run(&rt, &parent, &sub, task, meta, cancel).await })
             .await
             .unwrap_or_else(|e| (false, format!("The subagent failed: {e}")));
-        Ok(ToolResult { output: format!("Subagent {name} (session {}) {}:\n{summary}", child_id.0, if ok { "finished" } else { "stopped" }), is_error: !ok, ..Default::default() })
+        Ok(ToolResult { output: format!("Subagent {name} (session {}) {}:\n{summary}", sub_id.0, if ok { "finished" } else { "stopped" }), is_error: !ok, ..Default::default() })
     }
 }

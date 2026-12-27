@@ -311,7 +311,7 @@ mod tests {
         a.put("artifacts/x/v1", b"art").unwrap();
         a.put("webhooks/h/e", b"body").unwrap();
         a.put("calls/2026-01-01/k.json", b"{}").unwrap();
-        a.put("notices.json", b"[]").unwrap();
+        a.put("notifications.json", b"[]").unwrap();
         (t, a, b)
     }
 
@@ -407,7 +407,7 @@ mod tests {
         for id in &ids {
             assert_eq!(a.read_log(id).unwrap(), b.read_log(id).unwrap());
         }
-        for k in ["agents.json", "artifacts/x/v1", "webhooks/h/e", "calls/2026-01-01/k.json", "notices.json"] {
+        for k in ["agents.json", "artifacts/x/v1", "webhooks/h/e", "calls/2026-01-01/k.json", "notifications.json"] {
             assert_eq!(a.get(k).unwrap(), b.get(k).unwrap(), "{k}");
         }
         assert_eq!(b.list("sessions").unwrap().len(), 2);

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use stewpot_protocol::{
-    Budgets, Event, EventKind, Mode, OutsideSource, Provenance, ReplayDifference, ReplayReport, ReplayTools, RunFigures, SessionId, ToolKind, ToolOutcome, ToolSpec,
+    Budgets, Event, EventKind, Mode, UntrustedSource, Provenance, ReplayDifference, ReplayReport, ReplayTools, RunFigures, SessionId, ToolKind, ToolOutcome, ToolSpec,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -217,10 +217,10 @@ impl Replay {
         (output, outcome, provenance)
     }
 
-    /// Text recorded up to `seq` enters the context. If text from outside had by then, it has now (SEC-5).
+    /// Text recorded up to `seq` enters the context. If untrusted content had by then, it has now (SEC-5).
     fn mark(&self, s: &Session, seq: u64) {
         let until = self.events.partition_point(|e| e.seq <= seq);
-        let marks: Vec<OutsideSource> = crate::outside::marks_in(&self.events[..until]);
+        let marks: Vec<UntrustedSource> = crate::untrusted::marks_in(&self.events[..until]);
         marks.iter().for_each(|m| s.mark(m.kind, &m.name));
     }
 

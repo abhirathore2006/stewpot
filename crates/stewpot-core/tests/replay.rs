@@ -265,9 +265,9 @@ async fn a_replay_runs_in_a_copy_and_reaches_nothing() {
         assert_eq!(*network, NetworkAccess::None, "{cmd}");
         assert!(!writes.is_empty() && writes.iter().all(|w| !w.starts_with(&h.ws)), "{writes:?}");
     }
-    // What the MCP server said is outside text here, too.
+    // What the MCP server said is untrusted content here, too.
     let info: SessionInfo = as_(h.call("session/get", json!({"session_id": r.session.session_id})).await.unwrap());
-    assert_eq!(info.untrusted.iter().map(|u| u.kind).collect::<Vec<_>>(), [OutsideKind::McpServer]);
+    assert_eq!(info.untrusted.iter().map(|u| u.kind).collect::<Vec<_>>(), [UntrustedKind::McpServer]);
 
     // The difference of the copy to the project is the difference of the two outcomes: none.
     let d: CopyDiffResult = as_(h.call("copy/diff", json!({"copy_id": r.session.copy.unwrap().copy_id})).await.unwrap());

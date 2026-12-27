@@ -52,7 +52,7 @@ timeout_ms = 5000
 | `PreCompact`, `PostCompact` | Around a summary of the conversation, always `auto` | Before: refuse it, or say what it should keep |
 | `SessionEnd` | A session is closed. Leaving the program does not close it | Watch |
 | `Interrupt` | You or a client stop a turn | Watch |
-| `Notification` | [A notice](notices.md) | Watch |
+| `Notification` | [A notification](notifications.md) | Watch |
 
 **Not supported**, and reported when a file has them: all other events of Claude Code, such as `PostToolUseFailure` (failed
 calls go to `PostToolUse`, as in Codex), `StopFailure`, `PermissionDenied`, `Setup`, `PreModelSwitch`, `FileChanged` and
@@ -94,7 +94,7 @@ code 0 and the JSON both specifications describe: `continue`, `stopReason`, `sys
   `block`. A hook with a wrong path therefore stops every call it matches.
 - **`allow` and `approve` mean no opinion**, also from `PermissionRequest`. `updatedPermissions` is ignored.
 - **`ask` always asks you**, in every mode, also when a rule allows the call or you allowed it for the session. An agent's
-  leader cannot answer it. `defer` does the same.
+  lead cannot answer it. `defer` does the same.
 - **A changed input starts the check again**: other hooks, the deny list, the mode and you see the new input. The call is
   refused when the tool cannot take the input, when two hooks want different ones, or when it changes a second time.
   `PermissionRequest` cannot change it.

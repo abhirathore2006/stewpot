@@ -1,4 +1,4 @@
-//! `stewpot untrusted`: files that hold text from outside (SEC-5).
+//! `stewpot untrusted`: files that hold untrusted content (SEC-5).
 
 use anyhow::{anyhow, bail, Result};
 use clap::Subcommand;
@@ -10,7 +10,7 @@ use crate::{setup, Common};
 
 #[derive(Subcommand)]
 pub enum UntrustedCmd {
-    /// Files changed by sessions that had read text from outside.
+    /// Files changed by sessions that had read untrusted content.
     List {
         /// Those of every folder, not only of this one.
         #[arg(long)]

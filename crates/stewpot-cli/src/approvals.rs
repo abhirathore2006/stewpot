@@ -89,8 +89,8 @@ fn show(a: &ApprovalInfo) {
         println!("    {}: {}", reveal(k), v.replace('\n', "\n      "));
     }
     println!("    why:     {}", reveal(&a.reason).replace('\n', "\n      "));
-    if let Some(l) = &a.leader {
-        println!("    asked:   {} too, its leader. The first answer counts", reveal(l));
+    if let Some(l) = &a.lead {
+        println!("    asked:   {} too, its lead agent. The first answer counts", reveal(l));
     }
     if let Ok(t) = a.requested_at.parse::<Timestamp>() {
         let end = i64::try_from(a.timeout_ms).ok().and_then(|ms| t.checked_add(jiff::SignedDuration::from_millis(ms)).ok());

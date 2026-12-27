@@ -1,7 +1,7 @@
 //! Other agents that work in Stewpot's sessions (ADP-11 to ADP-14).
 //!
 //! An external agent is a program that the user or the administrator set up in `[external_agents]`. A
-//! session whose model is `outside/<name>` has that program do the work instead of a model. So it is
+//! session whose model is `external/<name>` has that program do the work instead of a model. So it is
 //! started, asked, stopped, limited and shown like any other session: as a subagent, as a member of a
 //! team, or by itself.
 //!
@@ -17,7 +17,7 @@
 //! answers, and sending these words is a call like any other, with the host it goes to (ADP-5).
 //!
 //! A program signs in by itself. Stewpot never reads, copies or passes on its sign-in (ADP-14), and gives it
-//! nothing of its own environment and keys. All it says is outside text.
+//! nothing of its own environment and keys. All it says is untrusted content.
 //!
 //! How a program is spoken to is behind [`ExternalDriver`]; this module knows no protocol.
 
@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
     CapabilityDecl, ContentBlock, Effect, ErrorCode, Event, EventKind, ExecDecl, FileChange, GuardMoment, MaskPlace, McpServerSpec, Message, Mode, Origin, ExternalAgentInfo,
-    ExternalAgentRef, OutsideKind, Provenance, Role, SandboxGrant, StopReason, ToolKind, ToolOutcome, ToolRole, ToolSpec, Usage,
+    ExternalAgentRef, UntrustedKind, Provenance, Role, SandboxGrant, StopReason, ToolKind, ToolOutcome, ToolRole, ToolSpec, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -1690,12 +1690,12 @@ fn typed_by_the_user(s: &Session, events: &[Event], told: u64) -> bool {
         })
 }
 
-/// Whether sending is no more of a risk than it was before outside text came: the only such text is
+/// Whether sending is no more of a risk than it was before untrusted content came: the only such text is
 /// what this same agent said, and the words to send are the user's.
 pub(crate) fn only_answers(s: &Session) -> bool {
     let name = lock(&s.meta).model.strip_prefix(PREFIX).unwrap_or_default().to_string();
     let live = lock(&s.live);
-    live.typed && live.untrusted.iter().all(|u| u.kind == OutsideKind::Agent && u.name == name)
+    live.typed && live.untrusted.iter().all(|u| u.kind == UntrustedKind::Agent && u.name == name)
 }
 
 /// What is started or spoken to.
@@ -1735,8 +1735,8 @@ pub(crate) async fn step(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
     let r = work(rt, s, meta, name, events, over, cancel).await;
     if let (Step::Over("error", why), 0) = &r {
         // It did not even start, so whoever waits for its task has to know.
-        if let Some(t) = crate::board::take(rt, s) {
-            crate::board::taken_back(rt, s, t, Err(Some(why))).await;
+        if let Some(t) = crate::shared_tasks::take(rt, s) {
+            crate::shared_tasks::taken_back(rt, s, t, Err(Some(why))).await;
         }
     }
     r
@@ -1768,7 +1768,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         Err(why) => return fail(ErrorCode::Unavailable, format!("{name} cannot be started: {why}")),
     };
     if agent.remote.is_none() {
-        s.mark(OutsideKind::Agent, name);
+        s.mark(UntrustedKind::Agent, name);
     }
 
     let can = match &to {
@@ -1822,13 +1822,13 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     let Some(open) = held.as_mut() else { return (Step::Look, 0) };
 
     let mut text = words(s, events, open.told);
-    let task = crate::board::take(rt, s);
+    let task = crate::shared_tasks::take(rt, s);
     let mut task = task;
     if let Some(t) = task.take() {
         // The rest was looked at when it came in.
         let c = guardrails::text(rt, s, meta, cancel, GuardMoment::Request, None, s.clean(&t.text), true).await;
         if let Some(why) = c.refused {
-            crate::board::taken_back(rt, s, t, Err(Some(&why))).await;
+            crate::shared_tasks::taken_back(rt, s, t, Err(Some(&why))).await;
             return (Step::Over("rejected", why), 0);
         }
         text = format!("{text}\n\n{}", c.text);
@@ -1868,7 +1868,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         if !ok {
             let why = format!("Nothing was sent to {name}: {output}");
             if let Some(t) = task {
-                crate::board::taken_back(rt, s, t, Err((!host.stop.is_cancelled()).then_some(why.as_str()))).await;
+                crate::shared_tasks::taken_back(rt, s, t, Err((!host.stop.is_cancelled()).then_some(why.as_str()))).await;
             }
             let paused = lock(&s.live).rejections_paused();
             lock(&s.live).typed = false;
@@ -1882,7 +1882,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     if agent.remote.is_some() {
         lock(&s.live).typed = false;
         // From here on its words are in the session.
-        s.mark(OutsideKind::Agent, name);
+        s.mark(UntrustedKind::Agent, name);
     }
     let made_before = new_settings(agent, &rt.cfg.home, &[]);
     let around = crate::checkpoint::around(rt, s, meta, format!("the external agent {name}")).await;
@@ -2018,7 +2018,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
             // It goes on with it later.
             _ => Err(None),
         };
-        crate::board::taken_back(rt, s, t, how).await;
+        crate::shared_tasks::taken_back(rt, s, t, how).await;
     }
     (step, reports + 1)
 }

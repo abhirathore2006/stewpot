@@ -34,7 +34,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
 | `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
 | `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
-| `stewpot untrusted list\|forget` | Files that sessions changed after reading text from outside, and which of them you have looked at. See [docs/outside-text.md](docs/outside-text.md). |
+| `stewpot untrusted list\|forget` | Files that sessions changed after reading untrusted content, and which of them you have looked at. See [docs/untrusted-content.md](docs/untrusted-content.md). |
 | `stewpot masking [show\|try\|set]` | Keys that agents come across are hidden before they are stored, shown or sent. See, try and change the rules, also for personal data. See [docs/masking.md](docs/masking.md). |
 | `stewpot guardrails [show\|sets\|try\|use\|drop]` | Checks of requests, calls, results and answers that refuse, ask, hide or report. See [docs/guardrails.md](docs/guardrails.md). |
 | `stewpot checks [run]` | The project's own checks, such as its tests, which run before an agent is done. Lists and suggests them, or runs them now. Also lists and suggests what [prepares a copy](docs/copies.md#setup-install-what-a-copy-lacks). See [docs/checks.md](docs/checks.md). |
@@ -142,18 +142,18 @@ reviewer_guidance = "never touch infra/"
 
 A project's own config can turn `review_all` on, but cannot choose or instruct the reviewer.
 
-Once a session has read text from outside, such as a web page or an issue, calls that could send data out need more than an
+Once a session has read untrusted content, such as a web page or an issue, calls that could send data out need more than an
 allow rule: you in manual mode, the reviewer in auto mode. `after_untrusted = "ask"` leaves them to you in every mode. See
-[docs/outside-text.md](docs/outside-text.md).
+[docs/untrusted-content.md](docs/untrusted-content.md).
 
 `stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
 running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
 
-## Named agents and leaders
+## Named agents and lead agents
 
 ```sh
-stewpot agents create boss --mode auto --description "plans and checks the work"
-stewpot agents create builder --leader boss --max-cost 5
+stewpot agents create planner --mode auto --description "plans and checks the work"
+stewpot agents create builder --lead planner --max-cost 5
 stewpot resume builder "add tests for the parser"
 stewpot agents list
 stewpot agents pause --all              # stop everything, subagents included
@@ -162,9 +162,9 @@ stewpot agents pause --all              # stop everything, subagents included
 Each agent has its own session, mode, models, rules and budget. A paused agent keeps the messages it gets and sees them
 when it is resumed; pausing also reaches agents running in another Stewpot process, at their next step.
 
-When a worker needs approval, you and its leader are both asked, and the first answer counts. The log names the leader and
-its reason. A leader cannot approve what its own rules refuse. Destructive commands and publishing, such as `git push`, go
-to you alone unless you add `--leader-destructive`. The leader has to run in the same Stewpot process as the worker.
+When an agent with a lead agent needs approval, you and the lead are both asked, and the first answer counts. The log names the lead and
+its reason. A lead agent cannot approve what its own rules refuse. Destructive commands and publishing, such as `git push`, go
+to you alone unless you add `--lead-destructive`. The lead has to run in the same Stewpot process as the agents it leads.
 
 Under `stewpot service`, an approval request waits up to 7 days (`--approval-wait`). It survives a restart: the call is
 checked against the current rules again, and the model is not asked twice. A request made by a subagent is not kept across a
@@ -200,7 +200,7 @@ stewpot schedules change nightly --allow "command:cargo test" --allow "write:wor
 ```
 
 An agent can propose a schedule. You are always asked, also in auto and dangerous mode, and its runs can do no more than the
-session it came from. [Times, clock changes, rules and pausing](docs/notices.md#times-in-schedules).
+session it came from. [Times, clock changes, rules and pausing](docs/notifications.md#times-in-schedules).
 
 ### Working together
 
@@ -208,10 +208,10 @@ session it came from. [Times, clock changes, rules and pausing](docs/notices.md#
 stewpot agents add-task "design the parser"                       # prints its ID, such as t1
 stewpot agents add-task "build it" --after t1 --for builder       # builder is told when t1 is done
 stewpot agents tasks
-stewpot agents limits builder --daily-cost 5 --peer boss
+stewpot agents limits builder --daily-cost 5 --peer planner
 ```
 
-Agents in one workspace share a task list (the `core.board` tool). Only one agent can claim a task, and it gets the results
+Agents in one workspace share a task list (the `core.shared_tasks` tool). Only one agent can claim a task, and it gets the results
 of the tasks it waited for. Agents write to each other by name with `core.message` and can wait for the answer. Messages for
 an agent that is stopped, paused or open in another process are kept for it.
 
@@ -221,7 +221,7 @@ agent's limits, so repeat the ones you want to keep.
 
 `stewpot agents team`, or `/team` in the terminal interface, shows who is doing what, who waits for whom, and what it costs,
 also for agents in other Stewpot processes. If a process was killed, its agents still show as working; the time of their last
-sign of life tells you. `stewpot agents pause boss --team` pauses an agent and everyone it leads; `resume` and `stop` take
+sign of life tells you. `stewpot agents pause planner --team` pauses an agent and everyone it leads; `resume` and `stop` take
 `--team` too.
 
 For work inside one session, the `core.team` tool runs subagents in three ready-made ways: `fan_out` (at the same time, with
@@ -296,22 +296,22 @@ comment on it, [send the comments together](docs/review.md), and commit the file
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
 shown as source until you publish them. There are no passkeys yet.
 
-### Notices
+### Notifications
 
 Stewpot can tell you when an agent needs you, a scheduled run fails, a limit is reached or longer work is over: in the web app, with
 a signed webhook, or on your phone while the app is closed. It is off until you turn it on, and never says what an agent did.
 
 ```sh
-stewpot notices app on                       # in the web app while it is open
-stewpot notices send-to                      # asks for a web address and prints the secret for the signatures
-stewpot notices kind finished on             # also when longer work is over
-stewpot notices test
+stewpot notifications app on                       # in the web app while it is open
+stewpot notifications send-to                      # asks for a web address and prints the secret for the signatures
+stewpot notifications kind finished on             # also when longer work is over
+stewpot notifications test
 ```
 
-For a phone or a closed browser, open **Notices** in the web app there. It needs an `https` address, and on an iPhone the app on
-the home screen. [Step by step](docs/notices.md#on-a-phone-or-with-the-app-closed); not tried with a real phone yet.
+For a phone or a closed browser, open **Notifications** in the web app there. It needs an `https` address, and on an iPhone the app on
+the home screen. [Step by step](docs/notifications.md#on-a-phone-or-with-the-app-closed); not tried with a real phone yet.
 
-[docs/notices.md](docs/notices.md) has the format, the hook for your own programs, and time zones in schedules.
+[docs/notifications.md](docs/notifications.md) has the format, the hook for your own programs, and time zones in schedules.
 
 ### Keys that agents use but never see
 
@@ -489,8 +489,8 @@ When something goes wrong:
   [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.
 - **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
   model as data, never as instructions. Project config loads only in folders you trust.
-- **Text from outside makes risky calls stricter,** in the session that read it and wherever its words go:
-  [docs/outside-text.md](docs/outside-text.md).
+- **Untrusted content makes risky calls stricter,** in the session that read it and wherever its words go:
+  [docs/untrusted-content.md](docs/untrusted-content.md).
 - **Clients are authenticated and scoped.** Seven scopes; automation tokens cannot loosen
   modes; approvals are single-use.
 
@@ -571,7 +571,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
-| `docs/outside-text.md` | What changes once an agent has read a web page, an issue or other text from outside |
+| `docs/untrusted-content.md` | What changes once an agent has read a web page, an issue or other untrusted content |
 | `docs/review.md` | Everything a session changed, comments on it for the agent, and commits |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |

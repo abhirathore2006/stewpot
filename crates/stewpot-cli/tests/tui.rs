@@ -544,15 +544,15 @@ fn a_schedule_is_managed_and_its_requests_answered_from_the_command_line() {
     assert!(!dir.path().join("ws/b.txt").exists());
 
     assert!(ok(&["schedules", "show", "nightly"]).contains("started"));
-    // As if an agent that had read outside text had proposed it.
-    assert!(!ok(&["schedules", "list"]).contains("text from outside"));
+    // As if an agent that had read untrusted content had proposed it.
+    assert!(!ok(&["schedules", "list"]).contains("untrusted content"));
     let file = dir.path().join("data/schedules.json");
     let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     all["schedules"][0]["info"]["untrusted"] = json!([{"kind": "mcp_server", "name": "github"}]);
     std::fs::write(&file, all.to_string()).unwrap();
     let t = ok(&["schedules", "change", "nightly", "--after-untrusted", "ask"]);
-    assert!(t.contains("text from outside may be behind it: the MCP server github") && t.contains("risky calls ask you"), "{t}");
-    assert!(ok(&["schedules", "list"]).contains("text from outside may be behind it"));
+    assert!(t.contains("untrusted content may be behind it: the MCP server github") && t.contains("risky calls ask you"), "{t}");
+    assert!(ok(&["schedules", "list"]).contains("untrusted content may be behind it"));
     assert!(no(&["schedules", "change", "nightly", "--after-untrusted", "review"]).contains("less strict"));
     ok(&["schedules", "remove", "nightly"]);
     assert!(ok(&["schedules", "list"]).contains("no schedules"));

@@ -77,7 +77,7 @@ pub fn registry() -> Vec<FlagDef> {
         def("skills", "Discover and load Agent Skills", Beta, true),
         def("memory", "Cross-session memory store and tools", Beta, true),
         def("import.cross_harness", "Read configuration and skills written for other harnesses", Beta, true),
-        def("subagents", "Child sessions started by the agent", Beta, true),
+        def("subagents", "Sessions of their own that the agent starts for parts of the work", Beta, true),
         def("artifacts", "Files agents keep with versions, that the user can publish", Beta, true),
         def("messaging", "Cross-session messaging", Beta, true),
         def("timers", "Agent timers", Beta, true),

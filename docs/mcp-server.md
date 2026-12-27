@@ -88,13 +88,13 @@ claude mcp add --transport http stewpot http://127.0.0.1:7342/mcp --header "Auth
 
 Codex takes the address as `url` and the name of a variable that holds the token as `bearer_token_env_var`. A token without
 `send_turns` can only look. Whatever scopes a token has, through this door it never gives permission, loosens a mode or changes
-settings. Work goes on when the program goes away, requests show up in the web app, and [notices](../README.md#notices) reach you. Sessions
+settings. Work goes on when the program goes away, requests show up in the web app, and [notifications](../README.md#notifications) reach you. Sessions
 load only your deny rules and limits, not your allow rules or MCP servers.
 
 ## What holds a program
 
-- It is not you. What it writes counts as text from outside from the first message, so risky calls are
-  [checked more strictly](outside-text.md), and a message to one of your own sessions or agents is marked as coming from a program.
+- It is not you. What it writes counts as untrusted content from the first message, so risky calls are
+  [checked more strictly](untrusted-content.md), and a message to one of your own sessions or agents is marked as coming from a program.
 - What it sends goes through [masking](masking.md) and [guardrails](guardrails.md) like any request, and it gets back what any
   client sees.
 - It sees only sessions, agents and tasks of the folders you named, and only yours. That another session exists is not said.

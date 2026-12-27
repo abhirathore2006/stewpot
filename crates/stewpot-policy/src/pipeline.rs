@@ -159,7 +159,7 @@ pub enum ReviewerVerdict {
     Failed(String),
 }
 
-/// Extra care for one call: outside text is in the context, and the call is risky (SEC-5). It only
+/// Extra care for one call: untrusted content is in the context, and the call is risky (SEC-5). It only
 /// ever makes a decision stricter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Care {
@@ -234,7 +234,7 @@ impl Policy {
         self.review_all = on;
     }
 
-    /// This policy for one risky call in a session that has read outside text.
+    /// This policy for one risky call in a session that has read untrusted content.
     pub fn with_care(mut self, care: Option<Care>) -> Policy {
         self.care = care;
         self
@@ -248,17 +248,17 @@ impl Policy {
         self
     }
 
-    /// Policy for a child session. It keeps every deny rule, may add more, inherits the
+    /// Policy for a subagent. It keeps every deny rule, may add more, inherits the
     /// allow rules without adding any, and its mode is never less strict than this one (SUB-2).
-    pub fn derive_child(&self, requested: Mode, extra_deny: Vec<Rule>) -> Policy {
-        let mut child = self.clone();
-        if requested.strictness() > child.mode.strictness() {
-            child.mode = requested;
+    pub fn derive_subagent(&self, requested: Mode, extra_deny: Vec<Rule>) -> Policy {
+        let mut sub = self.clone();
+        if requested.strictness() > sub.mode.strictness() {
+            sub.mode = requested;
         }
         for r in extra_deny {
-            child.deny.add(r);
+            sub.deny.add(r);
         }
-        child
+        sub
     }
 }
 
@@ -314,7 +314,7 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
 
 /// 4 and 5. Allow rules, then the mode's fallback.
 fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
-    // After outside text, a risky call needs a rule that was written for that case.
+    // After untrusted content, a risky call needs a rule that was written for that case.
     let counts = |r: &Rule| policy.care.as_ref().is_none_or(|c| r.after_untrusted() && !c.always_ask);
     let allowed = policy.allow.first_match_where(action, counts).map(|r| r.id.clone());
     let care = policy.care.as_ref().map(|c| c.reason.clone());
@@ -366,7 +366,7 @@ impl PendingUser {
         self.by_hook
     }
 
-    /// Why it needs extra care, when outside text is in the context and the call is risky. Then only
+    /// Why it needs extra care, when untrusted content is in the context and the call is risky. Then only
     /// a person may answer, and an earlier answer counts only if it was given for this too.
     pub fn care(&self) -> Option<&str> {
         self.care.as_deref()

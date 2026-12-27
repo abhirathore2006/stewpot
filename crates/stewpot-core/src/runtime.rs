@@ -114,7 +114,7 @@ impl Runtime {
         if let Err(e) = rt.admin() {
             tracing::error!("nothing outside this computer can be reached, and no session starts: {e}");
         }
-        crate::notices::take_over(&rt.cfg.data_dir);
+        crate::notifications::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         // It can be a lot, and nobody has to wait for it.
         let (servers, keep) = (crate::paths::normalize(&rt.cfg.data_dir).join("servers"), rt.cfg.scratch_retention);
@@ -226,7 +226,7 @@ impl Runtime {
 
     /// Drop a client's subscriptions.
     pub fn drop_client(&self, client_id: &str) {
-        crate::notices::watching(self, client_id, None);
+        crate::notifications::watching(self, client_id, None);
         if let Some(subs) = lock(&self.subs).remove(client_id) {
             for (_, t) in subs {
                 t.abort();

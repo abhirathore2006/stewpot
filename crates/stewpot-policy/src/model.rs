@@ -195,7 +195,7 @@ pub struct Rule {
     pub layer: Layer,
     /// Condition.
     pub matcher: Matcher,
-    /// For an allow rule: it also counts for a risky call after outside text was read (SEC-5).
+    /// For an allow rule: it also counts for a risky call after untrusted content was read (SEC-5).
     /// Only the user's side may say so, see [`Rule::also_after_untrusted`].
     after_untrusted: bool,
 }
@@ -206,14 +206,14 @@ impl Rule {
         Rule { id: id.into(), layer, matcher, after_untrusted: false }
     }
 
-    /// Let an allow rule count for risky calls after outside text was read. Rules of a project or of
+    /// Let an allow rule count for risky calls after untrusted content was read. Rules of a project or of
     /// imported configuration cannot say this, and stay as they are.
     pub fn also_after_untrusted(mut self) -> Self {
         self.after_untrusted = matches!(self.layer, Layer::System | Layer::User | Layer::Session);
         self
     }
 
-    /// Whether it counts for risky calls after outside text was read.
+    /// Whether it counts for risky calls after untrusted content was read.
     pub fn after_untrusted(&self) -> bool {
         self.after_untrusted
     }

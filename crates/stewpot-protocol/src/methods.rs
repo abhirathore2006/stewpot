@@ -14,7 +14,7 @@ use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
 use crate::tools::ToolSpec;
 use crate::review::{ReviewComment, ReviewCommentParams, ReviewParams, ReviewResult, ReviewSendParams, ReviewSendResult, ReviewUncommentParams};
-use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, OutsideSource, SessionId, SessionInfo};
+use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, UntrustedSource, SessionId, SessionInfo};
 
 /// A protocol method.
 pub trait Method {
@@ -84,7 +84,7 @@ macro_rules! methods {
 pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
-    "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
+    "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove",
     "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send",
 ];
 
@@ -200,7 +200,7 @@ pub enum ConfigSource {
 pub struct RuleSpec {
     /// Rule ID.
     pub id: String,
-    /// For an allow rule: it also counts for risky calls after outside text was read, unless the
+    /// For an allow rule: it also counts for risky calls after untrusted content was read, unless the
     /// setting is `ask` (SEC-5). A project's rule cannot say this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_untrusted: bool,
@@ -279,7 +279,7 @@ pub struct SessionCreateParams {
     /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     #[serde(default)]
     pub review_all: bool,
-    /// What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+    /// What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured
     /// one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
     /// administrator set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,7 +296,7 @@ pub struct SessionCreateParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip_checks: Vec<String>,
     /// Somebody other than the user writes the turns, such as another company's agent. The session
-    /// then counts as having read outside text from its start.
+    /// then counts as having read untrusted content from its start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_input: bool,
     /// How many agents called each other before this session. Counts like nesting of subagents, so
@@ -831,9 +831,9 @@ pub struct UntrustedForgetParams {
 /// `untrusted/list` and `untrusted/forget` result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UntrustedListResult {
-    /// Files, and folders as a whole, last changed by a session that had read outside text: those
+    /// Files, and folders as a whole, last changed by a session that had read untrusted content: those
     /// there are, or those that no longer count as such. A session that reads one counts as having
-    /// read outside text too (SEC-5).
+    /// read untrusted content too (SEC-5).
     pub files: Vec<String>,
 }
 
@@ -1077,7 +1077,7 @@ pub struct PolicyGetResult {
     pub allow: Vec<String>,
     /// Active sandbox backend.
     pub sandbox: String,
-    /// What happens to risky calls after outside text was read.
+    /// What happens to risky calls after untrusted content was read.
     #[serde(default)]
     pub after_untrusted: AfterUntrusted,
 }
@@ -1419,7 +1419,7 @@ pub struct ScheduleSpec {
     /// In auto mode, send every call to the reviewer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_all: bool,
-    /// How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+    /// How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but
     /// `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_untrusted: Option<AfterUntrusted>,
@@ -1454,10 +1454,10 @@ pub struct ScheduleInfo {
     pub history: Vec<ScheduleRun>,
     /// Who created it.
     pub created_by: String,
-    /// The outside text that the session which proposed it had read, and that may be behind its
-    /// words. Its runs count as having read outside text from the start. An update keeps this.
+    /// The untrusted content that the session which proposed it had read, and that may be behind its
+    /// words. Its runs count as having read untrusted content from the start. An update keeps this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub untrusted: Vec<OutsideSource>,
+    pub untrusted: Vec<UntrustedSource>,
 }
 
 /// One run of a schedule.
@@ -1485,13 +1485,13 @@ pub struct ScheduleListResult {
     pub schedules: Vec<ScheduleInfo>,
 }
 
-// ------------------------------------------------------------------ notices
+// ------------------------------------------------------------------ notifications
 
-/// What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+/// What a notification is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
 /// Code's names; the others are Stewpot's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum NoticeType {
+pub enum NotificationType {
     /// An approval request has waited for some seconds.
     PermissionPrompt,
     /// A question has waited for some seconds.
@@ -1502,52 +1502,52 @@ pub enum NoticeType {
     BudgetExceeded,
     /// Work the user asked for is over, done or not, and it took a while.
     AgentCompleted,
-    /// Sent by `notice/test`.
+    /// Sent by `notification/test`.
     Test,
 }
 
-impl NoticeType {
+impl NotificationType {
     /// Every kind the user can choose.
-    pub const CHOICES: [NoticeType; 5] =
-        [NoticeType::PermissionPrompt, NoticeType::AgentNeedsInput, NoticeType::ScheduledRunFailed, NoticeType::BudgetExceeded, NoticeType::AgentCompleted];
+    pub const CHOICES: [NotificationType; 5] =
+        [NotificationType::PermissionPrompt, NotificationType::AgentNeedsInput, NotificationType::ScheduledRunFailed, NotificationType::BudgetExceeded, NotificationType::AgentCompleted];
 
     /// The kinds sent unless the user chose others: all but finished work.
-    pub fn usual() -> Vec<NoticeType> {
-        Self::CHOICES.into_iter().filter(|k| *k != NoticeType::AgentCompleted).collect()
+    pub fn usual() -> Vec<NotificationType> {
+        Self::CHOICES.into_iter().filter(|k| *k != NotificationType::AgentCompleted).collect()
     }
 
     /// Name in the protocol and in hooks.
     pub fn as_str(self) -> &'static str {
         match self {
-            NoticeType::PermissionPrompt => "permission_prompt",
-            NoticeType::AgentNeedsInput => "agent_needs_input",
-            NoticeType::ScheduledRunFailed => "scheduled_run_failed",
-            NoticeType::BudgetExceeded => "budget_exceeded",
-            NoticeType::AgentCompleted => "agent_completed",
-            NoticeType::Test => "test",
+            NotificationType::PermissionPrompt => "permission_prompt",
+            NotificationType::AgentNeedsInput => "agent_needs_input",
+            NotificationType::ScheduledRunFailed => "scheduled_run_failed",
+            NotificationType::BudgetExceeded => "budget_exceeded",
+            NotificationType::AgentCompleted => "agent_completed",
+            NotificationType::Test => "test",
         }
     }
 
     /// `type` of the webhook: parts with dots between them, as Standard Webhooks recommends.
     pub fn webhook_type(self) -> &'static str {
         match self {
-            NoticeType::PermissionPrompt => "notification.permission_prompt",
-            NoticeType::AgentNeedsInput => "notification.agent_needs_input",
-            NoticeType::ScheduledRunFailed => "notification.scheduled_run_failed",
-            NoticeType::BudgetExceeded => "notification.budget_exceeded",
-            NoticeType::AgentCompleted => "notification.agent_completed",
-            NoticeType::Test => "notification.test",
+            NotificationType::PermissionPrompt => "notification.permission_prompt",
+            NotificationType::AgentNeedsInput => "notification.agent_needs_input",
+            NotificationType::ScheduledRunFailed => "notification.scheduled_run_failed",
+            NotificationType::BudgetExceeded => "notification.budget_exceeded",
+            NotificationType::AgentCompleted => "notification.agent_completed",
+            NotificationType::Test => "notification.test",
         }
     }
 }
 
 /// Something the user should know. It says who and what kind, never what an agent did.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Notice {
+pub struct NotificationInfo {
     /// ID, also sent as `webhook-id`.
     pub id: String,
     /// Kind.
-    pub notification_type: NoticeType,
+    pub notification_type: NotificationType,
     /// One sentence.
     pub message: String,
     /// Agent, or `schedule:<name>`.
@@ -1560,7 +1560,7 @@ pub struct Notice {
     pub created_at: String,
     /// How the webhook went; absent when none was to be sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<NoticeDelivery>,
+    pub delivery: Option<NotificationDelivery>,
 }
 
 /// How far a webhook is.
@@ -1575,9 +1575,9 @@ pub enum DeliveryState {
     Failed,
 }
 
-/// The delivery of one notice.
+/// The delivery of one notification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NoticeDelivery {
+pub struct NotificationDelivery {
     /// State.
     pub state: DeliveryState,
     /// Times tried.
@@ -1598,7 +1598,7 @@ pub struct WebhookInfo {
     pub disabled: bool,
 }
 
-/// A browser that gets notices while the web app is closed.
+/// A browser that gets notifications while the web app is closed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PushDevice {
     /// ID of the signed-in device.
@@ -1607,41 +1607,41 @@ pub struct PushDevice {
     pub label: String,
     /// Host of the push service that passes the messages on. The rest of the address is a secret.
     pub service: String,
-    /// Kinds of notices it gets.
-    pub kinds: Vec<NoticeType>,
+    /// Kinds of notifications it gets.
+    pub kinds: Vec<NotificationType>,
     /// Its messages name agents and schedules.
     pub names: bool,
     /// Since when, RFC 3339.
     pub since: String,
-    /// Why the latest notice did not get there.
+    /// Why the latest notification did not get there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
 
-/// `notice/watching` parameters: what the user has before them now.
+/// `notification/watching` parameters: what the user has before them now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NoticeWatchingParams {
+pub struct NotificationWatchingParams {
     /// The session on the screen. Absent: none any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
 }
 
-/// `notice/list` result.
+/// `notification/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NoticeListResult {
-    /// The web app shows notices.
+pub struct NotificationListResult {
+    /// The web app shows notifications.
     pub web: bool,
     /// Kinds the web app shows and the webhook gets.
     #[serde(default)]
-    pub kinds: Vec<NoticeType>,
-    /// Browsers that get notices while the web app is closed.
+    pub kinds: Vec<NotificationType>,
+    /// Browsers that get notifications while the web app is closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub push: Vec<PushDevice>,
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
-    /// The latest notices, newest first.
-    pub notices: Vec<Notice>,
+    /// The latest notifications, newest first.
+    pub notifications: Vec<NotificationInfo>,
 }
 
 /// A webhook address to set.
@@ -1654,10 +1654,10 @@ pub struct WebhookSpec {
     pub allow_internal: bool,
 }
 
-/// `notice/set` parameters. What is absent stays as it is.
+/// `notification/set` parameters. What is absent stays as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NoticeSetParams {
-    /// Show notices in the web app.
+pub struct NotificationSetParams {
+    /// Show notifications in the web app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
     /// Send them to this address too, signed with a new secret.
@@ -1668,20 +1668,20 @@ pub struct NoticeSetParams {
     pub webhook_off: bool,
     /// Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kinds: Option<Vec<NoticeType>>,
+    pub kinds: Option<Vec<NotificationType>>,
     /// Stop Web Push to the devices with these IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub push_off: Vec<String>,
 }
 
-/// `notice/set` result.
+/// `notification/set` result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NoticeSetResult {
-    /// The web app shows notices.
+pub struct NotificationSetResult {
+    /// The web app shows notifications.
     pub web: bool,
     /// Kinds the web app shows and the webhook gets.
     #[serde(default)]
-    pub kinds: Vec<NoticeType>,
+    pub kinds: Vec<NotificationType>,
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
@@ -1714,9 +1714,9 @@ pub struct ApprovalInfo {
     pub requested_at: String,
     /// Time it had left then. Unanswered requests are rejected.
     pub timeout_ms: u64,
-    /// The leading agent that was asked too.
+    /// The lead agent that was asked too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader: Option<String>,
+    pub lead: Option<String>,
 }
 
 /// `approval/list` result.
@@ -1773,8 +1773,8 @@ pub struct AgentSpec {
     /// are filled in.
     pub session: SessionCreateParams,
     /// The agent that may decide on its approval requests, besides the user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader: Option<AgentLeader>,
+    #[serde(default, alias = "leader", skip_serializing_if = "Option::is_none")]
+    pub lead: Option<AgentLead>,
     /// Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
@@ -1809,8 +1809,8 @@ pub struct AgentSetLimitsParams {
 
 /// Who leads an agent, and how far that goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentLeader {
-    /// Name of the leading agent.
+pub struct AgentLead {
+    /// Name of the lead agent.
     pub agent: String,
     /// Let it approve destructive actions and publishing too. Otherwise those go to the user only.
     #[serde(default)]
@@ -1880,7 +1880,7 @@ pub enum Activity {
 
 /// A subagent that has not finished.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TeamWorker {
+pub struct TeamSubagent {
     /// Name.
     pub name: String,
     /// Its session.
@@ -1895,7 +1895,7 @@ pub struct TeamWorker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
     /// Its own subagents.
-    pub workers: Vec<TeamWorker>,
+    pub subagents: Vec<TeamSubagent>,
 }
 
 /// A named agent, seen as part of the team.
@@ -1907,9 +1907,9 @@ pub struct TeamMember {
     pub session_id: SessionId,
     /// State.
     pub state: AgentState,
-    /// Its leader.
+    /// Its lead agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader: Option<String>,
+    pub lead: Option<String>,
     /// What it is doing, in whichever process it runs.
     pub activity: Activity,
     /// The call it is making or what it asks, shortened.
@@ -1926,7 +1926,7 @@ pub struct TeamMember {
     /// Tasks it has claimed on the shared list.
     pub tasks: Vec<String>,
     /// Subagents that have not finished.
-    pub workers: Vec<TeamWorker>,
+    pub subagents: Vec<TeamSubagent>,
     /// Tokens and cost so far.
     pub usage: crate::Usage,
     /// The part of it used today (UTC), subagents included.
@@ -1940,14 +1940,14 @@ pub struct TeamListResult {
     pub members: Vec<TeamMember>,
 }
 
-/// `agent/set_leader` parameters.
+/// `agent/set_lead` parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentSetLeaderParams {
+pub struct AgentSetLeadParams {
     /// Agent to change.
     pub name: String,
-    /// Its new leader. Absent: only the user decides.
+    /// Its new lead. Absent: only the user decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader: Option<AgentLeader>,
+    pub lead: Option<AgentLead>,
 }
 
 /// `agent/list` result.
@@ -1962,7 +1962,7 @@ pub struct AgentListResult {
 /// State of a task on the shared list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum BoardState {
+pub enum SharedTaskState {
     /// Nobody is working on it.
     Open,
     /// An agent is working on it.
@@ -1973,7 +1973,7 @@ pub enum BoardState {
 
 /// A task on the list that named agents in one workspace share.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BoardTask {
+pub struct SharedTask {
     /// ID, such as `t7`.
     pub id: String,
     /// Title.
@@ -1984,7 +1984,7 @@ pub struct BoardTask {
     /// Workspace.
     pub workspace: String,
     /// State.
-    pub state: BoardState,
+    pub state: SharedTaskState,
     /// Tasks that must be done first.
     #[serde(default)]
     pub after: Vec<String>,
@@ -2003,9 +2003,9 @@ pub struct BoardTask {
     pub created_at: String,
 }
 
-/// `board/add` parameters.
+/// `shared_task/add` parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BoardAddParams {
+pub struct SharedTaskAddParams {
     /// Workspace, absolute.
     pub workspace: String,
     /// Title.
@@ -2019,29 +2019,29 @@ pub struct BoardAddParams {
     /// Agent it is meant for. It is told when the task is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
-    /// A program wrote it, not the user. Agents then treat it as text from outside.
+    /// A program wrote it, not the user. Agents then treat it as untrusted content.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_program: bool,
 }
 
-/// `board/list` parameters.
+/// `shared_task/list` parameters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BoardListParams {
+pub struct SharedTaskListParams {
     /// Only this workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
 
-/// `board/list` result.
+/// `shared_task/list` result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BoardListResult {
+pub struct SharedTaskListResult {
     /// Tasks, oldest first.
-    pub tasks: Vec<BoardTask>,
+    pub tasks: Vec<SharedTask>,
 }
 
 /// Parameters naming one task on the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BoardRef {
+pub struct SharedTaskRef {
     /// Task ID.
     pub id: String,
 }
@@ -2371,14 +2371,14 @@ methods! {
     SchedulePause = "schedule/pause", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
     ScheduleResume = "schedule/resume", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
     ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
-    NoticeList = "notice/list", Some(Scope::ReadEvents), Empty => NoticeListResult;
-    NoticeSet = "notice/set", Some(Scope::Administer), NoticeSetParams => NoticeSetResult;
-    NoticeTest = "notice/test", Some(Scope::Administer), Empty => Empty;
-    NoticeWatching = "notice/watching", Some(Scope::ReadEvents), NoticeWatchingParams => Empty;
+    NotificationList = "notification/list", Some(Scope::ReadEvents), Empty => NotificationListResult;
+    NotificationSet = "notification/set", Some(Scope::Administer), NotificationSetParams => NotificationSetResult;
+    NotificationTest = "notification/test", Some(Scope::Administer), Empty => Empty;
+    NotificationWatching = "notification/watching", Some(Scope::ReadEvents), NotificationWatchingParams => Empty;
     AgentCreate = "agent/create", Some(Scope::ManageConfig), AgentSpec => AgentInfo;
     AgentList = "agent/list", Some(Scope::ReadEvents), Empty => AgentListResult;
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
-    AgentSetLeader = "agent/set_leader", Some(Scope::ManageConfig), AgentSetLeaderParams => AgentInfo;
+    AgentSetLead = "agent/set_lead", Some(Scope::ManageConfig), AgentSetLeadParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
     ArtifactList = "artifact/list", Some(Scope::ReadEvents), ArtifactListParams => ArtifactListResult;
     ArtifactRead = "artifact/read", Some(Scope::ReadEvents), ArtifactReadParams => ArtifactReadResult;
@@ -2392,10 +2392,10 @@ methods! {
     UntrustedForget = "untrusted/forget", Some(Scope::ManageConfig), UntrustedForgetParams => UntrustedListResult;
     GuardrailsTry = "guardrails/try", Some(Scope::ReadEvents), GuardrailsTryParams => GuardrailsTryResult;
     MaskingTry = "masking/try", Some(Scope::ReadEvents), MaskingTryParams => MaskingTryResult;
-    BoardList = "board/list", Some(Scope::ReadEvents), BoardListParams => BoardListResult;
-    BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;
-    BoardRelease = "board/release", Some(Scope::SendTurns), BoardRef => BoardTask;
-    BoardRemove = "board/remove", Some(Scope::SendTurns), BoardRef => Empty;
+    SharedTaskList = "shared_task/list", Some(Scope::ReadEvents), SharedTaskListParams => SharedTaskListResult;
+    SharedTaskAdd = "shared_task/add", Some(Scope::SendTurns), SharedTaskAddParams => SharedTask;
+    SharedTaskRelease = "shared_task/release", Some(Scope::SendTurns), SharedTaskRef => SharedTask;
+    SharedTaskRemove = "shared_task/remove", Some(Scope::SendTurns), SharedTaskRef => Empty;
     AgentTeam = "agent/team", Some(Scope::ReadEvents), Empty => TeamListResult;
     AgentPause = "agent/pause", Some(Scope::SendTurns), AgentStateParams => AgentInfo;
     AgentResume = "agent/resume", Some(Scope::SendTurns), AgentStateParams => AgentInfo;

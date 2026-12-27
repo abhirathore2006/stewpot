@@ -40,7 +40,7 @@ reload, a restart and on another device, and go when the session is deleted. Up 
 **What the agent gets** is one message. Your comments are your words, each with a number. File, line and the quoted line come right after it as data,
 marked as such for the model, because a project's text, its file names included, may hold words that try to steer an agent. So what is in a file never
 counts as said by you: not for the agent, not for the reviewer of auto mode, and not in the log. If a quoted file holds
-[text from outside](outside-text.md), the session counts as having read some.
+[untrusted content](untrusted-content.md), the session counts as having read some.
 
 While the agent works, it gets the message at its next step. Otherwise it starts a turn. If a hook or a guardrail refuses your words, the quotes do not go either.
 
