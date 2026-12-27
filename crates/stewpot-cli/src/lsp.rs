@@ -69,6 +69,10 @@ fn words(name: &str, t: &Tried) -> Vec<String> {
         });
         out.extend(found.iter().flat_map(|f| f.lines()).map(|l| format!("    {l}")));
     }
+    if let Some(w) = &t.unwell {
+        out.push("It says that something does not work, so there can be more errors than it finds:".into());
+        out.extend(w.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("    {l}")));
+    }
     out
 }
 
@@ -126,10 +130,10 @@ mod tests {
     fn every_outcome_has_a_line() {
         let last = |found: &[&str], done| {
             let found = Some(found.iter().map(|f| f.to_string()).collect());
-            words("x", &Tried { name: String::new(), encoding: "utf-8", can: vec![], ready_ms: None, reach: String::new(), found, done })[4..].join("|")
+            words("x", &Tried { name: String::new(), encoding: "utf-8", can: vec![], ready_ms: None, reach: String::new(), found, done, unwell: done.then(|| "no\n\ncompiler".into()) })[4..].join("|")
         };
-        assert_eq!(last(&[], true), "It finds nothing wrong in the file.");
+        assert!(last(&[], true).starts_with("It finds nothing wrong in the file.|It says that something does not work") && last(&[], true).ends_with(":|    no|    compiler"));
         assert!(last(&[], false).contains("nothing is known"));
-        assert!(last(&["1:1: a"], false).contains("so far") && last(&["1:1: a"], true).ends_with(":|    1:1: a"));
+        assert!(last(&["1:1: a"], false).contains("so far") && last(&["1:1: a"], true).contains(":|    1:1: a"));
     }
 }

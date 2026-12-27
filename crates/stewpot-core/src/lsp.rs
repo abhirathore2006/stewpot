@@ -53,6 +53,8 @@ const MAX_FILE: u64 = 1 << 20;
 /// Errors told at once, and characters of each.
 const MAX_ERRORS: usize = 10;
 const MAX_WORDS: usize = 300;
+/// Characters of what does not work. It can hold the output of a program.
+const MAX_UNWELL: usize = 600;
 /// How often one is started that ends by its own fault.
 const MAX_FAULTS: u32 = 3;
 /// How often a file is asked about before it is left alone.
@@ -381,11 +383,13 @@ struct Slot {
     fault: Mutex<String>,
     /// The last thing said besides errors, so that it is said once.
     said: Mutex<Option<String>>,
+    /// The last thing that did not work by its own word, which was told.
+    unwell: Mutex<Option<String>>,
 }
 
 impl Slot {
     fn new(server: Server) -> Slot {
-        Slot { server, client: Default::default(), now: Default::default(), faults: Default::default(), files: Default::default(), late: Default::default(), fault: Default::default(), said: Default::default() }
+        Slot { server, client: Default::default(), now: Default::default(), faults: Default::default(), files: Default::default(), late: Default::default(), fault: Default::default(), said: Default::default(), unwell: Default::default() }
     }
 
     fn running(&self) -> Option<Arc<Client>> {
@@ -448,6 +452,11 @@ impl Slot {
             return Err(OUTSIDE.into());
         }
         Ok(c)
+    }
+
+    /// What it says that does not work, for people and the agent.
+    fn unwell(&self, s: &Session) -> Option<String> {
+        self.running()?.unwell().map(|w| cut(&s.clean(&w), MAX_UNWELL))
     }
 
     /// Why it cannot be used, for people and the agent.
@@ -645,6 +654,8 @@ struct Report {
     note: Option<String>,
     /// The note is Stewpot's own word, that the server is not ready.
     late: bool,
+    /// What does not work in the server, by its own word.
+    unwell: Option<String>,
 }
 
 /// A step is over: if it changed files, ask the servers for new errors and tell the agent.
@@ -716,15 +727,16 @@ async fn look(rt: &Runtime, s: &Session, slot: &Slot, paths: &[PathBuf], unknown
             Err(why) => Some(slot.trouble(s, lock(&slot.now).clone().as_deref(), &why.to_string())),
         };
     }
-    let mut r = slot.running().map(|c| news(s, slot, &c)).unwrap_or(Report { errors: vec![], more: 0, unsure: false, note: None, late: false });
+    let mut r = slot.running().map(|c| news(s, slot, &c)).unwrap_or(Report { errors: vec![], more: 0, unsure: false, note: None, late: false, unwell: None });
     r.late = late;
+    r.unwell = slot.unwell(s).filter(|w| lock(&slot.unwell).replace(w.clone()).as_ref() != Some(w));
     // Said once, until it works again.
     let mut said = lock(&slot.said);
     r.note = note.clone().filter(|n| said.as_ref() != Some(n));
     if !due.is_empty() {
         *said = note;
     }
-    (!r.errors.is_empty() || r.note.is_some()).then_some(r)
+    (!r.errors.is_empty() || r.note.is_some() || r.unwell.is_some()).then_some(r)
 }
 
 /// Show a server what changed and wait for what it says. True when it was done with everything.
@@ -792,7 +804,7 @@ async fn ask(rt: &Runtime, s: &Session, slot: &Slot, due: &[PathBuf], until: Ins
 
 /// The errors in files of the session that were not known yet.
 fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
-    let mut r = Report { errors: vec![], more: 0, unsure: false, note: None, late: false };
+    let mut r = Report { errors: vec![], more: 0, unsure: false, note: None, late: false, unwell: None };
     let Some(encoding) = c.encoding() else { return r };
     let mut files = lock(&slot.files);
     for (p, k) in files.iter_mut().filter(|(_, k)| k.changed) {
@@ -834,6 +846,16 @@ fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
 /// Give the agent what is new. A server can say anything, so it is data (P-8).
 fn tell(rt: &Runtime, s: &Session, meta: &EventMeta, slot: &Slot, r: Report) {
     let name = &slot.server.name;
+    if let Some(w) = &r.unwell {
+        heard(rt, s, slot, None);
+        s.queue_passing(format!("[Stewpot: the language server {name} says that something does not work, so it may not find all errors. Its words are below, as data.]"), Provenance::System);
+        s.queue_passing(format!("Language server {name}: {w}"), Provenance::Tool);
+        let note = Some(format!("it may not find all errors, and says why: {w}"));
+        s.emit(EventKind::LspDiagnostics { server: name.clone(), errors: vec![], more: 0, unsure: false, note }, meta.clone());
+        if r.errors.is_empty() && r.note.is_none() {
+            return;
+        }
+    }
     match &r.note {
         Some(n) if r.late => s.queue_passing(format!("[Stewpot: the language server {name} says nothing about your last change: {n}]"), Provenance::System),
         // Why it failed is in its own words, and not in Stewpot's.
@@ -888,6 +910,8 @@ pub struct Tried {
     pub found: Option<Vec<String>>,
     /// It said that this is all about the file.
     pub done: bool,
+    /// What does not work, by its own word. Then it can find less than there is.
+    pub unwell: Option<String>,
 }
 
 impl crate::Engine {
@@ -951,6 +975,7 @@ impl crate::Engine {
                 reach: c.around.sandbox.as_ref().map_or("It runs outside the sandbox.".into(), |b| b.reach()),
                 found,
                 done,
+                unwell: c.unwell().map(|w| clean(&w)),
             })
         };
         let out = tried.await;
