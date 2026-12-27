@@ -20,6 +20,7 @@ mod lsp;
 mod guardrails;
 mod masking;
 mod untrusted;
+mod usage;
 mod network;
 mod notifications;
 mod external_agents;
@@ -137,6 +138,28 @@ enum Cmd {
         /// Only sessions in this workspace.
         #[arg(long)]
         workspace: Option<PathBuf>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what waits for you: requests, and work that ended while you were away.
+    Inbox {
+        /// Take a session off the list. Requests stay until they have an answer.
+        #[arg(long, value_name = "SESSION")]
+        seen: Vec<String>,
+        /// Take all sessions off the list that wait for nothing.
+        #[arg(long, conflicts_with = "seen")]
+        all_seen: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what models were used for, and what it cost.
+    Usage(usage::UsageArgs),
+    /// Show what fills the context of a session, by size.
+    Context {
+        /// Session ID.
+        session: String,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -740,7 +763,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     }
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -800,6 +823,9 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Inbox { seen, all_seen, json } => usage::inbox(&common, seen, all_seen, json).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Usage(a) => usage::usage(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Context { session, json } => usage::context(&common, &session, json).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Review(a) => review::review(&common, a).await,
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
         Cmd::Copies { cmd } => copies::copies(&common, cmd).await,

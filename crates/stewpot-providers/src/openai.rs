@@ -203,6 +203,8 @@ pub(crate) struct ChatStreamState {
     usage: Usage,
     model: Option<String>,
     done: bool,
+    /// The service says what a call cost, in US dollars.
+    says_cost: bool,
 }
 
 impl ChatStreamState {
@@ -232,6 +234,13 @@ impl ChatStreamState {
             self.usage.input_tokens = prompt.saturating_sub(cached);
             self.usage.cache_read_tokens = cached;
             self.usage.output_tokens = u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
+            if self.says_cost {
+                let cost = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|c| c.is_finite() && *c >= 0.0);
+                // With a key of the user's own at the maker of the model, that bill comes on top.
+                let own = u.get("is_byok").and_then(Value::as_bool).unwrap_or(false);
+                let there = if own { cost(u.pointer("/cost_details/upstream_inference_cost")) } else { Some(0.0) };
+                self.usage.cost_usd = cost(u.get("cost")).zip(there).map(|(a, b)| a + b);
+            }
         }
         let Some(choice) = v.get("choices").and_then(Value::as_array).and_then(|c| c.first()) else {
             return Ok(false);
@@ -341,7 +350,7 @@ impl ModelProvider for OpenAiProvider {
             builder = builder.bearer_auth(k);
         }
         let resp = http::send(builder, secret).await?;
-        let mut state = ChatStreamState::default();
+        let mut state = ChatStreamState { says_cost: self.base_url.starts_with("https://openrouter.ai/"), ..Default::default() };
         http::read_sse(resp, self.idle_timeout, |ev| state.handle(&ev.data, deltas, secret)).await?;
         state.finish(&req.model)
     }
@@ -351,6 +360,23 @@ impl ModelProvider for OpenAiProvider {
 mod tests {
     use super::*;
     use stewpot_core::provider::ToolDef;
+
+    #[test]
+    fn only_openrouter_is_believed_about_the_cost() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let cost = |says_cost: bool, usage: Value| {
+            let mut s = ChatStreamState { says_cost, ..Default::default() };
+            s.handle(&json!({"choices": [], "usage": usage}).to_string(), &tx, None).unwrap();
+            s.usage.cost_usd
+        };
+        let used = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.25});
+        assert_eq!((cost(true, used.clone()), cost(false, used)), (Some(0.25), None));
+        assert_eq!(cost(true, json!({"prompt_tokens": 10, "cost": 0})), Some(0.0), "a free model");
+        for unknown in [json!({"prompt_tokens": 10}), json!({"cost": -1}), json!({"cost": "0.1"}), json!({"cost": 0.0, "is_byok": true})] {
+            assert_eq!(cost(true, unknown.clone()), None, "{unknown}");
+        }
+        assert_eq!(cost(true, json!({"cost": 0.25, "is_byok": true, "cost_details": {"upstream_inference_cost": 0.5}})), Some(0.75));
+    }
 
     #[test]
     fn body_shape() {

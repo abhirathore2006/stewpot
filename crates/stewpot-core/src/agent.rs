@@ -1067,6 +1067,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
         m.answerable = false;
         m.crashes = 0;
         m.active_at = Some(crate::ids::now());
+        m.unseen = crate::inbox::news(rt, &m, reason);
     }
     s.save_notes();
     lock(&s.live).state = SessionState::Idle;

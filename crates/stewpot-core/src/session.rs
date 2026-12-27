@@ -99,6 +99,12 @@ pub struct SessionMeta {
     /// When its last turn started or ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<String>,
+    /// How its last turn ended, when nobody was looking, until a new one begins. Not for subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<String>,
+    /// In a fork: events up to this one were copied from its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<u64>,
 }
 
 /// Longest title of a session, in characters.
@@ -108,6 +114,7 @@ impl SessionMeta {
     /// A turn began with these words.
     pub(crate) fn began(&mut self, text: &str) {
         self.active_at = Some(crate::ids::now());
+        self.unseen = None;
         if self.title.is_none() {
             let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
             self.title = (!line.is_empty()).then(|| if line.chars().count() > TITLE { line.chars().take(TITLE - 1).chain(['…']).collect() } else { line.into() });

@@ -3202,3 +3202,173 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
     assert!(go("session/list", json!({})).await.unwrap()["sessions"].as_array().unwrap().is_empty());
     assert_eq!(go("events/read", json!({"session_id": ann, "from_seq": 1})).await.unwrap_err().kind(), ErrorCode::NotFound);
 }
+
+// ------------------------------------------------------------------ use, context and inbox
+
+impl H {
+    /// What happens in a session from now on.
+    async fn follow(&self, id: &str) {
+        let last = self.call("session/get", json!({"session_id": id})).await.unwrap()["last_seq"].as_u64().unwrap();
+        self.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.unwrap();
+    }
+}
+
+async fn used(h: &H, params: Value) -> UsageGetResult {
+    serde_json::from_value(h.call("usage/get", params).await.unwrap()).unwrap()
+}
+
+fn all_calls(u: &UsageGetResult) -> u32 {
+    u.rows.iter().map(|r| r.calls).sum()
+}
+
+#[tokio::test]
+async fn every_model_call_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![
+        call("c1", "core__agent", json!({"task": "count the files"})),
+        Message::assistant_text("2"),
+        Message::assistant_text("two"),
+    ]);
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "how many files?").await;
+    let u = used(&h, json!({})).await;
+    // Two of the session and one of its subagent, though the session's own total has that as well.
+    assert_eq!((all_calls(&u), u.unreadable), (3, 0), "{u:?}");
+    for r in &u.rows {
+        assert_eq!((r.model.as_str(), r.purpose, r.unpriced, r.usage.cost_usd), ("fake/m1", Some(ModelCallPurpose::Turn), r.calls, None));
+    }
+    assert_eq!(u.rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>(), 45);
+    assert_eq!(u.sessions.iter().map(|s| s.calls).collect::<Vec<_>>(), [2, 1]);
+
+    // A fork has the log of its parent, which used that.
+    let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    assert_eq!(all_calls(&used(&h, json!({})).await), 3);
+    h.follow(&fork).await;
+    h.turn(&fork, "and now?").await;
+    assert_eq!(all_calls(&used(&h, json!({})).await), 4);
+    // Also one from before it was written down how much was copied, and after a restart.
+    h.call("session/close", json!({"session_id": fork})).await.unwrap();
+    drop(h);
+    let at = dir.path().join(format!("data/sessions/{fork}/meta.json"));
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    assert!(meta.as_object_mut().unwrap().remove("copied").is_some());
+    std::fs::write(&at, meta.to_string()).unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    assert_eq!(all_calls(&used(&h, json!({})).await), 4);
+
+    // What a deleted subagent used still counts where it was reported.
+    let subagent = u.sessions[1].session_id.clone();
+    h.call("session/delete", json!({"session_id": subagent})).await.unwrap();
+    let left = used(&h, json!({})).await;
+    assert_eq!((all_calls(&left), left.rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>()), (4, 60), "{left:?}");
+}
+
+#[tokio::test]
+async fn use_is_told_by_day_and_only_to_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let id = h.create(json!({})).await;
+    let at = h.turn(&id, "hi").await.iter().find(|e| matches!(e.kind, EventKind::UsageUpdated { .. })).unwrap().ts.clone();
+    let day = |u: UsageGetResult| u.rows[0].day.clone();
+    assert_eq!(day(used(&h, json!({})).await), at[..10]);
+    // Where the clock is ahead it may be tomorrow, and where it is behind yesterday.
+    let (ahead, behind) = (day(used(&h, json!({"utc_offset_minutes": 14 * 60})).await), day(used(&h, json!({"utc_offset_minutes": -12 * 60})).await));
+    assert!(behind.as_str() <= &at[..10] && at[..10] <= *ahead && behind != ahead, "{behind} {ahead}");
+    assert_eq!(all_calls(&used(&h, json!({"since": "2999-01-01T00:00:00Z"})).await), 0);
+    assert_eq!(all_calls(&used(&h, json!({"since": "2020-01-01T00:00:00Z", "until": "2021-01-01T00:00:00Z"})).await), 0);
+    assert_eq!(all_calls(&used(&h, json!({"workspace": "/somewhere/else"})).await), 0);
+    assert_eq!(all_calls(&used(&h, json!({"workspace": h.ws})).await), 1);
+    for wrong in [json!({"since": "yesterday"}), json!({"utc_offset_minutes": i32::MAX}), json!({"utc_offset_minutes": 5000}), json!({"owner": "x"})] {
+        assert_eq!(h.call("usage/get", wrong.clone()).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{wrong}");
+    }
+    let other = ClientCtx { owner: "other".into(), ..h.client.clone() };
+    let theirs: UsageGetResult = serde_json::from_value(h.engine.handle(&other, "usage/get", json!({})).await.unwrap()).unwrap();
+    assert!(theirs.rows.is_empty() && theirs.sessions.is_empty());
+    for m in ["context/get", "inbox/seen"] {
+        let p = if m == "inbox/seen" { json!({"sessions": [id]}) } else { json!({"session_id": id}) };
+        assert_eq!(h.engine.handle(&other, m, p).await.unwrap_err().kind(), ErrorCode::NotFound, "{m}");
+    }
+}
+
+#[tokio::test]
+async fn a_context_is_shown_by_size_and_not_by_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+    std::fs::write(dir.path().join("ws/big.txt"), "SECRET-WORD and more\n".repeat(300)).unwrap();
+    let mut h = harness_at(dir.path(), Model::scripted(vec![call("r", "core__read", json!({"path": "big.txt"}))]), false);
+    let id = h.create(json!({"system_prompt": "x\n\n<instructions origin=\"AGENTS.md\">\nBe brief.\n</instructions>\n"})).await;
+    h.turn(&id, "read it").await;
+    let raw = h.call("context/get", json!({"session_id": id})).await.unwrap();
+    assert!(!raw.to_string().contains("SECRET-WORD") && !raw.to_string().contains("brief"));
+    let c: ContextGetResult = serde_json::from_value(raw).unwrap();
+    let part = |c: &ContextGetResult, k: ContextPartKind, name: Option<&str>| c.parts.iter().find(|p| p.kind == k && p.name.as_deref() == name).map_or(0, |p| p.tokens);
+    assert!(part(&c, ContextPartKind::Results, Some("core.read")) >= 1200, "{c:?}");
+    assert!(part(&c, ContextPartKind::Instructions, Some("AGENTS.md")) > 0 && part(&c, ContextPartKind::Tools, Some("core")) > 100);
+    assert!(part(&c, ContextPartKind::System, None) > 50 && part(&c, ContextPartKind::Messages, None) > 0 && part(&c, ContextPartKind::Answers, None) > 0);
+    assert_eq!((c.tokens, c.last_call, c.open, c.compact_at.is_some()), (c.parts.iter().map(|p| p.tokens).sum(), Some(10), true, true));
+    // Closed, nobody knows its tools.
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    drop(h);
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let c: ContextGetResult = serde_json::from_value(h.call("context/get", json!({"session_id": id})).await.unwrap()).unwrap();
+    assert!(!c.open && c.compact_at.is_none() && !c.parts.iter().any(|p| p.kind == ContextPartKind::Tools) && part(&c, ContextPartKind::Results, Some("core.read")) >= 1200);
+}
+
+async fn inbox(h: &H) -> Vec<(InboxKind, String, u32, Option<String>)> {
+    let l: InboxListResult = serde_json::from_value(h.call("inbox/list", json!({})).await.unwrap()).unwrap();
+    l.items.into_iter().map(|i| (i.kind, i.session.session_id.0, i.approvals, i.reason)).collect()
+}
+
+#[tokio::test]
+async fn the_inbox_has_what_waits_what_failed_and_what_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|r| match last_text(r) {
+        t if t.contains("wait") => call("w", "core__edit", edit()),
+        t if t.contains("delegate") => call("d", "core__agent", json!({"task": "count"})),
+        _ => Message::assistant_text("done"),
+    });
+    let mut h = harness_at(dir.path(), model.clone(), true);
+    let done = h.create(json!({})).await;
+    h.turn(&done, "delegate").await;
+    let failed = h.create(json!({"budgets": {"max_tokens": 1}})).await;
+    h.turn(&failed, "go").await;
+    h.turn(&failed, "go").await;
+    let waits = h.create(json!({"mode": "manual"})).await;
+    h.call("turn/send", json!({"session_id": waits, "text": "wait"})).await.unwrap();
+    h.until(20, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    // Nothing of the subagent: whoever started it has heard.
+    let budget = Some("budget".to_string());
+    assert_eq!(inbox(&h).await, [(InboxKind::Waiting, waits.clone(), 1, None), (InboxKind::Failed, failed.clone(), 0, budget), (InboxKind::Finished, done.clone(), 0, Some("end_turn".into()))]);
+
+    // Looking at it does not answer a request.
+    h.call("inbox/seen", json!({"sessions": [waits, failed]})).await.unwrap();
+    assert_eq!(inbox(&h).await.iter().map(|i| i.1.as_str()).collect::<Vec<_>>(), [waits.as_str(), done.as_str()]);
+    h.call("turn/interrupt", json!({"session_id": waits})).await.unwrap();
+    h.until(20, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert_eq!(inbox(&h).await.len(), 1, "the user stopped it, and knows");
+
+    // Seen in another program while the service has the session open.
+    let other = harness_at(dir.path(), model.clone(), false);
+    other.call("inbox/seen", json!({"sessions": [done]})).await.unwrap();
+    assert!(inbox(&other).await.is_empty() && inbox(&h).await.is_empty());
+    h.turn(&done, "more").await;
+    assert_eq!((inbox(&other).await.len(), inbox(&h).await.len()), (1, 1), "what ended after that is new");
+    drop(other);
+
+    // It stays over a restart, and goes when it is looked at while it ends or gets new work.
+    drop(h);
+    let mut h = harness_at(dir.path(), model.clone(), true);
+    assert_eq!(inbox(&h).await.len(), 1);
+    h.call("session/resume", json!({"session_id": done})).await.unwrap();
+    h.follow(&done).await;
+    h.call("notification/watching", json!({"session_id": done})).await.unwrap();
+    h.turn(&done, "more").await;
+    assert!(inbox(&h).await.is_empty());
+    drop(h);
+    // Without the service, whoever started the work is there.
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    assert!(inbox(&h).await.is_empty());
+}

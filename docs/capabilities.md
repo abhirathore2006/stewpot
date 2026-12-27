@@ -34,6 +34,7 @@ code and its tests on 27 December 2026.
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
+| [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -48,8 +49,8 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 473** | **337** | **16** | **87** | **33** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 3 | 2 |
+| **All 477** | **341** | **16** | **88** | **32** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -365,7 +366,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-4 | Built | `openai::streams_text_with_usage` |
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
-| CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. No method shows the context (CLD-58) |
+| CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. The context is shown by size, not by content: `longrun::a_context_is_shown_by_size_and_not_by_content` |
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
@@ -617,6 +618,17 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | WEB-9 | Built | `web-theme::the choice is there before the page is, and follows the system when it is left to it` |
 | WEB-10 | Built | `web-theme::the pages of the desktop app have the same colours`, `desktop-app::the_menu_and_the_look_use_names_that_the_page_knows`, `desktop-app::the_look_is_one_of_the_names_or_nothing`, `desktop-app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `desktop-smoke::a hostile page in the place of a Stewpot gets nothing`. The menu of the app is on macOS only |
 
+## Usage and inbox
+
+What each asks for: [requirements.md](requirements.md#usage-and-inbox). How it is used: [usage.md](usage.md).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| USE-1 | Built | `longrun::every_model_call_counts_once`, `longrun::use_is_told_by_day_and_only_to_its_owner`, `web-logic::use is added up, and days without any are there` |
+| USE-2 | Built | `openai-provider::only_openrouter_is_believed_about_the_cost`, `cli-usage::a_cost_says_what_is_missing`, `web-logic::use is added up, and days without any are there` |
+| USE-3 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content` |
+| USE-4 | Built | `longrun::the_inbox_has_what_waits_what_failed_and_what_is_done` |
+
 ## Language servers
 
 What each asks for: [requirements.md](requirements.md#language-servers). How it works: [language-servers.md](language-servers.md).
@@ -836,7 +848,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy. In the web app and the desktop app: `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser`; not in the terminal interface |
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
-| CLD-58 | Missing |  |
+| CLD-58 | Partial | `longrun::a_context_is_shown_by_size_and_not_by_content`. Sizes, not contents, and no part can be pinned or left out |
 | CLD-59 | Missing |  |
 | CLD-60 | Built | `cli::hooks_of_a_project_are_approved_by_hand`, `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 
@@ -844,6 +856,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | Name | File |
 | --- | --- |
+| openai-provider | [crates/stewpot-providers/src/openai.rs](../crates/stewpot-providers/src/openai.rs) |
+| cli-usage | [crates/stewpot-cli/src/usage.rs](../crates/stewpot-cli/src/usage.rs) |
 | checks | [crates/stewpot-core/tests/checks.rs](../crates/stewpot-core/tests/checks.rs) |
 | checks-words | [crates/stewpot-core/src/checks.rs](../crates/stewpot-core/src/checks.rs) |
 | setup | [crates/stewpot-core/tests/setup.rs](../crates/stewpot-core/tests/setup.rs) |

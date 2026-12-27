@@ -468,6 +468,8 @@ impl Ui {
         if e.session_id.0 == self.app.info.session {
             if let Some(reason) = self.turn.as_mut().and_then(|t| t.event(&e)) {
                 self.ended(&reason);
+                // Whoever reads this has seen it. An older service has no such list.
+                let _ = self.call("inbox/seen", json!({"sessions": [e.session_id]})).await;
             }
         }
     }

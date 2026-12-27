@@ -188,3 +188,14 @@ test("what was written while a message was on its way stays", () => {
   assert.equal(L.rest('Fix it\nand test it', 'Fix it'), 'and test it');
   assert.equal(L.rest('Something else', 'Fix it'), 'Something else');
 });
+
+test("use is added up, and days without any are there", () => {
+  const row = (day, model, n, cost, unpriced = 0) => ({ day, model, workspace: '/a', calls: 1, unpriced, usage: { ...usage(n), ...(cost !== undefined && { cost_usd: cost }) } });
+  const rows = [row('2026-01-03', 'a/x', 9, 0.5), row('2026-01-01', 'a/x', 9, 0.25), row('2026-01-01', 'a/y', 99, 0.1)], now = new Date(2026, 0, 3, 12);
+  assert.deepEqual(L.sumUse(rows, (r) => r.model).map((s) => [s.name, s.calls, s.usage.cost_usd]), [['a/x', 2, 0.75], ['a/y', 1, 0.1]]);
+  const days = L.byDay(rows, 4, now);
+  assert.deepEqual([days.unit, days.list.map((d) => [d.day, d.value]), days.most], ['cost', [['2025-12-31', 0], ['2026-01-01', 0.35], ['2026-01-02', 0], ['2026-01-03', 0.5]], 0.5]);
+  // With one price missing, dollars would show too little.
+  assert.equal(L.byDay([...rows, row('2026-01-02', 'b/z', 9, undefined, 1)], 4, now).unit, 'tokens');
+  assert.deepEqual([L.sumUse([], () => ''), L.byDay([], 1, now).most], [[], 0]);
+});

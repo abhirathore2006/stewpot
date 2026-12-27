@@ -176,6 +176,8 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         external_agent: None,
         title: None,
         active_at: None,
+        unseen: None,
+        copied: None,
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;

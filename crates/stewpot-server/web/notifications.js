@@ -114,6 +114,7 @@ let watching = null, saidAt = 0;
 function sayWatching() {
   const [, name, id] = location.hash.split('/');
   const now = name === 'session' && id && !document.hidden && document.hasFocus() ? decodeURIComponent(id) : null;
+  if (now) sawSession(now);
   if (now === watching && (!now || Date.now() - saidAt < 20000)) return;
   watching = now;
   saidAt = Date.now();

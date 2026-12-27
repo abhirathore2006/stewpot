@@ -438,6 +438,8 @@ impl Client {
                         }
                     }
                 }
+                // Whoever reads this has seen it. An older service has no such list.
+                let _ = self.try_call("inbox/seen", json!({"sessions": [e.session_id]})).await;
                 return Ok(reason);
             }
         }

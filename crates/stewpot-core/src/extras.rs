@@ -71,6 +71,8 @@ pub struct LongRun {
     pub(crate) notifications: crate::notifications::NotificationState,
     /// Incoming webhooks.
     pub(crate) webhooks: crate::webhooks::WebhookState,
+    /// What sessions used, as their logs were when it was last asked.
+    pub(crate) usage: Mutex<HashMap<SessionId, crate::usage::Read>>,
 }
 
 /// Harness tools enabled by the session's flags.

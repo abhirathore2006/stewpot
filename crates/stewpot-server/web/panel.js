@@ -359,15 +359,15 @@ function detailsTab(id, ctx) {
   const get = (method, params) => (knows(method) ? call(method, params).catch(() => null) : Promise.resolve(null));
   const slow = seldom(async () => { const [policy, config, tools] = await Promise.all([get('policy/get', { session_id: id }), get('config/explain', { session_id: id }), get('tool/list', { session_id: id })]); return { policy, config, tools: tools?.tools?.map((t) => t.name) }; });
   const load = async () => {
-    const [info, tasks, timers, rest] = await Promise.all([call('session/get', { session_id: id }), get('task/list', { session_id: id }), get('timer/list', { session_id: id }), slow()]);
+    const [info, tasks, timers, rest, context] = await Promise.all([call('session/get', { session_id: id }), get('task/list', { session_id: id }), get('timer/list', { session_id: id }), slow(), get('context/get', { session_id: id })]);
     await readLog(id);
     const ev = logOf(id).events, last = (t) => ev.findLast((e) => e.type === t);
-    return { info, tasks: tasks?.tasks || [], timers: timers?.timers || [], ...rest, started: last('session.started'), checks: last('checks.finished'), setup: last('setup.finished'), used: last('usage.updated')?.total };
+    return { info, context, tasks: tasks?.tasks || [], timers: timers?.timers || [], ...rest, started: last('session.started'), checks: last('checks.finished'), setup: last('setup.finished'), used: last('usage.updated')?.total };
   };
   const view = drawn(node, load, draw);
   const again = () => view.again(true);
   const TASK = { working: 'Runs', input_required: 'Waits for an answer', completed: 'Done', failed: 'Failed', cancelled: 'Stopped', lost: 'Lost when Stewpot ended' };
-  function draw({ info, tasks, timers, policy, config, tools, started, checks, setup, used }) {
+  function draw({ info, context, tasks, timers, policy, config, tools, started, checks, setup, used }) {
     const one = (name, ...value) => value.some(Boolean) && el('div', null, el('dt', null, name), el('dd', { class: 'wrap' }, value));
     const b = started?.budgets || {}, limits = [b.max_cost_usd && `$${b.max_cost_usd}`, b.max_tokens && tokens(b.max_tokens), b.max_wall_secs && lasted(b.max_wall_secs * 1000), b.max_steps_per_turn && `${b.max_steps_per_turn} steps a turn`, b.max_turns && plural(b.max_turns, 'turn')].filter(Boolean);
     const output = async (t) => {
@@ -399,6 +399,7 @@ function detailsTab(id, ctx) {
         info.copy && option('copies', 'See its copy', 'What it changed there, and bring it back into the project.', () => { location.hash = `#/copy/${encodeURIComponent(info.copy.copy_id)}`; }),
         info.state !== 'closed' && may('send_turns') && option('close', 'Close it', 'Stops what runs. You can open it again by writing to it.', async () => { if (info.state !== 'running' || await ask({ title: 'Close this session?', body: el('p', null, 'It is still working. What it does now is stopped.'), action: 'Close it', danger: true })) { await call('session/close', { session_id: id }); ctx.began(); await again(); } }),
         may('manage_config') && knows('session/delete') && option('trash', 'Delete it', 'Its conversation and log are gone for good. Files stay as they are.', () => remove(info), 'bad'))),
+      context && el('details', { 'data-key': 'context' }, el('summary', null, `What fills its context: about ${tokens(context.tokens)}`), contextParts(context)),
       policy && el('details', { 'data-key': 'rules' }, el('summary', null, `Rules: ${policy.deny.length} deny, ${policy.allow.length} allow`), el('h4', null, 'Never'), policy.deny.length ? pathList(policy.deny, 'Deny rules') : el('p', { class: 'quiet small' }, 'None'), el('h4', null, 'Without asking'), policy.allow.length ? pathList(policy.allow, 'Allow rules') : el('p', { class: 'quiet small' }, 'None')),
       tools?.length > 0 && el('details', { 'data-key': 'tools' }, el('summary', null, plural(tools.length, 'tool')), pathList(tools.map(toolName), 'Tools')),
       config && (config.items.length > 0 || config.skipped.length > 0) && el('details', { 'data-key': 'config' }, el('summary', null, `Loaded: ${plural(config.items.length, 'item')} of configuration${config.skipped.length ? `, ${config.skipped.length} left out` : ''}`), pathList(config.items.map((i) => `${i.kind} ${i.name}, from ${short(i.origin)}${i.note ? ` (${i.note})` : ''}`), 'Loaded'), config.skipped.length > 0 && [el('h4', null, 'Left out'), pathList(config.skipped.map((i) => `${i.kind} ${i.name}: ${i.note || short(i.origin)}`), 'Left out')]),

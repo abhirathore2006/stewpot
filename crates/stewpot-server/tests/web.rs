@@ -42,6 +42,7 @@ const SCRIPTS: [(&str, &str); 18] = [
     ("/trace.js", include_str!("../web/trace.js")),
     ("/panel.js", include_str!("../web/panel.js")),
     ("/session.js", include_str!("../web/session.js")),
+    ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),

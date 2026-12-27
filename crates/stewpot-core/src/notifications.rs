@@ -417,7 +417,7 @@ pub(crate) fn watching(rt: &Runtime, client: &str, session: Option<SessionId>) {
     }
 }
 
-fn is_watched(rt: &Runtime, id: &SessionId) -> bool {
+pub(crate) fn is_watched(rt: &Runtime, id: &SessionId) -> bool {
     lock(&rt.longrun.notifications.watched).values().any(|(s, at)| s == id && at.elapsed() < WATCHED)
 }
 

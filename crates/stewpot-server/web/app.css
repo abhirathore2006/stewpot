@@ -632,3 +632,23 @@ dt { font-weight: 600; margin-bottom: .125rem; }
 .you:has(img, button) { display: grid; gap: .5rem; }
 .you img { max-width: 100%; max-height: 16rem; min-width: 3rem; min-height: 3rem; border-radius: 6px; background: var(--paper); }
 .you .quiet, .you button.plain { color: inherit; justify-self: start; }
+
+/* What was used, and what fills a context. */
+.roomy > * + * { margin-top: 1.25rem; }
+.roomy > section > h2 { margin-bottom: .625rem; }
+.use-days { margin: 0; display: grid; gap: .375rem; }
+.use-days ol { list-style: none; margin: 0; padding: 0; height: 9rem; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--border); }
+.use-days li { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.use-days li:hover { background: var(--hover); }
+.use-bar { width: 100%; background: var(--bar-model); border-radius: 3px 3px 0 0; }
+.use-ends { display: flex; justify-content: space-between; }
+.use { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.use th, .use td { text-align: left; padding: .5rem .75rem .5rem 0; vertical-align: top; }
+.use tbody th { font-weight: 400; overflow-wrap: anywhere; min-width: 9rem; }
+.use tbody tr { border-top: 1px solid var(--line); }
+.use .num { text-align: right; white-space: nowrap; }
+.context-parts { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .5rem; }
+.context-parts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .125rem .75rem; align-items: baseline; }
+.part-bar { grid-column: 1 / -1; height: 4px; min-width: 2px; border-radius: 2px; background: var(--bar-model); }
+.count.done { background: var(--side-on); color: var(--on-rim); }
+@media (forced-colors: active) { .use-bar, .part-bar { forced-color-adjust: none; } }

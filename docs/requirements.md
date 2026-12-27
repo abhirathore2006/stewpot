@@ -666,6 +666,15 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |WEB-9 |The chosen theme MUST be there before the page is drawn. |
 |WEB-10 |The desktop app MUST have the same look, a menu with the usual commands and keys, and no new way for a page to reach the computer. |
 
+## Usage and inbox
+
+|ID |Requirement |
+|---|---|
+|USE-1 |What models used MUST be shown by day, project, agent, model and kind of work, from the logs, with every model call counted once. |
+|USE-2 |A cost MUST only be shown as known when it is. Where a price is missing, the sum MUST say so. |
+|USE-3 |What fills a session's context SHOULD be shown by size, without its contents. |
+|USE-4 |What waits for the user, what failed and what is finished MUST be in one list. What the user has looked at MUST leave it on every device, and an open request MUST stay. |
+
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.
 |ID |Requirement |

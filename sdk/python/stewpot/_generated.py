@@ -803,6 +803,59 @@ ContentBlock = Union[
 ]
 
 
+class _ContextGetResultOptional(TypedDict, total=False):
+    #: From this estimate on the conversation is summarised, if that is on. Tools do not count for it.
+    compact_at: Optional[int]
+
+    #: What the provider counted for the last call: everything that went in.
+    last_call: Optional[int]
+
+
+class ContextGetResult(_ContextGetResultOptional):
+    """`context/get` result: what the next request to the model would hold, by size. Contents are not in it."""
+
+    #: The parts, in the order they are sent.
+    parts: List[ContextPart]
+
+    #: All parts together, in estimated tokens (four characters each).
+    tokens: int
+
+    #: False when the session is not open. Then its tools are not known, and not in the parts.
+    open: bool
+
+
+class _ContextPartOptional(TypedDict, total=False):
+    #: Which one: the file of instructions, the tool, or the MCP server of the tools.
+    name: Optional[str]
+
+
+class ContextPart(_ContextPartOptional):
+    """One part of a context."""
+
+    #: What it is.
+    kind: ContextPartKind
+
+    #: Estimated tokens.
+    tokens: int
+
+    #: How many there are, such as tools of a server or results of a tool.
+    count: int
+
+
+# Kinds of parts of a context.
+ContextPartKind = Literal[
+    "system",  # Stewpot's own words, skills, memory, and what the caller added.
+    "instructions",  # A file of instructions.
+    "tools",  # Descriptions of tools.
+    "messages",  # What was said to the agent, and summaries of earlier turns.
+    "files",  # Pictures and PDFs.
+    "answers",  # What the model said.
+    "thinking",  # What it thought.
+    "calls",  # The calls it made.
+    "results",  # What tools gave back.
+]
+
+
 class _CopyApplyParamsOptional(TypedDict, total=False):
     #: Only these files. Empty means all.
     files: List[str]
@@ -2581,6 +2634,52 @@ class GuardrailsTryResult(TypedDict):
 
     #: What they would decide. For a session, the first 500 places where one finds or skips something.
     tried: List[GuardTried]
+
+
+class _InboxItemOptional(TypedDict, total=False):
+    #: Requests that wait for permission.
+    approvals: int
+
+    #: Questions that wait for an answer.
+    questions: int
+
+    #: How its last turn ended, such as `end_turn`, `budget` or `error`.
+    reason: Optional[str]
+
+
+class InboxItem(_InboxItemOptional):
+    """One session that has something for the user."""
+
+    #: Why it is here.
+    kind: InboxKind
+
+    #: The session.
+    session: SessionInfo
+
+    #: Since when, RFC 3339.
+    at: str
+
+
+# Why a session is in the inbox.
+InboxKind = Literal[
+    "waiting",  # It waits for permission or an answer.
+    "failed",  # Its last turn did not end well, and nobody has looked at it.
+    "finished",  # Its last turn is over, and nobody has looked at it.
+]
+
+
+class InboxListResult(TypedDict):
+    """`inbox/list` result: what is waiting for the user, in one list."""
+
+    #: Sessions that wait for an answer first, then what failed, then what is finished. Newest first.
+    items: List[InboxItem]
+
+
+class InboxSeenParams(TypedDict):
+    """`inbox/seen` parameters."""
+
+    #: The sessions that were looked at. What waits for an answer stays until it has one.
+    sessions: List[SessionId]
 
 
 class _InitializeParamsOptional(TypedDict, total=False):
@@ -5007,6 +5106,91 @@ class Usage(_UsageOptional):
     output_tokens: int
 
 
+class UsageGetParams(TypedDict, total=False):
+    """`usage/get` parameters."""
+
+    #: From this moment on, RFC 3339. Without it, the last 30 days.
+    since: Optional[str]
+
+    #: Before this moment, RFC 3339.
+    until: Optional[str]
+
+    #: Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent.
+    utc_offset_minutes: int
+
+    #: Only sessions of this workspace.
+    workspace: Optional[str]
+
+
+class UsageGetResult(TypedDict):
+    """`usage/get` result. Every model call counts once: what a subagent used is in its own rows, not again
+    with the session that started it, and what a fork took over from its parent is not in the fork's.
+    """
+
+    #: Use by day, workspace, agent, model and purpose, newest day first.
+    rows: List[UsageRow]
+
+    #: The sessions that used most, at most 50. Subagents are listed by themselves.
+    sessions: List[UsageSession]
+
+    #: Sessions whose log could not be read. Their use is missing here.
+    unreadable: int
+
+
+class _UsageRowOptional(TypedDict, total=False):
+    #: The agent that worked, if it has a name.
+    agent: Optional[str]
+
+    #: What the calls were for. Absent in older logs and for external agents.
+    purpose: Optional[ModelCallPurpose]
+
+
+class UsageRow(_UsageRowOptional):
+    """Use of one model on one day, for one kind of work."""
+
+    #: The day, as YYYY-MM-DD in the reader's time.
+    day: str
+
+    #: Workspace of the sessions.
+    workspace: str
+
+    #: Model, as `provider/model`. An external agent that does not name its model is `external/NAME`.
+    model: str
+
+    #: Tokens, and the cost of the calls whose price is known.
+    usage: Usage
+
+    #: Number of calls. An external agent reports a whole turn as one.
+    calls: int
+
+    #: Calls whose price is not known. The cost does not have them.
+    unpriced: int
+
+
+class _UsageSessionOptional(TypedDict, total=False):
+    #: Name or title.
+    title: Optional[str]
+
+
+class UsageSession(_UsageSessionOptional):
+    """What one session used in the time asked for."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Workspace.
+    workspace: str
+
+    #: Tokens and known cost.
+    usage: Usage
+
+    #: Number of calls.
+    calls: int
+
+    #: Calls whose price is not known.
+    unpriced: int
+
+
 class WebhookInfo(TypedDict):
     """The webhook address that is set, without the parts that may be secret."""
 
@@ -5173,6 +5357,7 @@ METHODS: Dict[str, MethodSpec] = {
     "attachment/read": MethodSpec("AttachmentReadParams", "AttachmentReadResult", "read_events"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
+    "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
     "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
     "copy/diff": MethodSpec("CopyDiffParams", "CopyDiffResult", "read_events"),
     "copy/discard": MethodSpec("CopyDiscardParams", "Empty", "manage_config"),
@@ -5185,6 +5370,8 @@ METHODS: Dict[str, MethodSpec] = {
     "file/read": MethodSpec("FileRef", "FileReadResult", "send_turns"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "guardrails/try": MethodSpec("GuardrailsTryParams", "GuardrailsTryResult", "read_events"),
+    "inbox/list": MethodSpec("Empty", "InboxListResult", "read_events"),
+    "inbox/seen": MethodSpec("InboxSeenParams", "Empty", "send_turns"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
     "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
@@ -5244,6 +5431,7 @@ METHODS: Dict[str, MethodSpec] = {
     "turn/steer": MethodSpec("TurnSteerParams", "Empty", "send_turns"),
     "untrusted/forget": MethodSpec("UntrustedForgetParams", "UntrustedListResult", "manage_config"),
     "untrusted/list": MethodSpec("UntrustedListParams", "UntrustedListResult", "read_events"),
+    "usage/get": MethodSpec("UsageGetParams", "UsageGetResult", "read_events"),
 }
 
 #: Parameter type of every notification the core sends.
@@ -5370,6 +5558,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["context/get"], params: SessionRef
+    ) -> ContextGetResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["copy/apply"], params: CopyApplyParams
     ) -> CopyApplyResult: ...
 
@@ -5427,6 +5620,16 @@ class TypedRequests:
     async def request(
         self, method: Literal["guardrails/try"], params: Optional[GuardrailsTryParams] = None
     ) -> GuardrailsTryResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["inbox/list"], params: Optional[Empty] = None
+    ) -> InboxListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["inbox/seen"], params: InboxSeenParams
+    ) -> Empty: ...
 
     @overload
     async def request(
@@ -5722,6 +5925,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["untrusted/list"], params: Optional[UntrustedListParams] = None
     ) -> UntrustedListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["usage/get"], params: Optional[UsageGetParams] = None
+    ) -> UsageGetResult: ...
 
     @overload
     async def request(self, method: str, params: Any = None) -> Any: ...

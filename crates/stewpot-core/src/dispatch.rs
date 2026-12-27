@@ -322,6 +322,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
         }
         m if m.starts_with("notification/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
+        "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
+        "inbox/list" => ok(crate::inbox::list(rt, client)),
+        "inbox/seen" => {
+            crate::inbox::seen(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
         "notification/list" => ok(crate::notifications::list(rt, &client.owner)),
         "notification/set" => ok(crate::notifications::set(rt, &client.owner, params(p)?).await?),
         "notification/test" => {
@@ -595,6 +602,8 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         external_agent: None,
         title: None,
         active_at: None,
+        unseen: None,
+        copied: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -697,6 +706,7 @@ async fn fork_from(
     meta.crashes = 0;
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
+    (meta.unseen, meta.copied) = (None, None);
     let mut prepared = None;
     if own_copy {
         let from = meta.copy.as_ref().map_or(meta.workspace.clone(), |c| c.path.clone());
@@ -728,6 +738,7 @@ async fn fork_from(
             EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() },
         );
     }
+    lock(&s.meta).copied = Some(s.log.last_seq());
     crate::agent::recover(&s, crate::agent::Cut::Fork);
     // An older log implies marks without holding them.
     let read: Vec<Event> = events.iter().filter(|e| e.seq <= upto).cloned().collect();
@@ -810,6 +821,8 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         external_agent: None,
         title: None,
         active_at: None,
+        unseen: None,
+        copied: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));
