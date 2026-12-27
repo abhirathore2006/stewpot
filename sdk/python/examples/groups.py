@@ -188,6 +188,16 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     marked = (await client.untrusted.list(workspace=workspace))["files"]
     if marked and await ask(f"Trust {', '.join(marked)}?"):
         await client.untrusted.forget(workspace, files=marked)
+    # -- attempts
+    usual = models["default"]
+    started = await client.attempts.start(session={"workspace": workspace}, text="Say hello", attempts=[{"model": usual}, {"model": usual}])
+    for a in (await client.attempts.get(started["attempts_id"]))["attempts"]:
+        session_id = a["session"]["session_id"]
+        differs = await client.attempts.diff(attempts_id=started["attempts_id"], session_id=session_id)
+        print(f"attempt {a['nth']} with {a['model']}: {len(differs['files'])} files changed")
+        # `client.copies.apply` would bring its changes back. Here all of them go.
+        await client.sessions.close(session_id)
+        await client.copies.discard(a["session"]["copy"]["copy_id"], unmerged=True)
     # --
     await session.interrupt()
     await session.delete()

@@ -105,7 +105,7 @@ class ConformanceTests(Pot):
             await example(client, str(self.ws.resolve()), ask)
         # What an edit would do was shown, and what each group gave was printed.
         self.assertIn("+good morning", asked[0])
-        for part in ("Hello.", "app.price: ok", "+good morning", "menu.pdf", "look again", "Greeting <h1>good morning</h1>", "gardener: idle", "nightly", "[REDACTED email]"):
+        for part in ("Hello.", "app.price: ok", "+good morning", "menu.pdf", "look again", "Greeting <h1>good morning</h1>", "gardener: idle", "nightly", "attempt 2 with fake/fake-model: 0 files changed", "[REDACTED email]"):
             self.assertIn(part, out.getvalue())
         self.assertEqual([x for x in (await client.sessions.list())["sessions"] if x.get("name") == "greeting"], [])
 

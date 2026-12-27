@@ -439,7 +439,29 @@ const Logic = (() => {
     return { unit, list, most: Math.max(0, ...list.map((d) => d.value)) };
   }
 
+  // ---------------------------------------------------------------- attempts at one task
+  const ATTEMPT_ENDS = { end_turn: 'Done', budget: 'Stopped at its limit', interrupted: 'Stopped', error: 'Ended with an error', stuck: 'Went in circles', paused: 'Stopped after refused calls', shutdown: 'Interrupted by a restart' };
+  /** What an attempt does or how it ended. The class is that of a session's state. */
+  function attemptState(a) {
+    if (a.problem) return { cls: 'bad', text: `Did not begin: ${a.problem}` };
+    if (a.session.state === 'waiting') return { cls: 'waiting', text: 'Waiting for you' };
+    if (a.session.state === 'running') return { cls: 'running', text: 'Working' };
+    const e = a.result?.ended;
+    return { cls: e && e !== 'end_turn' ? 'bad' : 'idle', text: e ? (Object.hasOwn(ATTEMPT_ENDS, e) ? ATTEMPT_ENDS[e] : `Ended: ${e}`) : 'Did not begin' };
+  }
+  const fileDid = (f, other) => ({ create: other ? 'only here' : 'new', replace: other ? 'differs' : 'changed', remove: other ? 'only in the other' : 'removed' })[f.action] || 'changed';
+  const changedLines = (files) => files.reduce((n, f) => ({ plus: n.plus + (f.added || 0), minus: n.minus + (f.removed || 0) }), { plus: 0, minus: 0 });
+  /** A check in a word or two. One that failed before the changes says so. */
+  const checkWord = (c) => (({ passed: 'passed', failed: 'failed', timeout: 'took too long', refused: 'not allowed', cancelled: 'stopped', error: 'could not run' })[c.outcome] || String(c.outcome)) + (c.failed_before && c.outcome !== 'passed' ? ', as before the changes' : '');
+  /** Its cost. What nobody knows the price of is said, so that no attempt looks cheaper than it was. */
+  function attemptCost(r, dollars) {
+    const c = r.figures.usage.cost_usd;
+    if (c === undefined || c === null) return r.unpriced || r.figures.turns ? 'not known' : '$0.00';
+    return dollars(c) + (r.unpriced ? ` and ${r.unpriced} ${r.unpriced === 1 ? 'call' : 'calls'} at an unknown price` : '');
+  }
+
   return {
+    attemptState, fileDid, changedLines, checkWord, attemptCost,
     lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };

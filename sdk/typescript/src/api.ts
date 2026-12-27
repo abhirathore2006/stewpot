@@ -10,6 +10,9 @@ import type {
   ArtifactListResult,
   ArtifactReadResult,
   AttachmentReadResult,
+  AttemptDiffResult,
+  AttemptListResult,
+  AttemptsInfo,
   ConfigExplainResult,
   ConfigGetResult,
   ContextGetResult,
@@ -288,6 +291,44 @@ export class SessionAttachments {
    */
   async read(params: Omit<Methods["attachment/read"]["params"], "session_id"> | string): Promise<AttachmentReadResult> {
     return this.client.request("attachment/read", { ...(typeof params === "string" ? { id: params } : params), session_id: this.id } as Methods["attachment/read"]["params"]);
+  }
+}
+
+/** `client.attempts` */
+export class Attempts {
+  constructor(protected readonly client: Caller) {}
+
+  /** `attempt/diff`, needs the `read_events` scope. */
+  async diff(params: Methods["attempt/diff"]["params"]): Promise<AttemptDiffResult> {
+    return this.client.request("attempt/diff", params);
+  }
+
+  /** `attempt/get`, needs the `read_events` scope. */
+  async get(params: Methods["attempt/get"]["params"] | string): Promise<AttemptsInfo> {
+    return this.client.request("attempt/get", (typeof params === "string" ? { attempts_id: params } : params) as Methods["attempt/get"]["params"]);
+  }
+
+  /** `attempt/list`, needs the `read_events` scope. */
+  async list(params: Methods["attempt/list"]["params"] = {}): Promise<AttemptListResult> {
+    return this.client.request("attempt/list", params);
+  }
+
+  /** `attempt/start`, needs the `send_turns` scope. */
+  async start(params: Methods["attempt/start"]["params"]): Promise<AttemptsInfo> {
+    return this.client.request("attempt/start", params);
+  }
+}
+
+/** `session.attempts` */
+export class SessionAttempts {
+  constructor(
+    private readonly client: Caller,
+    private readonly id: string,
+  ) {}
+
+  /** `attempt/diff`, needs the `read_events` scope. */
+  async diff(params: Omit<Methods["attempt/diff"]["params"], "session_id"> | string): Promise<AttemptDiffResult> {
+    return this.client.request("attempt/diff", { ...(typeof params === "string" ? { attempts_id: params } : params), session_id: this.id } as Methods["attempt/diff"]["params"]);
   }
 }
 
@@ -1261,6 +1302,7 @@ export abstract class ClientApi implements Caller {
   readonly approvals: Approvals = new Approvals(this);
   readonly artifacts: Artifacts = new Artifacts(this);
   readonly attachments: Attachments = new Attachments(this);
+  readonly attempts: Attempts = new Attempts(this);
   readonly config: Config = new Config(this);
   readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
@@ -1297,6 +1339,7 @@ export abstract class ClientApi implements Caller {
 export abstract class SessionApi {
   readonly approvals: SessionApprovals;
   readonly attachments: SessionAttachments;
+  readonly attempts: SessionAttempts;
   readonly config: SessionConfig;
   readonly context: SessionContext;
   readonly files: SessionFiles;
@@ -1314,6 +1357,7 @@ export abstract class SessionApi {
   ) {
     this.approvals = new SessionApprovals(client, id);
     this.attachments = new SessionAttachments(client, id);
+    this.attempts = new SessionAttempts(client, id);
     this.config = new SessionConfig(client, id);
     this.context = new SessionContext(client, id);
     this.files = new SessionFiles(client, id);
@@ -1397,6 +1441,10 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "artifact/read": { client: "artifacts.read" },
   "artifact/unpublish": { client: "artifacts.unpublish" },
   "attachment/read": { client: "attachments.read", session: "attachments.read" },
+  "attempt/diff": { client: "attempts.diff", session: "attempts.diff" },
+  "attempt/get": { client: "attempts.get" },
+  "attempt/list": { client: "attempts.list" },
+  "attempt/start": { client: "attempts.start" },
   "config/explain": { client: "config.explain", session: "config.explain" },
   "config/get": { client: "config.get", session: "config.get" },
   "context/get": { client: "context.get", session: "context.get" },

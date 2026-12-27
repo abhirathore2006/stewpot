@@ -64,11 +64,11 @@ async function post(path, body) {
   return answer;
 }
 
-/** Loads what takes the computer some work when the screen opens, after a change made here, and else once in half a minute. */
-function seldom(load) {
+/** Loads what takes the computer some work when the screen opens, after a change made here, and else once in half a minute, or `every` so many milliseconds. */
+function seldom(load, every = () => 30000) {
   let kept = null, at = 0, of = -1;
   return (force) => {
-    if (force || of !== round || Date.now() - at > 30000) {
+    if (force || of !== round || Date.now() - at > every()) {
       [at, of] = [Date.now(), round];
       kept = load();
       kept.catch(() => { at = 0; });

@@ -153,6 +153,15 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- untrusted
   const { files: marked } = await client.untrusted.list({ workspace });
   if (marked.length && (await ask(`Trust ${marked.join(", ")}?`))) await client.untrusted.forget({ workspace, files: marked });
+  // -- attempts
+  const { attempts_id } = await client.attempts.start({ session: { workspace }, text: "Say hello", attempts: [{ model: usual! }, { model: usual! }] });
+  for (const a of (await client.attempts.get(attempts_id)).attempts) {
+    const { files } = await client.attempts.diff({ attempts_id, session_id: a.session.session_id });
+    console.log(`attempt ${a.nth} with ${a.model}: ${files.length} files changed`);
+    // `client.copies.apply` would bring its changes back. Here all of them go.
+    await client.sessions.close(a.session.session_id);
+    await client.copies.discard({ copy_id: a.session.copy!.copy_id, unmerged: true });
+  }
   // --
   await session.interrupt();
   await session.delete();

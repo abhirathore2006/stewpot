@@ -212,6 +212,19 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     if !files.is_empty() && ask(&format!("Trust {}?", files.join(", "))) {
         client.untrusted().forget(UntrustedForgetParams { workspace: workspace.into(), files }).await?;
     }
+    // -- attempts
+    let who = AttemptSpec { model: models.default.expect("a usual model"), ..Default::default() };
+    let session_params = SessionCreateParams { workspace: workspace.into(), ..Default::default() };
+    let task = AttemptStartParams { session: session_params, text: "Say hello".into(), attachments: vec![], attempts: vec![who.clone(), who] };
+    let attempts_id = client.attempts().start(task).await?.attempts_id;
+    for a in client.attempts().get(&attempts_id).await?.attempts {
+        let session_id = a.session.session_id;
+        let look = AttemptDiffParams { attempts_id: attempts_id.clone(), session_id: session_id.clone(), against: None, files: vec![] };
+        said.push(format!("attempt {} with {}: {} files changed", a.nth, a.model, client.attempts().diff(look).await?.files.len()));
+        // `client.copies().apply` would bring its changes back. Here all of them go.
+        client.sessions().close(&session_id).await?;
+        client.copies().discard(CopyDiscardParams { copy_id: a.session.copy.expect("a copy").copy_id, unmerged: true }).await?;
+    }
     // --
     session.interrupt().await?;
     session.delete().await?;

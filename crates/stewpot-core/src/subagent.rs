@@ -583,6 +583,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         unseen: None,
         copied: None,
         billed: Some(Usage::default()),
+        attempt: None,
         owes: None,
         kept_closed: false,
         asked_at: None,

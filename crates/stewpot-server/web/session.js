@@ -143,7 +143,7 @@ function sessionScreen(id) {
     title.title = title.textContent;
     const look = info.state === 'closed' ? 'closed' : pending.size && busy ? 'waiting' : busy ? 'running' : 'idle';
     status.replaceChildren(el('span', { class: `state ${look}` }, STATE[look]), el('span', { title: info.workspace }, icon('folder'), folder(info.workspace)), marks);
-    const now = JSON.stringify([info.copy, info.parent, info.untrusted, info.external_agent, info.agent]);
+    const now = JSON.stringify([info.attempt, info.copy, info.parent, info.untrusted, info.external_agent, info.agent]);
     if (now !== marksOf) {
       marksOf = now;
       const mark = (text, tab, cls, about) => el('a', { class: `tag ${cls || ''}`, href: tab.startsWith('#') ? tab : sessionLink(id, tab), title: about }, text);
@@ -152,6 +152,7 @@ function sessionScreen(id) {
         Logic.isSub(info) && mark('subagent', sessionLink(info.parent.session_id), '', 'Go to the session that started it'),
         info.parent?.kind === 'replay' && mark('second run', sessionLink(info.parent.session_id), '', 'Go to the first run'),
         info.external_agent && mark(info.external_agent.name, 'details', '', heldBy(info.external_agent)),
+        info.attempt && mark(`attempt ${info.attempt.nth} of ${info.attempt.count}`, attemptsLink(info.attempt.attempts_id), '', 'See all attempts at this task side by side'),
         info.copy && mark('own copy', `#/copy/${encodeURIComponent(info.copy.copy_id)}`, '', 'Works in its own copy of the project'),
         info.untrusted?.length > 0 && mark('untrusted content', 'details', 'hot', 'It has read words that did not come from you. Risky actions are checked more strictly.'),
       ].filter(Boolean));

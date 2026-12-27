@@ -30,10 +30,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
     match method {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
         // What comes out of these is not among the sessions this client may see.
-        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" if client.sessions.is_some() => {
+        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" | "attempt/start" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
-        "session/create" => ok(session_create(rt, client, params(p)?).await?),
+        "session/create" => ok(session_create(rt, client, params(p)?, None).await?),
         "session/resume" => ok(session_resume(rt, client, params(p)?).await?),
         "session/fork" => ok(session_fork(rt, client, params(p)?).await?),
         "session/list" => ok(session_list(rt, client, params(p)?)),
@@ -82,6 +82,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
             ok(Empty {})
         }
+        "attempt/start" => ok(crate::attempts::start(rt, client, params(p)?).await?),
+        "attempt/list" => ok(crate::attempts::list(rt, client, params(p)?)),
+        "attempt/get" => ok(crate::attempts::get(rt, client, params(p)?).await?),
+        "attempt/diff" => ok(crate::attempts::diff(rt, client, params(p)?).await?),
         "review/get" => ok(crate::review::get(rt, client, params(p)?).await?),
         "review/comment" => ok(crate::review::comment(rt, client, params(p)?).await?),
         "review/uncomment" => {
@@ -563,7 +567,7 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     Ok(())
 }
 
-async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
+pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams, attempt: Option<crate::attempts::AttemptOf>) -> Result<SessionInfo, RpcError> {
     // Such a server is a program that runs on this computer, without a sandbox on Windows, before anyone is
     // asked, or an address inside the network. Who may only send messages cannot bring one, nor can
     // a signed-in browser. Servers from the user's own configuration need nothing.
@@ -656,6 +660,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         unseen: None,
         copied: None,
         billed: None,
+        attempt,
         owes: None,
         kept_closed: false,
         asked_at: None,
@@ -760,6 +765,7 @@ async fn fork_from(
     meta.unfinished = false;
     meta.answerable = false;
     meta.crashes = 0;
+    meta.attempt = None;
     (meta.billed, meta.owes, meta.kept_closed, meta.asked_at) = (None, None, false, None);
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
@@ -882,6 +888,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         unseen: None,
         copied: None,
         billed: None,
+        attempt: None,
         owes: None,
         kept_closed: false,
         asked_at: None,
@@ -1138,7 +1145,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
 
 /// Delete a session and the subagent sessions below it, with their scratchpads. Refused while any of
 /// them works, here or in another process, and for the session an agent lives in.
-async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
+pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
     if let Some(agent) = crate::agents::name_of_session(rt, id) {
         return Err(RpcError::conflict(format!("this session belongs to the agent {agent}; delete the agent first")));

@@ -69,7 +69,7 @@ test("the examples of the reference run", { skip: !existsSync(binary) && `no cor
   const said = log.mock.calls.map((c) => c.arguments.join(" ")).join("\n");
   // What an edit would do was shown, and what each group gave was printed.
   assert.match(asked[0], /\+good morning/);
-  for (const part of ["Hello.", "app.price: ok", "+good morning", "look again", "Greeting <h1>good morning</h1>", "gardener: idle", "nightly", "[REDACTED email]"]) assert.ok(said.includes(part), `${part} is missing in:\n${said}`);
+  for (const part of ["Hello.", "app.price: ok", "+good morning", "look again", "Greeting <h1>good morning</h1>", "gardener: idle", "nightly", "attempt 2 with fake/fake-model: 0 files changed", "[REDACTED email]"]) assert.ok(said.includes(part), `${part} is missing in:\n${said}`);
   assert.deepEqual((await client.sessions.list({ workspace: pot.ws })).sessions.filter((s) => s.name === "greeting"), []);
 });
 

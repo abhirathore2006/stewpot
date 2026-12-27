@@ -205,6 +205,48 @@ impl SessionAttachments<'_> {
     }
 }
 
+/// `client.attempts()`
+#[derive(Clone, Copy, Debug)]
+pub struct Attempts<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Attempts<'_> {
+    /// `attempt/diff`, needs the `read_events` scope.
+    pub async fn diff(&self, params: p::AttemptDiffParams) -> Result<p::AttemptDiffResult, Error> {
+        self.client.ask("attempt/diff", serde_json::to_value(params)?).await
+    }
+
+    /// `attempt/get`, needs the `read_events` scope.
+    pub async fn get(&self, attempts_id: impl Into<String>) -> Result<p::AttemptsInfo, Error> {
+        self.client.ask("attempt/get", json!({"attempts_id": Into::<String>::into(attempts_id)})).await
+    }
+
+    /// `attempt/list`, needs the `read_events` scope.
+    pub async fn list(&self, params: p::AttemptListParams) -> Result<p::AttemptListResult, Error> {
+        self.client.ask("attempt/list", serde_json::to_value(params)?).await
+    }
+
+    /// `attempt/start`, needs the `send_turns` scope.
+    pub async fn start(&self, params: p::AttemptStartParams) -> Result<p::AttemptsInfo, Error> {
+        self.client.ask("attempt/start", serde_json::to_value(params)?).await
+    }
+}
+
+/// `session.attempts()`
+#[derive(Clone, Copy, Debug)]
+pub struct SessionAttempts<'a> {
+    client: &'a Client,
+    id: &'a p::SessionId,
+}
+
+impl SessionAttempts<'_> {
+    /// `attempt/diff`, needs the `read_events` scope.
+    pub async fn diff(&self, params: args::AttemptsDiff) -> Result<p::AttemptDiffResult, Error> {
+        self.client.ask("attempt/diff", with_session(self.id, &params)?).await
+    }
+}
+
 /// `client.config()`
 #[derive(Clone, Copy, Debug)]
 pub struct Config<'a> {
@@ -1098,6 +1140,11 @@ impl Client {
         Attachments { client: self }
     }
 
+    /// The functions about attempts.
+    pub fn attempts(&self) -> Attempts<'_> {
+        Attempts { client: self }
+    }
+
     /// The functions about config.
     pub fn config(&self) -> Config<'_> {
         Config { client: self }
@@ -1250,6 +1297,11 @@ impl Session {
         SessionAttachments { client: self.client(), id: self.id() }
     }
 
+    /// The functions about attempts of this session.
+    pub fn attempts(&self) -> SessionAttempts<'_> {
+        SessionAttempts { client: self.client(), id: self.id() }
+    }
+
     /// The functions about config of this session.
     pub fn config(&self) -> SessionConfig<'_> {
         SessionConfig { client: self.client(), id: self.id() }
@@ -1356,6 +1408,19 @@ pub mod args {
         /// before the call, the call fails and writes nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub seen: Option<String>,
+    }
+
+    /// Parameters of `session.attempts().diff`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct AttemptsDiff {
+        /// ID of the attempts.
+        pub attempts_id: String,
+        /// The session of another attempt to compare it with. Absent: with how both started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub against: Option<p::SessionId>,
+        /// Files whose difference is wanted, at most 200. Empty: which files differ, without differences.
+        #[serde(default)]
+        pub files: Vec<String>,
     }
 
     /// Parameters of `session.files().list`.
@@ -1517,6 +1582,10 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("artifact/read", "artifacts.read", None),
     ("artifact/unpublish", "artifacts.unpublish", None),
     ("attachment/read", "attachments.read", Some("attachments.read")),
+    ("attempt/diff", "attempts.diff", Some("attempts.diff")),
+    ("attempt/get", "attempts.get", None),
+    ("attempt/list", "attempts.list", None),
+    ("attempt/start", "attempts.start", None),
     ("config/explain", "config.explain", Some("config.explain")),
     ("config/get", "config.get", Some("config.get")),
     ("context/get", "context.get", Some("context.get")),

@@ -11,8 +11,8 @@ stewpot copies apply <id>            # shows what would happen, asks, and brings
 stewpot copies discard <id>
 ```
 
-So several agents can work on the same files at the same time, or try the same task in different ways, and you keep what you
-like.
+So several agents can work on the same files at the same time. To let several try the same task and compare what they did, see
+[several attempts](attempts.md).
 
 In the terminal interface, `/copies` lists them. Choose one to see what differs, to bring it back or to delete it.
 

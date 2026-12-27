@@ -31,6 +31,7 @@ code and its tests on 27 December 2026.
 | [Pictures and PDFs in a request](#pictures-and-pdfs-in-a-request) | 12 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
+| [Attempts](#attempts) | 8 | 0 | 0 | 0 |
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
@@ -50,8 +51,8 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 3 | 2 |
-| **All 487** | **354** | **16** | **85** | **32** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
+| **All 495** | **363** | **16** | **84** | **32** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -581,6 +582,22 @@ What each asks for: [requirements.md](requirements.md#setup-of-copies). How it w
 | CPS-7 | Built | `setup::copies_of_subagents_are_prepared` `setup::forks_and_replays` `external-agents::its_copy_is_prepared_first` |
 | CPS-8 | Built | `cli::setups_are_listed_and_suggested` `setup-words::suggestions_come_from_lock_files` |
 
+## Attempts
+
+What each asks for: [requirements.md](requirements.md#attempts). How it works: [attempts.md](attempts.md). Not in the terminal
+interface.
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| ATM-1 | Built | `attempts::attempts_are_seen_side_by_side` `attempts::the_same_request_starts_them_once` `external-agents::it_makes_an_attempt_next_to_a_model` `cli::attempts_are_made_compared_kept_and_thrown_away` `remote::attempts_go_on_there` `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. The pages of the app were only tried in a browser by hand |
+| ATM-2 | Built | `attempts-start::copies_made_one_after_the_other_get_the_same_files` |
+| ATM-3 | Built | `attempts::nobody_gets_more_than_with_a_session` `attempts::budgets_hold_for_each_and_only_so_many_work_at_once` `admin::attempts_keep_to_the_limits_of_the_administrator`. The number is counted in one Stewpot process |
+| ATM-4 | Built | `attempts::attempts_are_seen_side_by_side` `attempts::keeping_one_does_not_change_what_is_compared` `attempts::a_lost_start_is_said` `web-logic::an attempt says how it stands, and never looks better or cheaper than it is` |
+| ATM-5 | Built | `attempts::all_or_none_are_started` `attempts::one_that_cannot_begin_does_not_stop_the_others` |
+| ATM-6 | Built | `cli::attempts_are_made_compared_kept_and_thrown_away` `attempts::keeping_one_does_not_change_what_is_compared`. That one which changed meanwhile stays was only tried by hand |
+| ATM-7 | Built | `attempts::they_outlive_a_restart_and_a_fork_is_none_of_them` `attempts::one_that_cannot_begin_does_not_stop_the_others` `attempts::budgets_hold_for_each_and_only_so_many_work_at_once` `cli::a_question_says_which_attempt_asks` |
+| ATM-8 | Built | `attempts::what_attempts_say_is_limited_and_masked` `attempts-list::lines_are_counted_only_while_there_is_room_and_time` `cli-attempts::a_change_is_one_line` |
+
 ## Review of changes
 
 What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md). It does
@@ -863,7 +880,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy. In the web app and the desktop app: `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser`; not in the terminal interface |
+| CLD-55 | Built | `copies::work_in_a_copy_comes_back_on_purpose` `cli::own_copies_from_the_command_line` `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser` `attempts::attempts_are_seen_side_by_side` `cli::attempts_are_made_compared_kept_and_thrown_away`. The comparison is not in the terminal interface |
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
 | CLD-58 | Partial | `longrun::a_context_is_shown_by_size_and_not_by_content`. Sizes, not contents, and no part can be pinned or left out |
@@ -984,6 +1001,10 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web | [crates/stewpot-server/tests/web.rs](../crates/stewpot-server/tests/web.rs) |
 | web-code | [crates/stewpot-server/tests/code.test.mjs](../crates/stewpot-server/tests/code.test.mjs) |
 | web-files | [crates/stewpot-server/tests/attach.test.mjs](../crates/stewpot-server/tests/attach.test.mjs) |
+| attempts | [crates/stewpot-core/tests/attempts.rs](../crates/stewpot-core/tests/attempts.rs) |
+| attempts-list | [crates/stewpot-core/src/attempts.rs](../crates/stewpot-core/src/attempts.rs) |
+| attempts-start | [crates/stewpot-core/src/copies/start.rs](../crates/stewpot-core/src/copies/start.rs) |
+| cli-attempts | [crates/stewpot-cli/src/attempts.rs](../crates/stewpot-cli/src/attempts.rs) |
 | web-logic | [crates/stewpot-server/tests/logic.test.mjs](../crates/stewpot-server/tests/logic.test.mjs) |
 | web-theme | [crates/stewpot-server/tests/theme.test.mjs](../crates/stewpot-server/tests/theme.test.mjs) |
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |

@@ -305,6 +305,9 @@ pub struct SessionInfo {
     /// When its last turn started or ended, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<String>,
+    /// Which attempt at a task it is, when several were started side by side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<crate::attempts::AttemptRef>,
 }
 
 /// Which external agent works in a session, and what holds it.

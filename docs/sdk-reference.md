@@ -273,6 +273,77 @@ for e in &look.events {
 
 Returns `AttachmentReadResult`: `info`, `data`.
 
+## attempts
+
+```ts
+const { attempts_id } = await client.attempts.start({ session: { workspace }, text: "Say hello", attempts: [{ model: usual! }, { model: usual! }] });
+for (const a of (await client.attempts.get(attempts_id)).attempts) {
+  const { files } = await client.attempts.diff({ attempts_id, session_id: a.session.session_id });
+  console.log(`attempt ${a.nth} with ${a.model}: ${files.length} files changed`);
+  // `client.copies.apply` would bring its changes back. Here all of them go.
+  await client.sessions.close(a.session.session_id);
+  await client.copies.discard({ copy_id: a.session.copy!.copy_id, unmerged: true });
+}
+```
+
+```python
+usual = models["default"]
+started = await client.attempts.start(session={"workspace": workspace}, text="Say hello", attempts=[{"model": usual}, {"model": usual}])
+for a in (await client.attempts.get(started["attempts_id"]))["attempts"]:
+    session_id = a["session"]["session_id"]
+    differs = await client.attempts.diff(attempts_id=started["attempts_id"], session_id=session_id)
+    print(f"attempt {a['nth']} with {a['model']}: {len(differs['files'])} files changed")
+    # `client.copies.apply` would bring its changes back. Here all of them go.
+    await client.sessions.close(session_id)
+    await client.copies.discard(a["session"]["copy"]["copy_id"], unmerged=True)
+```
+
+```rust,ignore
+let who = AttemptSpec { model: models.default.expect("a usual model"), ..Default::default() };
+let session_params = SessionCreateParams { workspace: workspace.into(), ..Default::default() };
+let task = AttemptStartParams { session: session_params, text: "Say hello".into(), attachments: vec![], attempts: vec![who.clone(), who] };
+let attempts_id = client.attempts().start(task).await?.attempts_id;
+for a in client.attempts().get(&attempts_id).await?.attempts {
+    let session_id = a.session.session_id;
+    let look = AttemptDiffParams { attempts_id: attempts_id.clone(), session_id: session_id.clone(), against: None, files: vec![] };
+    said.push(format!("attempt {} with {}: {} files changed", a.nth, a.model, client.attempts().diff(look).await?.files.len()));
+    // `client.copies().apply` would bring its changes back. Here all of them go.
+    client.sessions().close(&session_id).await?;
+    client.copies().discard(CopyDiscardParams { copy_id: a.session.copy.expect("a copy").copy_id, unmerged: true }).await?;
+}
+```
+
+**`client.attempts.diff`, `session.attempts.diff`**:  Needs `read_events`.
+
+- `attempts_id`, text: ID of the attempts.
+- `session_id`, `SessionId`: The session of the attempt to look at. A session fills it in.
+- `against`, `SessionId`, may be left out: The session of another attempt to compare it with. Absent: with how both started.
+- `files`, list of text, may be left out: Files whose difference is wanted, at most 200. Empty: which files differ, without differences.
+
+Returns `AttemptDiffResult`: `files`, `more`, `left_out`.
+
+**`client.attempts.get`**:  Needs `read_events`.
+
+- `attempts_id`, text: ID of the attempts.
+
+Returns `AttemptsInfo`: `attempts_id`, `workspace`, `created_at`, `count`, `attempts`, `task`.
+
+**`client.attempts.list`**:  Needs `read_events`.
+
+- `workspace`, text, may be left out: Only tasks in this folder.
+
+Returns `AttemptListResult`: `tasks`.
+
+**`client.attempts.start`**:  Needs `send_turns`.
+
+- `session`, `SessionCreateParams`: What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model or an idempotency key, and each attempt gets its own copy.
+- `text`, text: The task.
+- `attempts`, list of `AttemptSpec`: Two to six attempts. The same model can be there more than once.
+- `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that belong to it.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `AttemptsInfo`: `attempts_id`, `workspace`, `created_at`, `count`, `attempts`, `task`.
+
 ## config
 
 ```ts
@@ -930,7 +1001,7 @@ Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at
 - `name`, text: Name.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
 **`client.schedules.update`**: Replace a schedule. Needs `manage_schedules`.
 
@@ -1017,7 +1088,7 @@ Returns `EventsReadResult`: `events`.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `mode`, `Mode`: New mode. One of `plan`, `manual`, `auto`, `dangerous`.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
 **`client.sessions.ask`, `session.ask`**: Ask something on the side. The agent sees neither the question nor the answer. Needs `send_turns`.
 
@@ -1061,7 +1132,7 @@ Returns nothing.
 - `untrusted_input`, boolean, may be left out: Somebody other than the user writes the turns, such as another company's agent. The session then counts as having read untrusted content from its start.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.delete`, `session.delete`**: Delete a session with its log and scratchpad. Needs `manage_config`.
 
@@ -1078,13 +1149,13 @@ Returns nothing.
 - `salvage`, boolean, may be left out: Fork a session whose log is damaged, from the events before the damage. The damaged log is left as it is.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.get`, `session.get`**: What is known of a session now: state, model, mode and use. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
 **`client.sessions.list`**: The sessions this client may see, with their state. Needs `read_events`.
 
@@ -1118,7 +1189,7 @@ Returns `SessionReplayResult`: `session`, `turns`, `recorded`, `budgets`, `left_
 - `name`, text, may be left out: Or a name that resolves to it (SID-12).
 - `session_id`, `SessionId`, may be left out: Session ID.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.rewind`, `session.rewind`**: Put files back as they were at a checkpoint, or only show what that would do. Needs `send_turns`.
 
@@ -1135,7 +1206,7 @@ Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `model`, text: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
 **`client.sessions.trace`, `session.trace`**: The turns and calls of a session and its subagents as an OTLP trace, without content. Needs `read_events`.
 

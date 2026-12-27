@@ -1,6 +1,6 @@
 //! `stewpot run` and `stewpot resume`: a terminal client over the in-process engine.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use serde_json::{json, Value};
 use stewpot_core::questions::{label, typed};
-use stewpot_protocol::{AfterUntrusted, AttachmentInput, ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
+use stewpot_protocol::{AfterUntrusted, AttachmentInput, AttemptsInfo, ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
 use tokio::sync::mpsc;
 
 use crate::attach::{Message, Reader};
@@ -400,31 +400,7 @@ impl Client {
             if opts.json {
                 println!("{}", serde_json::to_string(&e)?);
             }
-            if let EventKind::SubagentStarted { subagent, .. } = &e.kind {
-                // Its approval requests arrive on its own session.
-                let r = self.call("events/subscribe", json!({"session_id": subagent, "from_seq": followed.from(&subagent.0)})).await?;
-                followed.begun(&subagent.0, &r);
-            }
-            if let EventKind::ApprovalRequested { request_id, tool, input, reason, lead, .. } = &e.kind {
-                let decision = if !self.still_open(request_id).await? {
-                    None
-                } else if opts.approve_all {
-                    Some("allow_once".to_string())
-                } else {
-                    self.ask(request_id, tool, input, reason, lead.as_deref(), &mut at_line_start).await?
-                };
-                if let Some(decision) = decision {
-                    let answer = json!({"session_id": e.session_id, "request_id": request_id, "decision": decision});
-                    match self.try_call("approval/respond", answer).await? {
-                        // Its lead agent, or the owner on another device, answered a moment earlier.
-                        Err(e) if e.kind() == ErrorCode::NotFound => {}
-                        r => _ = r.map_err(|e| anyhow!("{}", e.message))?,
-                    }
-                }
-            }
-            if let EventKind::QuestionRequested { .. } = &e.kind {
-                self.question(&e, &mut at_line_start).await?;
-            }
+            self.answer(&e, opts.approve_all, &mut followed, &mut at_line_start).await?;
             if !opts.json && ours {
                 self.render(&e, &mut at_line_start, &mut streamed);
             }
@@ -448,6 +424,111 @@ impl Client {
                 return Ok(reason);
             }
         }
+    }
+
+    /// Follow what an event begins, and put to the user what it asks.
+    async fn answer(&mut self, e: &Event, approve_all: bool, followed: &mut crate::sessions::Followed, at_line_start: &mut bool) -> Result<()> {
+        if let EventKind::SubagentStarted { subagent, .. } = &e.kind {
+            // Its approval requests arrive on its own session.
+            let r = self.call("events/subscribe", json!({"session_id": subagent, "from_seq": followed.from(&subagent.0)})).await?;
+            followed.begun(&subagent.0, &r);
+        }
+        if let EventKind::ApprovalRequested { request_id, tool, input, reason, lead, .. } = &e.kind {
+            let decision = if !self.still_open(request_id).await? {
+                None
+            } else if approve_all {
+                Some("allow_once".to_string())
+            } else {
+                self.ask(request_id, tool, input, reason, lead.as_deref(), at_line_start).await?
+            };
+            if let Some(decision) = decision {
+                let answer = json!({"session_id": e.session_id, "request_id": request_id, "decision": decision});
+                match self.try_call("approval/respond", answer).await? {
+                    // Its lead agent, or the owner on another device, answered a moment earlier.
+                    Err(e) if e.kind() == ErrorCode::NotFound => {}
+                    r => _ = r.map_err(|e| anyhow!("{}", e.message))?,
+                }
+            }
+        }
+        if let EventKind::QuestionRequested { .. } = &e.kind {
+            self.question(e, at_line_start).await?;
+        }
+        Ok(())
+    }
+
+    /// Follow attempts to their ends, and answer what they ask. Says in a line what each does.
+    async fn follow_all(&mut self, all: &AttemptsInfo, approve_all: bool, quiet: bool) -> Result<()> {
+        let mut followed = crate::sessions::Followed::default();
+        let (mut open, mut names) = (HashMap::new(), HashMap::new());
+        for a in all.attempts.iter().filter(|a| a.problem.is_none()) {
+            let id = a.session.session_id.0.clone();
+            self.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await?;
+            names.insert(id.clone(), format!("[{} {}]", a.nth, fit(&clean(&a.model), 60)));
+            open.insert(id, None::<Follow>);
+        }
+        let remote = self.backend.remote().is_some();
+        let mut interrupted = false;
+        let mut at_line_start = true;
+        while !open.is_empty() {
+            let held = self.held.pop_front();
+            let n = tokio::select! {
+                biased;
+                n = async { held.unwrap() }, if held.is_some() => n,
+                _ = tokio::signal::ctrl_c() => {
+                    if interrupted || self.backend.remote().is_some_and(|r| !r.connected()) {
+                        bail!(if remote { format!("left. What still runs goes on there: stewpot attempts show {}", all.attempts_id) } else { "interrupted".into() });
+                    }
+                    interrupted = true;
+                    eprintln!("\n{}", self.term.dim("stopping all of them… (Ctrl-C again to quit)"));
+                    for id in open.keys().cloned().collect::<Vec<_>>() {
+                        let _ = self.try_call("turn/interrupt", json!({"session_id": id})).await?;
+                    }
+                    continue;
+                }
+                n = self.rx.recv() => n.ok_or_else(|| anyhow!("engine stopped"))?,
+                _ = tokio::time::sleep(Duration::from_secs(1)), if remote => {
+                    if self.backend.remote().is_some_and(|r| r.connected()) {
+                        open.retain(|_, f| f.as_ref().is_none_or(|f| f.overdue().is_none()));
+                    }
+                    continue;
+                }
+            };
+            if n.method == LINK {
+                self.link(&n, None, &mut at_line_start)?;
+                open.values_mut().flatten().for_each(Follow::back);
+                continue;
+            }
+            let ev: EventNotification = serde_json::from_value(n.params)?;
+            if !followed.new_one(&ev) {
+                continue;
+            }
+            let e = ev.event;
+            let who = names.get(&e.session_id.0).cloned();
+            if matches!(e.kind, EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. }) {
+                eprintln!("{}", self.term.ember(&who.clone().unwrap_or_else(|| "[a subagent]".into())));
+            }
+            self.answer(&e, approve_all, &mut followed, &mut at_line_start).await?;
+            let Some(who) = who else { continue };
+            let told = match &e.kind {
+                k @ EventKind::ChecksFinished { .. } => stewpot_protocol::checks_shown(k).is_some(),
+                k @ EventKind::SetupFinished { .. } => stewpot_protocol::setup_shown(k).is_some(),
+                k => matches!(k, EventKind::ToolRequested { .. } | EventKind::SetupStarted { .. } | EventKind::BudgetExceeded { .. } | EventKind::Error { .. }),
+            };
+            if told && !quiet {
+                eprint!("{} ", self.term.dim(&who));
+                self.render(&e, &mut at_line_start, &mut String::new());
+            }
+            let Some(f) = open.get_mut(&e.session_id.0) else { continue };
+            if let (None, EventKind::TurnStarted { .. }) = (&f, &e.kind) {
+                *f = Some(Follow::new(e.turn_id.as_deref().unwrap_or_default(), remote));
+            }
+            if let Some(reason) = f.as_mut().and_then(|f| f.event(&e)) {
+                open.remove(&e.session_id.0);
+                eprintln!("{} {}", self.term.dim(&who), crate::attempts::ended(&reason));
+                let _ = self.try_call("inbox/seen", json!({"sessions": [e.session_id]})).await;
+            }
+        }
+        Ok(())
     }
 
     /// Ask the user about a call. `None` means its lead agent, or the time limit, settled it first.
@@ -1150,6 +1231,13 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
     let reason = c.follow(&turn, &opts).await?;
     c.backend.shutdown().await;
     Told::new(&info).after(Ok(exit_for(&reason)))
+}
+
+/// `stewpot attempts`: show what attempts do until all of them ended.
+pub async fn follow_attempts(common: &Common, backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, all: &AttemptsInfo, approve_all: bool, quiet: bool) -> Result<()> {
+    let session = all.attempts.first().map(|a| a.session.session_id.0.clone()).unwrap_or_default();
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session };
+    c.follow_all(all, approve_all, quiet).await
 }
 
 /// `stewpot btw`.

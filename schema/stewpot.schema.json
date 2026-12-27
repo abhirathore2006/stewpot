@@ -861,6 +861,406 @@
       ],
       "type": "object"
     },
+    "AttemptDiffParams": {
+      "additionalProperties": false,
+      "description": "`attempt/diff` parameters.",
+      "properties": {
+        "against": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session of another attempt to compare it with. Absent: with how both started."
+        },
+        "attempts_id": {
+          "description": "ID of the attempts.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Files whose difference is wanted, at most 200. Empty: which files differ, without differences.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session of the attempt to look at."
+        }
+      },
+      "required": [
+        "attempts_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "AttemptDiffResult": {
+      "description": "`attempt/diff` result: from the start, or from the attempt in `against`, to the attempt in `session_id`.",
+      "properties": {
+        "files": {
+          "description": "Files that differ, at most 1000.",
+          "items": {
+            "$ref": "#/$defs/AttemptFile"
+          },
+          "type": "array"
+        },
+        "left_out": {
+          "description": "What is not covered.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "How many more there are.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "more"
+      ],
+      "type": "object"
+    },
+    "AttemptFile": {
+      "description": "A file that differs.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RewindAction",
+          "description": "What happened to it."
+        },
+        "added": {
+          "description": "Lines added. Absent for what is no text, and when there is too much to count.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diff": {
+          "description": "The difference as a unified diff, or what kind of change it is. Only for files that were asked for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the folder.",
+          "type": "string"
+        },
+        "removed": {
+          "description": "Lines removed, likewise.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ],
+      "type": "object"
+    },
+    "AttemptGetParams": {
+      "description": "`attempt/get` parameters.",
+      "properties": {
+        "attempts_id": {
+          "description": "ID of the attempts.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempts_id"
+      ],
+      "type": "object"
+    },
+    "AttemptInfo": {
+      "description": "One attempt.",
+      "properties": {
+        "model": {
+          "description": "Model or external agent it was started with.",
+          "type": "string"
+        },
+        "nth": {
+          "description": "Which one, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problem": {
+          "description": "Why it never began, when the others did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it did so far. Only in `attempt/get`."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "Its session."
+        }
+      },
+      "required": [
+        "nth",
+        "model",
+        "session"
+      ],
+      "type": "object"
+    },
+    "AttemptListParams": {
+      "description": "`attempt/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only tasks in this folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AttemptListResult": {
+      "description": "`attempt/list` result.",
+      "properties": {
+        "tasks": {
+          "description": "Tasks with several attempts, newest first, at most 200. Without what the attempts did.",
+          "items": {
+            "$ref": "#/$defs/AttemptsInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "AttemptRef": {
+      "description": "Which attempt at a task a session is.",
+      "properties": {
+        "attempts_id": {
+          "description": "ID that all attempts at the task share.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many were started.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nth": {
+          "description": "Which one, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempts_id",
+        "nth",
+        "count"
+      ],
+      "type": "object"
+    },
+    "AttemptResult": {
+      "description": "What an attempt did so far.",
+      "properties": {
+        "brought_back": {
+          "description": "Files of it that were brought back into the project.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changed": {
+          "description": "Files it changed since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "check_definitions": {
+          "description": "Files it changed that decide about the checks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "description": "How the project's checks ended when it was last done, with the end of what they printed.",
+          "items": {
+            "$ref": "#/$defs/CheckResult"
+          },
+          "type": "array"
+        },
+        "commits": {
+          "description": "It made commits. They stay in its copy.",
+          "type": "boolean"
+        },
+        "ended": {
+          "description": "How its last turn ended, such as `end_turn`, `budget` or `error`. Absent while it works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "figures": {
+          "$ref": "#/$defs/RunFigures",
+          "description": "Time, tokens, calls and the last answer. The time of a turn that still runs counts too."
+        },
+        "files": {
+          "description": "The first 200 of them.",
+          "items": {
+            "$ref": "#/$defs/AttemptFile"
+          },
+          "type": "array"
+        },
+        "files_problem": {
+          "description": "Why nobody can tell what it changed, such as that its copy was thrown away.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "not_checked": {
+          "description": "Why nothing was checked, or what was left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unpriced": {
+          "description": "Calls of models whose price is not known, so that the cost is more than it says.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "figures",
+        "unpriced",
+        "changed",
+        "brought_back"
+      ],
+      "type": "object"
+    },
+    "AttemptSpec": {
+      "additionalProperties": false,
+      "description": "Who makes one attempt.",
+      "properties": {
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "default": {},
+          "description": "Limits of this attempt. What is left out comes from `session`, which holds for each and not for\nall together."
+        },
+        "model": {
+          "description": "Model as `provider/model`, or `external/NAME` for an external agent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "AttemptStartParams": {
+      "additionalProperties": false,
+      "description": "`attempt/start` parameters.",
+      "properties": {
+        "attachments": {
+          "description": "Pictures and PDFs that belong to it.",
+          "items": {
+            "$ref": "#/$defs/AttachmentInput"
+          },
+          "type": "array"
+        },
+        "attempts": {
+          "description": "Two to six attempts. The same model can be there more than once.",
+          "items": {
+            "$ref": "#/$defs/AttemptSpec"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionCreateParams",
+          "description": "What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model\nor an idempotency key, and each attempt gets its own copy."
+        },
+        "text": {
+          "description": "The task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "text",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "AttemptsInfo": {
+      "description": "The attempts at one task.",
+      "properties": {
+        "attempts": {
+          "description": "The attempts, in the order they were asked for.",
+          "items": {
+            "$ref": "#/$defs/AttemptInfo"
+          },
+          "type": "array"
+        },
+        "attempts_id": {
+          "description": "Their ID.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many were started. Those that are not listed were deleted, or this client may not see them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "description": "When they were started, RFC 3339.",
+          "type": "string"
+        },
+        "task": {
+          "description": "The task: whole in `attempt/get`, its first line in `attempt/list`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "The project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempts_id",
+        "workspace",
+        "created_at",
+        "count",
+        "attempts"
+      ],
+      "type": "object"
+    },
     "Budgets": {
       "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
       "properties": {
@@ -8522,6 +8922,17 @@
             "null"
           ]
         },
+        "attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which attempt at a task it is, when several were started side by side."
+        },
         "copy": {
           "anyOf": [
             {
@@ -11014,6 +11425,50 @@
         "$ref": "#/$defs/AttachmentReadResult"
       },
       "scope": "read_events"
+    },
+    "attempt/diff": {
+      "about": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AttemptDiffParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttemptDiffResult"
+      },
+      "scope": "read_events"
+    },
+    "attempt/get": {
+      "about": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AttemptGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttemptsInfo"
+      },
+      "scope": "read_events"
+    },
+    "attempt/list": {
+      "about": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AttemptListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttemptListResult"
+      },
+      "scope": "read_events"
+    },
+    "attempt/start": {
+      "about": null,
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/AttemptStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttemptsInfo"
+      },
+      "scope": "send_turns"
     },
     "config/explain": {
       "about": "What a session loaded, from where, and what was left out.",

@@ -6,6 +6,7 @@ mod agents;
 mod approvals;
 mod artifacts;
 mod attach;
+mod attempts;
 mod backup;
 mod config;
 mod connect;
@@ -363,6 +364,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: eval::EvalCmd,
     },
+    /// Give one task to several models or external agents at once, each in its own copy of the project,
+    /// compare what they did, and keep one.
+    ///
+    /// Each attempt costs what a run of its own does. It ends once all of them ended; what they did stays
+    /// in their copies until you keep it or throw it away.
+    Attempts(attempts::AttemptsArgs),
     /// See, bring back or delete what was done in own copies of a project (`run --own-copy`).
     Copies {
         #[command(subcommand)]
@@ -776,7 +783,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     }
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -843,6 +850,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Review(a) => review::review(&common, a).await,
         Cmd::Btw { session, question } => run::btw(&common, session, question).await,
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
+        Cmd::Attempts(a) => attempts::attempts(&common, a).await,
         Cmd::Copies { cmd } => copies::copies(&common, cmd).await,
         Cmd::Events { session, from } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;

@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
+use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::content::Usage;
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
 use crate::flags::{FlagDef, FlagSetting, FlagState};
@@ -87,7 +88,7 @@ pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove",
-    "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send",
+    "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send", "attempt/start",
 ];
 
 /// Look up a method by name.
@@ -2772,6 +2773,10 @@ methods! {
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;
     CopyDiscard = "copy/discard", Some(Scope::ManageConfig), CopyDiscardParams => Empty;
+    AttemptStart = "attempt/start", Some(Scope::SendTurns), AttemptStartParams => AttemptsInfo;
+    AttemptList = "attempt/list", Some(Scope::ReadEvents), AttemptListParams => AttemptListResult;
+    AttemptGet = "attempt/get", Some(Scope::ReadEvents), AttemptGetParams => AttemptsInfo;
+    AttemptDiff = "attempt/diff", Some(Scope::ReadEvents), AttemptDiffParams => AttemptDiffResult;
     ReviewGet = "review/get", Some(Scope::ReadEvents), ReviewParams => ReviewResult;
     ReviewAdd = "review/comment", Some(Scope::SendTurns), ReviewCommentParams => ReviewComment;
     ReviewRemove = "review/uncomment", Some(Scope::SendTurns), ReviewUncommentParams => Empty;

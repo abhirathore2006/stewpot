@@ -220,3 +220,18 @@ test("use is added up, and days without any are there", () => {
   assert.equal(L.byDay([...rows, row('2026-01-02', 'b/z', 9, undefined, 1)], 4, now).unit, 'tokens');
   assert.deepEqual([L.sumUse([], () => ''), L.byDay([], 1, now).most], [[], 0]);
 });
+
+test("an attempt says how it stands, and never looks better or cheaper than it is", () => {
+  const at = (state, ended, more) => L.attemptState({ session: { state }, result: { ended }, ...more });
+  assert.deepEqual(at('running'), { cls: 'running', text: 'Working' });
+  assert.deepEqual(at('waiting').text, 'Waiting for you');
+  assert.deepEqual(at('idle', 'end_turn'), { cls: 'idle', text: 'Done' });
+  assert.deepEqual(at('idle', 'budget'), { cls: 'bad', text: 'Stopped at its limit' });
+  assert.deepEqual([at('idle', 'constructor').text, at('idle').text], ['Ended: constructor', 'Did not begin']);
+  assert.deepEqual(at('idle', undefined, { problem: 'no pictures' }), { cls: 'bad', text: 'Did not begin: no pictures' });
+  const cost = (cost_usd, unpriced, turns = 1) => L.attemptCost({ unpriced, figures: { turns, usage: { cost_usd } } }, (c) => `$${c}`);
+  assert.deepEqual([cost(2, 0), cost(2, 1), cost(2, 3), cost(undefined, 2), cost(null, 0, 0)], ['$2', '$2 and 1 call at an unknown price', '$2 and 3 calls at an unknown price', 'not known', '$0.00']);
+  assert.deepEqual(L.changedLines([{ added: 2, removed: 1 }, { }, { added: 3 }]), { plus: 5, minus: 1 });
+  assert.deepEqual(['create', 'replace', 'remove'].flatMap((action) => [L.fileDid({ action }), L.fileDid({ action }, true)]), ['new', 'only here', 'changed', 'differs', 'removed', 'only in the other']);
+  assert.deepEqual([L.checkWord({ outcome: 'passed', failed_before: true }), L.checkWord({ outcome: 'failed', failed_before: true }), L.checkWord({ outcome: 'timeout' })], ['passed', 'failed, as before the changes', 'took too long']);
+});

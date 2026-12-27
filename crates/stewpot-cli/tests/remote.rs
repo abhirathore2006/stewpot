@@ -490,3 +490,27 @@ fn schedules_and_requests_of_the_other_computer() {
     assert!(!ok && t.contains("needs you at a terminal"), "{t}");
     assert!(go(&["schedules", "remove", "nightly"]).0 && go(&["schedules", "list"]).1.contains("no schedules"));
 }
+
+/// Attempts that were started there go on without this program, and are looked at and stopped from here.
+#[test]
+fn attempts_go_on_there() {
+    let p = Pot::new(json!({"steps": [{"text": "one of them is done"}, {"text": "one of them is done"}]}));
+    p.connect();
+    let say = |args: &[&str]| {
+        let o = p.here().args(["--remote", "attempts"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let out = say(&["do it", "--model", "fake/a", "--model", "fake/b", "--detach"]);
+    assert!(out.contains("They work now") && !out.contains("is done"), "{out}");
+    let mut out = String::new();
+    for _ in 0..100 {
+        out = say(&["show", "last"]);
+        if out.matches("one of them is done").count() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(out.contains("1  fake/a  is done") && out.contains("2  fake/b  is done"), "{out}");
+    assert!(say(&["stop", "last", "2"]).contains("attempt 2 does not work now"));
+}

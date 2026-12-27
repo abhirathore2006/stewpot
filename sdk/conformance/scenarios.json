@@ -194,6 +194,24 @@
       ]
     },
     {
+      "name": "two attempts at one task are compared",
+      "files": {"notes.txt": "one\ntwo\n"},
+      "model": [
+        {"text": "Looked."},
+        {"text": "Looked."}
+      ],
+      "steps": [
+        {"do": "client.attempts.start", "with": {"session": {"workspace": "$workspace", "acknowledge_no_sandbox": true}, "text": "look at it", "attempts": [{"model": "fake/fake-model"}, {"model": "fake/fake-model", "budgets": {"max_turns": 3}}]}, "get": {"attempts_id": "~att_", "count": 2, "attempts": [{"nth": 1}, {"nth": 2}]}, "keep": {"attempts": "attempts_id", "one": "attempts.0.session.session_id", "two": "attempts.1.session.session_id"}},
+        {"do": "client.sessions.resume", "with": "$one", "get": {"session_id": "$one"}},
+        {"wait": "turn.finished", "get": {"result": "Looked."}},
+        {"do": "client.attempts.list", "with": {"workspace": "$workspace"}, "get": {"tasks": [{"attempts_id": "$attempts"}]}},
+        {"do": "client.attempts.get", "with": "$attempts", "get": {"task": "look at it", "attempts": [{"nth": 1, "result": {"changed": 0}}, {"nth": 2}]}},
+        {"do": "client.attempts.diff", "with": {"attempts_id": "$attempts", "session_id": "$one", "against": "$two"}, "get": {"files": [], "more": 0}},
+        {"do": "session.attempts.diff", "with": "$attempts", "get": {"files": []}},
+        {"do": "client.attempts.get", "with": "at_none", "fails": "not_found"}
+      ]
+    },
+    {
       "name": "agents with names, their messages and shared tasks",
       "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
       "model": [

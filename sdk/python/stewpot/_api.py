@@ -18,6 +18,10 @@ from ._generated import (
     ArtifactReadResult,
     AttachmentInput,
     AttachmentReadResult,
+    AttemptDiffResult,
+    AttemptListResult,
+    AttemptSpec,
+    AttemptsInfo,
     Budgets,
     ConfigExplainResult,
     ConfigGetResult,
@@ -307,6 +311,56 @@ class SessionAttachments:
         `attachment/read`, needs the `read_events` scope.
         """
         return cast(AttachmentReadResult, await self._client.request("attachment/read", {"session_id": self._id, "id": id}))
+
+
+class Attempts:
+    """``client.attempts``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def diff(
+        self,
+        *,
+        attempts_id: str,
+        session_id: SessionId,
+        against: Optional[SessionId] = None,
+        files: Optional[List[str]] = None,
+    ) -> AttemptDiffResult:
+        """`attempt/diff`, needs the `read_events` scope."""
+        return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"attempts_id": attempts_id, "session_id": session_id, **_given({"against": against, "files": files})}))
+
+    async def get(self, attempts_id: str) -> AttemptsInfo:
+        """`attempt/get`, needs the `read_events` scope."""
+        return cast(AttemptsInfo, await self._client.request("attempt/get", {"attempts_id": attempts_id}))
+
+    async def list(self, *, workspace: Optional[str] = None) -> AttemptListResult:
+        """`attempt/list`, needs the `read_events` scope."""
+        return cast(AttemptListResult, await self._client.request("attempt/list", _given({"workspace": workspace})))
+
+    async def start(
+        self,
+        *,
+        session: SessionCreateParams,
+        text: str,
+        attempts: List[AttemptSpec],
+        attachments: Optional[List[AttachmentInput]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> AttemptsInfo:
+        """`attempt/start`, needs the `send_turns` scope."""
+        return cast(AttemptsInfo, await self._client.request("attempt/start", {"session": session, "text": text, "attempts": attempts, **_given({"attachments": attachments, "idempotency_key": idempotency_key})}))
+
+
+class SessionAttempts:
+    """``session.attempts``"""
+
+    def __init__(self, client: Caller, session_id: str) -> None:
+        self._client = client
+        self._id = session_id
+
+    async def diff(self, attempts_id: str, *, against: Optional[SessionId] = None, files: Optional[List[str]] = None) -> AttemptDiffResult:
+        """`attempt/diff`, needs the `read_events` scope."""
+        return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"session_id": self._id, "attempts_id": attempts_id, **_given({"against": against, "files": files})}))
 
 
 class Config:
@@ -1349,6 +1403,7 @@ class ClientApi:
         self.approvals = Approvals(client)
         self.artifacts = Artifacts(client)
         self.attachments = Attachments(client)
+        self.attempts = Attempts(client)
         self.config = Config(client)
         self.context = Context(client)
         self.copies = Copies(client)
@@ -1387,6 +1442,7 @@ class SessionApi:
     def _groups(self, client: Caller, session_id: str) -> None:
         self.approvals = SessionApprovals(client, session_id)
         self.attachments = SessionAttachments(client, session_id)
+        self.attempts = SessionAttempts(client, session_id)
         self.config = SessionConfig(client, session_id)
         self.context = SessionContext(client, session_id)
         self.files = SessionFiles(client, session_id)
@@ -1478,6 +1534,10 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "artifact/read": ("artifacts.read", None),
     "artifact/unpublish": ("artifacts.unpublish", None),
     "attachment/read": ("attachments.read", "attachments.read"),
+    "attempt/diff": ("attempts.diff", "attempts.diff"),
+    "attempt/get": ("attempts.get", None),
+    "attempt/list": ("attempts.list", None),
+    "attempt/start": ("attempts.start", None),
     "config/explain": ("config.explain", "config.explain"),
     "config/get": ("config.get", "config.get"),
     "context/get": ("context.get", "context.get"),

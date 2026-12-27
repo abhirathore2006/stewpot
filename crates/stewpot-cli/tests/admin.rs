@@ -788,3 +788,27 @@ fn the_administrator_forbids_attachments() {
         assert!(e.contains("pictures cannot be attached here"), "{e}");
     }
 }
+
+/// Several attempts at once get no more than one session would (ATM-3).
+#[test]
+fn attempts_keep_to_the_limits_of_the_administrator() {
+    let c = Computer::new("mode = \"manual\"\n[budgets]\nmax_turns = 3\n[admin]\nlimited = [\"mode\", \"budgets\"]\n");
+    let start = |a: &mut Client, more: Value| {
+        let mut session = json!({"workspace": c.at("ws"), "acknowledge_no_sandbox": true});
+        session.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let who = json!([{"model": "fake/a", "budgets": {"max_turns": 50}}, {"model": "fake/b"}]);
+        a.call("attempt/start", json!({"session": session, "text": "ping", "attempts": who}))
+    };
+    let mut a = Client::new(&c);
+    let made = start(&mut a, json!({})).unwrap();
+    for i in 0..2 {
+        let got = a.call("config/get", json!({"session_id": made["attempts"][i]["session"]["session_id"]})).unwrap();
+        assert_eq!(got["budgets"]["max_turns"], 3, "{got}");
+    }
+    let e = start(&mut a, json!({"mode": "dangerous"})).unwrap_err();
+    assert!(e.contains("attempt 1 (fake/a)") && e.contains("mode"), "{e}");
+    drop(a);
+    c.admin("own_copy = false\n[admin]\nlocked = [\"own_copy\"]\n");
+    let e = start(&mut Client::new(&c), json!({})).unwrap_err();
+    assert!(e.contains("own copy"), "{e}");
+}
