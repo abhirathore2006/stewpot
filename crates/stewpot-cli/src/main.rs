@@ -316,6 +316,15 @@ enum Cmd {
     /// A file that someone else changed after the agent did is left as it is. The conversation goes
     /// on in a new session; the old one stays, and so does a way to undo the rewind.
     Rewind(rewind::RewindArgs),
+    /// Ask a session something on the side. Its model answers from what the session knows, without tools.
+    ///
+    /// The agent sees neither the question nor the answer, and goes on with what it does.
+    Btw {
+        /// Session ID or name, or `last` for the latest one in this folder.
+        session: String,
+        /// The question.
+        question: String,
+    },
     /// See every file a session changed, comment on lines, and send the comments to its agent.
     Review(review::ReviewArgs),
     /// Run a recorded session again with another model, prompt or mode, and show how the two differ.
@@ -650,7 +659,7 @@ fn parse_ttl(s: &str) -> Result<Duration> {
 
 /// `stewpot.log` in the state directory.
 fn log_file(common: &Common) -> Option<std::fs::File> {
-    let dir = common.data_dir.clone().or_else(|| dirs::home_dir().map(|h| h.join(".stewpot")))?;
+    let dir = look::folder(common);
     std::fs::create_dir_all(&dir).ok()?;
     std::fs::OpenOptions::new().create(true).append(true).open(dir.join("stewpot.log")).ok()
 }
@@ -733,6 +742,9 @@ fn start() -> std::process::ExitCode {
 }
 
 async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
+    if let Some(why) = dirs::home_dir().filter(|_| common.data_dir.is_none()).and_then(|h| stewpot_protocol::folders::Folders::mine(&h).unclear()) {
+        bail!(why);
+    }
     // Before anything connects. If the settings cannot be used, nothing outside is reached, and what
     // reads them next says so.
     if let Ok(dir) = common.data_dir.as_ref().map_or_else(|| Ok(stewpot_core::EngineConfig::from_home().data_dir), std::path::absolute) {
@@ -740,7 +752,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     }
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -801,6 +813,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Review(a) => review::review(&common, a).await,
+        Cmd::Btw { session, question } => run::btw(&common, session, question).await,
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
         Cmd::Copies { cmd } => copies::copies(&common, cmd).await,
         Cmd::Events { session, from } => {
@@ -1418,6 +1431,7 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!("stewpot {}", env!("CARGO_PKG_VERSION"));
     println!("protocol {}", stewpot_protocol::PROTOCOL_VERSION);
     println!("data dir   {}", cfg.data_dir.display());
+    println!("settings   {}", stewpot_core::user_config::path(&cfg.data_dir).display());
     match &cfg.store {
         None => println!("sessions   {}", cfg.data_dir.join("sessions").display()),
         Some(s) if s.name() == "memory" => println!("sessions   in memory only: gone when the process ends"),

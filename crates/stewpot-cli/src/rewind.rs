@@ -98,9 +98,15 @@ pub async fn rewind(common: &Common, a: RewindArgs) -> Result<ExitCode> {
 }
 
 fn show(r: &SessionRewindResult, workspace: &str, would: &str) {
+    told(r, workspace, would).iter().for_each(|l| println!("{l}"));
+}
+
+/// What a rewind does, or `would` do, line by line.
+pub fn told(r: &SessionRewindResult, workspace: &str, would: &str) -> Vec<String> {
+    let mut out = vec![];
     let short = |p: &str| clean(p.strip_prefix(workspace).map_or(p, |s| s.trim_start_matches('/')));
     if r.changes.is_empty() {
-        println!("No file {}.", if would.is_empty() { "was changed" } else { "would be changed" });
+        out.push(format!("No file {}.", if would.is_empty() { "was changed" } else { "would be changed" }));
     }
     for c in r.changes.iter().filter(|c| c.conflict.is_none()) {
         let what = match c.action {
@@ -108,23 +114,24 @@ fn show(r: &SessionRewindResult, workspace: &str, would: &str) {
             RewindAction::Replace => "restored",
             RewindAction::Remove => "removed",
         };
-        println!("{would}{what}: {}", short(&c.path));
+        out.push(format!("{would}{what}: {}", short(&c.path)));
     }
     for c in &r.changes {
         if let Some(why) = &c.conflict {
-            println!("left as it is: {} ({})", short(&c.path), clean(why));
+            out.push(format!("left as it is: {} ({})", short(&c.path), clean(why)));
         }
     }
     if r.changes.iter().any(|c| c.conflict.is_some()) {
-        println!("To restore such a file all the same, name it with --overwrite.");
+        out.push("To restore such a file all the same, name it with --overwrite.".into());
     }
     if !r.left_out.is_empty() {
-        println!("Not covered, and perhaps changed:");
+        out.push("Not covered, and perhaps changed:".into());
         for l in r.left_out.iter().take(20) {
-            println!("  {} ({})", short(&l.path), clean(&l.why));
+            out.push(format!("  {} ({})", short(&l.path), clean(&l.why)));
         }
         if r.left_out.len() > 20 {
-            println!("  and {} more", r.left_out.len() - 20);
+            out.push(format!("  and {} more", r.left_out.len() - 20));
         }
     }
+    out
 }

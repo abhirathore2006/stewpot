@@ -75,7 +75,7 @@ enum ReviewCmd {
 }
 
 /// The file and the line, as in `a:1`. A colon can be in the name of a file too.
-fn place(p: &str) -> (&str, Option<u32>) {
+pub fn place(p: &str) -> (&str, Option<u32>) {
     match p.rsplit_once(':').and_then(|(f, l)| Some((f, l.parse().ok()?))) {
         Some((f, l)) if !f.is_empty() => (f, Some(l)),
         _ => (p, None),
@@ -143,7 +143,7 @@ fn file(f: &ReviewFile) {
 
 /// The lines of a change, with what is hidden in them. A line end of Windows in a line that stays says
 /// nothing, and in a file of such lines it would be at each.
-fn lines(diff: &str) -> String {
+pub fn lines(diff: &str) -> String {
     let end = |l: &str| l.strip_suffix("\r\n").filter(|_| l.starts_with(' ')).map(|l| format!("{l}\n"));
     diff.split_inclusive('\n').map(|l| reveal(&end(l).unwrap_or_else(|| l.into()))).collect()
 }

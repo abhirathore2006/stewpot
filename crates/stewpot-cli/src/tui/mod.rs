@@ -1,5 +1,6 @@
 //! The terminal interface: connects the terminal, the engine and the [`view`].
 
+mod commands;
 pub mod form;
 mod input;
 mod screen;
@@ -175,6 +176,10 @@ struct Ui {
     reader: Reader,
     output_schema: Option<Value>,
     data_dir: std::path::PathBuf,
+    /// The changes that were shown, by path, with the state they were in: comments are about these.
+    reviewed: std::collections::HashMap<String, String>,
+    /// Where a side question says why it has no answer. It is asked while everything else goes on.
+    aside: mpsc::UnboundedSender<String>,
     exit: Option<ExitCode>,
 }
 
@@ -311,14 +316,15 @@ impl Ui {
                 l.save(&self.data_dir).map(drop)
             }
             Action::Resume(other) => self.switch(&other).await,
-            Action::Command(c) => self.command(c).await,
+            Action::Command(c, arg) => self.command(c, &arg).await,
+            Action::Then(t) => self.then(t).await,
         };
         if let Err(e) = done {
             self.app.error(&e.to_string());
         }
     }
 
-    async fn command(&mut self, name: &str) -> Result<()> {
+    async fn command(&mut self, name: &str, arg: &str) -> Result<()> {
         let id = self.session().to_string();
         match name {
             "status" => {
@@ -348,10 +354,6 @@ impl Ui {
                 }
             }
             "sessions" => {
-                if self.app.running {
-                    self.app.error("Stop this turn first (esc), then switch.");
-                    return Ok(());
-                }
                 let r = self.call("session/list", json!({"workspace": self.app.info.project()})).await?;
                 let items: Vec<_> = r["sessions"]
                     .as_array()
@@ -370,7 +372,7 @@ impl Ui {
                     self.app.sessions(items);
                 }
             }
-            _ => {}
+            _ => return self.more(name, arg).await,
         }
         Ok(())
     }
@@ -379,6 +381,7 @@ impl Ui {
         let s: SessionInfo = serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)?;
         self.app.info = info(&s, &self.backend);
         self.app.mode = s.mode;
+        self.reviewed.clear();
         self.history(&s).await
     }
 
@@ -496,7 +499,8 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
     let mut wait = backend.first_events();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, exit: None };
+    let (aside, mut unanswered) = mpsc::unbounded_channel();
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, reviewed: Default::default(), aside, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
@@ -595,6 +599,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     ui.notification(n).await;
                 }
             }
+            Some(why) = unanswered.recv() => ui.app.no_answer(&why),
             _ = tick.tick() => {
                 let connected = ui.backend.remote().is_some_and(|r| r.connected());
                 if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {

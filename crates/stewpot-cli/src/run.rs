@@ -754,6 +754,7 @@ impl Client {
                     line(t.dim(&format!("  Guardrail, {told}")));
                 }
             }
+            EventKind::InstructionsLoaded { path, again, .. } => line(t.dim(&format!("  Follows {}{}", clean(path), if *again { ", which changed" } else { "" }))),
             EventKind::ChecksStarted { names, .. } => line(t.dim(&format!("  Checking: {}", clean(&names.join(", "))))),
             k @ (EventKind::ChecksFinished { .. } | EventKind::LspDiagnostics { .. }) => {
                 if let Some((told, bad)) = stewpot_protocol::checks_shown(k).or_else(|| stewpot_protocol::lsp_shown(k)) {
@@ -1137,6 +1138,21 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
     let reason = c.follow(&turn, &opts).await?;
     c.backend.shutdown().await;
     Told::new(&info).after(Ok(exit_for(&reason)))
+}
+
+/// `stewpot btw`.
+pub async fn btw(common: &Common, session: String, question: String) -> Result<ExitCode> {
+    let backend = Backend::open(common, Patience::Waiting).await?.0;
+    let id = find(&backend, session).await?;
+    let call = |method: &'static str, p: Value| {
+        let backend = &backend;
+        async move { backend.call(method, p).await.map_err(|e| anyhow!("{}", e.message)) }
+    };
+    call("session/resume", json!({"session_id": id})).await?;
+    let r = call("session/ask", json!({"session_id": id, "question": question})).await?;
+    println!("{}", clean(r["answer"].as_str().unwrap_or_default()));
+    backend.shutdown().await;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `stewpot explain`.
