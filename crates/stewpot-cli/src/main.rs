@@ -8,6 +8,7 @@ mod artifacts;
 mod backup;
 mod connect;
 mod credentials;
+mod install;
 mod mcp;
 mod memory;
 mod untrusted;
@@ -306,7 +307,9 @@ enum Cmd {
         acknowledge_no_sandbox: bool,
     },
     /// Run the long-lived service: schedules, timers, and optionally remote transports.
-    Service(ServiceArgs),
+    ///
+    /// `stewpot service install` lets the system start it, with the options you give there.
+    Service(ServiceCommand),
     /// Install and manage plugins (skills, command tools, hooks, MCP servers).
     Plugin {
         #[command(subcommand)]
@@ -381,6 +384,15 @@ struct ServeArgs {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct ServiceCommand {
+    #[command(subcommand)]
+    cmd: Option<install::ServiceCmd>,
+    #[command(flatten)]
+    run: ServiceArgs,
+}
+
+#[derive(Args)]
 struct ServiceArgs {
     /// How long an approval request waits for an answer before it is refused, such as 12h or 7d.
     #[arg(long, default_value = "7d", value_parser = wait_time)]
@@ -416,6 +428,10 @@ struct ServiceArgs {
     /// TLS is in front of it. Never use it on a port open to a network.
     #[arg(long, requires = "webhooks")]
     webhooks_behind_proxy: bool,
+    /// Write messages to this file instead of the terminal. It starts anew at 5 MB, and one older
+    /// file is kept.
+    #[arg(long, value_name = "FILE")]
+    log_file: Option<PathBuf>,
     /// Serve the A2A adapter (token required).
     #[arg(long)]
     a2a: bool,
@@ -559,7 +575,15 @@ fn main() -> std::process::ExitCode {
 }
 
 fn start() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        // An update may have dropped an option that an installed service still has. Nobody sees
+        // its terminal, so the log is where to say so.
+        let log = std::env::args_os().find_map(|a| a.to_str()?.strip_prefix("--log-file=").map(PathBuf::from));
+        if let Some(log) = log.filter(|_| !std::io::IsTerminal::is_terminal(&std::io::stderr())) {
+            let _ = install::log_to(log);
+        }
+        e.exit()
+    });
     let filter = tracing_subscriber::EnvFilter::try_new(&cli.common.log).unwrap_or_else(|_| "warn".into());
     // It would log the whole request that opens a connection, with the sign-in in it.
     let filter = "tungstenite::handshake=off".parse().map(|d| filter.clone().add_directive(d)).unwrap_or(filter);
@@ -576,13 +600,24 @@ fn start() -> std::process::ExitCode {
         Cmd::Resume { opts, .. } => opts.full(),
         _ => false,
     };
+    let own_log = match &cmd {
+        Cmd::Service(ServiceCommand { cmd: None, run: ServiceArgs { log_file: Some(f), .. } }) => Some(f.clone()),
+        _ => None,
+    };
+    if let Some(f) = &own_log {
+        if let Err(e) = install::log_to(f.clone()) {
+            eprintln!("stewpot: {}: {e}", f.display());
+            return std::process::ExitCode::from(1);
+        }
+        eprintln!("--- stewpot {} starts at {}", env!("CARGO_PKG_VERSION"), jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%S UTC"));
+    }
     // Lines on stderr would tear up the full interface.
     let file = full.then(|| log_file(&cli.common)).flatten();
     let logs = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
     match file {
         Some(f) => logs.with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
         None if full => logs.with_writer(std::io::sink).init(),
-        None => logs.with_writer(std::io::stderr).init(),
+        None => logs.with_ansi(own_log.is_none()).with_writer(std::io::stderr).init(),
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     match rt.block_on(real_main(cli.common, cmd)) {
@@ -690,7 +725,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             engine.shutdown().await;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Service(a) => service(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Service(ServiceCommand { cmd: Some(c), .. }) => install::main(&common, c, <Cli as clap::CommandFactory>::command()),
+        Cmd::Service(ServiceCommand { cmd: None, run }) => service(&common, run).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Login { with, no_browser, base_url } => {
             match with {
                 Plan::Chatgpt => login(&common, no_browser).await?,
@@ -941,6 +977,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         eprintln!("published artifacts on {url}");
         tasks.spawn(server.run());
     }
+    let web_url = web.as_ref().map(|w| w.url().to_string());
     if let Some(server) = web {
         stewpot_auth::set_web_url(&cfg.data_dir, server.url())?;
         engine.set_web_url(server.url());
@@ -976,6 +1013,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         eprintln!("adapters on {}", server.base_url());
         tasks.spawn(server.serve());
     }
+    install::ready(&cfg.data_dir, web_url.as_deref())?;
     eprintln!("stewpot service running (schedules and timers active); Ctrl-C to stop");
     stop_signal().await;
     eprintln!("stopping: letting running turns finish their current step (press Ctrl-C again to stop now)");

@@ -12,19 +12,19 @@ repository = "https://github.com/abhirathore2006/stewpot"
 publish = false
 
 [workspace.dependencies]
-stewpot-policy = { path = "crates/stewpot-policy" }
-stewpot-protocol = { path = "crates/stewpot-protocol" }
-stewpot-auth = { path = "crates/stewpot-auth" }
-stewpot-core = { path = "crates/stewpot-core" }
-stewpot-providers = { path = "crates/stewpot-providers" }
-stewpot-sandbox = { path = "crates/stewpot-sandbox" }
-stewpot-server = { path = "crates/stewpot-server" }
-stewpot-mcp = { path = "crates/stewpot-mcp" }
-stewpot-net = { path = "crates/stewpot-net" }
-stewpot-storage = { path = "crates/stewpot-storage" }
-stewpot-cli = { path = "crates/stewpot-cli" }
-stewpot-adapters = { path = "crates/stewpot-adapters" }
-stewpot = { path = "crates/stewpot" }
+stewpot-policy = { path = "crates/stewpot-policy", version = "=0.1.0" }
+stewpot-protocol = { path = "crates/stewpot-protocol", version = "=0.1.0" }
+stewpot-auth = { path = "crates/stewpot-auth", version = "=0.1.0" }
+stewpot-core = { path = "crates/stewpot-core", version = "=0.1.0" }
+stewpot-providers = { path = "crates/stewpot-providers", version = "=0.1.0" }
+stewpot-sandbox = { path = "crates/stewpot-sandbox", version = "=0.1.0" }
+stewpot-server = { path = "crates/stewpot-server", version = "=0.1.0" }
+stewpot-mcp = { path = "crates/stewpot-mcp", version = "=0.1.0" }
+stewpot-net = { path = "crates/stewpot-net", version = "=0.1.0" }
+stewpot-storage = { path = "crates/stewpot-storage", version = "=0.1.0" }
+stewpot-cli = { path = "crates/stewpot-cli", version = "=0.1.0" }
+stewpot-adapters = { path = "crates/stewpot-adapters", version = "=0.1.0" }
+stewpot = { path = "crates/stewpot", version = "=0.1.0" }
 
 anyhow = "1"
 async-trait = "0.1"

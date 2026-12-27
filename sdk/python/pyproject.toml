@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "stewpot"
 version = "0.1.0"
 description = "Python SDK for Stewpot, the embeddable agent harness"
-readme = { text = "Python SDK for Stewpot. See the repository README.", content-type = "text/plain" }
+readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 dependencies = []
@@ -16,8 +16,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.urls]
+Documentation = "https://abhirathore2006.github.io/stewpot/"
+Source = "https://github.com/abhirathore2006/stewpot"
+
 [project.optional-dependencies]
 websockets = ["websockets>=13.1"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/stewpot", "/tests", "/README.md", "/LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["stewpot"]

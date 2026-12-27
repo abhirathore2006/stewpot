@@ -38,6 +38,8 @@ jobs:
           echo STEWPOT_REQUIRE_BWRAP=1 >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
+      # With the real launchd and systemd, which only a machine that is thrown away should have to bear.
+      - run: scripts/service-test.sh target/debug/stewpot
 
   # The production image: refused where Ubuntu's AppArmor forbids a sandbox, then the whole way
   # from first start to a restored backup with our profile loaded.
@@ -192,6 +194,7 @@ jobs:
       # The protocol schema and generated SDK types must match the Rust source.
       - run: cargo xtask schema --check
       - run: cargo xtask sdk --check
+      - run: python3 scripts/release.py check
       # Every requirement is in docs/capabilities.md, and the tests it names exist.
       - run: python3 site/build.py --check
 
