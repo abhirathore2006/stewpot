@@ -621,6 +621,11 @@ export interface CopyChange {
   path: string;
   /** What happens to it in the source when it is brought back. */
   action: RewindAction;
+  /**
+   * The commands that prepared the copy changed this file as well. That part comes along when it is
+   * brought back, and the diff has it.
+   */
+  by_setup?: boolean;
   /** Why it is left as it is, if it is. */
   conflict?: string | null;
   /**
@@ -1293,6 +1298,10 @@ export interface EventSetupFinished extends EventBase {
   type: "setup.finished";
   /** How each ended. */
   results: SetupResult[];
+  /** Files that the project had and that are different or gone in the copy now. The first few. */
+  changed?: string[];
+  /** How many more there are. */
+  changed_more?: number;
 }
 
 /** The session works in an own copy of its workspace (SUB-5). */

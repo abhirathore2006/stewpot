@@ -534,10 +534,10 @@ What each asks for: [requirements.md](requirements.md#setup-of-copies). How it w
 | --- | --- | --- |
 | CPS-1 | Built | `setup-words::mistakes_are_told` `setup-words::a_command_goes_by_files_from_the_top` `setup::only_what_fits_runs` `setup::it_gets_its_variables`. Only tried with made-up commands, not with a package manager and its registry |
 | CPS-2 | Built | `setup::a_project_needs_trust` `setup-words::a_project_gives_itself_nothing` `admin::a_locked_setup_cannot_be_replaced_or_turned_off` |
-| CPS-3 | Built | `cli::a_setup_cannot_leave_the_sandbox` `setup::deny_rules_hold` `setup::no_network_after_outside_text` `setup::what_it_prints_is_masked` `setup::a_failure_is_told_and_nothing_stops`. On Windows there is no sandbox |
-| CPS-4 | Built | `setup::a_copy_is_ready_before_the_agent_starts` `setup::a_failure_is_told_and_nothing_stops` `cli::a_run_says_how_the_setup_of_its_copy_ended` `tui-words::a_setup_shows_while_it_runs_and_how_it_ended` `ag-ui-words::a_setup_is_an_event` `acp-words::how_a_setup_ended_comes_as_text`. The line in the web app has no test |
-| CPS-5 | Built | `setup::agents_that_share_a_copy_run_it_once` `setup::an_interrupted_one_runs_again` `setup::after_a_crash_it_runs_again` |
-| CPS-6 | Built | `setup::a_copy_is_ready_before_the_agent_starts` `setup::work_from_before_it_is_kept` `setup::after_a_crash_it_runs_again` |
+| CPS-3 | Built | `cli::a_setup_cannot_leave_the_sandbox` `setup::deny_rules_hold` `setup::no_network_after_outside_text` `setup::what_it_prints_is_masked` `setup::a_failure_is_told_and_nothing_stops` `setup::waiting_has_an_end`. On Windows there is no sandbox |
+| CPS-4 | Built | `setup::names_of_files_are_not_trusted` `setup::a_copy_is_ready_before_the_agent_starts` `setup::a_failure_is_told_and_nothing_stops` `cli::a_run_says_how_the_setup_of_its_copy_ended` `tui-words::a_setup_shows_while_it_runs_and_how_it_ended` `ag-ui-words::a_setup_is_an_event` `acp-words::how_a_setup_ended_comes_as_text`. The line in the web app has no test |
+| CPS-5 | Built | `setup::the_time_of_a_turn_is_not_a_failure` `setup::agents_that_share_a_copy_run_it_once` `setup::an_interrupted_one_runs_again` `setup::after_a_crash_it_runs_again` |
+| CPS-6 | Built | `setup::what_the_setup_did_to_a_file_is_not_brought_back_unseen` `cli::bringing_back_shows_what_the_setup_did` `setup::a_copy_is_ready_before_the_agent_starts` `setup::work_from_before_it_is_kept` `setup::after_a_crash_it_runs_again` |
 | CPS-7 | Built | `setup::copies_of_subagents_are_prepared` `setup::forks_and_replays` `external-agents::its_copy_is_prepared_first` |
 | CPS-8 | Built | `cli::setups_are_listed_and_suggested` `setup-words::suggestions_come_from_lock_files` |
 

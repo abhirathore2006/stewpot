@@ -616,7 +616,7 @@ impl App {
             }
             EventKind::ChecksStarted { .. } => self.checking = true,
             EventKind::SetupStarted { .. } => self.setting_up = true,
-            k @ EventKind::SetupFinished { results } => {
+            k @ EventKind::SetupFinished { results, .. } => {
                 self.setting_up = false;
                 if let Some((told, bad)) = stewpot_protocol::setup_shown(k) {
                     let told = clean(&told);

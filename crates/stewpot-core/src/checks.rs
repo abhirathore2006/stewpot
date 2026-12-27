@@ -296,7 +296,7 @@ fn this_turn(events: &[Event]) -> &[Event] {
 }
 
 /// Files that decide what a check does, wherever they are in the project.
-pub(crate) const DEFINES: &[&str] = &[
+const DEFINES: &[&str] = &[
     "Cargo.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml", "deny.toml", "package.json", "tsconfig*.json", "jsconfig.json",
     ".eslintrc*", "eslint.config.*", ".eslintignore", ".prettierrc*", "prettier.config.*", ".prettierignore", "biome.json*", "jest.config.*", "vitest.config.*", "vite.config.*",
     "playwright.config.*", "babel.config.*", "pyproject.toml", "setup.cfg", "tox.ini", "noxfile.py", "pytest.ini", "conftest.py", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", ".flake8",

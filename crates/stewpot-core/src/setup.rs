@@ -21,10 +21,10 @@ use stewpot_policy as policy;
 use stewpot_protocol::{AfterUntrusted, CheckOutcome, EventKind, FlagState, Provenance, SandboxGrant, SetupOutcome, SetupResult};
 use tokio_util::sync::CancellationToken;
 
-use crate::checks::{left, shell, Check, CheckToml, Place, Ran, DEFINES};
+use crate::checks::{left, shell, Check, CheckToml, Place, Ran};
 use crate::config::LoadedConfig;
 use crate::confine::{widened, AllowToml, Around};
-use crate::copies::{ready, Ready, Unprepared};
+use crate::copies::{ready, Outcome, Ready, Unprepared};
 use crate::eventlog::EventMeta;
 use crate::runtime::Runtime;
 use crate::sandbox::NetworkAccess;
@@ -41,12 +41,6 @@ const ROOT_VAR: &str = "STEWPOT_ROOT_PATH";
 /// place that several copies share would let one leave something for the next.
 const CACHES: [&str; 9] =
     ["npm_config_cache", "npm_config_store_dir", "YARN_CACHE_FOLDER", "YARN_GLOBAL_FOLDER", "BUN_INSTALL_CACHE_DIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "POETRY_CACHE_DIR", "COMPOSER_CACHE_DIR"];
-/// Files that decide what a package manager loads and runs, besides the settings of tools.
-const LOCKS: [&str; 16] = [
-    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", "bunfig.toml", ".npmrc", ".yarnrc", ".yarnrc.yml", "uv.lock",
-    "poetry.lock", "requirements*.txt", "Gemfile.lock", "composer.lock",
-];
-
 // ------------------------------------------------------------------ configuration
 
 fn yes() -> bool {
@@ -178,6 +172,10 @@ fn active(cfg: &LoadedConfig, flags: &[FlagState]) -> Vec<Named> {
 }
 
 impl Named {
+    fn limit(&self) -> Duration {
+        Duration::from_secs(self.def.timeout.unwrap_or(TIMEOUT))
+    }
+
     fn fits(&self, files: &[String]) -> bool {
         self.def.files.is_empty() || self.def.files.iter().any(|f| files.iter().any(|p| policy::glob_match(f.trim_start_matches("./"), p)))
     }
@@ -218,6 +216,10 @@ pub(crate) fn notice(cfg: &LoadedConfig, flags: &[FlagState]) -> Option<String> 
 
 // ------------------------------------------------------------------ running
 
+/// Files of the project that one line names.
+const MAX_CHANGED: usize = 20;
+const NO_TIME: &str = "the time limit of the turn was reached";
+
 /// Before a turn: if the session works in a copy that nobody prepared yet, do that first.
 pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
     if s.set_up.load(Ordering::Relaxed) {
@@ -228,45 +230,80 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMet
         let message = format!("the setup of the copy could not run: {why}");
         s.emit(EventKind::Error { code: stewpot_protocol::ErrorCode::Internal, message, retryable: false }, meta.clone());
     };
-    let mine = loop {
-        if cancel.is_cancelled() {
+    let no_time = || left(s).is_some_and(|l| l.is_zero());
+    loop {
+        // The turn ends by itself then, before the agent starts.
+        if cancel.is_cancelled() || no_time() {
             return;
         }
-        match ready(rt, &copy).await {
+        let mine = match ready(rt, &copy).await {
             Err(why) => return failed(why),
-            Ok(Ready::Now(u)) => break u,
+            Ok(Ready::Now(u)) => u,
             Ok(Ready::Over(broken, outside)) => {
-                // Its first turn here, after another agent had the copy prepared. A fork knows from its log.
-                let same = |all: &[SetupResult]| all.iter().filter(|r| !r.succeeded()).eq(&broken);
-                let knows = || s.log.read_from(1).unwrap_or_default().iter().any(|e| matches!(&e.kind, EventKind::SetupFinished { results } if same(results)));
-                if !broken.is_empty() && !knows() {
-                    outside.iter().for_each(|o| s.mark(o.kind, &o.name));
-                    tell(s, &broken);
+                // Unless its log says that it knows, as when it is opened again or a fork.
+                if !broken.is_empty() {
+                    let words = words(&broken);
+                    let knows = |e: &stewpot_protocol::Event| matches!(&e.kind, EventKind::InputAdded { text } if *text == words && e.provenance == Provenance::System);
+                    if !s.log.read_from(1).unwrap_or_default().iter().any(knows) {
+                        outside.iter().for_each(|o| s.mark(o.kind, &o.name));
+                        tell(s, &broken);
+                    }
                 }
                 return s.set_up.store(true, Ordering::Relaxed);
             }
-            Ok(Ready::Busy) => tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-                _ = cancel.cancelled() => return,
-            },
+            Ok(Ready::Busy) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = cancel.cancelled() => {}
+                }
+                continue;
+            }
+        };
+        let due: Vec<Named> = active(&s.cfg, &s.flags).into_iter().filter(|n| n.fits(&mine.files) && !mine.done(&n.name)).collect();
+        if due.is_empty() {
+            match mine.nothing().await {
+                // What did not work in an earlier turn is told as to anybody else.
+                Ok(()) => continue,
+                Err(why) => return failed(why),
+            }
         }
-    };
-    let due: Vec<Named> = active(&s.cfg, &s.flags).into_iter().filter(|n| n.fits(&mine.files)).collect();
-    if due.is_empty() {
-        match mine.nothing().await {
-            Ok(()) => s.set_up.store(true, Ordering::Relaxed),
-            Err(why) => failed(why),
+        let mine = match mine.begin().await {
+            Ok(m) => m,
+            Err(why) => return failed(why),
+        };
+        if all(rt, s, meta, mine, &due, cancel).await {
+            return;
         }
-        return;
     }
-    let mine = match mine.begin().await {
-        Ok(m) => m,
-        Err(why) => return failed(why),
-    };
+}
+
+/// Run those that are due. True when there is no more to do in this turn.
+async fn all(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, mine: Box<Unprepared>, due: &[Named], cancel: &CancellationToken) -> bool {
     s.emit(EventKind::SetupStarted { names: due.iter().map(|n| n.name.clone()).collect() }, meta.clone());
-    let (mut results, mut said) = (vec![], vec![]);
-    for n in &due {
-        let (r, ran) = run(rt, s, &mine, n, cancel).await;
+    let (mut results, mut said, mut o) = (vec![], vec![], Outcome::default());
+    for n in due {
+        let room = left(s);
+        let (mut r, ran) = match room {
+            // Not started, so it did not fail.
+            Some(l) if l.is_zero() => {
+                let command = s.clean(&n.def.run);
+                (SetupResult { name: n.name.clone(), command, outcome: SetupOutcome::Cancelled, duration_ms: 0, exit_code: None, output: String::new(), note: Some(NO_TIME.into()) }, None)
+            }
+            _ => {
+                let (r, ran) = run(rt, s, &mine, n, cancel).await;
+                (r, Some(ran))
+            }
+        };
+        if r.outcome == SetupOutcome::Timeout && room.is_some_and(|l| l < n.limit()) {
+            // Once more in the next turn, which has all its time for it. Not for ever.
+            if mine.cut(&n.name) {
+                r.note = Some(format!("{NO_TIME} for the second time, so it is not tried again"));
+            } else {
+                r.note = Some(format!("{NO_TIME}; it runs once more before the next turn"));
+                r.outcome = SetupOutcome::Cancelled;
+                o.cut.push(n.name.clone());
+            }
+        }
         let over = r.outcome == SetupOutcome::Cancelled;
         results.push(r);
         said.push(ran);
@@ -276,8 +313,8 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMet
     }
     // Only what they printed comes to the agent, and that only of those that did not work. Not before
     // all ran: what one printed says nothing about the next.
-    for (r, ran) in results.iter().zip(said) {
-        if let Some(a) = ran.action.as_ref().filter(|_| !r.succeeded()) {
+    for (r, ran) in results.iter().zip(said).filter_map(|(r, ran)| Some((r, ran?))) {
+        if let Some(a) = ran.action.as_ref().filter(|_| r.broke()) {
             crate::outside::after(rt, s, &shell(), a, ran.reached.as_ref(), &ran.network, &Ok(ToolResult::ok(ran.raw)));
         }
         if let Some(x) = ran.reached {
@@ -285,21 +322,32 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMet
         }
     }
     // One that just ended when the interrupt came is done, but the others are not.
-    let again = results.len() < due.len() || results.iter().any(|r| r.outcome == SetupOutcome::Cancelled);
-    let broken: Vec<SetupResult> = results.iter().filter(|r| !r.succeeded()).cloned().collect();
-    // In the log first: a crash in between has it run again, and does not hide it.
-    s.emit(EventKind::SetupFinished { results }, meta.clone());
-    let outside = if broken.is_empty() { vec![] } else { lock(&s.live).untrusted.clone() };
-    let ended = mine.end(broken.clone(), outside, again).await;
-    if let Err(why) = &ended {
-        failed(format!("what it changed could not be told from changes of the agent, so it shows as one: {why}"));
+    o.again = results.len() < due.len() || results.iter().any(|r| r.outcome == SetupOutcome::Cancelled);
+    o.done = results.iter().filter(|r| r.outcome != SetupOutcome::Cancelled).map(|r| r.name.clone()).collect();
+    o.broken = results.iter().filter(|r| r.broke()).cloned().collect();
+    if !o.broken.is_empty() {
+        o.outside.clone_from(&lock(&s.live).untrusted);
     }
-    if !again {
+    let (again, broken) = (o.again, o.broken.clone());
+    let (mut changed, lost) = match mine.end(o).await {
+        Ok(changed) => (changed, false),
+        Err(why) => {
+            let message = format!("what the setup of the copy changed could not be told from changes of the agent, so it shows as one: {why}");
+            s.emit(EventKind::Error { code: stewpot_protocol::ErrorCode::Internal, message, retryable: false }, meta.clone());
+            (vec![], true)
+        }
+    };
+    let changed_more = changed.len().saturating_sub(MAX_CHANGED) as u64;
+    changed.truncate(MAX_CHANGED);
+    s.emit(EventKind::SetupFinished { results, changed, changed_more }, meta.clone());
+    // The record may still say that it has to run. Not again and again in this session.
+    if lost && !again {
         s.set_up.store(true, Ordering::Relaxed);
         if !broken.is_empty() {
             tell(s, &broken);
         }
     }
+    again || lost
 }
 
 async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cancel: &CancellationToken) -> (SetupResult, Ran) {
@@ -320,13 +368,10 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
     // user said beforehand that it may (SEC-5).
     let may = n.def.after_untrusted && s.cfg.after_untrusted != AfterUntrusted::Ask;
     if s.cfg.after_untrusted != AfterUntrusted::Off && !may {
-        let decides = |p: &&String| {
-            let name = p.rsplit('/').next().unwrap_or(p);
-            DEFINES.iter().chain(&LOCKS).any(|d| policy::glob_match(d, name)) || n.def.files.iter().any(|f| policy::glob_match(f.trim_start_matches("./"), p))
-        };
         let why = match s.has_outside() {
             true => Some("this session has read text from outside".to_string()),
-            false => crate::outside::first_held(s, mine.files.iter().filter(decides)).map(|f| format!("{f} may hold text from outside (after a look at it: stewpot untrusted forget {f})")),
+            // Any file: an install can run every one of the project, by its scripts and what those load.
+            false => crate::outside::held_here(s).map(|f| format!("{f} may hold text from outside; `stewpot untrusted` lists such files, and forgets one that you looked at")),
         };
         if let Some(why) = why {
             if !rt.cfg.sandbox.is_enforcing() {
@@ -349,7 +394,7 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
     }
     let opened = profile.write_roots.clone();
     let place = Place { rt, env: s.env.clone(), policy: rules, profile, mask: s.mask.clone(), closed, refused, vars, opened };
-    let c = Check { name: n.name.clone(), def: CheckToml { run: n.def.run.clone(), files: vec![], timeout: Some(n.def.timeout.unwrap_or(TIMEOUT)), when: Default::default(), parallel: false, before: false, enabled: true }, origin: n.origin.clone() };
+    let c = Check { name: n.name.clone(), def: CheckToml { run: n.def.run.clone(), files: vec![], timeout: Some(n.limit().as_secs()), when: Default::default(), parallel: false, before: false, enabled: true }, origin: n.origin.clone() };
     let ran = place.run(&c, &|| left(s), cancel).await;
     let mut r = ran.result.clone();
     let outcome = match r.outcome {
@@ -374,28 +419,34 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
     (SetupResult { name: r.name, command: r.command, outcome, duration_ms: r.duration_ms, exit_code: r.exit_code, output: r.output, note: r.note }, ran)
 }
 
-/// Tell the agent what did not work. What a command prints can hold anything, so it is data (P-8).
+/// Stewpot's own words about what did not work. They count like those of the user, so there is nothing
+/// in them that a project, a file name or a command could choose.
+fn words(broken: &[SetupResult]) -> String {
+    format!(
+        "[Stewpot: not all setup commands of this project worked in your copy: {}. Below is the end of what they printed. The copy may lack what they install, so a build or a test can fail for \
+         that reason and not for your changes. Go on as well as you can, and say in your answer what you could not do or check because of it.]",
+        broken.iter().map(SetupResult::how).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// Tell the agent. What a command prints and why it was held back can hold anything, so it is data (P-8).
 fn tell(s: &Session, broken: &[SetupResult]) {
-    let names: Vec<String> = broken.iter().map(|r| r.told()).collect();
-    s.queue(
-        format!(
-            "[Stewpot: not all setup commands of this project worked in your copy: {}. Below is the end of what they printed. The copy may lack what they install, so a build or a test can fail for \
-             that reason and not for your changes. Go on as well as you can, and say in your answer what you could not do or check because of it.]",
-            names.join(", ")
-        ),
-        Provenance::System,
-        None,
-    );
+    s.queue(words(broken), Provenance::System, None);
     for r in broken {
         let out = if r.output.is_empty() { "(it printed nothing)" } else { &r.output };
-        s.queue_passing(format!("Setup {}: $ {}\n{out}", r.name, r.command), Provenance::Tool);
+        let note = r.note.as_ref().map(|n| format!("\n[{n}]")).unwrap_or_default();
+        s.queue_passing(format!("Setup {}: $ {}\n{out}{note}", r.name, r.command), Provenance::Tool);
     }
 }
 
 /// For whoever started an agent in a copy of its own: that the setup of it failed.
-pub(crate) fn line<'a>(events: impl DoubleEndedIterator<Item = &'a stewpot_protocol::Event>) -> Option<String> {
-    let last = events.rev().find(|e| matches!(e.kind, EventKind::SetupFinished { .. }))?;
-    stewpot_protocol::setup_shown(&last.kind).filter(|s| s.1).map(|s| s.0)
+pub(crate) fn line<'a>(events: impl Iterator<Item = &'a stewpot_protocol::Event>) -> Option<String> {
+    let of = |e: &'a stewpot_protocol::Event| match &e.kind {
+        EventKind::SetupFinished { results, .. } => results.iter().filter(|r| r.broke()).map(SetupResult::how).collect(),
+        _ => vec![],
+    };
+    let broken: Vec<String> = events.flat_map(of).collect();
+    (!broken.is_empty()).then(|| format!("Setup of its copy: {}. It went on all the same", broken.join(", ")))
 }
 
 // ------------------------------------------------------------------ for people

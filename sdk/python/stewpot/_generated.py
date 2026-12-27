@@ -837,6 +837,10 @@ class CopyApplyResult(_CopyApplyResultOptional):
 
 
 class _CopyChangeOptional(TypedDict, total=False):
+    #: The commands that prepared the copy changed this file as well. That part comes along when it is
+    #: brought back, and the diff has it.
+    by_setup: bool
+
     #: Why it is left as it is, if it is.
     conflict: Optional[str]
 
@@ -1745,7 +1749,15 @@ class EventSetupStarted(EventBase):
     names: List[str]
 
 
-class EventSetupFinished(EventBase):
+class _EventSetupFinishedOptional(TypedDict, total=False):
+    #: Files that the project had and that are different or gone in the copy now. The first few.
+    changed: List[str]
+
+    #: How many more there are.
+    changed_more: int
+
+
+class EventSetupFinished(EventBase, _EventSetupFinishedOptional):
     """The commands that prepare the session's new copy ended. The agent starts after this, also
     when one failed (CPS-4).
     """

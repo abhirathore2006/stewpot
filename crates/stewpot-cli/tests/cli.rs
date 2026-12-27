@@ -1046,6 +1046,25 @@ fn a_run_says_how_the_setup_of_its_copy_ended() {
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("made"), "{out:?}");
 }
 
+/// What a setup did to a file that the agent changed is on the screen before it is brought back (CPS-6).
+#[test]
+fn bringing_back_shows_what_the_setup_did() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo by the agent>> a.txt"}}]}, {"text": "Done."}]}));
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[setup.deps]\nrun = \"echo by the package>> a.txt\"\n").unwrap();
+    std::fs::write(f.ws().join("a.txt"), "one\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = run(&["run", "--own-copy", "--approve-all", "go"]);
+    assert!(said.contains("It changed files of the project in the copy: a.txt"), "{said}");
+    for args in [&["copies", "diff"][..], &["copies", "apply", "--preview"]] {
+        let said = run(args);
+        assert!(said.contains("the setup of the copy changed it too") && said.contains("+by the package") && said.contains("+by the agent"), "{args:?} {said}");
+    }
+}
+
 /// With the sandbox of this computer: only the copy and what is configured, none of Stewpot's keys, no host (CPS-3).
 #[test]
 fn a_setup_cannot_leave_the_sandbox() {
