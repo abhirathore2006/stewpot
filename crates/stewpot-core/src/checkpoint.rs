@@ -289,6 +289,18 @@ pub(crate) async fn around(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     aside(move || look_before(&rt, &s, &meta, &what, false).map_err(|e| failed(&s, &meta, &e)).ok()).await?
 }
 
+impl Around {
+    /// What changed is not known to come from what ran here.
+    pub(crate) fn without_cause(&mut self) {
+        self.meta = self.meta.clone().with_cause(None);
+    }
+}
+
+/// Whether a command runs in the background that may change files.
+pub(crate) fn others_run(s: &Session) -> bool {
+    !lock(&s.around_tasks).is_empty()
+}
+
 /// Record what changed since [`around`].
 pub(crate) async fn over(rt: &Arc<Runtime>, s: &Arc<Session>, a: Option<Around>) {
     let Some(a) = a else { return };

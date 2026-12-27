@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_policy::{self as policy, Decision};
-use stewpot_protocol::{AfterUntrusted, CheckMoment, CheckOutcome, CheckResult, Effect, Event, EventKind, Provenance, ToolOutcome, ToolSpec};
+use stewpot_protocol::{AfterUntrusted, CheckMoment, CheckOutcome, CheckResult, Effect, Event, EventKind, Provenance, TaskKind, ToolOutcome, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::LoadedConfig;
@@ -38,6 +37,8 @@ const AT_ONCE: usize = 4;
 /// Characters shown of what a check printed.
 const SHOWN: usize = 4000;
 /// Bytes kept of what a check printed. Much more than is shown, so that a secret that is cut in two
+/// How often checks run in a row when files change while they do.
+const MOVING: usize = 3;
 /// at the start is never in the part that is.
 const KEPT: usize = 256 * 1024;
 /// Seconds a check may take, by default and at most.
@@ -239,12 +240,17 @@ impl Changed {
 
 /// What the agent changed in these events. What a check changed itself does not count.
 fn changes(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
+    changed_by(rt, s, events, false)
+}
+
+/// As [`changes`], and on demand with what the checks changed.
+fn changed_by(rt: &Runtime, s: &Session, events: &[Event], checks_too: bool) -> Changed {
     let root = &s.env.workspace;
     let mut out = Changed::default();
     let known = stewpot_protocol::flags::is_on(&s.flags, "checkpoints");
     let mut writes: BTreeSet<&str> = BTreeSet::new();
     let own = lock(&s.meta).copy.clone();
-    for e in events.iter().filter(|e| e.cause.as_deref() != Some(CAUSE)) {
+    for e in events.iter().filter(|e| checks_too || e.cause.as_deref() != Some(CAUSE)) {
         match &e.kind {
             EventKind::FileChanged { change } => out.file(root, &change.path, e.seq),
             EventKind::CheckpointCreated { files, more, not_kept, .. } => {
@@ -262,10 +268,13 @@ fn changes(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
                     out.unknown = Some(e.seq);
                 }
             }
+            // Nor when one in the background did.
+            EventKind::TaskUpdated { task } if !known && task.kind == TaskKind::Shell && task.state.is_terminal() => out.unknown = Some(e.seq),
             // One that ran in the background in this same folder left its changes in its own log.
-            EventKind::SubagentFinished { child, .. } if e.call_id.is_none() && rt.meta(child).is_some_and(|m| m.copy == own) => match rt.events(child) {
+            // Without checkpoints, so did one that this session waited for.
+            EventKind::SubagentFinished { child, .. } if (e.call_id.is_none() || !known) && rt.meta(child).is_some_and(|m| m.copy == own) => match rt.events(child) {
                 Ok(theirs) => {
-                    let theirs = changes(rt, s, &theirs);
+                    let theirs = changed_by(rt, s, &theirs, checks_too);
                     out.files.extend(theirs.files.into_keys().map(|f| (f, e.seq)));
                     out.unknown = theirs.unknown.map(|_| e.seq).or(out.unknown);
                 }
@@ -512,13 +521,20 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
     let spec = shell();
     // What a check changes, as one that formats does, can be taken back like everything else.
     let own = meta.clone().with_cause(Some(CAUSE.into()));
-    let around = crate::checkpoint::around(rt, s, &own, "a check".into()).await;
+    let busy = crate::checkpoint::others_run(s);
+    let mut around = crate::checkpoint::around(rt, s, &own, "a check".into()).await;
+    // A command that takes text from outside with it counts before it runs, as with any other: it
+    // decides about the network below.
+    for c in checks {
+        if let Ok(plan) = ShellTool.plan(&json!({"command": c.def.run}), &s.env) {
+            crate::outside::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &json!({"command": c.def.run}));
+        }
+    }
     let ran = place(rt, s).run_all(checks, &|| left(s), cancel).await;
     let mut out = vec![];
     for r in ran {
         if let Some(a) = &r.action {
             // It can show text of a file that somebody else wrote, as any command can.
-            crate::outside::before(s, &spec, a, &json!({"command": r.result.command}));
             crate::outside::after(rt, s, &spec, a, r.reached.as_ref(), &r.network, &Ok(ToolResult::ok(r.raw)));
         }
         if let Some(r) = r.reached {
@@ -526,6 +542,10 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
         }
         s.mask.count(&r.result.output, &mut lock(&s.found));
         out.push(r.result);
+    }
+    // What a command in the background changed meanwhile is the agent's, and cannot be told apart.
+    if let Some(a) = around.as_mut().filter(|_| busy || crate::checkpoint::others_run(s)) {
+        a.without_cause();
     }
     crate::checkpoint::over(rt, s, around).await;
     out
@@ -574,9 +594,13 @@ pub(crate) async fn before_change(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &Ev
         }
         return;
     }
-    if s.looked_before.swap(true, Ordering::SeqCst) || !applies(rt, s) {
+    if !applies(rt, s) {
         return;
     }
+    s.looked_before.get_or_init(|| look_before(rt, s, meta, cancel)).await;
+}
+
+async fn look_before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
     let all = active(s);
     let due: Vec<&Check> = all.iter().filter(|c| c.def.before).collect();
     if due.is_empty() {
@@ -631,7 +655,8 @@ pub(crate) async fn edited(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     if due.is_empty() {
         return;
     }
-    let results = keep(t, s, &events, round(rt, s, meta, CheckMoment::Edit, &due, cancel).await);
+    let from = s.log.last_seq();
+    let results = keep(t, from, &events, round(rt, s, meta, CheckMoment::Edit, &due, cancel).await);
     let new: Vec<&CheckResult> = results.iter().filter(|r| bad(r) && t.told.get(&r.name) != Some(&r.output)).collect();
     let told: Vec<(String, String)> = new.iter().map(|r| (r.name.clone(), r.output.clone())).collect();
     if !new.is_empty() && !cancel.is_cancelled() {
@@ -642,12 +667,12 @@ pub(crate) async fn edited(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     s.emit(EventKind::ChecksFinished { when: CheckMoment::Edit, results, not_checked: None, definitions: vec![], going_on: false }, meta.clone());
 }
 
-fn keep(t: &mut Turn, s: &Session, events: &[Event], mut results: Vec<CheckResult>) -> Vec<CheckResult> {
+/// `from`: where the log was when they started. What changed later they may not have seen.
+fn keep(t: &mut Turn, from: u64, events: &[Event], mut results: Vec<CheckResult>) -> Vec<CheckResult> {
     let old = failed_before(events);
-    let now = s.log.last_seq();
     for r in &mut results {
         r.failed_before = bad(r) && old.contains(&r.name);
-        t.last.insert(r.name.clone(), (r.clone(), now));
+        t.last.insert(r.name.clone(), (r.clone(), from));
     }
     results
 }
@@ -667,7 +692,7 @@ fn tell(s: &Session, failed: &[&CheckResult], what: &str) {
     for r in failed {
         let note = r.note.as_ref().map(|n| format!("\n[{n}]")).unwrap_or_default();
         let out = if r.output.is_empty() { "(it printed nothing)" } else { &r.output };
-        s.queue(format!("Check {}: $ {}\n{out}{note}", r.name, r.command), Provenance::Tool, None);
+        s.queue_passing(format!("Check {}: $ {}\n{out}{note}", r.name, r.command), Provenance::Tool);
     }
 }
 
@@ -687,13 +712,25 @@ pub(crate) async fn done(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
         not_checked(s, meta, turn, last, &all);
         return false;
     }
-    let due = due(t, &all, &changed, turn);
-    let no_time = left(s).is_some_and(|l| l.is_zero());
-    let ran = !due.is_empty() && !no_time;
-    if ran {
-        let results = round(rt, s, meta, CheckMoment::Done, &due, cancel).await;
-        keep(t, s, &events, results);
+    let no_time = || left(s).is_some_and(|l| l.is_zero());
+    let mut again = due(t, &all, &changed, turn);
+    let (mut ran, mut moved) = (false, false);
+    // What changed while they ran, as by a command in the background, they may not have seen.
+    for _ in 0..MOVING {
+        if again.is_empty() || no_time() || cancel.is_cancelled() {
+            break;
+        }
+        let from = s.log.last_seq();
+        let results = round(rt, s, meta, CheckMoment::Done, &again, cancel).await;
+        keep(t, from, &events, results);
+        ran = true;
+        let Ok(now) = s.log.read_from(1) else { break };
+        again = due(t, &all, &changes(rt, s, this_turn(&now)), &[]);
+        moved = !again.is_empty();
     }
+    let events = s.log.read_from(1).unwrap_or(events);
+    let changed = changes(rt, s, this_turn(&events));
+    let about: Vec<&Check> = all.iter().filter(|c| changed.for_check(c).is_some()).collect();
     // In the order of their names; those that did not have to run again keep what they said.
     let results: Vec<CheckResult> = about.iter().filter_map(|c| t.last.get(&c.name)).map(|(r, _)| r.clone()).collect();
     let failing: Vec<&CheckResult> = results.iter().filter(|r| bad(r) && !r.failed_before).collect();
@@ -703,15 +740,23 @@ pub(crate) async fn done(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
         t.idle += 1;
     }
     // An agent that answers again without having done anything has nothing more to try.
-    let on = ran && !failing.is_empty() && !cancel.is_cancelled() && t.idle < s.cfg.checks.rounds();
+    let fails = ran && !failing.is_empty() && !cancel.is_cancelled();
+    let late = fails && no_time();
+    let on = fails && !late && t.idle < s.cfg.checks.rounds();
     if on {
         tell(s, &failing, "ran before your answer is final. When you are done, give your whole final answer again, because only the last one counts");
     }
     let missing = about.iter().any(|c| !t.last.contains_key(&c.name)) && !cancel.is_cancelled();
-    let not_checked = missing.then(|| "Not all could run, because the time of the turn was used up".to_string());
-    let definitions = definitions(&all, &changes(rt, s, &events));
+    let not_checked = match () {
+        _ if missing => Some("Not all could run, because the time of the turn was used up".to_string()),
+        _ if moved && !cancel.is_cancelled() => Some("Files changed while the checks ran, so they may not hold for all of them".to_string()),
+        _ => None,
+    };
+    // Also what a check changed: the agent may have written what it ran.
+    let definitions = definitions(&all, &changed_by(rt, s, &events, true));
     s.emit(EventKind::ChecksFinished { when: CheckMoment::Done, results, not_checked, definitions, going_on: on }, meta.clone());
-    on
+    // Without time left, the next step ends the turn and says why.
+    on || late
 }
 
 /// Files changed and no check is about them: say so, once.

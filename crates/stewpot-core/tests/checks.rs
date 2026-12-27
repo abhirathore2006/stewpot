@@ -176,6 +176,14 @@ impl H {
         }
     }
 
+    /// What a check printed wakes nobody once the turn is over: with a new turn, limits would start again.
+    async fn stays_idle(&mut self) {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        while let Ok(n) = self.rx.try_recv() {
+            assert_ne!(n.params["event"]["type"], "turn.started", "{}", n.params);
+        }
+    }
+
     /// What the model was sent, all together.
     fn sent(&self) -> String {
         self.model.seen.lock().unwrap().iter().map(|r| serde_json::to_string(&r.messages).unwrap()).collect()
@@ -361,6 +369,17 @@ async fn what_failed_before_is_not_blamed_on_the_agent() {
     assert_eq!(told(&e)[0], "done: new passed, old failed >");
 }
 
+/// Subagents that start together all wait for the look at how it was.
+#[tokio::test]
+async fn nobody_changes_files_while_the_first_look_runs() {
+    let mut h = harness("[checks.new]\nrun = \"sleep 1; ! test -e b.md\"\nbefore = true\n[agents.w]\ndescription = \"d\"\ntools = [\"*\"]\n");
+    let id = h.open(json!({})).await;
+    let mut both = call("core__agent", json!({"agent": "w", "task": "WRITE"}));
+    both.content.extend(call("core__agent", json!({"agent": "w", "task": "WRITE"})).content);
+    let e = h.turn(&id, vec![both]).await;
+    assert_eq!(told(&e)[..2], ["before: new passed", "done: new failed >"]);
+}
+
 /// The agent cannot pass by changing what decides, without that being said.
 #[tokio::test]
 async fn changed_definitions_are_named() {
@@ -378,6 +397,39 @@ async fn changed_definitions_are_named() {
     // What the agent writes into the project's configuration changes nothing in this session.
     std::fs::write(h.ws(".stewpot/config.toml"), "[checks.tests]\nenabled = false\n").unwrap();
     assert_eq!(told(&h.turn(&id, vec![over("y")]).await), ["done: tests passed"]);
+}
+
+/// Nor by having the check itself change it, with a test that it wrote.
+#[tokio::test]
+async fn definitions_that_a_check_changed_are_named() {
+    let mut h = harness("[checks.tests]\nrun = \"grep -q ok package.json || { sh t.sh; exit 1; }\"\n");
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![write("t.sh", "echo ok > package.json"), say("done"), shell("ls"), say("done")]).await;
+    assert_eq!(told(&e), ["done: tests failed >", "done: tests passed"]);
+    assert_eq!(e.iter().rfind(|e| e["type"] == "checks.finished").unwrap()["definitions"], json!(["package.json", "t.sh"]));
+}
+
+/// What a command in the background changes while a check runs is checked too.
+#[tokio::test]
+async fn changes_during_a_check_are_checked() {
+    for more in ["", "[flags]\ncheckpoints = false\n"] {
+        let mut h = harness(&format!("[checks.good]\nrun = \"grep -q good a.txt; r=$?; touch looked; sleep 2; exit $r\"\nfiles = [\"*.txt\"]\n{more}"));
+        let id = h.open(json!({})).await;
+        let late = call("core__shell", json!({"command": "until test -e looked; do sleep 0.05; done; echo bad > a.txt", "background": true}));
+        let e = h.turn(&id, vec![write("a.txt", "good"), late, say("done"), say("no")]).await;
+        assert_eq!(told(&e)[0], "done: good failed >", "{more}");
+        assert_eq!(results(&e)[0]["outcome"], "failed");
+    }
+}
+
+/// Files that never stay as they are do not hold a turn up for ever, and that is said.
+#[tokio::test]
+async fn files_that_keep_changing_are_said() {
+    let mut h = harness("[checks.good]\nrun = \"echo ran >> count; sleep 0.3; wc -l < count > a.txt\"\nfiles = [\"*.txt\"]\n");
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![write("a.txt", "x"), call("core__shell", json!({"command": "touch b; sleep 20", "background": true})), say("done")]).await;
+    assert_eq!(told(&e), ["done: good passedFiles changed while the checks ran, so they may not hold for all of them"]);
+    assert_eq!(h.lines("ws/count"), 3);
 }
 
 /// The checks of a project run once the user trusts it, and not before.
@@ -448,6 +500,18 @@ async fn checks_have_no_network_after_outside_text() {
     }
 }
 
+/// A script that holds words from outside takes them into a new session, before it runs.
+#[tokio::test]
+async fn a_check_with_outside_text_has_no_network() {
+    let mut h = harness("[checks.a]\nrun = \"sh test.sh\"\n[sandbox]\nnetwork = [\"crates.test\"]\n");
+    let id = h.open(json!({"untrusted_input": true})).await;
+    h.turn(&id, vec![write("test.sh", "true")]).await;
+    let id = h.open(json!({})).await;
+    h.sandbox.0.lock().unwrap().clear();
+    assert_eq!(told(&h.turn(&id, vec![write("a.txt", "x")]).await), ["done: a passed"]);
+    assert_eq!(h.sandbox.0.lock().unwrap().last().unwrap().1, NetworkAccess::None);
+}
+
 /// Secrets in what a check prints reach neither the log nor the model.
 #[tokio::test]
 async fn what_a_check_prints_is_masked() {
@@ -506,13 +570,15 @@ async fn checks_count_against_the_budgets() {
     let e = h.turn(&id, vec![write("a.txt", "x")]).await;
     assert!(at.elapsed() < Duration::from_secs(20));
     assert_eq!(end(&e).0, "budget");
-    assert_eq!(told(&e)[0], "done: slow timeout >");
+    assert_eq!(told(&e)[0], "done: slow timeout");
     assert!(results(&e)[0]["note"].as_str().unwrap().contains("the time of the turn was used up"));
+    h.stays_idle().await;
 
     let mut h = harness(GOOD);
     let id = h.open(json!({"budgets": {"max_tokens": 300}})).await;
     let e = h.turn(&id, (0..9).flat_map(|i| [over(&format!("{i}")), say("done")]).collect()).await;
     assert_eq!((end(&e).0, h.asked()), ("budget", 3));
+    h.stays_idle().await;
 }
 
 /// Checks that say so run at the same time.
@@ -528,14 +594,14 @@ async fn independent_checks_run_together() {
 /// What a check changes is not the agent's change, and can be taken back.
 #[tokio::test]
 async fn what_a_check_changes_can_be_taken_back() {
-    // What one changes is not work of the agent: no other runs for it, and nobody is blamed for a settings file.
+    // What one changes is not work of the agent, so no other runs for it. That a settings file changed is said.
     let mut h = harness("[checks.fmt]\nrun = \"echo x > Makefile\"\nfiles = [\"a.txt\"]\n[checks.make]\nrun = \"true\"\nfiles = [\"Makefile\"]\n");
     let id = h.open(json!({})).await;
     let e = h.turn(&id, vec![write("a.txt", "x")]).await;
     assert_eq!(told(&e), ["done: fmt passed"]);
     let e = h.turn(&id, vec![over("y")]).await;
     let last = e.iter().rfind(|e| e["type"] == "checks.finished").unwrap();
-    assert!(last["definitions"].is_null() && last["results"].as_array().unwrap().len() == 1, "{last}");
+    assert!(last["definitions"] == json!(["Makefile"]) && last["results"].as_array().unwrap().len() == 1, "{last}");
 
     let mut h = harness("[checks.fmt]\nrun = \"echo formatted > a.txt\"\nfiles = [\"*.txt\"]\n");
     let id = h.open(json!({})).await;
@@ -569,6 +635,11 @@ async fn subagents_are_checked_where_they_work() {
         let out = e.iter().find(|e| e["type"] == "tool.finished").unwrap()["output"].as_str().unwrap().to_string();
         assert_eq!(out.contains("Checked: pwd passed"), copy, "{out}");
     }
+    // Without checkpoints too, although only the subagent's own log has the change.
+    let mut h = harness(&(config.replace("a.txt", "b.md") + "[flags]\ncheckpoints = false\n"));
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![call("core__agent", json!({"agent": "w", "task": "WRITE"}))]).await;
+    assert_eq!(told(&e), ["done: pwd passed"]);
     // In the background it may end long after; its changes are looked at in the turn that hears of them.
     let mut h = harness(&config.replace("a.txt", "b.md"));
     let id = h.open(json!({})).await;

@@ -252,13 +252,16 @@ pub struct Input {
     /// The guardrails let it through.
     #[serde(skip)]
     pub(crate) guarded: bool,
+    /// It is about the running turn only, whosever words it has.
+    #[serde(skip)]
+    passing: bool,
 }
 
 impl Input {
     /// Whether it must reach the model even if the turn ends. Notes of hooks and of the harness
     /// are about the running turn only.
     pub(crate) fn lasting(&self) -> bool {
-        !matches!(self.from, Provenance::Hook | Provenance::System)
+        !self.passing && !matches!(self.from, Provenance::Hook | Provenance::System)
     }
 }
 
@@ -325,8 +328,9 @@ pub struct Session {
     pub(crate) around_tasks: Mutex<HashMap<String, crate::checkpoint::Around>>,
     /// Held while a checkpoint is written.
     pub(crate) recording: Mutex<()>,
-    /// The checks that say what failed before the first change have had their moment.
-    pub(crate) looked_before: std::sync::atomic::AtomicBool,
+    /// The checks that say what failed before the first change have had their moment. Who comes
+    /// while they run waits for them.
+    pub(crate) looked_before: tokio::sync::OnceCell<()>,
     /// Keeps the copy it works in from being removed, until the session is closed.
     pub(crate) copy: Mutex<Option<std::fs::File>>,
     /// The record it answers from, when it is a replay.
@@ -487,15 +491,20 @@ impl Session {
 
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
-        self.enqueue(text, from, client, false);
+        self.enqueue(text, from, client, false, false);
+    }
+
+    /// Add input that is of use to the running turn. It starts none by itself when that one ends first.
+    pub(crate) fn queue_passing(&self, text: String, from: Provenance) {
+        self.enqueue(text, from, None, false, true);
     }
 
     /// Add an event for the turn that is about to start.
     pub(crate) fn queue_event(&self, text: String, from: Provenance) {
-        self.enqueue(text, from, None, true);
+        self.enqueue(text, from, None, true, false);
     }
 
-    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool) {
+    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool) {
         // Here and not when it is logged: after a crash the two are compared. Messages were counted
         // when they were received.
         text = match event || from == Provenance::OtherSession {
@@ -503,7 +512,7 @@ impl Session {
             false => self.clean(&text),
         };
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false, passing });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -547,7 +556,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false, passing: false }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }

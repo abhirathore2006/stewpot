@@ -81,7 +81,7 @@ agent is told that nobody knows whether the check failed before, and to say so w
   sandbox they do not run then. Turning off [`after_untrusted`](outside-text.md) turns that off too.
 - **An agent that changes the rules.** The configuration is read when a session starts, so an agent cannot change its own checks. It can change what
   they run, such as `package.json`. The result then says: "This session changed what decides about the checks: package.json".
-  Known are the settings of usual tools, `.stewpot/` and files that a command names. A changed test or a script that another
+  This is also said when a check changed it, because the agent may have written what that ran. Known are the settings of usual tools, `.stewpot/` and files that a command names. A changed test or a script that another
   script starts is not named; look at the changes themselves.
 
 ## Turn them off
