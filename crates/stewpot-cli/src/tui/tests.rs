@@ -202,9 +202,7 @@ fn an_outside_agents_steps_say_what_was_done() {
     }
     let mut a = app();
     feed(&mut a, "c1", json!({"type": "tool.requested", "tool": "outside.reported", "input": {"agent": "x", "title": "Terminal", "kind": "execute", "paths": [], "command": "cargo test"}}));
-    let (lines, _) = a.live(80, 20, Instant::now());
-    let shown = lines.iter().map(|l| flatten(l)).collect::<Vec<_>>().join("\n");
-    assert!(shown.contains("Did cargo test"), "{shown}");
+    assert!(live(&a).contains("Did cargo test"), "{}", live(&a));
 }
 
 #[test]
