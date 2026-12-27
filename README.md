@@ -282,6 +282,13 @@ To use it from other devices, put it behind a proxy with HTTPS and name the addr
 `--web 127.0.0.1:7343 --web-url https://pot.example.com`. Then it answers under that name only. The proxy has to pass on the
 Host header and WebSockets. Without a proxy, use `--tls-cert` and `--tls-key` with `--web-url`. Published artifacts need an address of their own.
 
+When an agent asks to edit a file, the request shows the change as a comparison with the file as it is now: every line that would
+be written, with line numbers and the changed words marked. Characters that cannot be seen or that change the direction of text
+get a mark, and values that [masking](docs/masking.md) hides stay hidden. If the file changes before you answer, your answer is
+not taken and you are shown the new comparison. If it changes after that, nothing is written. **Everything it sends** has the
+exact input. On a wide screen, **Side by side** puts the old and the new version next to each other. Steps of a session and
+[copies](docs/copies.md) show changes the same way.
+
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
 shown as source until you publish them. There are no passkeys yet.
 

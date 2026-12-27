@@ -128,6 +128,13 @@ pub trait Tool: Send + Sync {
     /// Resolve what a call will touch.
     fn plan(&self, input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError>;
 
+    /// For a tool whose call writes one file, and nothing but that: what would be in the file, given
+    /// what is in it now, or why the call would fail. Whoever is asked about the call is shown it, so
+    /// `run` has to do the same. `None` for any other tool.
+    fn would_write(&self, _input: &Value, _before: Option<&str>, _mask: Option<&crate::masking::Masker>) -> Option<Result<String, String>> {
+        None
+    }
+
     /// Run an approved call.
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError>;
 }
@@ -161,6 +168,28 @@ pub struct ToolContext {
     pub ask: Option<Arc<dyn crate::questions::AskUser>>,
     /// What the session hides, for a tool that writes back what the model saw (MSK-4).
     pub mask: Option<Arc<crate::masking::Masker>>,
+    /// Which file, and what in it, the user saw when they allowed the call ([`crate::masking::Masker::state`]).
+    pub shown: Option<String>,
+}
+
+/// Whether a call may read or write `p` at all, whatever was approved.
+fn denied(profile: &SandboxProfile, p: &Path, write: bool) -> bool {
+    let s = to_policy_path(p);
+    // A closed path that is open again for reading, as the project is for a session in a copy.
+    let open = |d: &PathBuf| profile.exceptions.iter().any(|(e, w)| e == d && (*w || !write));
+    profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s) && !open(d)) || profile.denied.path(&s, write)
+}
+
+/// Check that a call that does `action` may read `p`.
+pub(crate) fn may_read(profile: &SandboxProfile, action: &policy::Action, p: &Path) -> Result<(), ToolError> {
+    if denied(profile, p, false) {
+        return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
+    }
+    if ToolContext::approved_contains(&action.reads, p) || ToolContext::approved_contains(&action.writes, p) {
+        Ok(())
+    } else {
+        Err(ToolError::Denied(format!("read of {} was not approved", p.display())))
+    }
 }
 
 impl ToolContext {
@@ -169,28 +198,14 @@ impl ToolContext {
         list.iter().any(|x| x == &s || policy::is_under(x, &s))
     }
 
-    fn denied(&self, p: &Path, write: bool) -> bool {
-        let s = to_policy_path(p);
-        // A closed path that is open again for reading, as the project is for a session in a copy.
-        let open = |d: &PathBuf| self.profile.exceptions.iter().any(|(e, w)| e == d && (*w || !write));
-        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s) && !open(d)) || self.profile.denied.path(&s, write)
-    }
-
     /// Check that `p` was approved for reading and is not on the deny list.
     pub fn check_read(&self, p: &Path) -> Result<(), ToolError> {
-        if self.denied(p, false) {
-            return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
-        }
-        if Self::approved_contains(&self.approved.reads, p) || Self::approved_contains(&self.approved.writes, p) {
-            Ok(())
-        } else {
-            Err(ToolError::Denied(format!("read of {} was not approved", p.display())))
-        }
+        may_read(&self.profile, &self.approved, p)
     }
 
     /// Check that `p` was approved for writing.
     pub fn check_write(&self, p: &Path) -> Result<(), ToolError> {
-        if self.denied(p, true) {
+        if denied(&self.profile, p, true) {
             return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
         }
         if Self::approved_contains(&self.approved.writes, p) {
@@ -204,6 +219,24 @@ impl ToolContext {
     pub async fn read_file(&self, p: &Path) -> Result<Vec<u8>, ToolError> {
         self.check_read(p)?;
         tokio::fs::read(p).await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
+    }
+
+    /// What is in a file now, for a call that writes it anew. An error when the user allowed the
+    /// change of a file that had something else in it.
+    pub async fn read_before(&self, p: &Path) -> Result<Option<String>, ToolError> {
+        let bytes = match tokio::fs::try_exists(p).await {
+            Ok(true) => Some(self.read_file(p).await?),
+            _ => None,
+        };
+        if let (Some(shown), Some(mask)) = (&self.shown, &self.mask) {
+            if *shown != mask.state(p, bytes.as_deref()) {
+                return Err(ToolError::Failed(format!(
+                    "Not written: {} changed after the user was shown this change and allowed it. Read it again, and ask again.",
+                    p.display()
+                )));
+            }
+        }
+        Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
     /// Write a file the call was approved to write.

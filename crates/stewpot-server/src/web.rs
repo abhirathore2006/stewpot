@@ -302,6 +302,7 @@ impl App {
                 Err(e) => Reply::failed(&e),
             },
             ("GET", "/style.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/style.css")),
+            ("GET", "/code.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/code.css")),
             ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
             ("GET", "/mark.svg") => Reply::file("image/svg+xml", include_bytes!("../web/mark.svg")),
             // Without anything of the user's: browsers ask for the manifest without the cookie.
@@ -312,6 +313,10 @@ impl App {
             ("GET", "/icon-512.png") => Reply::file("image/png", include_bytes!("../web/icon-512.png")),
             ("GET", "/app.js") => match self.device(r) {
                 Ok(_) => Reply::file(JS, include_bytes!("../web/app.js")),
+                Err(e) => Reply::failed(&e),
+            },
+            ("GET", "/code.js") => match self.device(r) {
+                Ok(_) => Reply::file(JS, include_bytes!("../web/code.js")),
                 Err(e) => Reply::failed(&e),
             },
             ("GET", "/auth/devices") => match self.device(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {

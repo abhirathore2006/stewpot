@@ -556,7 +556,7 @@ fn decide(rt: &Runtime, leader: &Session, request_id: &str, approve: bool, reaso
     }
     let open = lock(&s.approvals).remove(request_id).ok_or_else(gone)?;
     let decision = if approve { ApprovalDecision::AllowOnce } else { ApprovalDecision::Reject };
-    let _ = open.answer.send(ApprovalAnswer { decision, by: Some(me.spec.name.clone()), reason: Some(reason.trim().into()) });
+    let _ = open.answer.send(ApprovalAnswer { decision, by: Some(me.spec.name.clone()), reason: Some(reason.trim().into()), seen: None });
     Ok(worker.spec.name)
 }
 

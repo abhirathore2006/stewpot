@@ -674,8 +674,8 @@ impl Live<'_> {
             input["left_out"] = json!(format!("{more} more characters"));
         }
         let reason = format!("the guardrail {name} asks: {why}");
-        let asked = crate::agent::ask_user(self.rt, self.s, self.meta, &spec, (&action, stewpot_protocol::Effect::ReadOnly), &plan.summary, &input, (&reason, true, None), self.cancel, false).await;
-        matches!(asked, Ok(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession)))
+        let asked = crate::agent::ask_user(self.rt, self.s, self.meta, &spec, (&action, stewpot_protocol::Effect::ReadOnly), &plan.summary, &input, (&reason, true, None), self.cancel, false, None).await;
+        matches!(asked, Ok(Some((ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession, _))))
     }
 }
 

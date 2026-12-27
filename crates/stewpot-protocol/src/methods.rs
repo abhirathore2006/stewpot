@@ -921,6 +921,11 @@ pub struct ApprovalRespondParams {
     pub request_id: String,
     /// Answer.
     pub decision: ApprovalDecision,
+    /// `state` of the `approval/preview` that the user saw. When the file has changed since, the
+    /// answer is refused with `conflict` and the request stays open. When it changes after that and
+    /// before the call, the call fails and writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
 }
 
 /// `question/respond` parameters.
@@ -1713,6 +1718,39 @@ pub struct ApprovalListResult {
     pub approvals: Vec<ApprovalInfo>,
 }
 
+/// `approval/preview` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalPreviewParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// The open request.
+    pub request_id: String,
+}
+
+/// `approval/preview` result: what a call that waits for an answer would do to the file as it is now.
+/// Only for a call that writes one file from its input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalPreviewResult {
+    /// The file, as an absolute path.
+    pub path: String,
+    /// Whether it is there now.
+    pub exists: bool,
+    /// Unified diff from the file to what would be in it. It has every line that would change. Lines
+    /// end in a line feed only, so a carriage return is part of one. Empty when nothing would change.
+    pub diff: String,
+    /// Why the call would fail, if it would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Masking hides values in the diff. What is written has the values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The file has bytes that are not UTF-8. The call replaces them, also in lines the diff does not show.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_text: bool,
+    /// Names the file and what is in it now. Give it back as `seen` with the answer.
+    pub state: String,
+}
+
 // ------------------------------------------------------------------ named agents
 
 /// A long-running agent with a name.
@@ -2294,6 +2332,7 @@ methods! {
     EventsRead = "events/read", Some(Scope::ReadEvents), EventsReadParams => EventsReadResult;
     ApprovalRespond = "approval/respond", Some(Scope::AnswerApprovals), ApprovalRespondParams => Empty;
     ApprovalList = "approval/list", Some(Scope::ReadEvents), Empty => ApprovalListResult;
+    ApprovalPreview = "approval/preview", Some(Scope::AnswerApprovals), ApprovalPreviewParams => ApprovalPreviewResult;
     QuestionRespond = "question/respond", Some(Scope::AnswerApprovals), QuestionRespondParams => Empty;
     ToolRegister = "tool/register", Some(Scope::ManageConfig), ToolRegisterParams => Empty;
     ToolList = "tool/list", Some(Scope::ReadEvents), SessionRef => ToolListResult;

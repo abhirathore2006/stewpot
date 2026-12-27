@@ -380,6 +380,67 @@
       ],
       "type": "object"
     },
+    "ApprovalPreviewParams": {
+      "description": "`approval/preview` parameters.",
+      "properties": {
+        "request_id": {
+          "description": "The open request.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    "ApprovalPreviewResult": {
+      "description": "`approval/preview` result: what a call that waits for an answer would do to the file as it is now.\nOnly for a call that writes one file from its input.",
+      "properties": {
+        "diff": {
+          "description": "Unified diff from the file to what would be in it. It has every line that would change. Lines\nend in a line feed only, so a carriage return is part of one. Empty when nothing would change.",
+          "type": "string"
+        },
+        "exists": {
+          "description": "Whether it is there now.",
+          "type": "boolean"
+        },
+        "hidden": {
+          "description": "Masking hides values in the diff. What is written has the values.",
+          "type": "boolean"
+        },
+        "not_text": {
+          "description": "The file has bytes that are not UTF-8. The call replaces them, also in lines the diff does not show.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file, as an absolute path.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why the call would fail, if it would.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Names the file and what is in it now. Give it back as `seen` with the answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "exists",
+        "diff",
+        "state"
+      ],
+      "type": "object"
+    },
     "ApprovalRespondParams": {
       "description": "`approval/respond` parameters (CSEC-8).",
       "properties": {
@@ -390,6 +451,13 @@
         "request_id": {
           "description": "Request being answered.",
           "type": "string"
+        },
+        "seen": {
+          "description": "`state` of the `approval/preview` that the user saw. When the file has changed since, the\nanswer is refused with `conflict` and the request stays open. When it changes after that and\nbefore the call, the call fails and writes nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -8764,6 +8832,16 @@
         "$ref": "#/$defs/ApprovalListResult"
       },
       "scope": "read_events"
+    },
+    "approval/preview": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ApprovalPreviewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ApprovalPreviewResult"
+      },
+      "scope": "answer_approvals"
     },
     "approval/respond": {
       "keyed": true,

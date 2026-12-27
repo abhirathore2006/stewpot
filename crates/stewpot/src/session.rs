@@ -268,7 +268,7 @@ impl Session {
                 }
                 let decision = handler(&ev);
                 let params =
-                    ApprovalRespondParams { session_id: session_id.clone(), request_id: request_id.clone(), decision };
+                    ApprovalRespondParams { session_id: session_id.clone(), request_id: request_id.clone(), decision, seen: None };
                 if let Err(e) = client.call::<ApprovalRespond>(params).await {
                     tracing::warn!("approval/respond failed: {e}");
                 }

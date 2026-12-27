@@ -168,6 +168,9 @@ These parts are not looked at:
 - **Sessions from before.** Their logs stay as they are, or their chain of hashes would break, and clients see what is in them. What
   is sent to a model from them is masked. `stewpot masking try --session` shows what they hold.
 
+When you are asked about an edit, the comparison with the file is masked too, before anything is compared: a value that is hidden
+over several lines leaves a mark in each. A changed value shows as a changed line with the same mark on both sides.
+
 Memory and artifacts are looked at before they are saved: a memory is masked, and an artifact with hidden values is refused.
 Subagents, agents, schedules, background tasks, code mode and [replays](replay.md) go through the same places. Rules given to one
 session with `--mask` pass to its subagents, and not to a schedule it makes.

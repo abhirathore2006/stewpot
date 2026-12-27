@@ -56,6 +56,7 @@ pub mod user_config;
 pub mod webhooks;
 
 mod code;
+mod difference;
 mod dispatch;
 mod extras;
 mod loops;

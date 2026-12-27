@@ -175,6 +175,8 @@ pub struct OpenApproval {
     pub risk: Option<String>,
     /// It is for the user, and no other agent may allow it.
     pub only_person: bool,
+    /// The tool and its input, when a tool is what runs.
+    pub call: Option<(Arc<dyn Tool>, serde_json::Value)>,
 }
 
 /// An answer to an approval request.
@@ -185,6 +187,8 @@ pub struct ApprovalAnswer {
     pub by: Option<String>,
     /// That agent's reason.
     pub reason: Option<String>,
+    /// What the user was shown, if it was a change of a file.
+    pub seen: Option<String>,
 }
 
 /// A running turn.

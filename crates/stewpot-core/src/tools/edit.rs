@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use similar::TextDiff;
 use stewpot_protocol::{CapabilityDecl, Effect, FileChange, ToolKind, ToolRole, ToolSpec};
 
 use super::str_arg;
 use crate::ids::sha256_hex;
+use crate::masking::Masker;
 use crate::paths::to_policy_path;
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
@@ -23,11 +23,7 @@ pub(crate) fn path_lock(path: &std::path::Path) -> &'static tokio::sync::Mutex<(
 /// What writing `after` to a file changed.
 pub(crate) fn change(path: &std::path::Path, before: Option<&str>, after: &str) -> FileChange {
     let display = to_policy_path(path);
-    let diff = TextDiff::from_lines(before.unwrap_or(""), after)
-        .unified_diff()
-        .context_radius(3)
-        .header(&format!("a{display}"), &format!("b{display}"))
-        .to_string();
+    let diff = crate::difference::unified((&format!("a{display}"), &format!("b{display}")), before.unwrap_or(""), after);
     FileChange { path: display, hash_before: before.map(|b| sha256_hex(b.as_bytes())), hash_after: Some(sha256_hex(after.as_bytes())), diff }
 }
 
@@ -82,56 +78,18 @@ impl Tool for EditTool {
         })
     }
 
+    fn would_write(&self, input: &Value, before: Option<&str>, mask: Option<&Masker>) -> Option<Result<String, String>> {
+        Some(edited(input, before, mask))
+    }
+
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let path = ctx.env.resolve(str_arg(&input, "path").unwrap_or_default());
         // From reading to writing: subagents edit side by side, and no change may be lost.
         let _one_at_a_time = path_lock(&path).lock().await;
-        let new_string = str_arg(&input, "new_string").unwrap_or_default();
-        let replace_all = input.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
-        let before: Option<String> = match tokio::fs::try_exists(&path).await {
-            Ok(true) => Some(String::from_utf8_lossy(&ctx.read_file(&path).await?).into_owned()),
-            _ => None,
-        };
-        // The model may have seen marks in place of values. Those are not written (MSK-4).
-        let old_string = str_arg(&input, "old_string");
-        let restored = match &ctx.mask {
-            Some(m) => m.edited(before.as_deref().unwrap_or_default(), old_string, new_string, replace_all),
-            None => Ok(None),
-        };
-        let restored = match restored {
-            Ok(r) => r,
+        let before = ctx.read_before(&path).await?;
+        let after = match edited(&input, before.as_deref(), ctx.mask.as_deref()) {
+            Ok(a) => a,
             Err(why) => return Ok(ToolResult::error(why)),
-        };
-        let after = match (old_string, &before) {
-            _ if restored.is_some() => restored.unwrap_or_default(),
-            (None, None) => new_string.to_string(),
-            (None, Some(b)) if b.is_empty() => new_string.to_string(),
-            (None, Some(_)) => {
-                return Ok(ToolResult::error(format!(
-                    "{} already exists; give old_string to edit it",
-                    path.display()
-                )))
-            }
-            (Some(_), None) => return Ok(ToolResult::error(format!("{} does not exist", path.display()))),
-            (Some(old), Some(b)) => {
-                if old.is_empty() {
-                    return Ok(ToolResult::error("old_string is empty"));
-                }
-                let n = b.matches(old).count();
-                if n == 0 {
-                    return Ok(ToolResult::error("old_string was not found in the file"));
-                }
-                if n > 1 && !replace_all {
-                    return Ok(ToolResult::error(format!(
-                        "old_string matches {n} times; add surrounding context or set replace_all"
-                    )));
-                }
-                if replace_all {
-                    b.replace(old, new_string)
-                } else {
-                    b.replacen(old, new_string, 1)
-                }
-            }
         };
         if before.as_deref() == Some(after.as_str()) {
             return Ok(ToolResult::ok("no change"));
@@ -143,5 +101,29 @@ impl Tool for EditTool {
         let shown: String = diff.lines().take(60).collect::<Vec<_>>().join("\n");
         let output = format!("{verb} {display}\n{shown}");
         Ok(ToolResult { output, changes: vec![change], ..Default::default() })
+    }
+}
+
+/// The file after an edit, or why there is none.
+fn edited(input: &Value, before: Option<&str>, mask: Option<&Masker>) -> Result<String, String> {
+    let path = str_arg(input, "path").unwrap_or_default();
+    let new_string = str_arg(input, "new_string").unwrap_or_default();
+    let replace_all = input.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let old_string = str_arg(input, "old_string");
+    // The model may have seen marks in place of values. Those are not written (MSK-4).
+    if let Some(restored) = mask.map(|m| m.edited(before.unwrap_or_default(), old_string, new_string, replace_all)).transpose()?.flatten() {
+        return Ok(restored);
+    }
+    match (old_string, before) {
+        (None, None | Some("")) => Ok(new_string.to_string()),
+        (None, Some(_)) => Err(format!("{path} already exists; give old_string to edit it")),
+        (Some(_), None) => Err(format!("{path} does not exist")),
+        (Some(""), Some(_)) => Err("old_string is empty".into()),
+        (Some(old), Some(b)) => match b.matches(old).count() {
+            0 => Err("old_string was not found in the file".into()),
+            1 => Ok(b.replacen(old, new_string, 1)),
+            _ if replace_all => Ok(b.replace(old, new_string)),
+            n => Err(format!("old_string matches {n} times; add surrounding context or set replace_all")),
+        },
     }
 }

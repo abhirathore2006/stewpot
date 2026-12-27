@@ -1093,7 +1093,7 @@ fn diff(i: &Item, mine: &Root, theirs: &Root) -> String {
         _ => String::new(),
     };
     match (text(theirs, &i.theirs), text(mine, &i.mine)) {
-        (Some(a), Some(b)) => mode + &similar::TextDiff::from_lines(&a, &b).unified_diff().context_radius(3).header(&format!("a/{}", i.path), &format!("b/{}", i.path)).to_string(),
+        (Some(a), Some(b)) => mode + &crate::difference::unified((&format!("a/{}", i.path), &format!("b/{}", i.path)), &a, &b),
         _ => format!("{mode}{} -> {}\n", kind(&i.theirs), kind(&i.mine)),
     }
 }
