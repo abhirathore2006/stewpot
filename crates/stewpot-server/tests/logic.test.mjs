@@ -195,7 +195,7 @@ function ownDictation(d, { host = 'localhost', yes = true, answer = async () => 
   const navigator = { language: 'en-US', userAgent: '', mediaDevices: { getUserMedia: async () => { out.mic += 1; out.tracks += 1; if (d.refuses) { out.tracks -= 1; throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); } const one = track(); return { getTracks: () => [one] }; } } };
   const g = {
     keep: { get: (k, x) => kept.get(k) ?? x, set: (k, v) => kept.set(k, v) }, ask: async (x) => { out.asked.push(x.body); return yes; }, tell: (_, b) => out.told.push(b), el: (_, __, ...more) => more.flat(9).filter(Boolean).join(''), toast: (t) => out.toasts.push(t),
-    window: { ...listen, isSecureContext: true, AudioWorkletNode }, document: { ...listen, hidden: true }, navigator, Event, location: { hostname: host, host }, AudioContext, AudioWorkletNode, Logic: L, clean: String, may: () => true, knows: () => true,
+    window: { ...listen, isSecureContext: true, AudioWorkletNode }, document: { ...listen, hidden: true }, navigator, Event, location: { hostname: host, host }, setInterval: (f, ms) => setInterval(f, ms).unref(), AudioContext, AudioWorkletNode, Logic: L, clean: String, may: () => true, knows: () => true,
     call: async (method, p) => { if (method === 'dictation/get') { if (d.fails) throw new Error(d.fails); return d; } out.sent.push(p); return answer(); },
   };
   const D = new Function(...Object.keys(g), `${readFileSync(new URL('../web/dictation.js', import.meta.url), 'utf8')}\nreturn Dictation;`)(...Object.values(g));

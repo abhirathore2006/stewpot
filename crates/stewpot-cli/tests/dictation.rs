@@ -30,6 +30,9 @@ impl Computer {
         std::fs::set_permissions(self.at("bin/whisper"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     fn run(&self, args: &[&str], input: &str) -> (bool, String) {
+        self.run_with(std::env::var("PATH").unwrap(), args, input)
+    }
+    fn run_with(&self, path: String, args: &[&str], input: &str) -> (bool, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
         for (option, dir) in [("--data-dir", "data"), ("--scratch-dir", "scratch"), ("--copies-dir", "copies")] {
             c.arg(option).arg(self.at(dir));
@@ -37,7 +40,7 @@ impl Computer {
         for k in ["OPENAI_API_KEY", "OPENAI_BASE_URL"] {
             c.env_remove(k);
         }
-        let mut c = c.args(args).current_dir(self.at("ws")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut c = c.args(args).env("PATH", path).current_dir(self.at("ws")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
         let o = c.wait_with_output().unwrap();
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
@@ -111,6 +114,22 @@ fn a_stored_key_goes_with_the_recording() {
     c.run(&["dictation", "test", &tone], "");
     let asked = server.join().unwrap();
     assert!(asked[0].contains("authorization: bearer sk-very-long-plum") && !asked[1].contains("authorization"), "{}", &asked[1][..300]);
+}
+
+/// DIC-6: an agent can put a program into the project. It never gets the microphone.
+#[test]
+fn a_recorder_of_the_project_is_not_used() {
+    let c = Computer::new("");
+    for dir in ["ws/bin", "own"] {
+        std::fs::create_dir_all(c.at(dir)).unwrap();
+        std::fs::write(c.at(dir).join("rec"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(c.at(dir).join("rec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let said = |path: String| c.run_with(path, &["dictation"], "").1;
+    let theirs = c.at("ws/bin").display().to_string();
+    assert!(said(theirs.clone()).contains("The terminal cannot record"), "{}", said(theirs));
+    let both = format!("{theirs}:{}", c.at("own").display());
+    assert!(said(both.clone()).contains(&format!("records with {}", c.at("own/rec").display())), "{}", said(both));
 }
 
 #[test]

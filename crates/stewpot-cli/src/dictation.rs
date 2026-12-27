@@ -513,11 +513,14 @@ mod tests {
     async fn one_that_is_thrown_away_leaves_nothing() {
         let d = Desk::new();
         // It does not listen when it is asked to end.
-        let r = Recording::start(&d.recorder("trap '' INT TERM; cp DESK/tone.wav \"$1\"; echo \"$1\" > DESK/where; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav)).unwrap();
+        let r = Recording::start(&d.recorder("trap '' INT TERM; cp DESK/tone.wav \"$1\"; echo \"$1\" > DESK/where; sleep 60 & echo $! > DESK/child; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav)).unwrap();
         until(|| d.at("pid").exists()).await;
         let (pid, file) = (std::fs::read_to_string(d.at("pid")).unwrap(), std::fs::read_to_string(d.at("where")).unwrap());
         drop(r);
         until(|| !alive(&pid)).await;
+        // What it started itself could hold the microphone too.
+        let child = std::fs::read_to_string(d.at("child")).unwrap();
+        until(|| !alive(&child)).await;
         assert!(!Path::new(file.trim()).exists());
     }
 

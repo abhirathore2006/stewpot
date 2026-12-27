@@ -233,10 +233,11 @@ async fn what_is_no_recording_is_refused_before_anything_starts() {
 #[tokio::test]
 async fn it_takes_no_longer_than_the_settings_say_and_few_at_once() {
     let h = harness_with(&format!("{SERVER}timeout = 1\n"), |_| {}, Server { slow: true, ..Default::default() });
-    let sound = tone();
+    let (sound, begun) = (tone(), std::time::Instant::now());
     let (a, b, c) = tokio::join!(h.say(&sound, json!({})), h.say(&sound, json!({})), h.say(&sound, json!({})));
     let e: Vec<_> = [a, b, c].into_iter().map(|r| r.unwrap_err()).collect();
     assert!(e[..2].iter().all(|e| e.message.contains("within 1 seconds")), "{e:?}");
+    assert!(begun.elapsed() < Duration::from_secs(10));
     assert_eq!(e[2].kind(), ErrorCode::RateLimited);
 
     let h = harness(&format!("{PROGRAM}timeout = 1\n"));
