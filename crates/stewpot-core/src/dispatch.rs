@@ -118,6 +118,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             }
             let s = live_session(rt, client, &r.session_id).await?;
             taken(&s, &r.text)?;
+            // These words start a turn.
+            if !s.at_work().await {
+                crate::subagent::may_start(rt, &s).map_err(RpcError::conflict)?;
+            }
             let files = crate::attachments::admit(rt, &s, r.attachments).await?;
             {
                 // A subagent is closed when its work is done, and what comes after that would be lost.
@@ -512,10 +516,13 @@ pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: S
     if let Some(s) = rt.live(&m.session_id) {
         return Ok(s);
     }
-    m.closed = false;
+    // It may have been closed since it was looked up, with more in it.
+    m = rt.meta(&m.session_id).unwrap_or(m);
+    (m.closed, m.kept_closed) = (false, false);
     let s = open_session(rt, m, OpenKind::Resume { confirm_dangerous }, Some(client.client_id.clone())).await?;
     crate::subagent::hold(rt, &s);
     crate::untrusted::enter(rt, &s);
+    crate::subagent::collect(rt, &s);
     Ok(s)
 }
 
@@ -622,6 +629,9 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         unseen: None,
         copied: None,
         billed: None,
+        owes: None,
+        kept_closed: false,
+        asked_at: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -677,7 +687,8 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
     if p.confirm_dangerous && !client.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("confirming dangerous mode needs the change_mode scope (SID-11)"));
     }
-    if let Some(s) = rt.live(&id) {
+    // One that is being closed takes nothing more.
+    if let Some(s) = rt.live(&id).filter(|s| !lock(&s.meta).closed) {
         return Ok(s.info());
     }
     Ok(resume_inner(rt, client, m, p.confirm_dangerous).await?.info())
@@ -722,7 +733,7 @@ async fn fork_from(
     meta.unfinished = false;
     meta.answerable = false;
     meta.crashes = 0;
-    meta.billed = None;
+    (meta.billed, meta.owes, meta.kept_closed, meta.asked_at) = (None, None, false, None);
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
     (meta.unseen, meta.copied) = (None, None);
@@ -843,6 +854,9 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         unseen: None,
         copied: None,
         billed: None,
+        owes: None,
+        kept_closed: false,
+        asked_at: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));
@@ -1053,13 +1067,17 @@ fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> 
 
 async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
+    let by_lead = crate::subagent::is_lead(client);
     let Some(s) = rt.live(id) else {
         if let Some(mut m) = rt.meta(id) {
             m.closed = true;
+            m.kept_closed |= !by_lead;
             let _ = m.save(&*rt.store);
         }
         return Ok(());
     };
+    // Before anything is waited for: its lead may be closing it at the same time.
+    lock(&s.meta).kept_closed |= !by_lead;
     if let Some(t) = lock(&s.turn).as_ref() {
         t.cancel.cancel();
     }

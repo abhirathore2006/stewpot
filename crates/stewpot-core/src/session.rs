@@ -108,6 +108,15 @@ pub struct SessionMeta {
     /// For a subagent: what of its use its parent was charged with. None before that was written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billed: Option<Usage>,
+    /// For a subagent: what it used while its parent was not open. The parent is charged when it opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owes: Option<Usage>,
+    /// Somebody else than its lead agent closed it, so the lead does not go on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_closed: bool,
+    /// When it last answered a side question, which is in no turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<String>,
 }
 
 /// Longest title of a session, in characters.

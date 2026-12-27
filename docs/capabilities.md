@@ -267,7 +267,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
 | CSEC-14 | Built | `engine::several_clients_see_the_same_events` |
-| CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
+| CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME, the user's folders and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
 | CSEC-16 | Partial | Dependencies are pinned. A workflow makes archives with a bill of materials, licences and checksums, and can sign who built them. There is no release yet, so nothing is published or signed |
 | CSEC-17 | Partial | The tests run in CI: `authz::token_matrix`, `connection::random_lines_never_panic`, `websocket::host_and_origin_checked_at_upgrade`, and a minute of fuzzing. A failing one does not block a merge, because the main branch has no protection rule |
 | CSEC-18 | Built, not tested | Documents: [the disclosure policy](../SECURITY.md) and [the review checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18) |

@@ -3274,6 +3274,24 @@ async fn every_model_call_counts_once() {
     assert_eq!((all_calls(&left), left.rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>()), (6, 90), "{left:?}");
 }
 
+/// A side question is in no turn, and counts on the day it was asked.
+#[tokio::test]
+async fn a_side_question_in_an_old_session_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "hi").await;
+    h.call("session/ask", json!({"session_id": id, "question": "why?"})).await.unwrap();
+    drop(h);
+    let at = dir.path().join(format!("data/sessions/{id}/meta.json"));
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    meta["active_at"] = "2020-01-01T00:00:00Z".into();
+    std::fs::write(&at, meta.to_string()).unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let u = used(&h, json!({})).await;
+    assert!(u.rows.iter().any(|r| r.purpose == Some(ModelCallPurpose::SideQuestion)), "{u:?}");
+}
+
 #[tokio::test]
 async fn use_is_told_by_day_and_only_to_its_owner() {
     let dir = tempfile::tempdir().unwrap();

@@ -108,6 +108,12 @@ fn time(s: &Option<String>, name: &str) -> Result<Option<OffsetDateTime>, RpcErr
     s.as_ref().map(|s| parse_time(s).ok_or_else(|| RpcError::invalid_params(format!("`{name}` is not a time as in RFC 3339")))).transpose()
 }
 
+/// When a session last used a model, as far as it says so.
+fn last_use(m: &SessionMeta) -> Option<OffsetDateTime> {
+    let time = |t: &Option<String>| t.as_deref().and_then(parse_time);
+    time(&m.active_at).max(time(&m.asked_at))
+}
+
 pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: UsageGetParams) -> Result<UsageGetResult, RpcError> {
     let since = time(&p.since, "since")?.unwrap_or_else(|| OffsetDateTime::now_utc() - USUAL);
     let until = time(&p.until, "until")?;
@@ -118,8 +124,8 @@ pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: UsageGetParams
     let mine: Vec<SessionMeta> = all
         .into_iter()
         .filter(|m| client.may_see(&m.owner, &m.session_id) && workspace.as_ref().is_none_or(|w| *w == m.workspace))
-        // Nothing happens in a session after its last turn ended.
-        .filter(|m| rt.live(&m.session_id).is_some() || m.active_at.as_deref().and_then(parse_time).is_none_or(|t| t + Duration::hours(1) >= since))
+        // Nothing is used in a session after its last turn ended, but for side questions.
+        .filter(|m| rt.live(&m.session_id).is_some() || last_use(m).is_none_or(|t| t + Duration::hours(1) >= since))
         .collect();
     let rt = rt.clone();
     // Reading many logs takes a while.
@@ -171,7 +177,7 @@ fn read(rt: &Arc<Runtime>, m: &SessionMeta) -> Option<Arc<Vec<Used>>> {
     let live = rt.live(&m.session_id);
     let seq = live.as_ref().map_or(m.last_seq, |s| s.log.last_seq());
     // Another program may be working in it, and says how far it is only when a turn ends.
-    let settled = live.is_some() || m.active_at.as_deref().and_then(parse_time).is_some_and(|t| OffsetDateTime::now_utc() - t > Duration::hours(1));
+    let settled = live.is_some() || last_use(m).is_some_and(|t| OffsetDateTime::now_utc() - t > Duration::hours(1));
     let before = lock(&rt.longrun.usage).get(&m.session_id).filter(|r| settled && r.seq == seq && r.at == m.active_at).cloned();
     if let Some(r) = before {
         return Some(r.used);

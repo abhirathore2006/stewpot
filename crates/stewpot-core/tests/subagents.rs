@@ -405,6 +405,38 @@ async fn a_subagent_the_user_closed_stays_closed() {
     assert_eq!(h.info(&sub).await["state"], "closed");
 }
 
+/// The user writes to it just as it ends. It is open when it says so, and not on its way out.
+#[tokio::test]
+async fn a_subagent_that_is_being_closed_can_be_opened_again() {
+    let h = harness_with(vec![start(), say("ok")], vec![say("blue"), say("green")], |c| {
+        std::fs::create_dir_all(&c.data_dir).unwrap();
+        std::fs::write(c.data_dir.join("config.toml"), "[[hooks]]\nevent = \"session_end\"\ncommand = \"sleep 1\"\n").unwrap();
+    });
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.send(&id, "go").await;
+    let sub = h.sub(&id).await;
+    h.nth(&id, 1, |k| matches!(k, EventKind::SubagentFinished { .. })).await;
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    assert_eq!(h.turn(&sub, "why?").await, "green");
+}
+
+/// Also when it had ended by itself, so that the last to close it by the log is its lead.
+#[tokio::test]
+async fn an_ended_subagent_can_be_closed_for_good() {
+    let h = harness(vec![start(), say("ok"), go_on("again"), say("no")], vec![say("blue"), say("green")]);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    h.call("session/close", json!({"session_id": sub})).await.unwrap();
+    h.turn(&id, "again").await;
+    assert!(h.outputs(&id).await[1].1.contains("The user closed this subagent"));
+    // Until the user opens it.
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.model.add(false, vec![go_on("again"), say("yes")]);
+    h.turn(&id, "again").await;
+    assert!(h.outputs(&id).await[2].1.contains("green"));
+}
+
 /// SUB-8: the user asks one that has ended, and only they get the answer. Its use counts all the same.
 #[tokio::test]
 async fn the_user_goes_on_with_a_subagent_alone() {
@@ -525,6 +557,66 @@ async fn a_stricter_parent_holds_an_open_subagent() {
     h.call("mode/set", json!({"session_id": id, "mode": "plan"})).await.unwrap();
     h.turn(&sub, "why?").await;
     assert_eq!(h.info(&sub).await["mode"], "plan");
+}
+
+/// However its turn starts: with words of the user, or a message of another session.
+#[tokio::test]
+async fn no_way_to_start_a_turn_goes_around_the_parent() {
+    let h = harness(vec![start(), say("ok")], vec![say("blue"), say("still blue")]);
+    let id = h.create(json!({"budgets": {"max_tokens": 60}})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.call("mode/set", json!({"session_id": id, "mode": "plan"})).await.unwrap();
+    let other = h.create(json!({"allow": [{"id": "mail", "match": "tool", "tool": "core.message"}]})).await;
+    h.model.add(false, vec![does("core__message", json!({"to": sub, "text": "why?"})), say("sent")]);
+    h.turn(&other, "ask it").await;
+    h.end(&sub, 2).await;
+    assert_eq!(h.info(&sub).await["mode"], "plan");
+    // That was the last of the budget.
+    let e = h.call("turn/steer", json!({"session_id": sub, "text": "and more"})).await.unwrap_err();
+    assert!(e.message.contains("budget"), "{e:?}");
+    h.model.add(false, vec![does("core__message", json!({"to": sub, "text": "why?"})), say("sent")]);
+    h.turn(&other, "ask it again").await;
+    let said = h.nth(&sub, 1, |k| matches!(k, EventKind::Error { .. })).await;
+    assert!(matches!(said, EventKind::Error { code: ErrorCode::BudgetExceeded, .. }), "{said:?}");
+    let e = h.call("session/ask", json!({"session_id": sub, "question": "why?"})).await.unwrap_err();
+    assert!(e.message.contains("budget"), "{e:?}");
+}
+
+/// What subagents use while their parent is closed counts toward its budget at once, and is charged when it opens.
+#[tokio::test]
+async fn a_closed_parent_is_charged_when_it_opens() {
+    let h = harness(vec![start(), start(), say("ok")], vec![say("blue"), say("green"), say("more")]);
+    let id = h.create(json!({"budgets": {"max_tokens": 90}})).await;
+    h.turn(&id, "go").await;
+    let (subs, used) = (h.subs(&id).await, h.used(&id).await);
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    for s in &subs {
+        h.call("session/resume", json!({"session_id": s})).await.unwrap();
+    }
+    assert_eq!(h.turn(&subs[0], "more").await, "more");
+    let e = h.call("turn/send", json!({"session_id": subs[1], "text": "more"})).await.unwrap_err();
+    assert!(e.message.contains("budget"), "{e:?}");
+    // Whether it is open by then or not.
+    h.call("session/close", json!({"session_id": subs[0]})).await.unwrap();
+    for _ in 0..2 {
+        h.call("session/resume", json!({"session_id": id})).await.unwrap();
+        assert_eq!(h.used(&id).await, used + 10);
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+    }
+}
+
+/// A side question to a subagent is paid for by its parent too.
+#[tokio::test]
+async fn a_side_question_to_a_subagent_is_charged() {
+    let h = harness(vec![start(), say("ok")], vec![say("blue"), say("since the frost")]);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let (sub, used) = (h.sub(&id).await, h.used(&id).await);
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.call("session/ask", json!({"session_id": sub, "question": "why?"})).await.unwrap();
+    assert_eq!(h.used(&id).await, used + 10);
 }
 
 /// SUB-2: rules and tools too. Tools of servers and plugins come to every session that opens.

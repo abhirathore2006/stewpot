@@ -8,6 +8,7 @@
 //! It is closed when it has answered, and can be gone on with: by its parent, whose answer it then
 //! gives, or by the user, who has the answer to themselves (SUB-8). Its limits are worked out again each time.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -162,19 +163,38 @@ pub(crate) fn may_start(rt: &Runtime, s: &Session) -> Result<(), String> {
     tighten(rt, s);
     let meta = lock(&s.meta).clone();
     // What it used since its parent was charged last.
-    let mut open = less(&lock(&s.live).usage, &meta.billed.unwrap_or_default());
-    for m in above(rt, &meta) {
+    let open = less(&lock(&s.live).usage, &meta.billed.unwrap_or_default());
+    let above: Vec<SessionMeta> = above(rt, &meta).into_iter().filter(|m| m.params.budgets.max_tokens.is_some() || m.params.budgets.max_cost_usd.is_some()).collect();
+    if above.is_empty() {
+        return Ok(());
+    }
+    let all = rt.all_meta();
+    for m in above {
         let b = &m.params.budgets;
-        if b.max_tokens.is_none() && b.max_cost_usd.is_none() {
-            continue;
-        }
-        open.add(&crate::agents::usage_of(rt, &m.session_id));
-        if b.max_tokens.is_some_and(|max| open.total_tokens() >= max) || b.max_cost_usd.zip(open.cost_usd).is_some_and(|(max, c)| c >= max) {
+        let mut used = crate::agents::usage_of(rt, &m.session_id);
+        used.add(&open);
+        used.add(&owed_below(&all, &m.session_id, &s.id));
+        if b.max_tokens.is_some_and(|max| used.total_tokens() >= max) || b.max_cost_usd.zip(used.cost_usd).is_some_and(|(max, c)| c >= max) {
             return Err("the budget of the session that started this subagent is used up".into());
         }
-        open = Usage::default();
     }
     Ok(())
+}
+
+/// What the subagents below a session, but for one, used and nobody above was charged with yet.
+fn owed_below(all: &[SessionMeta], id: &SessionId, but: &SessionId) -> Usage {
+    let (mut out, mut look, mut seen) = (Usage::default(), vec![id], HashSet::from([id]));
+    while let Some(id) = look.pop() {
+        for m in all.iter().filter(|m| m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == *id)) {
+            if let Some(o) = m.owes.as_ref().filter(|_| m.session_id != *but) {
+                out.add(o);
+            }
+            if seen.insert(&m.session_id) {
+                look.push(&m.session_id);
+            }
+        }
+    }
+    out
 }
 
 fn less(all: &Usage, before: &Usage) -> Usage {
@@ -190,7 +210,17 @@ fn less(all: &Usage, before: &Usage) -> Usage {
 /// A subagent's use counts toward its parent's budget, once.
 fn bill(parent: &Session, sub: &Session, meta: EventMeta) {
     let used = lock(&sub.live).usage;
-    let spent = less(&used, &lock(&sub.meta).billed.replace(used).unwrap_or_default());
+    let spent = {
+        let mut m = lock(&sub.meta);
+        m.owes = None;
+        less(&used, &m.billed.replace(used).unwrap_or_default())
+    };
+    // First, so that a crash does not charge it twice.
+    sub.save_meta();
+    add_use(parent, &sub.id, spent, meta);
+}
+
+fn add_use(parent: &Session, sub: &SessionId, spent: Usage, meta: EventMeta) {
     if spent.total_tokens() == 0 {
         return;
     }
@@ -199,18 +229,56 @@ fn bill(parent: &Session, sub: &Session, meta: EventMeta) {
         live.usage.add(&spent);
         live.usage
     };
-    parent.emit(EventKind::UsageUpdated { call: spent, total, cache_broken: false, model_call: None, subagent: Some(sub.id.clone()) }, meta);
+    parent.emit(EventKind::UsageUpdated { call: spent, total, cache_broken: false, model_call: None, subagent: Some(sub.clone()) }, meta);
+}
+
+/// Charge what a subagent did for the user. Its parent may not be open: then it is written down, counts
+/// toward the budget all the same, and is charged when the parent opens.
+pub(crate) fn charge(rt: &Runtime, s: &Session) {
+    // What it does for its parent is charged at the end of that.
+    if working(rt, &s.id).is_some() {
+        return;
+    }
+    let Some(parent) = lock(&s.meta).parent.clone().filter(|p| p.kind == ParentKind::Subagent) else { return };
+    if let Some(parent) = rt.live(&parent.session_id) {
+        return bill(&parent, s, EventMeta::default());
+    }
+    let used = lock(&s.live).usage;
+    {
+        let mut m = lock(&s.meta);
+        m.owes = Some(less(&used, &m.billed.unwrap_or_default())).filter(|o| o.total_tokens() > 0);
+    }
+    s.save_meta();
+}
+
+/// A session is open again: charge it with what its subagents used meanwhile.
+pub(crate) fn collect(rt: &Runtime, s: &Session) {
+    let mut any = false;
+    for mut m in rt.all_meta() {
+        if !m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == s.id) {
+            continue;
+        }
+        let Some(owes) = m.owes.take() else { continue };
+        any = true;
+        if let Some(sub) = rt.live(&m.session_id) {
+            bill(s, &sub, EventMeta::default());
+            continue;
+        }
+        m.billed.get_or_insert_default().add(&owes);
+        match m.save(&*rt.store) {
+            Ok(_) => add_use(s, &m.session_id, owes, EventMeta::default()),
+            Err(e) => tracing::error!(session = %m.session_id, "could not write down what a subagent was charged for: {e}"),
+        }
+    }
+    if any {
+        charge(rt, s);
+    }
 }
 
 /// A turn is about to end. What the user had a subagent do is charged like all it does, and questions
 /// that this session was asked and did not answer are left to the user.
 pub(crate) fn turn_over(rt: &Runtime, s: &Session) {
-    if working(rt, &s.id).is_none() {
-        let parent = lock(&s.meta).parent.clone().filter(|p| p.kind == ParentKind::Subagent);
-        if let Some(parent) = parent.and_then(|p| rt.live(&p.session_id)) {
-            bill(&parent, s, EventMeta::default());
-        }
-    }
+    charge(rt, s);
     let of_mine: Vec<Arc<Work>> = lock(&rt.longrun.working).values().filter(|w| w.parent == s.id).cloned().collect();
     for w in of_mine {
         let asks = w.now.borrow().asks.clone();
@@ -514,6 +582,9 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         unseen: None,
         copied: None,
         billed: Some(Usage::default()),
+        owes: None,
+        kept_closed: false,
+        asked_at: None,
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;
@@ -546,25 +617,33 @@ enum More {
 /// The label of the client that closes a subagent when its work is done.
 const DONE: &str = "subagent";
 
+/// Whether this client is a lead agent, and not the user or a program of theirs.
+pub(crate) fn is_lead(client: &crate::ClientCtx) -> bool {
+    client.client_id == format!("harness:{DONE}")
+}
+
 /// Go on with a subagent that `parent` started, with all it remembers (SUB-8).
 async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -> Result<More, String> {
     let owner = lock(&parent.meta).owner.clone();
     let mine = |m: &SessionMeta| m.owner == owner && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent.id);
     let meta = rt.meta(&SessionId(id.into())).filter(mine).ok_or_else(|| format!("This session started no subagent {id}. Start a new one without resume."))?;
     let client = crate::extras::system_client(&owner, DONE, vec![Scope::SendTurns]);
-    if let (Some(work), Some(sub)) = (working(rt, &meta.session_id), rt.live(&meta.session_id)) {
+    if let Some(work) = working(rt, &meta.session_id) {
+        const JUST: &str = "The subagent has just finished. Go on with it when you have its answer.";
+        // It is closed already, and what is reported about it is still being made.
+        let sub = rt.live(&meta.session_id).ok_or(JUST)?;
         let hops = crate::messaging::next_hop(parent)?;
         let _turn = lock(&sub.turn);
         if lock(&sub.meta).closed {
-            return Err("The subagent has just finished. Go on with it when you have its answer.".into());
+            return Err(JUST.into());
         }
         crate::messaging::count(rt, parent)?;
         crate::extras::deliver_message(&sub, &new_id("msg"), &parent.id.0, task, hops, parent.has_untrusted());
         return Ok(More::Reads(format!("Subagent {} still works and reads this at its next step. Its answer comes as it would have.", work.name)));
     }
-    // What the user closed stays closed, until they open it.
+    // What the user closed stays closed, until they open it. Before it was written down, only the log said so.
     let closed_by = rt.events(&meta.session_id).unwrap_or_default().into_iter().rev().find(|e| matches!(e.kind, EventKind::SessionClosed {})).and_then(|e| e.client_id);
-    if meta.closed && closed_by.is_some_and(|c| c != client.client_id) {
+    if meta.closed && (meta.kept_closed || closed_by.is_some_and(|c| c != client.client_id)) {
         return Err("The user closed this subagent. Do not go on with it, unless they ask for that.".into());
     }
     // The user confirmed that mode for this session, and what it starts may have it.

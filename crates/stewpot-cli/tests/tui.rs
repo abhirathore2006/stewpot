@@ -167,6 +167,40 @@ fn a_subagent_is_opened_followed_and_gone_on_with() {
     assert!(list.lines().count() == 2 && !list.lines().next().unwrap().contains('└') && list.lines().nth(1).unwrap().contains("└ subagent"), "{list}");
 }
 
+/// SUB-9: what a subagent does for the user goes on when they go back to its lead, and what it asks is shown there.
+#[test]
+fn a_subagent_can_still_ask_when_the_user_went_back() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look at the plums"}}]},
+        {"text": "They are blue."},
+        {"text": "The lead has it all."},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "while [ ! -e go ]; do sleep 0.1; done; echo went"}}]},
+        {"text": "", "tool_calls": [{"name": "core.ask", "input": {"question": "Which plums do you mean?"}}]},
+        {"text": "Thanks."}
+    ]});
+    let mut t = start(script, &["run", "--mode", "dangerous", "--acknowledge-no-sandbox"]);
+    t.wait("What should Stewpot do?");
+    t.press("go\r");
+    t.wait("The lead has it all.");
+    t.press("/sessions\r");
+    t.wait("└ subagent");
+    t.press("\r");
+    t.wait("It has ended.");
+    t.press("why?\r");
+    // Opened again, it asks where it did not have to before.
+    t.wait("Run this command?");
+    std::thread::sleep(Duration::from_millis(700));
+    t.press("y");
+    t.wait("esc to stop");
+    t.press("/sessions\r");
+    t.wait("Switch to a session");
+    t.press("\r");
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::write(t.dir.path().join("ws/go"), "").unwrap();
+    let asked = t.wait("Which plums do you mean?");
+    assert!(asked.contains("subagent"), "{asked}");
+}
+
 #[test]
 fn one_prompt_runs_and_leaves() {
     let mut t = start(json!({"steps": [{"text": "forty-two"}]}), &["run", "what is it?"]);

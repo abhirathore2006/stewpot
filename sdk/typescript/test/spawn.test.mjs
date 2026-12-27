@@ -53,9 +53,11 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
   assert.deepEqual(script_, { steps: [{ text: "hi" }] });
 });
 
-test("cleanEnv keeps only PATH, HOME and the caller's variables", () => {
+test("cleanEnv keeps only PATH, HOME, the user's folders and the caller's variables", () => {
+  process.env.XDG_STATE_HOME ??= "/state";
   const env = cleanEnv({ A: "1" });
-  assert.deepEqual(Object.keys(env).sort(), ["A", "HOME", "PATH"].filter((k) => k === "A" || process.env[k] !== undefined).sort());
+  assert.equal(env.XDG_STATE_HOME, process.env.XDG_STATE_HOME);
+  assert.deepEqual(Object.keys(env).sort(), ["A", "HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].filter((k) => k === "A" || process.env[k] !== undefined).sort());
 });
 
 test("a missing binary fails with a TransportError", async () => {

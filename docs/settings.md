@@ -167,6 +167,9 @@ Stewpot keeps everything of yours in `~/.stewpot`, apart from scratchpads and ow
 | `$XDG_STATE_HOME/stewpot` | `~/.local/state/stewpot` | All else: sessions, memory, keys and sign-ins (`auth`), trusted folders, plugins, logs, and the sockets of a running Stewpot |
 | `$XDG_DATA_HOME/stewpot` | `~/.local/share/stewpot` | Scratchpads and own copies. On a Mac the variable counts only together with the other two |
 
+The SDKs pass these three variables on to the Stewpot they start, so that it finds the same folders and closes them to agents. A program of your own that
+starts `stewpot` with a small environment has to do that too.
+
 Nothing is a cache that could be deleted at any time, so `$XDG_CACHE_HOME` stays empty. Only you can read the state folder, and no tool of an agent
 can read any of these folders, also not the ones that do not count. `stewpot doctor` says which are in use. The administrator's file stays where it is.
 
@@ -191,12 +194,14 @@ its own. An agent gets it when it first reads or changes a file in that folder o
 
 - **Each is given once.** After a long conversation was summed up, it is given again when the agent comes back to the folder. If you change it, the
   new text is given the next time the agent reads or changes something there.
-- **What an agent may have written is no instruction.** An `AGENTS.md` that this session changed is not given to it, nor one on the list of
+- **What an agent may have written is no instruction.** An `AGENTS.md` that this session changed is not given to it, nor one that its lead agent
+  or another subagent of that changed, nor any while a command of theirs runs in the background. The same goes for one on the list of
   [files with untrusted content](untrusted-content.md). With `checkpoints` turned off, nobody knows what commands changed, so nothing is given after the
   first command that is not read-only.
 - **Your rules hold.** Deny rules, masking and trust are the same as for the file at the top. A link may lead to another file in the project, and
   not out of it.
-- **Folders of others are left out:** other Git repositories inside the project, such as submodules, and what tools install, such as `node_modules`.
+- **Folders of others are left out:** other Git repositories inside the project, such as submodules, and what tools install or
+  a project keeps of others: `node_modules`, `vendor`, `third_party`, `site-packages`, `Carthage` and the like.
 - **At most 64 KiB of each** and 256 KiB of all are given between two summaries.
 
 External agents read such files by their own rules.

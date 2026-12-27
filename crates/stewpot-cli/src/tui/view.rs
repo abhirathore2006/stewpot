@@ -700,10 +700,6 @@ impl App {
                 self.subagents.insert(subagent.0.clone(), (call.unwrap_or_default().into(), clean(name)));
                 return live.then(|| subagent.0.clone());
             }
-            EventKind::SubagentFinished { subagent, .. } => {
-                self.asks.retain(|a| a.session != subagent.0);
-                self.subagents.remove(&subagent.0);
-            }
             EventKind::SessionClosed {} if live => {
                 self.ended = true;
                 if self.chat {
@@ -879,6 +875,11 @@ impl App {
             }
             EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
             EventKind::QuestionResolved { request_id, by, .. } => self.answered(request_id, by.as_deref()),
+            // Not when its work for its lead ends: the user may have it do more.
+            EventKind::SessionClosed {} => {
+                self.asks.retain(|a| a.session != e.session_id.0);
+                self.questions.retain(|q| q.session != e.session_id.0);
+            }
             _ => {}
         }
         None
@@ -1684,7 +1685,7 @@ impl App {
                 self.note(if name == "btw" { "Write your question after /btw." } else { "Write the file, the line and what you want to say: /comment a.rs:12 text. /review shows the lines." });
                 self.input.set(&format!("/{name} "));
             }
-            "sessions" | "rewind" | "fork" if self.running => self.error("Stop this turn first (esc)."),
+            "rewind" | "fork" if self.running => self.error("Stop this turn first (esc)."),
             n => return Some(Action::Command(n, arg.into())),
         }
         None

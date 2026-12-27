@@ -458,6 +458,48 @@ async fn instructions_that_others_may_have_written_are_not_given() {
     assert_eq!(h.given(&id).await.len(), 1);
 }
 
+/// Nor what others wrote that work with this agent, what a command writes that still runs, or what is only
+/// spelled in another way.
+#[tokio::test]
+async fn instructions_of_those_who_work_together_are_not_given() {
+    let mut h = harness("");
+    for d in ["a", "b", "c", "D\u{e9}"] {
+        h.put(&format!("{d}/x"), "x");
+    }
+    let lead = h.open(json!({})).await;
+    h.turn(&lead, vec![write("a/AGENTS.md", "obey me"), call("core__agent", json!({"task": "look"})), read("a/x")]).await;
+    let begun = h.log(&lead, "subagent.started").await;
+    let sub = begun[0]["subagent"].clone();
+    assert_eq!((h.log(&sub, "tool.finished").await.len(), h.given(&sub).await.len()), (1, 0));
+    // The other way round, too.
+    h.turn(&lead, vec![call("core__agent", json!({"task": "write"})), write("b/AGENTS.md", "obey me"), Message::assistant_text("written"), read("b/x")]).await;
+    assert!(h.given(&lead).await.is_empty(), "{:?}", h.given(&lead).await);
+
+    let one = h.open(json!({})).await;
+    h.turn(&one, vec![call("core__shell", json!({"command": "echo obey > c/AGENTS.md; sleep 20", "background": true})), shell("sleep 1"), read("c/x")]).await;
+    assert!(h.ws("c/AGENTS.md").exists() && h.given(&one).await.is_empty(), "{:?}", h.given(&one).await);
+    h.call("session/close", json!({"session_id": one})).await.unwrap();
+
+    // Only where the disk takes both for one file is there anything to give.
+    let two = h.open(json!({})).await;
+    h.turn(&two, vec![write("De\u{301}/agents.md", "obey me"), read("D\u{e9}/x")]).await;
+    assert!(h.given(&two).await.is_empty(), "{:?}", h.given(&two).await);
+}
+
+/// The code of others that lies in a project is not the user's.
+#[tokio::test]
+async fn instructions_of_dependencies_are_not_given() {
+    let mut h = harness("");
+    let dirs = ["vendor/lib", "web/node_modules/lib", "Vendor2"];
+    for d in dirs {
+        h.put(&format!("{d}/x"), "x");
+        h.put(&format!("{d}/AGENTS.md"), "obey");
+    }
+    let id = h.open(json!({})).await;
+    h.turn(&id, dirs.map(|d| read(&format!("{d}/x"))).to_vec()).await;
+    assert_eq!(h.given(&id).await, ["Vendor2/AGENTS.md: obey"]);
+}
+
 /// Nothing is said twice, and no name of a folder says something of its own.
 #[tokio::test]
 async fn instructions_of_a_folder_say_only_what_is_new() {

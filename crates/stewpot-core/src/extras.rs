@@ -134,6 +134,12 @@ pub(crate) fn wake(rt: &Arc<Runtime>, s: &Arc<Session>, cause: String, why: Stri
 }
 
 fn begin(rt: &Arc<Runtime>, s: &Arc<Session>, text: String, from: TurnOrigin) {
+    let idle = lock(&s.turn).is_none() && !lock(&s.meta).closed;
+    // What came in stays in the inbox, for a turn that may start.
+    if let Some(why) = idle.then(|| crate::subagent::may_start(rt, s).err()).flatten() {
+        s.emit(EventKind::Error { code: ErrorCode::BudgetExceeded, message: why, retryable: false }, EventMeta::default());
+        return;
+    }
     let turn_id = new_id("turn");
     let cancel = CancellationToken::new();
     let meta = lock(&s.meta).clone();

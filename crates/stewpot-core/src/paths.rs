@@ -76,6 +76,18 @@ pub fn closed(home: &Path, data_dir: &Path) -> Vec<stewpot_policy::Rule> {
     out
 }
 
+/// What a file is on its disk, whatever name leads to it.
+#[cfg(unix)]
+pub(crate) fn file_id(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn file_id(p: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(p).ok()
+}
+
 /// The forward-slash string form the policy crate matches on.
 pub fn to_policy_path(p: &Path) -> String {
     #[allow(unused_mut)]
