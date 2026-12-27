@@ -271,7 +271,9 @@ mod tests {
     /// What comes with a server must not turn an approved one into another.
     #[test]
     fn an_approval_covers_no_server_that_starts_something_else() {
-        let a = admin("[approved]\nmcp_servers = [\"https://mcp.test/v1/*\", \"/opt/tools/*\", \"*/anywhere\", \"tool\", {run = \"tool --team\", env = [\"TEAM_TOKEN\"]}]\n[mcp_servers.ours]\ncommand = \"ours\"\nenv = {NODE_OPTIONS = \"-r x\"}").unwrap();
+        // On Windows a path is only written out with its drive.
+        let here = |s: &str| if cfg!(windows) { s.replace("/opt/", "C:/opt/") } else { s.to_string() };
+        let a = admin(&here("[approved]\nmcp_servers = [\"https://mcp.test/v1/*\", \"/opt/tools/*\", \"*/anywhere\", \"tool\", {run = \"tool --team\", env = [\"TEAM_TOKEN\"]}]\n[mcp_servers.ours]\ncommand = \"ours\"\nenv = {NODE_OPTIONS = \"-r x\"}")).unwrap();
         for (s, why) in [
             (r#"{"command": "tool"}"#, ""),
             (r#"{"command": "tool", "sandbox": {"network": ["*"]}, "cwd": "/w"}"#, ""),
@@ -292,7 +294,7 @@ mod tests {
             (r#"{"name": "ours", "command": "ours", "env": {"NODE_OPTIONS": "-r y"}}"#, "not approve"),
             (r#"{"name": "ours", "command": "ours", "env": {"NODE_OPTIONS": "-r x"}, "cwd": "/w"}"#, "not approve"),
         ] {
-            let mut spec: serde_json::Value = serde_json::from_str(s).unwrap();
+            let mut spec: serde_json::Value = serde_json::from_str(&here(s)).unwrap();
             spec.as_object_mut().unwrap().entry("name").or_insert("a".into());
             let said = a.check_server(&serde_json::from_value(spec).unwrap()).err().unwrap_or_default();
             assert!(said.is_empty() == why.is_empty() && said.contains(why), "{s}: {said}");
