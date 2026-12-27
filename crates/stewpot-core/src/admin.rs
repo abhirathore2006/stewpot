@@ -89,6 +89,9 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("storage.large", Kind::Plain),
     ("storage.postgres", Kind::Plain),
     ("storage.s3", Kind::Plain),
+    ("telemetry", Kind::Plain),
+    ("notices.web", Kind::Plain),
+    ("notices.kinds", Kind::Plain),
 ];
 
 /// Whether `key` is `name` or below it.
@@ -111,6 +114,8 @@ pub struct Admin {
     pub path: Option<PathBuf>,
     /// Its settings.
     pub cfg: ConfigFile,
+    /// The same as written.
+    pub table: toml::Table,
 }
 
 impl Admin {
@@ -138,7 +143,8 @@ impl Admin {
                 return Err(format!("{at}: [admin] limited names {key:?}, which has no stricter and looser values; it can be locked"));
             }
         }
-        Ok(Admin { path: Some(path.into()), cfg })
+        let table = toml::from_str(text).map_err(|_| format!("{at}: not TOML"))?;
+        Ok(Admin { path: Some(path.into()), cfg, table })
     }
 
     /// Whether nobody may change this setting.
@@ -217,9 +223,9 @@ impl Admin {
     /// administrator locked them, only the administrator's stay.
     pub(crate) fn hold_loaded(&self, out: &mut LoadedConfig) {
         let mut gone = vec![];
-        let own = |origin: &str| origin == "system";
         if self.locked("hooks") {
-            out.hooks.retain(|h| own(&h.extra.origin) || { gone.push(("hook", h.name.clone(), h.extra.origin.clone())); false });
+            // Those of users and projects were left out of their files. A file's hook has no origin.
+            out.hooks.retain(|h| h.extra.origin.is_empty() || { gone.push(("hook", h.name.clone(), h.extra.origin.clone())); false });
         }
         if self.locked("mcp_servers") {
             let mine = &self.cfg.mcp_servers;

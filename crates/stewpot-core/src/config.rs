@@ -95,13 +95,13 @@ pub struct StorageToml {
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
     /// The most one scratchpad may hold, such as `"5 GB"`, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::memory", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_max: Option<u64>,
     /// The most files in one scratchpad, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::count", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::count", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_max_files: Option<u64>,
     /// The most all scratchpads may hold together, such as `"20 GB"`, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::memory", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_total_max: Option<u64>,
     /// What keeps session logs, records and locks: files, the default, or the database below.
     #[serde(default)]
@@ -312,18 +312,10 @@ impl Destination {
     /// Write it into the user's config, and leave everything else in there as it is, comments too.
     /// `now` are the settings in use, of which the system's config may hold a part.
     pub fn save(&self, data_dir: &Path, now: &StorageToml) -> std::io::Result<()> {
-        use toml_edit::{value, Item, Table};
+        use toml_edit::{value, Item};
         let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-        let path = data_dir.join("config.toml");
-        // A link stays one.
-        let path = path.canonicalize().unwrap_or(path);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
-        let storage = doc.entry("storage").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("storage in config.toml is not a table".into()))?;
+        crate::user_config::edit(data_dir, |doc| {
+        let storage = crate::user_config::table(doc, "storage")?;
         storage.insert("state", value(if self.state == StateIn::Postgres { "postgres" } else { "files" }));
         storage.insert("large", value(if self.large == LargeIn::S3 { "s3" } else { "state" }));
         if let Some(f) = &self.folder {
@@ -338,28 +330,40 @@ impl Destination {
             }
             storage.get_mut("postgres").and_then(Item::as_table_like_mut).ok_or_else(|| bad("storage.postgres in config.toml is not a table".into()))?.insert("schema", value(s.as_str()));
         }
-        let text = doc.to_string();
-        parse_config(&text, "config.toml").map_err(bad)?;
-        let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
-        let write = || -> std::io::Result<()> {
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&part)?;
-            std::io::Write::write_all(&mut f, text.as_bytes())?;
-            f.sync_all()?;
-            if let Ok(m) = std::fs::metadata(&path) {
-                f.set_permissions(m.permissions())?;
-            }
-            drop(f);
-            std::fs::rename(&part, &path)
-        };
-        write().inspect_err(|_| _ = std::fs::remove_file(&part))
+            Ok(())
+        })
     }
+}
+
+/// Where telemetry goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryToml {
+    /// Address of the collector, without `/v1/traces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The address may be on this computer or a private network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_internal: bool,
+    /// Also send prompts, answers, and what tools read and write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_content: bool,
+    /// Names of headers the collector needs. Their values are not written here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+}
+
+/// What the user wants to be told about. Where it goes is set with `stewpot notices`: such an
+/// address is often a key itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticesToml {
+    /// Show notices in the web app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
+    /// What they are about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<stewpot_protocol::NoticeType>>,
 }
 
 /// One config file.
@@ -439,6 +443,12 @@ pub struct ConfigFile {
     /// Plugin settings.
     #[serde(default)]
     pub plugins: crate::plugins::PluginsToml,
+    /// Where telemetry goes. Not in a project's file.
+    #[serde(default)]
+    pub telemetry: TelemetryToml,
+    /// What to be told about. Not in a project's file.
+    #[serde(default)]
+    pub notices: NoticesToml,
     /// What users may not change. Counts in the administrator's file only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin: Option<crate::admin::AdminToml>,
@@ -814,6 +824,11 @@ impl Loader<'_> {
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notices != NoticesToml::default(), "notices")] {
+            if weak && there {
+                out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
+            }
+        }
         out.review_all |= cfg.review_all;
         if let Some(v) = cfg.after_untrusted {
             if layer == policy::Layer::System {
@@ -1171,6 +1186,30 @@ mod tests {
             assert_eq!(out.locked_flags, ["tools.code_mode"]);
         }
         assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
+    }
+
+    #[test]
+    fn of_locked_lists_only_the_administrators_part_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let file = |of: &str| format!("[[allow]]\nid = \"{of}\"\nmatch = \"tool\"\ntool = \"x.y\"\n[[hooks]]\nname = \"{of}\"\nevent = \"post_tool\"\ncommand = \"true\"\n[mcp_servers.{of}]\ncommand = \"true\"\n");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        std::fs::write(dir.path().join("config.toml"), file("user")).unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), file("project")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let e = env(&ws);
+        for (locked, want) in [("", &["admin", "user", "project"][..]), ("[admin]\nlocked = [\"allow\", \"hooks\", \"mcp_servers\"]", &["admin"])] {
+            let admin = Admin::from_text(&(file("admin") + locked), Path::new("system.toml")).unwrap();
+            let mut out = Loader { data_dir: dir.path(), admin: &admin, env: &e }.load(&[ConfigSource::User, ConfigSource::Project]);
+            // As a plugin brings them, which has no file that could be held.
+            let extra = crate::hooks::HookExtra { origin: "plugin:p".into(), from: Whose::Plugin("p".into()), ..Default::default() };
+            out.hooks.push(HookDef { name: "plugin".into(), event: "post_tool".into(), command: "true".into(), extra, ..Default::default() });
+            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), ..out.mcp_servers[0].clone() });
+            admin.hold_loaded(&mut out);
+            let plugin = usize::from(locked.is_empty());
+            assert_eq!(out.allow.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), want);
+            assert_eq!((out.hooks.len(), out.mcp_servers.len()), (want.len() + plugin, want.len() + plugin), "{locked}");
+        }
     }
 
     #[test]

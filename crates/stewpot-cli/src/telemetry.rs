@@ -55,19 +55,20 @@ fn value_of(name: &str) -> Result<String> {
 }
 
 pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
-    let dir = setup::engine_config(common)?.data_dir;
+    let cfg = setup::engine_config(common)?;
+    let (dir, admin) = (cfg.data_dir, cfg.admin.read().map_err(anyhow::Error::msg)?);
     match cmd {
-        TelemetryCmd::Show => println!("{}", OtlpSettings::load(&dir).map_or("Telemetry is off.".into(), |s| describe(&s))),
+        TelemetryCmd::Show => println!("{}", OtlpSettings::load(&dir, &admin)?.map_or("Telemetry is off.".into(), |s| describe(&s))),
         TelemetryCmd::SendTo { endpoint, allow_internal, include_content, with_header } => {
             let headers = with_header.into_iter().map(|n| value_of(&n).map(|v| (n, v))).collect::<Result<_>>()?;
             let s = OtlpSettings { endpoint: endpoint.trim().into(), allow_internal, include_content, headers };
             s.check().await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
-            s.save(&dir)?;
-            println!("{}", describe(&s));
+            s.save(&dir, &admin)?;
+            println!("{}", describe(&OtlpSettings::load(&dir, &admin)?.unwrap_or(s)));
             println!("A running service starts with this after a restart.");
         }
         TelemetryCmd::Off => {
-            let had = OtlpSettings::forget(&dir)?;
+            let had = OtlpSettings::forget(&dir, &admin)?;
             println!("Telemetry is off.{}", if had { " A running service goes on until it is restarted." } else { "" });
         }
     }

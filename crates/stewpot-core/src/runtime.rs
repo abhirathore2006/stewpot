@@ -106,6 +106,7 @@ impl Runtime {
             longrun: Default::default(),
             calls: Default::default(),
         });
+        crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
         let weak = Arc::downgrade(&rt);

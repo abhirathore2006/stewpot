@@ -162,7 +162,8 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
     cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone(), credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
     cfg.credentials = Some(Arc::new(crate::credentials::Stored(cfg.data_dir.clone())));
-    if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir) {
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    if let Some(to) = stewpot_server::OtlpSettings::load(&cfg.data_dir, &admin).context("telemetry")? {
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), [keys(&cfg.data_dir), cfg.open_store().secrets()].concat()));
     }
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));

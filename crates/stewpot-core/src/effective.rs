@@ -1,0 +1,184 @@
+//! Every setting that counts, where it comes from and whether users can change it (CFG-8).
+
+use std::path::Path;
+
+use serde::Serialize;
+use toml::Value;
+
+use crate::admin::{Admin, SETTINGS};
+use crate::config::{Loader, LoadedConfig, StorageToml, Trust};
+use crate::tool::PlanEnv;
+use stewpot_protocol::ConfigSource;
+
+/// One setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    /// Its name, as in the file.
+    pub key: String,
+    /// What it is, as TOML would write it.
+    pub value: String,
+    /// `administrator`, `user`, `project` or `built-in`.
+    pub from: &'static str,
+    /// `locked`, `limited`, or nothing.
+    pub held: &'static str,
+}
+
+/// What a session in this folder gets, and what was left out of a file, with the reason.
+pub struct Effective {
+    /// Settings that somebody set, and those the administrator locked.
+    pub settings: Vec<Shown>,
+    /// What was left out.
+    pub left_out: Vec<String>,
+}
+
+fn table(path: &Path) -> toml::Table {
+    std::fs::read_to_string(path).ok().and_then(|t| t.parse().ok()).unwrap_or_default()
+}
+
+fn at<'a>(t: &'a toml::Table, key: &str) -> Option<&'a Value> {
+    match key.split_once('.') {
+        None => t.get(key),
+        Some((first, rest)) => at(t.get(first)?.as_table()?, rest),
+    }
+}
+
+/// What to show of a list or table: names, not commands or addresses, which can hold keys.
+fn names(v: &Value) -> String {
+    match v {
+        Value::Array(a) => a.iter().map(names).collect::<Vec<_>>().join(", "),
+        Value::Table(t) => ["id", "name", "event", "server", "plugin"].iter().find_map(|k| t.get(*k).map(names)).unwrap_or_else(|| "1 entry".into()),
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    }
+}
+
+/// Settings that every file adds to.
+const ADDED: [&str; 11] = ["deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+
+/// Look at the files as a session in `env.workspace` would.
+pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
+    let loaded: LoadedConfig = Loader { data_dir, admin, env }.load(&[ConfigSource::User, ConfigSource::Project]);
+    if let Some(why) = &loaded.broken {
+        return Err(why.clone());
+    }
+    let storage = StorageToml::load(data_dir, admin)?;
+    let project = env.workspace.join(".stewpot").join("config.toml");
+    let files = [
+        ("project", if Trust::new(data_dir).is_trusted(&env.workspace) { table(&project) } else { Default::default() }),
+        ("user", table(&data_dir.join("config.toml"))),
+        ("administrator", admin.table.clone()),
+    ];
+    let mut settings = vec![];
+    let held = |key: &str| match (admin.locked(key), admin.limited(key)) {
+        (true, _) => "locked",
+        // Worth saying only where the administrator set something.
+        (_, true) if at(&files[2].1, key).is_some_and(|v| !matches!(v, Value::Array(a) if a.is_empty()) && *v != Value::Boolean(false)) => "limited",
+        _ => "",
+    };
+    let mut push = |key: &str, value: Option<String>, from: &'static str| {
+        let held = held(key);
+        if value.is_some() || held == "locked" {
+            settings.push(Shown { key: key.into(), from: if value.is_some() { from } else { "built-in" }, value: value.unwrap_or_else(|| "not set".into()), held });
+        }
+    };
+    // Of settings with one value: the file that says what counts in the end.
+    let from = |key: &str, now: &Value| files.iter().find(|(_, t)| at(t, key) == Some(now)).map(|f| f.0);
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    let one = |key: &str, now: Option<Value>| {
+        let from = now.as_ref().and_then(|n| from(key, n)).or_else(|| files.iter().find(|(_, t)| at(t, key).is_some()).map(|f| f.0)).unwrap_or("built-in");
+        (now.as_ref().map(text), from)
+    };
+    let mode = loaded.mode.and_then(|m| Value::try_from(m).ok());
+    for (key, now) in [
+        ("model", loaded.model.clone().map(Value::String)),
+        ("reviewer_model", loaded.reviewer_model.clone().map(Value::String)),
+        ("compaction_model", loaded.compaction_model.clone().map(Value::String)),
+        ("fallback_models", (!loaded.fallback_models.is_empty()).then(|| Value::from(loaded.fallback_models.clone()))),
+        ("mode", mode),
+        ("after_untrusted", Value::try_from(loaded.after_untrusted).ok()),
+        ("review_all", loaded.review_all.then_some(Value::Boolean(true))),
+        ("own_copy", loaded.own_copy.then_some(Value::Boolean(true))),
+    ] {
+        let (value, from) = one(key, now);
+        push(key, value, from);
+    }
+    if !loaded.reviewer_guidance.is_empty() {
+        push("reviewer_guidance", Some(format!("{} texts", loaded.reviewer_guidance.len())), if admin.locked("reviewer_guidance") { "administrator" } else { "user" });
+    }
+    let size = |key: &str, v: &Value| match v.as_integer() {
+        _ if v.as_str() == Some("off") => "off".into(),
+        Some(n) if key.ends_with("memory") || key.ends_with("scratch_max") || key.ends_with("scratch_total_max") => crate::limits::size(n as u64),
+        _ => text(v),
+    };
+    let limits = loaded.command_limits();
+    let limit = |t: &toml::Table| at(t, "limits").and_then(|v| v.clone().try_into::<crate::limits::LimitsToml>().ok()).unwrap_or_default();
+    type Pick = fn(&crate::limits::LimitsToml) -> Option<u64>;
+    let picks: [(&str, Option<u64>, Pick); 3] = [("limits.memory", limits.memory_bytes, |l| l.memory), ("limits.cpu", limits.cpu_secs, |l| l.cpu), ("limits.processes", limits.processes, |l| l.processes)];
+    for (key, now, pick) in picks {
+        // Written as "6 GB" and kept as a number.
+        if let Some((from, _)) = files.iter().find(|(_, t)| pick(&limit(t)).is_some_and(|n| n == now.unwrap_or(crate::limits::OFF))) {
+            let now = now.map_or(Value::from("off"), |n| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX)));
+            push(key, Some(size(key, &now)), from);
+        }
+    }
+    for (group, now) in [("budgets", Value::try_from(&loaded.budgets).ok()), ("storage", Value::try_from(&storage).ok())] {
+        for (k, v) in now.as_ref().and_then(Value::as_table).into_iter().flatten() {
+            let key = format!("{group}.{k}");
+            let from = files.iter().find(|(who, t)| (*who != "project" || group == "budgets") && at(t, &key).is_some()).map_or("built-in", |f| f.0);
+            let from = if admin.locked(&key) { "administrator" } else { from };
+            let shown = match v {
+                Value::Table(t) => t.iter().map(|(k, v)| format!("{k} = {}", text(v))).collect::<Vec<_>>().join(", "),
+                v => size(&key, v),
+            };
+            push(&key, Some(shown), from);
+        }
+    }
+    for key in ADDED {
+        for (who, t) in files.iter().rev() {
+            let list = match at(t, key) {
+                Some(Value::Table(t)) => t.keys().cloned().collect::<Vec<_>>().join(", "),
+                Some(v) => names(v),
+                None => continue,
+            };
+            let mine = *who == "administrator" || !admin.locked(key);
+            // A project has no say in these.
+            let counts = *who != "project" || !key.starts_with("sandbox");
+            if !list.is_empty() && mine && counts {
+                push(key, Some(list), who);
+            }
+        }
+        if admin.locked(key) && at(&files[2].1, key).is_none_or(|v| names(v).is_empty()) {
+            push(key, None, "administrator");
+        }
+    }
+    let (flags, _) = stewpot_protocol::flags::resolve(&loaded.flags, &loaded.locked_flags);
+    for f in &flags {
+        let (name, on) = (&f.name, f.enabled);
+        let key = format!("flags.{name}");
+        let set = loaded.flags.iter().rev().find(|f| f.name == *name && f.enabled == on);
+        if set.is_some() || admin.locked(&key) {
+            let from = match set.map(|f| f.source) {
+                Some(stewpot_protocol::FlagSource::System) => "administrator",
+                Some(stewpot_protocol::FlagSource::User) => "user",
+                Some(_) => "project",
+                None => "built-in",
+            };
+            push(&key, Some(on.to_string()), from);
+        }
+    }
+    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
+    // The rest have one value from the user, or else from the administrator.
+    for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
+        let (user, set) = (at(&files[1].1, key).filter(|_| !admin.locked(key)), at(&files[2].1, key));
+        let empty = |v: &&Value| !matches!(v, Value::Table(t) if t.is_empty());
+        match (user.filter(empty), set.filter(empty)) {
+            (Some(v), _) => push(key, Some(text(v)), "user"),
+            (None, v) => push(key, v.map(text), "administrator"),
+        }
+    }
+    let left_out = loaded.skipped.iter().map(|i| format!("{} {}: {}", i.kind, i.name, i.note.as_deref().unwrap_or("left out"))).collect();
+    Ok(Effective { settings, left_out })
+}

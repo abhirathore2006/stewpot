@@ -1,0 +1,267 @@
+//! The user's own settings in `config.toml`: changing them without losing comments or order, and
+//! taking over what earlier versions kept in other files (CFG-1 to CFG-3).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use toml_edit::{value, Array, DocumentMut, Item, Table, TableLike};
+
+use crate::admin::Admin;
+use crate::config::{parse_config, user_file, NoticesToml, TelemetryToml};
+use crate::store::{FileStore, Store};
+
+/// Values of headers for telemetry, by name, in the `auth` folder.
+const HEADERS: &str = "telemetry-headers.json";
+/// Where telemetry settings were kept, with the values of headers.
+const OLD_TELEMETRY: &str = "telemetry.json";
+
+fn bad(e: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.into())
+}
+
+/// Change the user's `config.toml`, and leave everything else in there as it is. The result must be
+/// valid, or nothing is written.
+pub fn edit(data_dir: &Path, change: impl FnOnce(&mut DocumentMut) -> io::Result<()>) -> io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    // Two commands at once would lose what one of them wrote.
+    let _alone = crate::store::wait_lock(&FileStore::new(data_dir.join("auth")), "config")?;
+    let path = data_dir.join("config.toml");
+    // A link stays one.
+    let path = path.canonicalize().unwrap_or(path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    // The error of the parser would show the line, which can hold a password.
+    parse_config(&text, "config.toml").map_err(bad)?;
+    let mut doc: DocumentMut = text.parse().map_err(|_| bad("config.toml is not TOML"))?;
+    change(&mut doc)?;
+    let text = doc.to_string();
+    parse_config(&text, "config.toml").map_err(bad)?;
+    let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
+    let write = || -> io::Result<()> {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&part)?;
+        io::Write::write_all(&mut f, text.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(m) = std::fs::metadata(&path) {
+            f.set_permissions(m.permissions())?;
+        }
+        drop(f);
+        std::fs::rename(&part, &path)
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&part))
+}
+
+/// The table `name`, made at the end when it is not there.
+pub(crate) fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> io::Result<&'a mut dyn TableLike> {
+    doc.entry(name).or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad(format!("{name} in config.toml is not a table")))
+}
+
+/// Set or remove one value, and keep the comment behind it.
+fn put(t: &mut dyn TableLike, key: &str, v: Option<Item>) {
+    match (v, t.get_mut(key)) {
+        (None, _) => _ = t.remove(key),
+        (Some(mut v), Some(old)) => {
+            if let (Some(v), Some(old)) = (v.as_value_mut(), old.as_value()) {
+                *v.decor_mut() = old.decor().clone();
+            }
+            *old = v;
+        }
+        (Some(v), None) => _ = t.insert(key, v),
+    }
+}
+
+fn list<'a>(v: impl IntoIterator<Item = &'a str>) -> Item {
+    value(v.into_iter().collect::<Array>())
+}
+
+fn may_change(admin: &Admin, key: &str) -> io::Result<()> {
+    if admin.locked(key) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the administrator of this computer locked {key}")));
+    }
+    Ok(())
+}
+
+/// The user's telemetry, with the values of its headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Telemetry {
+    /// What `[telemetry]` says.
+    pub set: TelemetryToml,
+    /// The values of the headers it names.
+    pub values: BTreeMap<String, String>,
+}
+
+/// As `telemetry.json` had it.
+#[derive(Deserialize, Serialize)]
+struct OldTelemetry {
+    endpoint: String,
+    #[serde(default)]
+    allow_internal: bool,
+    #[serde(default)]
+    include_content: bool,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
+/// An address without what may be a key: a user and password become the header that would be sent
+/// for them. A query can hold a key too, and nothing else can stand for it.
+fn without_keys(address: &str, headers: &mut BTreeMap<String, String>) -> Result<String, String> {
+    let mut u = url::Url::parse(address.trim()).map_err(|_| "that is not a web address")?;
+    if u.query().is_some() || u.fragment().is_some() {
+        return Err("the address has a part after ? or #, which may be a key; use a header for keys".into());
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        let plain = |s: &str| url::form_urlencoded::parse(format!("v={}", s.replace('+', "%2B")).as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default();
+        let both = format!("{}:{}", plain(u.username()), plain(u.password().unwrap_or_default()));
+        if headers.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
+            return Err("the address has a password, and there is also a header named authorization".into());
+        }
+        headers.insert("authorization".into(), format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(both)));
+        let _ = (u.set_username(""), u.set_password(None));
+    }
+    // As it was written, when nothing had to go.
+    Ok(if u.as_str().trim_end_matches('/') == address.trim().trim_end_matches('/') { address.trim().into() } else { u.to_string() })
+}
+
+impl Telemetry {
+    /// What the user set, if anything. Settings of an earlier version are taken over first; as long
+    /// as that is not possible they are used where they are.
+    pub fn load(data_dir: &Path, admin: &Admin) -> io::Result<Option<Telemetry>> {
+        if let Err(e) = take_over_telemetry(data_dir) {
+            tracing::warn!("telemetry.json stays in use, because its settings could not be moved to config.toml: {e}");
+        }
+        let auth = FileStore::new(data_dir.join("auth"));
+        let set = user_file(data_dir, admin).map_err(bad)?.telemetry;
+        if set.endpoint.is_none() {
+            let old: Option<OldTelemetry> = auth.get(OLD_TELEMETRY)?.map(|b| serde_json::from_slice(&b)).transpose()?;
+            return Ok(old.filter(|_| !admin.locked("telemetry")).map(|o| Telemetry {
+                set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content, headers: o.headers.keys().cloned().collect(), ..set },
+                values: o.headers,
+            }));
+        }
+        let kept: BTreeMap<String, String> = auth.get(HEADERS)?.map(|b| serde_json::from_slice(&b)).transpose()?.unwrap_or_default();
+        let mut values = BTreeMap::new();
+        for h in &set.headers {
+            let v = kept.iter().find(|(k, _)| k.eq_ignore_ascii_case(h)).ok_or_else(|| bad(format!("[telemetry] names the header {h}, which has no value; set it with: stewpot telemetry send-to")))?;
+            values.insert(h.clone(), v.1.clone());
+        }
+        Ok(Some(Telemetry { set, values }))
+    }
+
+    /// Put it into `config.toml`, and the values of headers into the `auth` folder.
+    pub fn save(mut self, data_dir: &Path, admin: &Admin) -> io::Result<()> {
+        may_change(admin, "telemetry")?;
+        let address = self.set.endpoint.take().ok_or_else(|| bad("no address"))?;
+        self.set.endpoint = Some(without_keys(&address, &mut self.values).map_err(bad)?);
+        self.set.headers = self.values.keys().cloned().collect();
+        let auth = FileStore::new(data_dir.join("auth"));
+        // First, so that config.toml never names a header without a value.
+        match self.values.is_empty() {
+            true => _ = auth.delete(HEADERS)?,
+            false => auth.put(HEADERS, &serde_json::to_vec_pretty(&self.values)?)?,
+        }
+        let set = self.set;
+        edit(data_dir, |doc| {
+            let t = table(doc, "telemetry")?;
+            put(t, "endpoint", set.endpoint.as_deref().map(value));
+            put(t, "allow_internal", set.allow_internal.then(|| value(true)));
+            put(t, "include_content", set.include_content.then(|| value(true)));
+            put(t, "headers", (!set.headers.is_empty()).then(|| list(set.headers.iter().map(String::as_str))));
+            Ok(())
+        })?;
+        auth.delete(OLD_TELEMETRY)?;
+        Ok(())
+    }
+
+    /// Forget the address and the headers. True when there was something to forget.
+    pub fn forget(data_dir: &Path, admin: &Admin) -> io::Result<bool> {
+        may_change(admin, "telemetry")?;
+        let auth = FileStore::new(data_dir.join("auth"));
+        let had = user_file(data_dir, admin).map_err(bad)?.telemetry.endpoint.is_some();
+        if had {
+            edit(data_dir, |doc| {
+                let t = table(doc, "telemetry")?;
+                for k in ["endpoint", "allow_internal", "include_content", "headers"] {
+                    t.remove(k);
+                }
+                if t.is_empty() {
+                    doc.remove("telemetry");
+                }
+                Ok(())
+            })?;
+        }
+        Ok(auth.delete(HEADERS)? | auth.delete(OLD_TELEMETRY)? | had)
+    }
+}
+
+/// Move `telemetry.json` into `config.toml`, once. It goes only when everything in it was read back
+/// from its new place.
+fn take_over_telemetry(data_dir: &Path) -> io::Result<()> {
+    let auth = FileStore::new(data_dir.join("auth"));
+    let Some(bytes) = auth.get(OLD_TELEMETRY)? else { return Ok(()) };
+    let old: OldTelemetry = serde_json::from_slice(&bytes)?;
+    // Nobody's lock counts here: this only moves what the user has.
+    let nobody = Admin::default();
+    let there = user_file(data_dir, &nobody).map_err(bad)?.telemetry;
+    if there.endpoint.is_some() {
+        return Err(bad("config.toml already has an address, which is used; remove telemetry.json from the auth folder if you no longer need it"));
+    }
+    let mut values = old.headers;
+    let endpoint = without_keys(&old.endpoint, &mut values).map_err(bad)?;
+    let new = Telemetry {
+        set: TelemetryToml { endpoint: Some(endpoint), allow_internal: old.allow_internal, include_content: old.include_content, headers: values.keys().cloned().collect(), ..there },
+        values,
+    };
+    auth.put(HEADERS, &serde_json::to_vec_pretty(&new.values)?)?;
+    let set = new.set.clone();
+    edit(data_dir, |doc| {
+        let t = table(doc, "telemetry")?;
+        put(t, "endpoint", set.endpoint.as_deref().map(value));
+        put(t, "allow_internal", set.allow_internal.then(|| value(true)));
+        put(t, "include_content", set.include_content.then(|| value(true)));
+        put(t, "headers", (!set.headers.is_empty()).then(|| list(set.headers.iter().map(String::as_str))));
+        Ok(())
+    })?;
+    let kept: BTreeMap<String, String> = auth.get(HEADERS)?.map(|b| serde_json::from_slice(&b)).transpose()?.unwrap_or_default();
+    if user_file(data_dir, &nobody).map_err(bad)?.telemetry != new.set || kept != new.values {
+        return Err(bad("the settings read back differ"));
+    }
+    auth.delete(OLD_TELEMETRY)?;
+    Ok(())
+}
+
+/// Write what the user wants to be told about.
+pub(crate) fn save_notices(data_dir: &Path, admin: &Admin, n: &NoticesToml) -> io::Result<()> {
+    let now = user_file(data_dir, &Admin::default()).map_err(bad)?.notices;
+    if now == *n {
+        return Ok(());
+    }
+    for (key, changed) in [("notices.web", now.web != n.web), ("notices.kinds", now.kinds != n.kinds)] {
+        if changed {
+            may_change(admin, key)?;
+        }
+    }
+    edit(data_dir, |doc| {
+        let t = table(doc, "notices")?;
+        put(t, "web", n.web.map(value));
+        let names = n.kinds.iter().flatten().map(|k| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+        put(t, "kinds", n.kinds.is_some().then(|| value(names.collect::<Array>())));
+        Ok(())
+    })
+}
+
+/// The user's settings file.
+pub fn path(data_dir: &Path) -> PathBuf {
+    data_dir.join("config.toml")
+}

@@ -77,12 +77,12 @@ const HOOK: &str = "Notification";
 struct Settings {
     /// Only this owner's agents send notices.
     owner: String,
-    /// Show them in the web app.
-    #[serde(default)]
+    /// Show them in the web app. Kept in `config.toml`; here only from an earlier version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     web: bool,
     #[serde(default)]
     webhook: Option<Endpoint>,
-    /// Kinds for the two above. `None`: the usual ones.
+    /// Kinds for the two above. `None`: the usual ones. Kept in `config.toml` as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kinds: Option<Vec<NoticeType>>,
 }
@@ -167,11 +167,45 @@ fn auth_store(data_dir: &Path) -> FileStore {
 }
 
 fn settings(rt: &Runtime) -> Settings {
-    store::get_json(&auth_store(&rt.cfg.data_dir), SETTINGS).unwrap_or_default()
+    let mut s: Settings = store::get_json(&auth_store(&rt.cfg.data_dir), SETTINGS).unwrap_or_default();
+    let set = rt.admin().and_then(|a| Ok((crate::config::user_file(&rt.cfg.data_dir, &a)?.notices, a.cfg.notices)));
+    match set {
+        Ok((user, admin)) => {
+            s.web = user.web.or(admin.web).unwrap_or(s.web);
+            s.kinds = user.kinds.or(admin.kinds).or(s.kinds);
+        }
+        Err(e) => tracing::warn!("notices go as before, because the settings cannot be read: {e}"),
+    }
+    s
+}
+
+/// What an earlier version kept with the address goes to `config.toml`, once.
+pub(crate) fn take_over(data_dir: &Path) {
+    if let Err(e) = move_settings(data_dir) {
+        tracing::warn!("the settings for notices stay in the auth folder, because they could not be moved to config.toml: {e}");
+    }
+}
+
+fn move_settings(data_dir: &Path) -> std::io::Result<()> {
+    let auth = auth_store(data_dir);
+    let mut old: Settings = store::read_json(&auth, SETTINGS)?;
+    if !old.web && old.kinds.is_none() {
+        return Ok(());
+    }
+    let nobody = Default::default();
+    let mut n = crate::config::user_file(data_dir, &nobody).map_err(std::io::Error::other)?.notices;
+    // What is there already is newer.
+    n.web = n.web.or(old.web.then_some(true));
+    n.kinds = n.kinds.take().or(old.kinds.take());
+    crate::user_config::save_notices(data_dir, &nobody, &n)?;
+    old.web = false;
+    auth.put(SETTINGS, &serde_json::to_vec_pretty(&old)?)
 }
 
 fn save_settings(rt: &Runtime, s: &Settings) -> Result<(), RpcError> {
-    let bytes = serde_json::to_vec_pretty(s).map_err(|e| RpcError::internal(e.to_string()))?;
+    // Only the owner, the address and its secret are kept here.
+    let own = Settings { web: false, kinds: None, ..s.clone() };
+    let bytes = serde_json::to_vec_pretty(&own).map_err(|e| RpcError::internal(e.to_string()))?;
     auth_store(&rt.cfg.data_dir).put(SETTINGS, &bytes).map_err(|e| RpcError::internal(format!("could not save the notice settings: {e}")))
 }
 
@@ -726,11 +760,14 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NoticeSetParams) -> Result
         return Err(RpcError::conflict("another user of this Stewpot has set where notices go"));
     }
     set.owner = owner.into();
+    let admin = rt.admin().map_err(RpcError::conflict)?;
+    let mut own = crate::config::user_file(&rt.cfg.data_dir, &Default::default()).map_err(RpcError::conflict)?.notices;
     if let Some(w) = p.web {
-        set.web = w;
+        (set.web, own.web) = (w, Some(w));
     }
     if let Some(k) = p.kinds {
         set.kinds = Some(NoticeType::CHOICES.into_iter().filter(|c| k.contains(c)).collect());
+        own.kinds.clone_from(&set.kinds);
     }
     let mut secret = None;
     if p.webhook_off {
@@ -743,6 +780,10 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NoticeSetParams) -> Result
         secret = Some(new.clone());
         set.webhook = Some(Endpoint { url: w.url, secret: new, allow_internal: w.allow_internal, disabled: false });
     }
+    crate::user_config::save_notices(&rt.cfg.data_dir, &admin, &own).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => RpcError::forbidden(e.to_string()),
+        _ => RpcError::internal(format!("could not save the notice settings: {e}")),
+    })?;
     save_settings(rt, &set)?;
     let (web, webhook) = describe(&set);
     Ok(NoticeSetResult { web, kinds: set.kinds(), webhook, secret })
