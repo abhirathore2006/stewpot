@@ -34,7 +34,7 @@ fn text(root: &Root, rel: &str, max: u64) -> Option<String> {
 }
 
 /// Section, key and value of each line, in lower case but for the value.
-fn settings(config: &str) -> Vec<(String, String, String)> {
+pub(crate) fn settings(config: &str) -> Vec<(String, String, String)> {
     let (mut section, mut out) = (String::new(), vec![]);
     for line in config.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix('[') {
@@ -48,7 +48,7 @@ fn settings(config: &str) -> Vec<(String, String, String)> {
 }
 
 /// The configuration of the copy, given the project's.
-fn config(theirs: &str) -> Result<String, String> {
+pub(crate) fn config(theirs: &str) -> Result<String, String> {
     let (mut format, mut core, mut user, mut version) = (String::new(), String::new(), String::new(), 0);
     for (section, k, v) in settings(theirs) {
         match (section.as_str(), k.as_str()) {
@@ -146,15 +146,15 @@ pub(super) fn make(project: &Root, to: &Root, closed: &dyn Fn(&Path) -> bool) ->
     Ok(true)
 }
 
-/// The folder with the objects of the repository of `project`, for a program that may read little else.
+/// The Git folder of the working tree `project`, and the one it shares with the others.
 ///
 /// Whoever could write to the project may have written where its Git data is. So that counts only when it
 /// is in the project, or when the repository it is a working tree of says so too.
-pub(super) fn lent(project: &Path) -> Option<PathBuf> {
+pub(crate) fn place(project: &Path) -> Option<(PathBuf, PathBuf)> {
     let project = std::fs::canonicalize(project).ok()?;
     let root = Root::open(&project).ok()?;
-    let common = match root.meta(".git").ok()??.kind {
-        Kind::Dir => project.join(".git"),
+    let (own, common) = match root.meta(".git").ok()??.kind {
+        Kind::Dir => (project.join(".git"), project.join(".git")),
         Kind::File => {
             let own = std::fs::canonicalize(named(&project, text(&root, ".git", SMALL)?.strip_prefix("gitdir: ")?)).ok()?;
             let g = Root::open(&own).ok()?;
@@ -163,16 +163,21 @@ pub(super) fn lent(project: &Path) -> Option<PathBuf> {
             if back != project.join(".git") || !own.starts_with(common.join("worktrees")) {
                 return None;
             }
-            common
+            (own, common)
         }
         _ => return None,
     };
     let objects = common.join("objects");
     // No link on the way.
-    std::fs::canonicalize(&objects).ok().filter(|o| *o == objects && o.is_dir())
+    std::fs::canonicalize(&objects).ok().filter(|o| *o == objects && o.is_dir()).map(|_| (own, common))
 }
 
-fn is_hash(s: &str) -> bool {
+/// The folder with the objects of the repository of `project`, for a program that may read little else.
+pub(super) fn lent(project: &Path) -> Option<PathBuf> {
+    place(project).map(|(_, common)| common.join("objects"))
+}
+
+pub(crate) fn is_hash(s: &str) -> bool {
     s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

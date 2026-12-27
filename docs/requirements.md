@@ -615,6 +615,9 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |REV-3 |Comments on lines and files MUST wait, also through a reload and a restart, until the person sends them, and reach the agent as one message. |
 |REV-4 |The comments are the user's words. File names and quoted lines are the project's: they MUST be read from the file by Stewpot, go to the agent as data, and mark the session when the file holds text from outside. |
 |REV-5 |When the file changed since, the person and the agent MUST be told so, and no other line MUST be named instead. |
+|REV-6 |A person MUST be able to commit picked files from there. The commit MUST hold exactly what was shown, compared with the last commit, or be refused. What else is staged MUST stay as it is. |
+|REV-7 |Only a person MUST be able to commit: at a terminal, or in a signed-in browser on a page of the app. No method of the protocol and no tool MUST lead there. What masking knows as a key MUST need a clear yes. |
+|REV-8 |A commit MUST NOT run anything that the repository names, such as hooks and filters, and Git MUST run in the sandbox without network. File names and messages MUST never be options, patterns or shell words. |
 
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.

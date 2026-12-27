@@ -7,6 +7,8 @@
 //!   data right after them. It is read here, from the file, and never taken from the client.
 //! - A line number counts only for the file as it was shown. [`Masker::state`] names that.
 
+mod commit;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +43,9 @@ const COMPARE: Duration = Duration::from_secs(1);
 /// The record with the comments, and its lock.
 const RECORD: &str = "review.json";
 const LOCK: &str = "review";
+
+pub(crate) use commit::{commit, preview};
+pub use commit::{CommitDone, CommitParams, CommitPreview};
 
 /// A comment as it is kept.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +82,12 @@ struct Found {
 }
 
 impl Found {
+    /// For an answer. Without `room`, the difference is left out.
+    fn shown(&self, mask: &Masker, room: bool) -> ReviewFile {
+        let (diff, hidden) = if room { self.diff(mask) } else { ("not shown: too much for one answer; ask for this file\n".into(), false) };
+        ReviewFile { path: self.path.clone(), action: self.action(), note: self.note.clone(), diff, hidden, state: self.state(mask) }
+    }
+
     fn state(&self, mask: &Masker) -> String {
         mask.state(Path::new(&self.path), None, &json!([self.before.state, self.after.state]))
     }
@@ -252,9 +263,9 @@ pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: ReviewParams) 
         mark_old(&mut kept, &c.files, &mask);
         let mut room = MAX_ALL_TEXT;
         let one = |f: &Found| {
-            let (diff, hidden) = if room == 0 { ("not shown: too much for one answer; ask for this file\n".into(), false) } else { f.diff(&mask) };
-            room = room.saturating_sub(diff.len());
-            ReviewFile { path: f.path.clone(), action: f.action(), note: f.note.clone(), diff, hidden, state: f.state(&mask) }
+            let shown = f.shown(&mask, room > 0);
+            room = room.saturating_sub(shown.diff.len());
+            shown
         };
         Ok(ReviewResult {
             folder: c.folder.display().to_string(),

@@ -362,6 +362,13 @@ impl Masker {
         self.any.find(text).into_iter().for_each(|f| *into.entry(f.form).or_default() += 1);
     }
 
+    /// Whether a text holds something that is known as a key, or that is hidden where it is stored.
+    pub(crate) fn holds(&self, text: &str) -> bool {
+        let mut counts = Counts::default();
+        self.count(text, &mut counts);
+        self.named(&counts).iter().any(|c| c.kind == "credentials") || self.at(MaskPlace::Stored).text(text) != text
+    }
+
     /// Count what is in every text of a JSON value.
     pub fn count_in(&self, v: &Value, into: &mut Counts) {
         match v {

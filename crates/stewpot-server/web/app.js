@@ -1191,6 +1191,34 @@ const placeOf = (c) => (c.line ? `${c.path}, line ${c.line}${c.side === 'old' ? 
 
 const review = (id) => {
   let most = 200;
+  const chosen = new Set(); // files to commit
+  const commit = async () => {
+    const files = [...chosen], would = await post('/session/commit/preview', { session_id: id, files });
+    const left = would.left_out.length > 0 && el('div', null, el('h3', null, 'Not in this commit'), pathList(would.left_out.map((x) => `${x.path} (${x.why})`), 'Not in this commit'));
+    if (!would.files.length) { tell('None of these can be committed', left); return; }
+    let done;
+    const f = await ask({
+      title: `Commit ${plural(would.files.length, 'file')}?`, action: 'Commit', danger: would.warnings.length > 0,
+      body: [
+        el('p', { class: 'wrap' }, 'On the branch ', el('strong', null, would.branch), `, by ${would.author}.`),
+        el('p', { class: 'small quiet' }, 'Compared with the last commit. Hooks of the repository do not run, and the commit is not signed. Nothing leaves this computer.'),
+        el('ul', { class: 'list' }, would.files.map((x) => {
+          const inside = el('div');
+          const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(Code.diff({ path: x.path, text: x.diff })); };
+          return el('li', { class: 'change' }, el('details', { on: { toggle: show } }, el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.note && el('span', { class: 'small bad wrap' }, ` Not only this session: ${x.note}`)), inside));
+        })),
+        left,
+        would.warnings.length > 0 && el('ul', { class: 'lost' }, would.warnings.map((w) => el('li', { class: 'wrap' }, w))),
+      ],
+      fields: [
+        el('label', null, 'Message', el('textarea', { name: 'message', rows: 3, required: true, maxLength: 10000, value: would.message })),
+        would.warnings.length > 0 && el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'yes', required: true }), el('span', null, 'Commit it all the same')),
+      ],
+      work: async (v) => { done = await post('/session/commit', { session_id: id, files, message: v.message, state: would.state, confirmed: !!v.yes }); },
+    });
+    if (f) { chosen.clear(); toast(`Committed ${done.commit.slice(0, 10)} on ${done.branch}`); }
+    await refresh(true);
+  };
   const write = async (x, side, line, c) => {
     const key = onceKey();
     const f = await ask({
@@ -1222,7 +1250,12 @@ const review = (id) => {
     title: 'Review',
     load: seldom(async () => { const [info, d] = await Promise.all([call('session/get', { session_id: id }), call('review/get', { session_id: id })]); return { ...d, workspace: info.workspace }; }),
     draw: (d) => {
+      const go = button('', commit, '', 'commit');
+      const count = () => { go.textContent = chosen.size ? `Commit ${plural(chosen.size, 'file')}` : 'Commit'; go.disabled = !chosen.size; };
+      for (const f of chosen) if (!d.files.some((x) => x.path === f)) chosen.delete(f);
+      count();
       const row = (x) => {
+        const box = !d.copy_id && el('input', { type: 'checkbox', checked: chosen.has(x.path), 'aria-label': `Commit ${x.path}`, 'data-key': `p${x.path}`, on: { change: () => { if (box.checked) chosen.add(x.path); else chosen.delete(x.path); count(); } } });
         const mine = d.comments.filter((c) => c.path === x.path);
         const talk = {
           on: (side, line) => { write(x, side, line).catch((e) => toast(e.message)); },
@@ -1235,7 +1268,7 @@ const review = (id) => {
           if (!e.currentTarget.open || inside.childNodes.length) return;
           inside.append(el('div', { class: 'row' }, button('Comment', () => write(x), '', `c${x.path}`)), Code.diff({ path: x.path, text: x.diff, talk }));
         };
-        return el('li', { class: 'change' }, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
+        return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
           el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), mine.length > 0 && el('span', { class: 'small' }, ` ${plural(mine.length, 'comment')}`),
             x.note && el('span', { class: 'small bad wrap' }, ` Not only this session: ${x.note}`)),
           x.hidden && el('p', { class: 'small' }, 'Some values are hidden, with a mark in their place.'), inside));
@@ -1246,7 +1279,7 @@ const review = (id) => {
         el('div', { class: 'row' }, button('Edit', () => write(null, null, null, c), 'plain', `e${c.comment_id}`),
           button('Remove', async () => { await call('review/uncomment', { session_id: id, comment_id: c.comment_id }); await refresh(true); }, 'plain', `r${c.comment_id}`)));
       return [
-        head('Review', d.comments.length > 0 && button(`Send ${plural(d.comments.length, 'comment')}`, send(d), 'main', 'send'), el('a', { class: 'button', href: `#/session/${id}` }, 'Back to the session')),
+        head('Review', d.comments.length > 0 && button(`Send ${plural(d.comments.length, 'comment')}`, send(d), 'main', 'send'), !d.copy_id && d.files.length > 0 && go, el('a', { class: 'button', href: `#/session/${id}` }, 'Back to the session')),
         d.copy_id ? el('p', { class: 'wrap' }, 'What the session changed in ', el('a', { href: `#/copy/${d.copy_id}` }, 'its own copy'), ', compared with the project as it is now.')
           : el('p', { class: 'wrap' }, `What the session changed in ${short(d.folder)}, from before its first change until now.`),
         d.files.length > 0 && el('p', { class: 'small quiet' }, 'Press a line number to comment on that line. Comments are kept until you send or remove them.'),

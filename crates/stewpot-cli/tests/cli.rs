@@ -793,6 +793,59 @@ fn review_shows_takes_comments_and_sends_them() {
     assert!(!review(&[]).1.contains("keep this"));
 }
 
+/// A commit in the real sandbox. The command line shows it and wants a person at a terminal, whatever
+/// it is told; the engine then makes it as it does for one.
+#[cfg(unix)]
+#[test]
+fn a_commit_is_made_in_the_sandbox_and_asks_a_person() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo agent > README.md; echo agent > new"}}]},
+        {"text": "done"}
+    ]}));
+    let root = std::fs::canonicalize(f.dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::fs::write(root.join("home/.gitconfig"), "[user]\n\tname = Ada\n\temail = ada@example.org\n").unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(f.ws()).env("HOME", root.join("home")).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    git(&["init", "-q", "-b", "work"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let run = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(f.ws()).env("HOME", root.join("home")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(|mut c| {
+            let _ = c.stdin.take().unwrap().write_all(b"y\ny\n");
+            c.wait_with_output()
+        }).unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = run(&["run", "--approve-all", "go"]);
+    assert!(ok, "{said}");
+    let (ok, said) = run(&["review", "commit", "last", "README.md", "-m", "x"]);
+    assert!(!ok && said.contains("+agent") && said.contains("branch work, by Ada") && said.contains("at a terminal"), "{said}");
+    assert_eq!(git(&["log", "--format=%s"]), "first\n");
+
+    let mut cfg = stewpot_core::EngineConfig::from_home();
+    (cfg.data_dir, cfg.scratch_dir, cfg.home) = (root.join("data"), root.join("scratch"), root.join("home"));
+    cfg.sandbox = stewpot_sandbox::detect();
+    let id = std::fs::read_dir(root.join("data/sessions")).unwrap().next().unwrap().unwrap().file_name().into_string().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let done = rt.block_on(async move {
+        let engine = stewpot_core::Engine::new(cfg).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let scopes = vec![stewpot_protocol::Scope::ReadEvents, stewpot_protocol::Scope::AnswerApprovals];
+        let client = stewpot_core::ClientCtx { client_id: "c".into(), owner: stewpot_server::current_user(), scopes, sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
+        tokio::task::spawn_blocking(move || {
+            let mut p = stewpot_core::CommitParams { session_id: stewpot_protocol::SessionId(id), files: vec!["README.md".into()], message: "by hand".into(), ..Default::default() };
+            p.state = engine.commit_preview(&client, &p).unwrap().state;
+            engine.commit(&client, &p).unwrap()
+        }).await.unwrap()
+    });
+    assert_eq!(git(&["log", "--format=%H %s"]).lines().next().unwrap(), format!("{} by hand", done.commit));
+    assert_eq!(git(&["status", "--porcelain"]), "?? new\n");
+}
+
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
 /// project even where the user opened the folder around it, and the user decides what comes back.
 #[cfg(unix)]

@@ -30,7 +30,7 @@ code and its tests on 27 December 2026.
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
-| [Review of changes](#review-of-changes) | 5 | 0 | 0 | 0 |
+| [Review of changes](#review-of-changes) | 8 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -46,7 +46,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 437** | **301** | **15** | **88** | **33** |
+| **All 440** | **304** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -545,8 +545,8 @@ What each asks for: [requirements.md](requirements.md#setup-of-copies). How it w
 
 ## Review of changes
 
-What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md). A commit and a pull
-request cannot be made there yet.
+What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md). It does
+not push or open pull requests.
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
@@ -555,6 +555,9 @@ request cannot be made there yet.
 | REV-3 | Built | `review::comments_wait_and_go_as_one_message` `review::a_working_agent_gets_them_at_its_next_step` `web::changes_are_reviewed_and_commented_on_from_the_browser` |
 | REV-4 | Built | `review::comments_wait_and_go_as_one_message` `review-words::words_of_the_project_are_never_the_users` `review::refused_words_take_the_quotes_with_them` `review::a_quoted_file_from_outside_marks_the_session` |
 | REV-5 | Built | `review::a_changed_file_never_gives_a_wrong_line` `review-words::a_line_of_a_changed_file_is_not_given_as_its_line` |
+| REV-6 | Built | `commit::only_the_picked_files_and_nothing_else_moves` `commit::what_changed_since_it_was_shown_is_refused` `commit::first_commits_working_trees_and_copies`. Whole files only. The dialog of the web app has no test in a browser |
+| REV-7 | Built | `commit::only_a_person_for_all_sessions_can_commit` `web::only_a_page_of_the_app_reaches_a_commit` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit::a_key_needs_a_clear_yes` |
+| REV-8 | Built | `commit::nothing_that_the_repository_names_runs` `commit::names_are_never_options_or_patterns` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit-words::a_branch_stays_in_its_folder` `commit-words::files_that_git_would_change_are_left`. On Windows there is no sandbox |
 
 ## Language servers
 
@@ -810,6 +813,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
 | copies | [crates/stewpot-core/tests/copies.rs](../crates/stewpot-core/tests/copies.rs) |
 | review | [crates/stewpot-core/tests/review.rs](../crates/stewpot-core/tests/review.rs) |
+| commit | [crates/stewpot-core/tests/commit.rs](../crates/stewpot-core/tests/commit.rs) |
+| commit-words | [crates/stewpot-core/src/review/commit.rs](../crates/stewpot-core/src/review/commit.rs) |
 | review-words | [crates/stewpot-core/src/review.rs](../crates/stewpot-core/src/review.rs) |
 | outside | [crates/stewpot-core/tests/outside.rs](../crates/stewpot-core/tests/outside.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |

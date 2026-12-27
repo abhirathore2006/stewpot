@@ -9,7 +9,7 @@
 //! What is known about a copy is kept in `copies/` in the data folder, which no tool can reach. A
 //! copy with work in it that was not brought back is only ever removed when somebody says so.
 
-mod git;
+pub(crate) mod git;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, OpenOptions, TryLockError};

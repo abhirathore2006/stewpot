@@ -85,5 +85,6 @@ mod timers;
 mod toolsearch;
 
 pub use engine::{ClientCtx, Engine, EngineConfig};
+pub use review::{CommitDone, CommitParams, CommitPreview};
 pub use stewpot_policy as policy;
 pub use stewpot_protocol as protocol;

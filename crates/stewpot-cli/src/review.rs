@@ -1,15 +1,18 @@
-//! `stewpot review`: the changes of a session, and comments on them (REV-1 to REV-5).
+//! `stewpot review`: the changes of a session, and comments on them and commits of them (REV-1 to REV-8).
 
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
-use stewpot_protocol::{ReviewComment, ReviewResult, ReviewSide, RewindAction};
+use stewpot_core::CommitParams;
+use stewpot_protocol::{ReviewComment, ReviewFile, ReviewResult, ReviewSide, RewindAction, SessionId};
 
 use crate::copies::left_out;
 use crate::tui::clean;
 use crate::{run, setup, Common};
+use setup::Backend;
 
 #[derive(Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -46,6 +49,20 @@ enum ReviewCmd {
         /// Comment ID.
         comment: String,
     },
+    /// Commit files as they are now. Shows them first, and asks. Only at a terminal.
+    ///
+    /// Hooks of the repository do not run, and the commit is not signed. What you have staged stays
+    /// staged. Nothing is pushed.
+    Commit {
+        /// Session ID or name, or `last`.
+        session: String,
+        /// The files, whole.
+        #[arg(required = true, value_name = "FILE")]
+        file: Vec<String>,
+        /// The message. Without it you are asked for one.
+        #[arg(long, short)]
+        message: Option<String>,
+    },
     /// Give the agent all comments as one message, and show what it does.
     Send {
         /// Session ID or name, or `last`.
@@ -68,7 +85,7 @@ fn place(p: &str) -> (&str, Option<u32>) {
 pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
     let session = match a.cmd {
         Some(ReviewCmd::Send { session, text, opts }) => return run::send_review(common, session, text, opts).await,
-        Some(ReviewCmd::Comment { ref session, .. } | ReviewCmd::Remove { ref session, .. }) => session.clone(),
+        Some(ReviewCmd::Comment { ref session, .. } | ReviewCmd::Remove { ref session, .. } | ReviewCmd::Commit { ref session, .. }) => session.clone(),
         None => a.session,
     };
     let b = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
@@ -91,22 +108,14 @@ pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
             call("review/uncomment", json!({"session_id": id, "comment_id": comment})).await?;
             println!("removed {}", clean(&comment));
         }
+        Some(ReviewCmd::Commit { file, message, .. }) => return commit(&b, id, file, message).await,
         _ => {
             let r: ReviewResult = serde_json::from_value(call("review/get", json!({"session_id": id, "files": a.file})).await?)?;
             if r.files.is_empty() {
                 println!("Nothing that can be shown is changed.");
             }
             for f in &r.files {
-                let what = match f.action {
-                    RewindAction::Create => "new",
-                    RewindAction::Replace => "changed",
-                    RewindAction::Remove => "removed",
-                };
-                println!("== {} ({what})", clean(&f.path));
-                if let Some(n) = &f.note {
-                    println!("Not only this session: {}", clean(n));
-                }
-                print!("{}", clean(&f.diff));
+                file(f);
             }
             left_out(&r.left_out);
             if !r.comments.is_empty() {
@@ -116,6 +125,62 @@ pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
             }
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn file(f: &ReviewFile) {
+    let what = match f.action {
+        RewindAction::Create => "new",
+        RewindAction::Replace => "changed",
+        RewindAction::Remove => "removed",
+    };
+    println!("== {} ({what})", clean(&f.path));
+    if let Some(n) = &f.note {
+        println!("Not only this session: {}", clean(n));
+    }
+    print!("{}", clean(&f.diff));
+}
+
+/// Ask at the terminal. An empty line is no answer.
+fn ask(question: &str) -> Result<String> {
+    eprint!("{question} ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<String>) -> Result<ExitCode> {
+    let Backend::Local(engine, client) = b else { bail!("a commit is made on the computer that has the project, or in its web app") };
+    let mut p = CommitParams { session_id: SessionId(id), files, message: message.unwrap_or_default(), ..Default::default() };
+    let (e, c, q) = (engine.clone(), client.clone(), p.clone());
+    let seen = tokio::task::spawn_blocking(move || e.commit_preview(&c, &q)).await?.map_err(|e| anyhow!("{}", e.message))?;
+    seen.files.iter().for_each(file);
+    left_out(&seen.left_out);
+    if seen.files.is_empty() {
+        bail!("none of these can be committed");
+    }
+    println!("On the branch {}, by {}. Hooks do not run, and the commit is not signed.", clean(&seen.branch), clean(&seen.author));
+    seen.warnings.iter().for_each(|w| println!("Warning: {}", clean(w)));
+    // No option says yes: a person has to.
+    if !std::io::stdin().is_terminal() {
+        bail!("nothing was committed; this asks a person, so run it at a terminal");
+    }
+    if p.message.trim().is_empty() {
+        p.message = ask(&format!("Message [{}]:", clean(&seen.message)))?;
+        if p.message.is_empty() {
+            p.message = seen.message;
+        }
+    }
+    let question = if seen.warnings.is_empty() { "Commit? [y/N]" } else { "Commit it all the same? [y/N]" };
+    if !matches!(ask(question)?.as_str(), "y" | "Y" | "yes") {
+        println!("Nothing was committed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    (p.state, p.confirmed) = (seen.state, true);
+    let (e, c) = (engine.clone(), client.clone());
+    let done = tokio::task::spawn_blocking(move || e.commit(&c, &p)).await?.map_err(|e| anyhow!("{}", e.message))?;
+    println!("committed {} on {}", done.commit, clean(&done.branch));
     Ok(ExitCode::SUCCESS)
 }
 
