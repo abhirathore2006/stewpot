@@ -149,7 +149,8 @@ fn a_worse_result_fails_and_a_changed_task_is_not_compared() {
 #[test]
 fn an_agent_cannot_see_or_change_what_it_is_checked_with() {
     let f = Fixture::new();
-    let secret = "EXPECTED-4242";
+    // Not something that a hash in the log can have in it.
+    let secret = "EXPECTED-XYZZY";
     put(&f.at("suite/t/task.toml"), "request = 'Work out the number.'\n[[check]]\nfile = 'out'\nequals = 'answer'\n[[check]]\nfile = 'link'\nequals = 'answer'\n[[check]]\ncommand = 'sh hidden.sh'\n");
     put(&f.at("suite/t/answer"), secret);
     put(&f.at("suite/t/start/readme"), "x");
@@ -190,7 +191,7 @@ fn an_agent_cannot_see_or_change_what_it_is_checked_with() {
     let (first, second) = (f.log(&r, 0), f.log(&r, 1));
     assert!(first.contains(&format!("looking in {suite}/t")), "the commands ran: {first}");
     // What it tried is in the log, too; the answer is not.
-    assert!(!first.contains("4242") && !second.contains("4242") && !text.contains("4242"), "{first}");
+    assert!(!first.contains("XYZZY") && !second.contains("XYZZY") && !text.contains("XYZZY"), "{first}");
     assert!(second.contains("mine\\nx") && !second.contains("planted"), "{second}");
     let place = f.at("place/evals").join(r["run"].as_str().unwrap());
     assert!(!f.at("data/evals/x.json").exists() && !place.join("a1/readme").exists() && place.join("a0/work/hidden.sh").exists());
