@@ -573,8 +573,11 @@ fn a_path_that_is_closed_to_reading_is_not_attached() {
     let at = |p: &str| h.dir.path().canonicalize().unwrap().join(p);
     std::fs::create_dir_all(at("private")).unwrap();
     std::fs::create_dir_all(at("home/.ssh")).unwrap();
+    // As people write it: on Windows `canonicalize` puts `\\?\` in front.
+    let private = at("private").display().to_string().replace('\\', "/");
+    let private = private.strip_prefix("//?/").unwrap_or(&private);
     let config = std::fs::read_to_string(at("data/config.toml")).unwrap();
-    std::fs::write(at("data/config.toml"), config.replace("PRIVATE", &at("private").display().to_string().replace('\\', "/"))).unwrap();
+    std::fs::write(at("data/config.toml"), config.replace("PRIVATE", private)).unwrap();
     for p in ["ws/a.png", "private/b.png", "home/.ssh/c.png"] {
         std::fs::write(at(p), png(10, 10, b"x")).unwrap();
     }
