@@ -70,6 +70,7 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
 /// After a crash: restore totals and mark interrupted calls as outcome unknown (STB-2, TASK-3).
 pub fn recover(s: &Session) {
     let Ok(events) = s.log.read_from(1) else { return };
+    crate::outside::restore(s, &events);
     let mut open: Vec<(String, String, Option<String>)> = vec![];
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
     let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
@@ -182,14 +183,23 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
         }
         Decision::NeedsUser(p) => (
             DecisionKind::NeedsUser,
-            if mode == Mode::Auto { DecisionSource::Reviewer } else { DecisionSource::User },
+            if mode == Mode::Auto && (p.care().is_none() || p.reason().is_some()) { DecisionSource::Reviewer } else { DecisionSource::User },
             None,
             match p.reason() {
+                None if p.care().is_some() => format!("a person decides, because {}", p.care().unwrap_or_default()),
                 Some(why) => format!("the reviewer passed this to the user: {why}"),
                 None => "no allow rule matched; the user decides".into(),
             },
         ),
-        Decision::NeedsReview(_) => (DecisionKind::NeedsReview, DecisionSource::Reviewer, None, "no allow rule matched; the reviewer decides".into()),
+        Decision::NeedsReview(p) => (
+            DecisionKind::NeedsReview,
+            DecisionSource::Reviewer,
+            None,
+            match p.care() {
+                Some(care) => format!("the reviewer decides, because {care}"),
+                None => "no allow rule matched; the reviewer decides".into(),
+            },
+        ),
     }
 }
 
@@ -1138,127 +1148,154 @@ async fn handle_call(
     }
     // An agent may ask for a schedule, but no mode, rule, reviewer or leader stands in for the user.
     let mut only_user = None;
-    if spec.name == crate::schedule::TOOL && spec.kind == ToolKind::Builtin {
-        let (outcome, why) = match crate::schedule::question(s, &input) {
-            Ok(why) => (policy::HookOutcome::Ask(why.clone()), Some(why)),
-            Err(why) => (policy::HookOutcome::Reject(why), None),
-        };
-        only_user = why;
-        verdicts.push(policy::HookVerdict { name: spec.name.clone(), outcome });
+    if let Some(v) = crate::schedule::verdict(s, &spec, &input) {
+        if let policy::HookOutcome::Ask(why) = &v.outcome {
+            only_user = Some(why.clone());
+        }
+        verdicts.push(v);
     }
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let allowed_as = signature(&spec.name, &input);
 
-    let pol = lock(&s.live).policy.clone();
-    let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
-    emit_decision(s, &meta, &spec.name, &decision, effect);
-    loop {
-        decision = match decision {
-            Decision::NeedsReview(p) => {
-                let verdict = match &rt.cfg.reviewer {
-                    Some(r) => {
-                        let req = ReviewRequest {
-                            model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
-                            user_requests: requests_for_review(rt, s),
-                            tool: spec.name.clone(),
-                            input: input.clone(),
-                            summary: plan.summary.clone(),
-                            capabilities: spec.capabilities.clone(),
-                            effect,
-                            workspace: s.env.workspace.display().to_string(),
-                            guidance: s.cfg.reviewer_guidance.clone(),
-                        };
-                        let clock = CallClock::start();
-                        let review = tokio::select! {
-                            v = r.review(&req) => v,
-                            _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
-                        };
-                        // The reviewer's tokens count toward the session's budgets like any other call.
-                        if let Some(call) = review.usage {
-                            if let Some((p, model)) = rt.cfg.providers.resolve(&req.model) {
-                                clock.tell(s, &meta, |c| ModelCall { purpose: CallPurpose::Review, provider: p.id(), model: &model, usage: Some(call), ..c });
-                            }
-                            let total = {
-                                let mut live = lock(&s.live);
-                                live.usage.add(&call);
-                                live.usage
+    // Once text from outside was read, a call that could do harm with it is not decided by a plain
+    // allow rule or by the mode alone (SEC-5).
+    let risk = crate::outside::risk(rt, s, &spec, &action, effect);
+    let look = || {
+        let taken = risk.as_ref().and_then(|_| crate::outside::taken(s, &spec, &action, &input));
+        (crate::outside::care(s, risk.as_deref(), taken.as_ref()), taken)
+    };
+    let (mut care, mut taken) = look();
+    let decision = loop {
+        let with_care = care.is_some();
+        let pol = lock(&s.live).policy.clone().with_care(care);
+        let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
+        emit_decision(s, &meta, &spec.name, &decision, effect);
+        loop {
+            decision = match decision {
+                Decision::NeedsReview(p) => {
+                    let verdict = match &rt.cfg.reviewer {
+                        Some(r) => {
+                            let req = ReviewRequest {
+                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
+                                user_requests: requests_for_review(rt, s),
+                                tool: spec.name.clone(),
+                                input: input.clone(),
+                                summary: plan.summary.clone(),
+                                capabilities: spec.capabilities.clone(),
+                                effect,
+                                workspace: s.env.workspace.display().to_string(),
+                                guidance: s.cfg.reviewer_guidance.clone(),
+                                outside: if p.care().is_some() { crate::outside::kinds(s, taken.as_ref()) } else { vec![] },
                             };
-                            let session = lock(&s.meta).clone();
-                            crate::agents::charge(rt, &session, &call);
-                            s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
-                        }
-                        review.verdict
-                    }
-                    None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),
-                };
-                let d = p.resolve(&pol, verdict);
-                emit_decision(s, &meta, &spec.name, &d, effect);
-                d
-            }
-            Decision::NeedsUser(p) => {
-                let approved_before = !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
-                let answer = if approved_before {
-                    UserAnswer::Allow
-                } else {
-                    // The last word before the user is asked: a hook can refuse, but not allow.
-                    let moment = Moment {
-                        shared: Some(("PermissionRequest", json!({"tool_name": call.names[0], "tool_input": call.input}))),
-                        subject: call.names.clone(),
-                        call: Some(&call.input),
-                        ..Default::default()
-                    };
-                    let mut refused = None;
-                    for run in hooks::fire(rt, s, &meta, cancel, moment).await {
-                        stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
-                        if let policy::HookOutcome::Reject(why) = run.verdict {
-                            if run.interrupt {
-                                lock(&s.live).hook_stop = Some(format!("Stopped by hook {}: {why}", run.name));
+                            let clock = CallClock::start();
+                            let review = tokio::select! {
+                                v = r.review(&req) => v,
+                                _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
+                            };
+                            // The reviewer's tokens count toward the session's budgets like any other call.
+                            if let Some(call) = review.usage {
+                                if let Some((p, model)) = rt.cfg.providers.resolve(&req.model) {
+                                    clock.tell(s, &meta, |c| ModelCall { purpose: CallPurpose::Review, provider: p.id(), model: &model, usage: Some(call), ..c });
+                                }
+                                let total = {
+                                    let mut live = lock(&s.live);
+                                    live.usage.add(&call);
+                                    live.usage
+                                };
+                                let session = lock(&s.meta).clone();
+                                crate::agents::charge(rt, &session, &call);
+                                s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
                             }
-                            refused.get_or_insert((run.name, why));
+                            review.verdict
                         }
-                    }
-                    if let Some((hook, why)) = refused {
-                        decision = p.refuse(&hook, &why);
-                        emit_decision(s, &meta, &spec.name, &decision, effect);
-                        break;
-                    }
-                    let reason = match p.reason() {
-                        Some(_) if only_user.is_some() => only_user.clone().unwrap_or_default(),
-                        Some(why) if p.by_hook() => why.to_string(),
-                        Some(why) => format!("the reviewer is unsure: {why}"),
-                        None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
-                        None => "no allow rule matches this call".to_string(),
+                        None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),
                     };
-                    // Only a service comes back to the call, and only to one the model made itself.
-                    let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
-                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, p.by_hook()), cancel, keep).await;
-                    let Ok(asked) = asked else {
-                        return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
-                    };
-                    match asked {
-                        Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
-                        Some(ApprovalDecision::AllowSession) => {
-                            lock(&s.live).session_approved.insert(allowed_as.clone());
-                            s.save_meta();
-                            UserAnswer::Allow
+                    let d = p.resolve(&pol, verdict);
+                    emit_decision(s, &meta, &spec.name, &d, effect);
+                    d
+                }
+                Decision::NeedsUser(p) => {
+                    let allowed_as = crate::outside::approved_as(p.care().is_some(), &allowed_as);
+                    let approved_before = !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
+                    let answer = if approved_before {
+                        UserAnswer::Allow
+                    } else {
+                        // The last word before the user is asked: a hook can refuse, but not allow.
+                        let moment = Moment {
+                            shared: Some(("PermissionRequest", json!({"tool_name": call.names[0], "tool_input": call.input}))),
+                            subject: call.names.clone(),
+                            call: Some(&call.input),
+                            ..Default::default()
+                        };
+                        let mut refused = None;
+                        for run in hooks::fire(rt, s, &meta, cancel, moment).await {
+                            stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
+                            if let policy::HookOutcome::Reject(why) = run.verdict {
+                                if run.interrupt {
+                                    lock(&s.live).hook_stop = Some(format!("Stopped by hook {}: {why}", run.name));
+                                }
+                                refused.get_or_insert((run.name, why));
+                            }
                         }
-                        Some(ApprovalDecision::Reject) => UserAnswer::Reject,
-                        None => UserAnswer::TimedOut,
-                    }
-                };
-                let current = lock(&s.live).policy.clone();
-                let d = p.resolve(&current, answer);
-                emit_decision(s, &meta, &spec.name, &d, effect);
-                d
+                        if let Some((hook, why)) = refused {
+                            decision = p.refuse(&hook, &why);
+                            emit_decision(s, &meta, &spec.name, &decision, effect);
+                            break;
+                        }
+                        let reason = match p.reason() {
+                            Some(_) if only_user.is_some() => only_user.clone().unwrap_or_default(),
+                            Some(why) if p.by_hook() => why.to_string(),
+                            Some(why) => format!("the reviewer is unsure: {why}"),
+                            None if pol.mode() == policy::Mode::Auto && p.care().is_none() => "the reviewer escalated this call".into(),
+                            None if p.care().is_some() => String::new(),
+                            None => "no allow rule matches this call".to_string(),
+                        };
+                        let reason = match (p.care(), reason.as_str()) {
+                            (None, _) => reason,
+                            (Some(care), "") => care.to_string(),
+                            (Some(care), _) => format!("{reason}. Also, {care}"),
+                        };
+                        let only_person = p.by_hook() || p.care().is_some();
+                        // Only a service comes back to the call, and only to one the model made itself.
+                        let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
+                        let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep).await;
+                        let Ok(asked) = asked else {
+                            return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
+                        };
+                        match asked {
+                            Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
+                            Some(ApprovalDecision::AllowSession) => {
+                                lock(&s.live).session_approved.insert(allowed_as.clone());
+                                s.save_meta();
+                                UserAnswer::Allow
+                            }
+                            Some(ApprovalDecision::Reject) => UserAnswer::Reject,
+                            None => UserAnswer::TimedOut,
+                        }
+                    };
+                    let current = lock(&s.live).policy.clone();
+                    let d = p.resolve(&current, answer);
+                    emit_decision(s, &meta, &spec.name, &d, effect);
+                    d
+                }
+                other => other,
+            };
+            if matches!(decision, Decision::Approved(_) | Decision::Rejected(_)) {
+                break;
             }
-            other => other,
-        };
-        if matches!(decision, Decision::Approved(_) | Decision::Rejected(_)) {
-            break;
         }
-    }
+        // An answer can take days. If outside text has come into it since, it was an answer to
+        // something else.
+        if with_care || !matches!(decision, Decision::Approved(_)) {
+            break decision;
+        }
+        (care, taken) = look();
+        if care.is_none() {
+            break decision;
+        }
+    };
 
     {
         let mut live = lock(&s.live);
@@ -1304,7 +1341,10 @@ async fn handle_call(
 
     let running = Instant::now();
     let (result, outcome) = if client_side {
-        client_call(s, &meta, &spec, input.clone(), cancel).await
+        crate::outside::before(s, &spec, &action, &input);
+        let (result, outcome) = client_call(s, &meta, &spec, input.clone(), cancel).await;
+        crate::outside::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
+        (result, outcome)
     } else {
         execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
     };
@@ -1358,14 +1398,20 @@ pub(crate) async fn ask_user(
     (action, effect): (&policy::Action, Effect),
     summary: &str,
     input: &Value,
-    (reason, by_hook): (&str, bool),
+    (reason, only_person, risk): (&str, bool, Option<String>),
     cancel: &CancellationToken,
     keep: bool,
 ) -> Result<Option<ApprovalDecision>, Postponed> {
     // Asked before a restart: the same request goes on, with what is left of its time.
     let timeout = rt.cfg.approval_timeout;
-    let before = if keep { waiting_calls(&s.log.read_from(1).unwrap_or_default()) } else { vec![] };
-    let before = before.into_iter().find(|c| Some(&c.id) == meta.call_id.as_ref()).and_then(|c| c.request);
+    let events = if keep { s.log.read_from(1).unwrap_or_default() } else { vec![] };
+    let mut before = waiting_calls(&events).into_iter().find(|c| Some(&c.id) == meta.call_id.as_ref()).and_then(|c| c.request);
+    let same = |id: &str| events.iter().rev().any(|e| matches!(&e.kind, EventKind::ApprovalRequested { request_id, reason: old, .. } if request_id == id && old == reason));
+    // For another reason it is another question, and an answer to the old one must not count (SEC-5).
+    if let Some((request_id, ..)) = before.take_if(|b| only_person && !same(&b.0)) {
+        let reason = Some("asked again, for something changed since".into());
+        s.emit(EventKind::ApprovalResolved { request_id, decision: ApprovalDecision::Reject, timed_out: true, by: None, reason }, meta.clone());
+    }
     let (request_id, left) = match before {
         Some((id, since, limit)) => {
             let gone = crate::ids::parse_time(&since).map_or(Duration::ZERO, |t| (time::OffsetDateTime::now_utc() - t).try_into().unwrap_or(Duration::ZERO));
@@ -1374,11 +1420,11 @@ pub(crate) async fn ask_user(
         None => (crate::ids::new_id("req"), timeout),
     };
     let (tx, rx) = oneshot::channel();
-    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone() };
+    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk, only_person };
     lock(&s.approvals).insert(request_id.clone(), open);
     waits(s);
-    // A hook that asks wants the user, not the agent that leads this one.
-    let leader = if by_hook { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
+    // A hook that asks wants the user, not the agent that leads this one. After outside text, too.
+    let leader = if only_person { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
     let led = leader.is_some();
     s.emit(
         EventKind::ApprovalRequested {
@@ -1496,6 +1542,8 @@ async fn execute(
     token: policy::ApprovalToken,
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
+    let action = token.into_action();
+    crate::outside::before(s, spec, &action, &input);
     let mut profile = s.profile_for(spec);
     let wall = profile.limits.wall;
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
@@ -1516,11 +1564,13 @@ async fn execute(
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
+    profile.reached = crate::outside::watch(spec, &profile);
+    let (reached, network) = (profile.reached.clone(), profile.network.clone());
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
         call_id: meta.call_id.clone().unwrap_or_default(),
         env: s.env.clone(),
-        approved: token.into_action(),
+        approved: action.clone(),
         sandbox: rt.cfg.sandbox.clone(),
         profile,
         cancel: call_cancel.clone(),
@@ -1542,6 +1592,13 @@ async fn execute(
         _ = clock.over(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
     };
     let _ = fwd.await;
+    // What runs on in the background is looked at when it ends.
+    if !res.as_ref().is_ok_and(|r| r.task_id.is_some()) {
+        crate::outside::after(rt, s, spec, &action, reached.as_ref(), &network, &res);
+        if let Some(r) = reached {
+            r.release();
+        }
+    }
     let outcome = match &res {
         Ok(r) if r.task_id.is_some() => ToolOutcome::Task,
         Ok(r) if r.is_error => ToolOutcome::Error,

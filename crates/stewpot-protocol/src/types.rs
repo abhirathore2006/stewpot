@@ -100,6 +100,80 @@ impl Provenance {
     }
 }
 
+/// What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+/// ones are stricter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterUntrusted {
+    /// Nothing changes. The log still says what was read.
+    Off,
+    /// An allow rule counts for a risky call only if it says so. In manual mode a person is asked, in
+    /// auto mode the reviewer decides.
+    #[default]
+    Review,
+    /// A person is asked about every risky call, also in auto and dangerous mode.
+    Ask,
+}
+
+/// How text from outside came into a session (SEC-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideKind {
+    /// Output of a command that reached the network, or may have.
+    Command,
+    /// A result of an MCP server's tool.
+    McpServer,
+    /// A result of a client's tool.
+    ClientTool,
+    /// A result of another tool that reaches the network or says its text is not trusted.
+    Tool,
+    /// An event, such as that of a webhook.
+    Event,
+    /// A message that no session of the user sent.
+    Message,
+    /// The turns themselves, for a session opened for somebody else.
+    Input,
+    /// A skill that is not the user's own.
+    Skill,
+    /// Memory saved by a session that had read outside text.
+    Memory,
+    /// A file changed by a session that had read outside text.
+    File,
+    /// Another session that had read outside text.
+    Session,
+    /// A schedule that was set up by a session that had read outside text.
+    Schedule,
+}
+
+/// One source of outside text in a session's context.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideSource {
+    /// How it came in.
+    pub kind: OutsideKind,
+    /// Which one: a server, a tool, a host, a file, a session.
+    pub name: String,
+}
+
+/// For people.
+impl std::fmt::Display for OutsideSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = &self.name;
+        match self.kind {
+            OutsideKind::Command => write!(f, "a command ({n})"),
+            OutsideKind::McpServer => write!(f, "the MCP server {n}"),
+            OutsideKind::ClientTool | OutsideKind::Tool => write!(f, "the tool {n}"),
+            OutsideKind::Event => write!(f, "an event ({n})"),
+            OutsideKind::Message => write!(f, "a message from {n}"),
+            OutsideKind::Input => write!(f, "turns written by {n}"),
+            OutsideKind::Skill => write!(f, "the skill {n}"),
+            OutsideKind::Memory => write!(f, "memory {n}, saved after outside text was read"),
+            OutsideKind::File => write!(f, "the file {n}, changed after outside text was read"),
+            OutsideKind::Session => write!(f, "session {n}, which had read some"),
+            OutsideKind::Schedule => write!(f, "the schedule {n}, set up after outside text was read"),
+        }
+    }
+}
+
 /// Who asked for a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +287,9 @@ pub struct SessionInfo {
     /// The own copy of the workspace it works in, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<CopyRef>,
+    /// Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untrusted: Vec<OutsideSource>,
 }
 
 /// Names an own copy of a workspace.

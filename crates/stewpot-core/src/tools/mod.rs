@@ -6,7 +6,7 @@
 mod edit;
 mod read;
 mod search;
-mod shell;
+pub(crate) mod shell;
 
 use std::sync::Arc;
 

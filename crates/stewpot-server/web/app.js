@@ -220,6 +220,15 @@ async function openRequests() {
   return { approvals, questions };
 }
 
+/** Where text from outside came from, in words. */
+const OUTSIDE = {
+  command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
+  event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
+  memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
+  schedule: (n) => `the schedule ${n}, set up after outside text was read`,
+};
+const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
+
 const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A session');
 
 function approvalTicket(a, done) {
@@ -628,6 +637,7 @@ function sessionScreen(id) {
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
+    'context.untrusted': (e) => note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`),
     'context.compacted': () => note('Earlier messages were summarised to make room'),
     'budget.exceeded': (e) => note(`Budget reached: ${e.budget}`, true),
     'timer.fired': (e) => note(`Timer: ${e.note}`),
@@ -984,12 +994,13 @@ const schedules = {
       toast(now ? `Resumed ${name}. It runs now, for times that passed.` : `Resumed ${name}`); refresh(true);
     };
     const outcome = (r) => ({ ok: 'Started', failed: 'Failed', skipped: 'Left out' }[r.outcome] || r.outcome);
-    const one = ({ spec, next_fire: next, paused_at: paused, history }) => el('li', { class: 'stack' },
+    const one = ({ spec, next_fire: next, paused_at: paused, history, untrusted }) => el('li', { class: 'stack' },
       el('div', { class: 'wrap' },
         el('h2', null, spec.name),
         el('p', null, sayWhen(spec)),
         el('p', { class: 'quiet' }, paused ? `Paused since ${moment(paused)}` : next ? `Next: ${moment(next)}` : 'Does not run again')),
       el('p', { class: 'text' }, spec.prompt),
+      untrusted && el('p', { class: 'small wrap' }, `Text from outside may be behind these words: ${untrusted.map(outsideText).join('; ')}. Its runs are checked more strictly.`),
       el('p', { class: 'small quiet wrap' }, `In ${short(spec.workspace)}${spec.resume ? `, in the session of ${spec.resume}` : ''}. ${{ manual: 'It asks before it changes anything.', plan: 'It only reads and plans.', auto: 'It decides by itself, checked by a second model.' }[spec.mode] || 'It does anything without asking.'}`),
       history.length > 0 ? el('details', { 'data-key': `h${spec.name}` },
         el('summary', null, 'Last run ', ago(history[0].at), history[0].outcome !== 'ok' && el('span', { class: history[0].outcome === 'failed' ? 'bad' : 'quiet' }, `, ${outcome(history[0]).toLowerCase()}`)),

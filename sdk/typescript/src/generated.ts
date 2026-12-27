@@ -10,6 +10,15 @@ export type Activity =
   | "working" // A turn is running, or was when the process running it was killed: see when its last event was.
   | "waiting"; // Its turn waits for an approval, an answer or another agent.
 
+/**
+ * What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+ * ones are stricter.
+ */
+export type AfterUntrusted =
+  | "off" // Nothing changes. The log still says what was read.
+  | "review" // An allow rule counts for a risky call only if it says so. In manual mode a person is asked, in
+  | "ask"; // A person is asked about every risky call, also in auto and dangerous mode.
+
 /** A named agent and what it is doing. */
 export interface AgentInfo {
   /** Its settings. */
@@ -743,6 +752,11 @@ export interface EventSessionStarted extends EventBase {
   budgets: Budgets;
   /** Name of the active sandbox backend, or `none` (SBX-7). */
   sandbox: string;
+  /**
+   * What happens to risky calls after outside text is read. Absent in logs written before
+   * that was kept.
+   */
+  after_untrusted?: AfterUntrusted | null;
   /** Agent it belongs to. */
   agent?: string | null;
   /** Who owns the session. */
@@ -1110,6 +1124,18 @@ export interface EventWorkspaceConflict extends EventBase {
   other?: SessionId | null;
 }
 
+/**
+ * Text from outside is about to enter the context. From here on risky calls are stricter
+ * (SEC-5). Each source is written once, and nothing takes it back.
+ */
+export interface EventContextUntrusted extends EventBase {
+  type: "context.untrusted";
+  /** Where it comes from. */
+  source: OutsideSource;
+  /** What happens to risky calls in this session now. */
+  after_untrusted?: AfterUntrusted;
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1258,6 +1284,7 @@ export type Event =
   | EventCheckpointCreated
   | EventCheckpointRestored
   | EventWorkspaceConflict
+  | EventContextUntrusted
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -1684,6 +1711,29 @@ export type Origin =
   | "imported_config" // Configuration imported from another harness.
   | "trigger"; // A schedule, timer or other trigger.
 
+/** How text from outside came into a session (SEC-5). */
+export type OutsideKind =
+  | "command" // Output of a command that reached the network, or may have.
+  | "mcp_server" // A result of an MCP server's tool.
+  | "client_tool" // A result of a client's tool.
+  | "tool" // A result of another tool that reaches the network or says its text is not trusted.
+  | "event" // An event, such as that of a webhook.
+  | "message" // A message that no session of the user sent.
+  | "input" // The turns themselves, for a session opened for somebody else.
+  | "skill" // A skill that is not the user's own.
+  | "memory" // Memory saved by a session that had read outside text.
+  | "file" // A file changed by a session that had read outside text.
+  | "session" // Another session that had read outside text.
+  | "schedule"; // A schedule that was set up by a session that had read outside text.
+
+/** One source of outside text in a session's context. */
+export interface OutsideSource {
+  /** How it came in. */
+  kind: OutsideKind;
+  /** Which one: a server, a tool, a host, a file, a session. */
+  name: string;
+}
+
 /** Kind of parent link. */
 export type ParentKind =
   | "fork" // Forked from an earlier event.
@@ -1733,6 +1783,8 @@ export interface PolicyGetResult {
   allow: string[];
   /** Active sandbox backend. */
   sandbox: string;
+  /** What happens to risky calls after outside text was read. */
+  after_untrusted?: AfterUntrusted;
 }
 
 /** Where a piece of content came from (SEC-4). Only `user` and `system` carry authority. */
@@ -1828,6 +1880,11 @@ export interface RpcError {
 export interface RuleSpecBase {
   /** Rule ID. */
   id: string;
+  /**
+   * For an allow rule: it also counts for risky calls after outside text was read, unless the
+   * setting is `ask` (SEC-5). A project's rule cannot say this.
+   */
+  after_untrusted?: boolean;
 }
 
 /** Tool name glob. */
@@ -1920,6 +1977,11 @@ export interface ScheduleInfo {
   next_fire?: string | null;
   /** Since when it is paused. Then it runs only when asked to with `schedule/run`. */
   paused_at?: string | null;
+  /**
+   * The outside text that the session which proposed it had read, and that may be behind its
+   * words. Its runs count as having read outside text from the start. An update keeps this.
+   */
+  untrusted?: OutsideSource[];
 }
 
 /** `schedule/list` result. */
@@ -1954,6 +2016,11 @@ export interface ScheduleSpec {
   prompt: string;
   /** Workspace for new sessions. */
   workspace: string;
+  /**
+   * How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+   * `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
+   */
+  after_untrusted?: AfterUntrusted | null;
   /**
    * Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals
    * in advance. What the administrator and the user deny when a run starts still wins.
@@ -2031,6 +2098,12 @@ export interface SessionCreateParams {
   workspace: string;
   /** Acknowledge that no sandbox backend is available (SBX-7). */
   acknowledge_no_sandbox?: boolean;
+  /**
+   * What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+   * one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
+   * administrator set.
+   */
+  after_untrusted?: AfterUntrusted | null;
   /** Agent this session belongs to. */
   agent?: string | null;
   /** Extra allow rules. They need the answer_approvals scope. */
@@ -2082,6 +2155,11 @@ export interface SessionCreateParams {
   system_prompt?: string | null;
   /** Built-in tools to enable, by name. Defaults to all four roles. */
   tools?: string[] | null;
+  /**
+   * Somebody other than the user writes the turns, such as another company's agent. The session
+   * then counts as having read outside text from its start.
+   */
+  untrusted_input?: boolean;
 }
 
 /** `session/fork` parameters. */
@@ -2134,6 +2212,8 @@ export interface SessionInfo {
   name?: string | null;
   /** Parent session, for forks and subagents (SID-6). */
   parent?: ParentRef | null;
+  /** Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5). */
+  untrusted?: OutsideSource[];
 }
 
 /** `session/list` parameters (SID-12). */
@@ -2456,6 +2536,30 @@ export interface TurnSteerParams {
   text: string;
 }
 
+/** `untrusted/forget` parameters. */
+export interface UntrustedForgetParams {
+  /** Folder the files are in. */
+  workspace: string;
+  /** Files or folders in it that the user has looked at. Empty means all. */
+  files?: string[];
+}
+
+/** `untrusted/list` parameters. */
+export interface UntrustedListParams {
+  /** Only files in this folder. All when absent. */
+  workspace?: string | null;
+}
+
+/** `untrusted/list` and `untrusted/forget` result. */
+export interface UntrustedListResult {
+  /**
+   * Files, and folders as a whole, last changed by a session that had read outside text: those
+   * there are, or those that no longer count as such. A session that reads one counts as having
+   * read outside text too (SEC-5).
+   */
+  files: string[];
+}
+
 /** Token usage for one model call or a running total. */
 export interface Usage {
   /** Input tokens not read from cache. */
@@ -2519,6 +2623,7 @@ export const EVENT_TYPES = [
   "checkpoint.created",
   "checkpoint.restored",
   "workspace.conflict",
+  "context.untrusted",
   "copy.created",
   "copy.applied",
   "copy.discarded",
@@ -2615,6 +2720,8 @@ export interface Methods {
   "turn/interrupt": { params: SessionRef; result: Empty };
   "turn/send": { params: TurnSendParams; result: TurnSendResult };
   "turn/steer": { params: TurnSteerParams & IdempotencyKey; result: Empty };
+  "untrusted/forget": { params: UntrustedForgetParams & IdempotencyKey; result: UntrustedListResult };
+  "untrusted/list": { params: UntrustedListParams; result: UntrustedListResult };
 }
 
 /** A method name. */
@@ -2695,6 +2802,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "turn/interrupt": "send_turns",
   "turn/send": "send_turns",
   "turn/steer": "send_turns",
+  "untrusted/forget": "manage_config",
+  "untrusted/list": "read_events",
 };
 
 /** Parameter types of every notification the core sends. */

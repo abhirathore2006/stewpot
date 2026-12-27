@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use stewpot_protocol::{BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, RpcError, ToolKind, ToolSpec};
+use stewpot_protocol::{BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, OutsideKind, RpcError, ToolKind, ToolSpec};
 
 use crate::ids::now;
 use crate::runtime::Runtime;
@@ -32,6 +32,9 @@ struct File {
 struct Stored {
     owner: String,
     task: BoardTask,
+    /// Outside text may be in it (SEC-5).
+    #[serde(default)]
+    outside: bool,
 }
 
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, RpcError> {
@@ -58,7 +61,7 @@ fn find<'a>(f: &'a mut File, owner: &str, workspace: Option<&str>, id: &str) -> 
 }
 
 /// Add a task. Returns it, and whether it can be started now.
-pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: BoardAddParams) -> Result<(BoardTask, bool), RpcError> {
+pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: BoardAddParams, outside: bool) -> Result<(BoardTask, bool), RpcError> {
     if p.title.trim().is_empty() || p.title.len() + p.details.len() > MAX_TEXT {
         return Err(RpcError::invalid_params("a task needs a title, and at most 16 KB of text"));
     }
@@ -86,7 +89,7 @@ pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: BoardAddParams) -> Res
             created_at: now(),
         };
         let start = ready(&f.tasks, &task);
-        f.tasks.push(Stored { owner: owner.into(), task: task.clone() });
+        f.tasks.push(Stored { owner: owner.into(), task: task.clone(), outside });
         Ok((task, start))
     })
 }
@@ -112,7 +115,7 @@ fn claim(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str) -> Res
 }
 
 /// Finish a task. Returns it and the assigned tasks that can start because of it.
-fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, result: &str) -> Result<(BoardTask, Vec<BoardTask>), RpcError> {
+fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, result: &str, outside: bool) -> Result<(BoardTask, Vec<BoardTask>), RpcError> {
     change(rt, |f| {
         let t = find(f, owner, Some(workspace), id)?;
         if t.state != BoardState::Claimed || t.claimed_by.as_deref() != Some(who) {
@@ -121,6 +124,9 @@ fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, resul
         t.state = BoardState::Done;
         t.result = Some(result.chars().take(MAX_TEXT).collect());
         let done = t.clone();
+        if let Some(s) = f.tasks.iter_mut().find(|x| x.owner == owner && x.task.id == done.id) {
+            s.outside |= outside;
+        }
         let next = f
             .tasks
             .iter()
@@ -162,16 +168,23 @@ pub(crate) fn remove(rt: &Runtime, owner: &str, id: &str) -> Result<(), RpcError
     })
 }
 
+/// Whether outside text may be in one of these tasks.
+fn outside(rt: &Runtime, owner: &str, workspace: &str, ids: impl Fn(&str) -> bool) -> bool {
+    let file: File = store::get_json(&*rt.store, KEY).unwrap_or_default();
+    file.tasks.iter().any(|t| t.owner == owner && t.task.workspace == workspace && t.outside && ids(&t.task.id))
+}
+
 /// Tell an agent that a task is ready for it.
 pub(crate) async fn tell(rt: &Arc<Runtime>, owner: &str, from: &str, hops: u32, t: &BoardTask) {
     let Some(to) = t.assignee.as_deref().filter(|a| *a != from) else { return };
     let text = format!("Task {} is ready for you: {}\nClaim it with core.board, do it, then finish it there with the result.", t.id, t.title);
-    note(rt, owner, from, to, hops, &text).await;
+    let outside = outside(rt, owner, &t.workspace, |id| id == t.id);
+    note(rt, owner, from, to, hops, &text, outside).await;
 }
 
-async fn note(rt: &Arc<Runtime>, owner: &str, from: &str, to: &str, hops: u32, text: &str) {
+async fn note(rt: &Arc<Runtime>, owner: &str, from: &str, to: &str, hops: u32, text: &str, outside: bool) {
     let Some(target) = crate::messaging::resolve(rt, owner, to) else { return };
-    if let Err(e) = crate::messaging::post(rt, owner, &target, &crate::ids::new_id("msg"), &format!("task list, {from}"), text, hops).await {
+    if let Err(e) = crate::messaging::post(rt, owner, &target, &crate::ids::new_id("msg"), &format!("task list, {from}"), text, hops, outside).await {
         tracing::warn!("could not tell {to} about a task: {e}");
     }
 }
@@ -259,7 +272,7 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
         "add" => {
             let after = input["after"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
             let p = BoardAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee };
-            let (t, start) = add(rt, owner, &who, p)?;
+            let (t, start) = add(rt, owner, &who, p, s.has_outside())?;
             if start {
                 tell(rt, owner, &who, hops, &t).await;
             }
@@ -267,17 +280,20 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
         }
         "claim" => {
             let t = claim(rt, owner, ws, &who, id)?;
+            if outside(rt, owner, ws, |id| t.id == id || t.after.iter().any(|a| a == id)) {
+                s.mark(OutsideKind::Session, &format!("behind task {}", t.id));
+            }
             let results: Vec<String> =
                 list(rt, owner, Some(ws)).into_iter().filter(|x| t.after.contains(&x.id)).map(|x| format!("{} gave: {}", x.id, x.result.unwrap_or_default())).collect();
             Ok(format!("{} is yours: {}\n{}\n{}", t.id, t.title, t.details, results.join("\n")))
         }
         "finish" => {
-            let (t, next) = finish(rt, owner, ws, &who, id, get("result"))?;
+            let (t, next) = finish(rt, owner, ws, &who, id, get("result"), s.has_outside())?;
             for n in &next {
                 tell(rt, owner, &who, hops, n).await;
             }
             if t.created_by != who && t.created_by != "user" {
-                note(rt, owner, &who, &t.created_by, hops, &format!("Task {} is done: {}\nResult: {}", t.id, t.title, t.result.as_deref().unwrap_or_default())).await;
+                note(rt, owner, &who, &t.created_by, hops, &format!("Task {} is done: {}\nResult: {}", t.id, t.title, t.result.as_deref().unwrap_or_default()), s.has_outside()).await;
             }
             Ok(format!("{} is done.", t.id))
         }
@@ -290,6 +306,9 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
             Ok(format!("{} is open again{}.", t.id, t.assignee.map(|a| format!(", for {a}")).unwrap_or_default()))
         }
         _ => {
+            if outside(rt, owner, ws, |_| true) {
+                s.mark(OutsideKind::Session, "behind a task in the list");
+            }
             let all = list(rt, owner, Some(ws));
             let line = |t: &BoardTask| {
                 let state = match (&t.state, &t.claimed_by, &t.assignee) {

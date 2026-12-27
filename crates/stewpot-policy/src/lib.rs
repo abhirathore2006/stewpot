@@ -11,6 +11,7 @@
 //! 3. Hook and reviewer output can move a decision only toward rejection.
 //! 4. A child session's policy is never looser than its parent's.
 //! 5. A switch to a less strict mode has a user or client origin.
+//! 6. Extra care after outside text ([`Care`]) can move a decision only toward asking.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -27,6 +28,6 @@ pub use model::{
 };
 pub use pattern::{glob_match, is_clean_abs, is_under, HostPattern, PathPattern};
 pub use pipeline::{
-    decide, ApprovalToken, Decision, HookOutcome, HookVerdict, PendingReview, PendingUser, Policy,
+    decide, ApprovalToken, Care, Decision, HookOutcome, HookVerdict, PendingReview, PendingUser, Policy,
     Rejection, RejectionTracker, ReviewerVerdict, Source, UserAnswer,
 };

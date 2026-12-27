@@ -322,13 +322,13 @@ impl Sandbox for SeatbeltSandbox {
             return Err(SandboxError(format!("{} not found; the seatbelt backend needs macOS", self.exec.display())));
         }
         let proxy = match (&profile.credentials, &profile.network) {
-            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, false)?),
-            (None, NetworkAccess::Hosts(h)) => match &profile.refused {
-                Some(r) => Some(HostFilterProxy::start_noting(h, r, false)?),
-                None if h.is_empty() => None,
-                None => Some(self.proxies.get(h)?),
-            },
-            (None, NetworkAccess::None) => profile.refused.as_ref().map(|r| HostFilterProxy::start_noting(&[], r, false)).transpose()?,
+            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, profile.reached.as_ref(), false)?),
+            (None, NetworkAccess::Hosts(h)) if profile.refused.is_some() || profile.reached.is_some() && !h.is_empty() => {
+                Some(HostFilterProxy::start_noting(h, profile, false)?)
+            }
+            (None, NetworkAccess::Hosts(h)) if h.is_empty() => None,
+            (None, NetworkAccess::Hosts(h)) => Some(self.proxies.get(h)?),
+            (None, NetworkAccess::None) => profile.refused.as_ref().map(|_| HostFilterProxy::start_noting(&[], profile, false)).transpose()?,
             (None, NetworkAccess::Any) => None,
         };
         let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
@@ -366,6 +366,7 @@ mod tests {
             credentials: None,
             exceptions: vec![],
             refused: None,
+            reached: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

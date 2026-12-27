@@ -19,6 +19,7 @@ struct Hit {
     score: usize,
     when: String,
     session: String,
+    id: SessionId,
     asked: String,
     answered: String,
 }
@@ -44,7 +45,7 @@ fn search(rt: &Runtime, me: &SessionId, owner: &str, workspace: &str, query: &st
                     let all = format!("{asked}\n{answered}").to_lowercase();
                     let score = terms.iter().filter(|t| all.contains(t.as_str())).count();
                     if score > 0 {
-                        hits.push(Hit { score, when, session: session.clone(), asked, answered });
+                        hits.push(Hit { score, when, session: session.clone(), id: m.session_id.clone(), asked, answered });
                     }
                 }
                 _ => {}
@@ -96,9 +97,15 @@ impl Tool for HistoryTool {
         let query = input["query"].as_str().unwrap_or_default().to_string();
         let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, MAX_HITS as u64) as usize;
         let meta = crate::session::lock(&h.session.meta).clone();
-        let rt = h.rt.clone();
+        let (rt, rt2) = (h.rt.clone(), h.rt.clone());
         let hits = tokio::task::spawn_blocking(move || search(&rt, &meta.session_id, &meta.owner, &meta.workspace, &query));
         let hits = hits.await.map_err(|e| ToolError::Failed(e.to_string()))?;
+        // The answers of a session can repeat what it read.
+        let from: std::collections::BTreeMap<SessionId, String> = hits.iter().take(limit).map(|x| (x.id.clone(), x.session.clone())).collect();
+        let marked = tokio::task::spawn_blocking(move || from.into_iter().filter(|(id, _)| rt2.meta(id).is_none_or(|m| crate::outside::was_marked(&rt2, &m))).collect::<Vec<_>>());
+        for (_, name) in marked.await.map_err(|e| ToolError::Failed(e.to_string()))? {
+            h.session.mark(stewpot_protocol::OutsideKind::Session, &name);
+        }
         let short = |s: &str| match s.char_indices().nth(SHOWN) {
             Some((i, _)) => format!("{}…", &s[..i]),
             None => s.to_string(),

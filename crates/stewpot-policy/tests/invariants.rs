@@ -226,6 +226,51 @@ proptest! {
         prop_assert!(!matches!(decide(&p, &open_caps(), &a, &[]), Decision::Approved(_)));
     }
 
+    /// Extra care after outside text never loosens anything: what was refused stays refused, and no
+    /// call runs that did not run before (SEC-5).
+    #[test]
+    fn care_only_tightens(a in action(), m in mode(), allow_all in any::<bool>(), always_ask in any::<bool>()) {
+        let p = policy(m, allow_all);
+        let before = decide(&p, &open_caps(), &a, &[]);
+        let after = decide(&p.with_care(Some(Care { reason: "r".into(), always_ask })), &open_caps(), &a, &[]);
+        if is_rejected(&before) {
+            // An allow rule went before the static check; without it the check has its say.
+            prop_assert!(is_rejected(&after));
+        }
+        if let Decision::Approved(t) = &after {
+            prop_assert!(matches!(before, Decision::Approved(_)));
+            prop_assert!(!always_ask || m == Mode::Plan);
+            prop_assert!(matches!(t.source(), Source::PlanReadOnly | Source::DangerousMode));
+        }
+        if let Decision::NeedsReview(_) = &after {
+            prop_assert!(!always_ask);
+        }
+    }
+
+    /// With care, only a rule that says so lets a call run, and never when a person must be asked.
+    #[test]
+    fn care_needs_a_rule_that_says_so(a in action(), always_ask in any::<bool>()) {
+        let mut p = Policy::new("/ws");
+        let rule = |id: &str| Rule::new(id, Layer::User, Matcher::Tool("*".into()));
+        p.add_allow(rule("plain")).unwrap();
+        let care = Some(Care { reason: "r".into(), always_ask });
+        if !is_rejected(&decide(&p, &open_caps(), &a, &[])) {
+            let d = decide(&p.clone().with_care(care.clone()), &open_caps(), &a, &[]);
+            prop_assert!(matches!(&d, Decision::NeedsUser(u) if u.care() == Some("r")));
+            p.add_allow(rule("careful").also_after_untrusted()).unwrap();
+            match decide(&p.with_care(care), &open_caps(), &a, &[]) {
+                Decision::Approved(t) => {
+                    prop_assert!(!always_ask);
+                    prop_assert_eq!(t.source(), &Source::AllowRule { rule: "careful".into() });
+                }
+                d => {
+                    prop_assert!(always_ask);
+                    prop_assert!(matches!(d, Decision::NeedsUser(_)));
+                }
+            }
+        }
+    }
+
     /// Unresolved paths never get approved in any mode.
     #[test]
     fn unresolved_paths_rejected(a in action(), m in mode(), allow_all in any::<bool>()) {
@@ -233,6 +278,13 @@ proptest! {
         if !a.paths_clean() {
             prop_assert!(is_rejected(&decide(&p, &open_caps(), &a, &[])));
         }
+    }
+}
+
+#[test]
+fn a_project_cannot_write_a_rule_for_after_untrusted() {
+    for (layer, yes) in [(Layer::System, true), (Layer::User, true), (Layer::Session, true), (Layer::Project, false), (Layer::Imported, false)] {
+        assert_eq!(Rule::new("r", layer, Matcher::Tool("*".into())).also_after_untrusted().after_untrusted(), yes);
     }
 }
 

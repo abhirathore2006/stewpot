@@ -31,8 +31,8 @@ pub(crate) const HOST_RECORD: &str = "artifact-host.json";
 /// Notices and what has to be sent. Belongs to this machine too: a copy must not send them again.
 pub(crate) const NOTICES_RECORD: &str = "notices.json";
 /// Records at the top of a store. A backup takes these and [`TREES`], so each has to be listed.
-pub(crate) const RECORDS: [&str; 8] =
-    ["agents.json", "board.json", "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTICES_RECORD];
+pub(crate) const RECORDS: [&str; 9] =
+    ["agents.json", "board.json", "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTICES_RECORD, crate::outside::FILES];
 /// Says that everything here was moved, or is being moved. About this store, so it never moves along.
 pub(crate) const MOVE_RECORD: &str = "moving.json";
 /// What has records and logs below it.

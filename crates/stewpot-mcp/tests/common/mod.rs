@@ -61,6 +61,7 @@ pub fn ctx() -> ToolContext {
             credentials: None,
             exceptions: vec![],
             refused: None,
+            reached: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

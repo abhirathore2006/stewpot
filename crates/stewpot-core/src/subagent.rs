@@ -135,6 +135,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
     params.mode = Some(mode);
     params.model = Some(model.clone());
     params.agent = Some(name.clone());
+    params.after_untrusted = Some(parent.cfg.after_untrusted);
     params.system_prompt = def.as_ref().map(|d| d.prompt.clone()).filter(|p| !p.trim().is_empty()).or_else(|| {
         Some("You are a subagent working on one task for another agent. Do the task, then reply with a short, complete \
               summary of the result; that reply is all the other agent will see."
@@ -160,6 +161,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         last_seq: 0,
         // Without an own one, it works where its parent does.
         copy: place.clone().or(pmeta.copy),
+        untrusted: vec![],
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;
@@ -190,6 +192,8 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         EventKind::ConfigChanged { what: format!("subagent policy derived from {}; tools: {}", parent.id, allowed.join(", ")), origin: stewpot_protocol::Origin::Config },
         EventMeta::default(),
     );
+    // Its task is written by a session that has read outside text, and so may be what that text wants.
+    child.inherit(parent);
     child.save_meta();
     lock(&rt.sessions).insert(child.id.clone(), child.clone());
     Ok(Child { session: child, name, copy: own })
@@ -217,6 +221,8 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
         Some(r) if !r.trim().is_empty() => r,
         _ => format!("The subagent stopped ({reason}) without a result."),
     };
+    // Its answer is about to enter the parent's context.
+    parent.heard(c);
     // The child's spending counts toward the parent's budget.
     let child_usage = lock(&c.live).usage;
     let total = {

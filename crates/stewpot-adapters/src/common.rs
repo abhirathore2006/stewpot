@@ -36,6 +36,9 @@ pub struct SessionDefaults {
     pub system_prompt: Option<String>,
     /// Acknowledge that no sandbox backend is available (SBX-7).
     pub acknowledge_no_sandbox: bool,
+    /// The turns come from somebody other than the user, so risky calls are strict from the start
+    /// (SEC-5). The A2A adapter always sets this.
+    pub untrusted_input: bool,
 }
 
 /// True when an adapter may serve a session with these resolved flags: the flag
@@ -122,6 +125,7 @@ pub(crate) async fn create_session(engine: &Engine, ctx: &ClientCtx, spec: OpenS
         "acknowledge_no_sandbox": spec.defaults.acknowledge_no_sandbox,
         "mcp_servers": spec.mcp_servers,
         "config_sources": [{"kind": "user_limits"}],
+        "untrusted_input": spec.defaults.untrusted_input,
     });
     if spec.operator_enabled {
         p["flags"] = json!([{"name": spec.flag, "enabled": true, "source": "cli"}]);

@@ -455,12 +455,12 @@ pub(crate) fn ask_leader(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, 
         worker.spec.name, open.0
     );
     let asked = boss.spec.name.clone();
-    let (rt, owner) = (rt.clone(), worker.owner);
+    let (rt, owner, outside) = (rt.clone(), worker.owner, s.has_outside());
     tokio::spawn(async move {
         let client = crate::extras::system_client(&owner, "leader", vec![Scope::SendTurns]);
         match crate::dispatch::live_session(&rt, &client, &boss.session_id).await {
             Ok(l) => {
-                crate::extras::deliver_and_wake(&rt, &l, &new_id("msg"), &format!("agent:{}", worker.spec.name), &text, 0);
+                crate::extras::deliver_and_wake(&rt, &l, &new_id("msg"), &format!("agent:{}", worker.spec.name), &text, 0, outside);
             }
             Err(e) => tracing::warn!(leader = %boss.spec.name, "could not ask the leader: {}", e.message),
         }
@@ -527,7 +527,13 @@ fn decide(rt: &Runtime, leader: &Session, request_id: &str, approve: bool, reaso
     if approve {
         let (action, effect, caps) = {
             let open = lock(&s.approvals);
-            let OpenApproval { action, effect, capabilities, .. } = open.get(request_id).ok_or_else(gone)?;
+            let OpenApproval { action, effect, capabilities, risk, only_person, .. } = open.get(request_id).ok_or_else(gone)?;
+            if crate::outside::barred(leader, &s, risk.as_deref()) {
+                return Err("You or that agent have read text from outside, and this call could do harm with it, so only the user can approve it.".into());
+            }
+            if *only_person {
+                return Err("This request is for the user, so only the user can approve it.".into());
+            }
             (action.clone(), *effect, crate::tool::policy_capabilities(capabilities, &leader.env))
         };
         if for_the_user(&action, effect) && !authority.destructive {

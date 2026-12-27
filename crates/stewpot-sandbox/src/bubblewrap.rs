@@ -231,13 +231,13 @@ impl Sandbox for BubblewrapSandbox {
         }
         let isolated = profile.network != NetworkAccess::Any;
         let proxy = match (&profile.credentials, &profile.network) {
-            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, isolated)?),
-            (None, NetworkAccess::Hosts(h)) => match &profile.refused {
-                Some(r) => Some(HostFilterProxy::start_noting(h, r, true)?),
-                None if h.is_empty() => None,
-                None => Some(self.proxies.get_isolated(h)?),
-            },
-            (None, NetworkAccess::None) => profile.refused.as_ref().map(|r| HostFilterProxy::start_noting(&[], r, true)).transpose()?,
+            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, profile.reached.as_ref(), isolated)?),
+            (None, NetworkAccess::Hosts(h)) if profile.refused.is_some() || profile.reached.is_some() && !h.is_empty() => {
+                Some(HostFilterProxy::start_noting(h, profile, true)?)
+            }
+            (None, NetworkAccess::Hosts(h)) if h.is_empty() => None,
+            (None, NetworkAccess::Hosts(h)) => Some(self.proxies.get_isolated(h)?),
+            (None, NetworkAccess::None) => profile.refused.as_ref().map(|_| HostFilterProxy::start_noting(&[], profile, true)).transpose()?,
             (None, NetworkAccess::Any) => None,
         };
         if let Some(proxy) = proxy {
@@ -293,6 +293,7 @@ mod tests {
             credentials: None,
             exceptions: vec![],
             refused: None,
+            reached: None,
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

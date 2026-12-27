@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
+    AfterUntrusted, CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, OutsideKind, OutsideSource, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
     SessionInfo, ToolKind, ToolSpec,
 };
 use time::OffsetDateTime;
@@ -399,25 +399,38 @@ fn may_store_rules(c: &ClientCtx, spec: &ScheduleSpec) -> Result<(), RpcError> {
     }
 }
 
+/// As for a session.
+fn may_set_level(c: &ClientCtx, spec: &ScheduleSpec) -> Result<(), RpcError> {
+    match spec.after_untrusted.is_none_or(|v| v == AfterUntrusted::Ask) || c.has(Scope::ChangeMode) {
+        true => Ok(()),
+        false => Err(RpcError::forbidden("after_untrusted needs the change_mode scope, unless it is ask")),
+    }
+}
+
 fn named(rt: &Runtime, owner: &str, name: &str) -> Option<SessionMeta> {
     rt.all_meta().into_iter().find(|m| m.owner == owner && m.name.as_deref() == Some(name))
 }
 
 /// A session that exists already keeps its own rules, so a schedule that would limit it more cannot
 /// use it.
-fn same_rules(m: &SessionMeta, spec: &ScheduleSpec) -> Result<(), RpcError> {
+fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[OutsideSource]) -> Result<(), RpcError> {
     let p = &m.params;
+    let least = spec.after_untrusted.or((!untrusted.is_empty()).then(AfterUntrusted::default));
+    // One that is not open may still get a stricter one from the configuration: see `fire`.
+    let own = rt.live(&m.session_id).map(|s| s.cfg.after_untrusted).or(p.after_untrusted);
     let fits = spec.deny.iter().all(|r| p.deny.contains(r))
         && spec.tools.as_ref().is_none_or(|t| p.tools.as_ref().is_some_and(|own| own.iter().all(|n| t.contains(n))))
-        && (p.review_all || !spec.review_all);
+        && (p.review_all || !spec.review_all)
+        && own.is_none_or(|v| least.is_none_or(|l| v >= l));
     match fits {
         true => Ok(()),
         false => Err(RpcError::conflict("the session this schedule goes on with has fewer limits than the schedule; let it start new sessions, or leave its rules out")),
     }
 }
 
-/// Create or update a schedule (SCH-5, SCH-7, SCH-8).
-pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: bool) -> Result<ScheduleInfo, RpcError> {
+/// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the outside text that may be
+/// behind it. What a schedule already has of that stays, whoever changes it (SEC-5).
+pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<OutsideSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
     let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
     if !stewpot_protocol::flags::is_on(&flags, "schedules") {
         return Err(RpcError::new(ErrorCode::Unavailable, "schedules are turned off"));
@@ -449,9 +462,6 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
     }
     may_store_rules(c, &spec)?;
-    if let Some(m) = spec.resume.as_ref().and_then(|n| named(rt, &c.owner, n)) {
-        same_rules(&m, &spec)?;
-    }
     if matches!(spec.mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() {
         return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox (AON-6)"));
     }
@@ -471,11 +481,21 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: 
             let old = f.schedules.remove(i).info;
             // Changing it does not set it going again.
             paused_at = old.paused_at;
+            let was = old.spec.after_untrusted;
+            if spec.after_untrusted.is_some_and(|v| v < was.unwrap_or_default()) {
+                return Err(RpcError::conflict("a change cannot make a schedule less strict after outside text; remove it and create a new one"));
+            }
+            spec.after_untrusted = spec.after_untrusted.or(was);
+            untrusted.splice(0..0, old.untrusted);
             old.history
         }
         (None, true) => vec![],
     };
-    let info = ScheduleInfo { spec, next_fire: next.map(fmt_time), paused_at, history, created_by: format!("{} (client {})", c.owner, c.client_id) };
+    may_set_level(c, &spec)?;
+    if let Some(m) = spec.resume.as_ref().and_then(|n| named(rt, &c.owner, n)) {
+        same_rules(rt, &m, &spec, &untrusted)?;
+    }
+    let info = ScheduleInfo { spec, untrusted, next_fire: next.map(fmt_time), paused_at, history, created_by: format!("{} (client {})", c.owner, c.client_id) };
     f.schedules.push(Stored { owner: c.owner.clone(), info: info.clone(), anchor: fmt_time(now_t), scopes: c.scopes.clone(), asked: false });
     save(rt, &f)?;
     Ok(shown(info))
@@ -502,6 +522,9 @@ pub(crate) fn set_paused(rt: &Runtime, c: &ClientCtx, name: &str, pause: bool) -
     }
     if !pause && s.info.spec.mode.strictness() < Mode::Manual.strictness() && !c.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
+    }
+    if !pause {
+        may_set_level(c, &s.info.spec)?;
     }
     if !pause {
         may_store_rules(c, &s.info.spec)?;
@@ -626,7 +649,7 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo
     let info: SessionInfo = match &spec.resume {
         Some(name) => {
             let v = if let Some(m) = named(rt, &st.owner, name) {
-                same_rules(&m, spec)?;
+                same_rules(rt, &m, spec, &st.info.untrusted)?;
                 crate::extras::call(rt, &client, "session/resume", json!({"name": name})).await?
             } else {
                 create_session(rt, &client, spec, Some(name.clone())).await?
@@ -639,6 +662,15 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo
         wait_idle(&s, Duration::from_secs(6 * 3600)).await;
     }
     still()?;
+    if !st.info.untrusted.is_empty() || spec.after_untrusted.is_some() {
+        let s = rt.live(&info.session_id).ok_or_else(|| RpcError::internal("the session of the run is not open"))?;
+        // Now its real level is known.
+        let meta = lock(&s.meta).clone();
+        same_rules(rt, &meta, spec, &st.info.untrusted)?;
+        if !st.info.untrusted.is_empty() {
+            s.mark(OutsideKind::Schedule, &spec.name);
+        }
+    }
     crate::extras::call(rt, &client, "turn/send", json!({"session_id": info.session_id, "text": spec.prompt})).await?;
     lock(&rt.longrun.scheduler.running).insert(key, info.session_id.clone());
     Ok(info)
@@ -657,6 +689,9 @@ async fn create_session(rt: &Arc<Runtime>, client: &ClientCtx, spec: &ScheduleSp
     });
     if let Some(m) = &spec.model {
         p["model"] = json!(m);
+    }
+    if let Some(v) = &spec.after_untrusted {
+        p["after_untrusted"] = json!(v);
     }
     if let Some(n) = name {
         p["name"] = json!(n);
@@ -943,7 +978,7 @@ fn as_written(r: &policy::Rule) -> RuleSpec {
         Matcher::Host(HostPattern::Domain(d)) => MatcherSpec::Host { host: format!("*.{d}") },
         Matcher::Mcp { server, tool } => MatcherSpec::Mcp { server: server.clone(), tool: tool.clone() },
     };
-    RuleSpec { id: r.id.clone(), matcher }
+    RuleSpec { id: r.id.clone(), after_untrusted: r.after_untrusted(), matcher }
 }
 
 /// The schedule an agent asks for, with the limits of its session, so that runs can do no more than
@@ -974,6 +1009,8 @@ fn proposed(s: &Session, input: &Value) -> Result<ScheduleSpec, String> {
         allow: meta.params.allow,
         deny: of_project.chain(meta.params.deny).collect(),
         review_all: live.policy.review_all(),
+        // Without it, runs are as strict as the user's configuration says, and never `off`.
+        after_untrusted: Some(s.cfg.after_untrusted).filter(|v| *v == AfterUntrusted::Ask),
     })
 }
 
@@ -985,7 +1022,17 @@ pub(crate) fn question(s: &Session, input: &Value) -> Result<String, String> {
         0 => "asking you for what no rule allows".to_string(),
         _ => format!("without asking for what this session's rules allow: {}", p.allow.iter().filter_map(|r| serde_json::to_string(&r.matcher).ok()).collect::<Vec<_>>().join(", ")),
     };
-    Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}"))
+    // With another setting the policy says it, see `outside::risk`.
+    let outside = Some(s).filter(|s| s.cfg.after_untrusted == AfterUntrusted::Off).and_then(crate::outside::described);
+    let outside = outside.map(|o| format!(". This session has read text from outside that may be behind it: {o}")).unwrap_or_default();
+    Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}{outside}"))
+}
+
+/// What a call of [`ScheduleTool`] needs before anything else is asked: the user.
+pub(crate) fn verdict(s: &Session, spec: &ToolSpec, input: &Value) -> Option<policy::HookVerdict> {
+    let mine = spec.name == TOOL && spec.kind == ToolKind::Builtin;
+    let outcome = || question(s, input).map_or_else(policy::HookOutcome::Reject, policy::HookOutcome::Ask);
+    mine.then(|| policy::HookVerdict { name: spec.name.clone(), outcome: outcome() })
 }
 
 #[async_trait]
@@ -1042,7 +1089,8 @@ impl Tool for ScheduleTool {
         }
         let owner = lock(&h.session.meta).owner.clone();
         let client = crate::extras::system_client(&owner, &format!("agent in session {}", h.session.id), scopes);
-        Ok(match put(&h.rt, &client, spec, true) {
+        let untrusted = lock(&h.session.live).untrusted.clone();
+        Ok(match put(&h.rt, &client, spec, untrusted, true) {
             Ok(i) => ToolResult::ok(format!("The user approved the schedule {}. It first runs at {}.", i.spec.name, i.next_fire.unwrap_or_default())),
             Err(e) => ToolResult::error(e.message),
         })

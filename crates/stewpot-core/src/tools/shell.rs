@@ -73,6 +73,12 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
     (effect, reads, writes)
 }
 
+/// Whether this command surely stays on this computer: it only reads or moves files.
+pub(crate) fn is_local(argv: &[String]) -> bool {
+    let name = argv.first().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
+    name == "(redirect)" || WRITERS.contains(&name) || is_read_only(name, argv)
+}
+
 /// Whether `a` is a group of one-letter options containing any of `letters`.
 fn short(a: &str, letters: &str) -> bool {
     a.starts_with('-') && !a.starts_with("--") && a.contains(|c| letters.contains(c))

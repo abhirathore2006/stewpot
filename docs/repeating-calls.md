@@ -40,6 +40,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `schedule/create`, `agent/create` | Yes: a repeat would say that the name is taken | Done again; it may say that the name is taken |
 | `schedule/update`, `schedule/pause`, `schedule/resume` | Yes: a late repeat could undo a newer change | Done again |
 | `schedule/delete`, `agent/delete`, `session/delete`, `artifact/delete`, `memory/erase`, `board/remove`, `board/release`, `timer/cancel`, `task/cancel` | Yes: a repeat would fail although it worked, or remove a new one of the same name | Done again; it may say that there is nothing |
+| `untrusted/forget` | Yes: a late repeat could forget a file that was changed again since | Done again |
 | `artifact/publish` | Yes: a late repeat could publish what was taken offline since | Done again, with the same link |
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |
 | `mode/set`, `session/set_model`, `agent/set_leader`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register` | No: they set something to a value | Safe |

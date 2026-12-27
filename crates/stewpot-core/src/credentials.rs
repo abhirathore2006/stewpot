@@ -257,7 +257,7 @@ impl Asker {
         );
         self.clock.start();
         // As for a hook that asks: this is for the user, not for an agent that leads this one.
-        let said = crate::agent::ask_user(&self.rt, &self.s, &self.ask, &spec, (&action, Effect::Destructive), &summary, &input, (&reason, true), &self.end, false).await;
+        let said = crate::agent::ask_user(&self.rt, &self.s, &self.ask, &spec, (&action, Effect::Destructive), &summary, &input, (&reason, true, Some("it uses a credential".into())), &self.end, false).await;
         self.clock.stop();
         match said {
             Ok(Some(ApprovalDecision::AllowSession)) => {

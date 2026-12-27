@@ -16,14 +16,14 @@ code and its tests on 27 December 2026.
 | [SDKs](#sdks) | 11 | 0 | 7 | 1 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
-| [Sandbox and security](#sandbox-and-security) | 12 | 1 | 2 | 1 |
+| [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 16 | 0 | 6 | 11 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 18 | 2 | 7 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 18 | 2 | 7 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 3 | 0 | 4 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
@@ -38,7 +38,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 1 | 4 |
-| **All 371** | **226** | **16** | **90** | **39** |
+| **All 371** | **228** | **15** | **90** | **38** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,9 +55,8 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
-| 2 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 3 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 4 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 2 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
+| 3 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -227,7 +226,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `secrets::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
-| SEC-5 | Missing | Only memory records whether untrusted content was in the context |
+| SEC-5 | Built | `outside::an_allow_rule_does_not_cover_a_risky_call_after_outside_text`, `outside::subagents_get_it_and_give_it_back`, `outside::files_pass_it_on_until_the_user_forgets_them`, `outside::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `outside::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `outside::what_changes_during_a_wait_is_asked_about_again`, `outside::a_schedule_remembers_that_outside_text_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_outside_text`. Files are followed by name, and a cloned repository does not count: [outside-text.md](outside-text.md#what-this-does-not-do) |
 | SEC-6 | Built | `config::untrusted_projects_load_nothing`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
 | SEC-7 | Built | `plugins::install_load_tamper_disable`, `cli::hooks_of_a_project_are_approved_by_hand`. No signing |
 | SEC-8 | Built | `invariants::default_deny_holds_in_dangerous_mode`, `longrun::moved_state_folders_are_still_off_limits` |
@@ -424,7 +423,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-1 | Built | `schedule::cron_basics`, `schedule::when_and_intervals`, `schedule::named_zones_keep_the_local_time_when_clocks_change` |
 | SCH-2 | Built | `longrun::missed_runs_fire_once_after_a_restart` |
 | SCH-3 | Partial | Missed runs: `schedule::missed_run_policies`. Overlap: skip and queue can be chosen (`tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`), but no test has two runs overlap |
-| SCH-4 | Built, not tested | Fresh sessions are tested, resuming a named one is not |
+| SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `outside::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
 | SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |
 | SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
@@ -658,6 +657,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
 | copies | [crates/stewpot-core/tests/copies.rs](../crates/stewpot-core/tests/copies.rs) |
+| outside | [crates/stewpot-core/tests/outside.rs](../crates/stewpot-core/tests/outside.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |
 | backup | [crates/stewpot-core/src/backup.rs](../crates/stewpot-core/src/backup.rs) |

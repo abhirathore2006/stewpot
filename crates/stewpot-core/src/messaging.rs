@@ -63,6 +63,13 @@ struct Mail {
     from: String,
     text: String,
     hops: u32,
+    /// Outside text may be in it (SEC-5). Unknown for one kept before that was written down.
+    #[serde(default = "yes")]
+    outside: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Where a message went.
@@ -74,11 +81,13 @@ pub(crate) enum Posted {
 }
 
 /// Send a message to a session, or keep it when the session is stopped or open in another process.
-pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &str, from: &str, text: &str, hops: u32) -> Result<Posted, String> {
+/// `outside`: whether outside text may be in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &str, from: &str, text: &str, hops: u32, outside: bool) -> Result<Posted, String> {
     let client = crate::extras::system_client(owner, "message", vec![Scope::SendTurns]);
     let e = match crate::dispatch::live_session(rt, &client, &to.session_id).await {
         Ok(s) => {
-            crate::extras::deliver_and_wake(rt, &s, id, from, text, hops);
+            crate::extras::deliver_and_wake(rt, &s, id, from, text, hops, outside);
             return Ok(Posted::Delivered(s));
         }
         Err(e) => e,
@@ -92,7 +101,7 @@ pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &
     if all.iter().filter(|m| m.to == to.session_id).count() >= MAX_KEPT {
         return Err(format!("{MAX_KEPT} messages are already waiting for it"));
     }
-    all.push(Mail { to: to.session_id.clone(), id: id.into(), from: from.into(), text: text.into(), hops });
+    all.push(Mail { to: to.session_id.clone(), id: id.into(), from: from.into(), text: text.into(), hops, outside });
     store::put_json(&*rt.store, MAIL, &all).map_err(|e| e.to_string())?;
     drop(kept);
     Ok(Posted::Kept)
@@ -108,7 +117,7 @@ pub(crate) fn collect(rt: &Runtime, s: &Session) {
     let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return };
     // Into the log first: after a crash in between, the message ID stops a second delivery.
     for m in all.iter().filter(|m| mine(m)) {
-        crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops);
+        crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops, m.outside);
     }
     let _ = s.log.sync();
     all.retain(|m| !mine(m));
@@ -292,7 +301,7 @@ impl Tool for MessageTool {
         };
         let sent = if wait { format!("{text}{REPLY_HINT}") } else { text.to_string() };
         let (message_id, from) = (new_id("msg"), h.session.id.0.as_str());
-        match post(&h.rt, &owner, &target, &message_id, from, &sent, hops).await {
+        let other = match post(&h.rt, &owner, &target, &message_id, from, &sent, hops, h.session.has_outside()).await {
             Err(e) => return Ok(ToolResult::error(format!("Not sent: {e}"))),
             Ok(Posted::Kept) => return Ok(ToolResult::ok(format!("Message {message_id} is kept for {to}, who will get it later. No answer will come now."))),
             Ok(Posted::Delivered(s)) => {
@@ -300,14 +309,17 @@ impl Tool for MessageTool {
                 if paused {
                     return Ok(ToolResult::ok(format!("Message {message_id} delivered, but {to} is paused and will read it when it is resumed.")));
                 }
+                s
             }
-        }
+        };
         let Some(events) = &mut events else {
             return Ok(ToolResult::ok(format!("Message {message_id} delivered to {}.", target.session_id.0)));
         };
         let secs = input.get("wait_seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, MAX_WAIT);
         let seen_as = crate::extras::as_input(from, &sent);
-        Ok(match tokio::time::timeout(Duration::from_secs(secs), answer(events, &seen_as, APPROVAL_WAIT.min(Duration::from_secs(secs) / 2))).await {
+        let said = tokio::time::timeout(Duration::from_secs(secs), answer(events, &seen_as, APPROVAL_WAIT.min(Duration::from_secs(secs) / 2))).await;
+        h.session.heard(&other);
+        Ok(match said {
             // The words of another session, not of the user.
             Ok(a) => ToolResult::ok(crate::context::label_untrusted("other_session", &a)),
             Err(_) => ToolResult::ok(format!("No answer after {secs} seconds. {to} has the message and may still act on it.")),

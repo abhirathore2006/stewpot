@@ -578,6 +578,12 @@ impl Tool for SkillTool {
             );
         }
         let untrusted = origin_is_untrusted(&skill.info.origin);
+        if let Some(s) = self.link.get() {
+            let changed = || crate::outside::Files::load(&*s.store).cover(&skill.file);
+            if untrusted || changed() {
+                s.mark(stewpot_protocol::OutsideKind::Skill, &skill.info.name);
+            }
+        }
         let mut out = String::new();
         if untrusted {
             out.push_str(&format!(

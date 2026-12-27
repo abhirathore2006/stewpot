@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Result};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
-use stewpot_protocol::{MatcherSpec, Mode, RuleSpec, ScheduleInfo, ScheduleListResult, ScheduleSpec};
+use stewpot_protocol::{AfterUntrusted, MatcherSpec, Mode, RuleSpec, ScheduleInfo, ScheduleListResult, ScheduleSpec};
 
 use crate::tui::clean;
 use crate::{run, setup, Common};
@@ -97,6 +97,10 @@ struct How {
     /// path:PATH or host:NAME. Repeat it for more; "none" removes the rules.
     #[arg(long, value_name = "RULE")]
     allow: Vec<String>,
+    /// How strict runs are after they read text from outside: review or ask (default: what
+    /// config.toml says). A change can only make it stricter.
+    #[arg(long, value_parser = ["off", "review", "ask"])]
+    after_untrusted: Option<String>,
     /// What runs may never do, written like --allow. What you deny in config.toml holds anyway.
     #[arg(long, value_name = "RULE")]
     deny: Vec<String>,
@@ -121,7 +125,7 @@ fn rules(given: &[String]) -> Result<Vec<RuleSpec>> {
             "host" => MatcherSpec::Host { host: what },
             _ => bail!("{kind:?} is not a kind of rule; use tool, command, read, write, path or host"),
         };
-        Ok(RuleSpec { id: format!("schedule.{}", i + 1), matcher })
+        Ok(RuleSpec { id: format!("schedule.{}", i + 1), after_untrusted: false, matcher })
     };
     given.iter().enumerate().map(one).collect()
 }
@@ -264,6 +268,9 @@ impl How {
         if !self.allow.is_empty() {
             spec.allow = rules(&self.allow)?;
         }
+        if let Some(v) = self.after_untrusted {
+            spec.after_untrusted = Some(serde_json::from_value(json!(v))?);
+        }
         if !self.deny.is_empty() {
             spec.deny = rules(&self.deny)?;
         }
@@ -315,7 +322,14 @@ fn show(i: &ScheduleInfo) {
             println!("    {what} {}", rule(r));
         }
     }
+    if let Some(v) = &s.after_untrusted {
+        println!("    outside  {}", match v { AfterUntrusted::Ask => "after text from outside, risky calls ask you", AfterUntrusted::Review => "after text from outside, risky calls are reviewed", AfterUntrusted::Off => "text from outside changes nothing" });
+    }
     println!("    made by  {}", clean(&i.created_by));
+    if !i.untrusted.is_empty() {
+        let from: Vec<String> = i.untrusted.iter().map(|o| clean(&o.to_string())).collect();
+        println!("    careful  text from outside may be behind it: {}. Its runs count as having read some.", from.join("; "));
+    }
     if i.history.is_empty() {
         println!("    has not run yet");
     }
@@ -373,7 +387,8 @@ pub async fn main(common: &Common, cmd: ScheduleCmd) -> Result<()> {
                 println!("There are no schedules.");
             } else {
                 for i in &all {
-                    println!("{:<16} {}; {}", clean(&i.spec.name), when(&i.spec), next(i));
+                    let outside = if i.untrusted.is_empty() { "" } else { "; text from outside may be behind it" };
+                    println!("{:<16} {}; {}{outside}", clean(&i.spec.name), when(&i.spec), next(i));
                 }
             }
         }

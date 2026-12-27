@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
+    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
 };
 
 use crate::confine::{AllowToml, Loaded, Whose};
@@ -364,6 +364,10 @@ pub struct ConfigFile {
     /// Send every call in auto mode to the reviewer. Any layer may turn this on.
     #[serde(default)]
     pub review_all: bool,
+    /// What happens to risky calls after outside text was read (SEC-5). Nobody goes below what the
+    /// system file says, and a project can only make it stricter.
+    #[serde(default)]
+    pub after_untrusted: Option<AfterUntrusted>,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -500,6 +504,10 @@ pub struct LoadedConfig {
     pub reviewer_model: Option<String>,
     /// Whether auto mode reviews every call.
     pub review_all: bool,
+    /// What happens to risky calls after outside text was read.
+    pub after_untrusted: AfterUntrusted,
+    /// The administrator's word on that. Nothing goes below it.
+    pub after_untrusted_floor: AfterUntrusted,
     /// Guidance for the reviewer, one entry per layer.
     pub reviewer_guidance: Vec<String>,
     /// Compaction model.
@@ -536,6 +544,8 @@ pub struct LoadedConfig {
     pub limit_caps: LimitsToml,
     /// Instruction texts with their origin label.
     pub instructions: Vec<(String, String)>,
+    /// The files those came from, and those with a project's configuration.
+    pub instruction_files: Vec<PathBuf>,
     /// Subagents.
     pub agents: BTreeMap<String, AgentDef>,
     /// Loaded items, for config/explain.
@@ -591,7 +601,8 @@ pub fn rule_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> p
         MatcherSpec::Host { host } => Matcher::Host(expand_host_scope(host)),
         MatcherSpec::Mcp { server, tool } => Matcher::Mcp { server: server.clone(), tool: tool.clone() },
     };
-    policy::Rule::new(spec.id.clone(), layer, m)
+    let rule = policy::Rule::new(spec.id.clone(), layer, m);
+    if spec.after_untrusted { rule.also_after_untrusted() } else { rule }
 }
 
 /// Trusted project roots, stored in `<data_dir>/trusted.json` (SEC-6).
@@ -647,7 +658,7 @@ pub struct Loader<'a> {
 impl Loader<'_> {
     /// Load every named source. Errors in one file are reported, not fatal.
     pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
-        let mut out = LoadedConfig::default();
+        let mut out = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
         let trust = Trust::new(self.data_dir);
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
         if wants_user {
@@ -660,7 +671,7 @@ impl Loader<'_> {
         if !wants_user {
             // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.
             // Nothing that loosens comes along.
-            let mut rest = LoadedConfig::default();
+            let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
             if let Some(sys) = &self.system_path {
                 self.load_file(&mut rest, sys, policy::Layer::System, FlagSource::System, "system");
             }
@@ -671,6 +682,10 @@ impl Loader<'_> {
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;
             out.review_all = rest.review_all;
+            // What the user made stricter is a limit like the others.
+            let users = Some(rest.after_untrusted).filter(|v| *v > AfterUntrusted::default());
+            out.after_untrusted_floor = rest.after_untrusted_floor.max(users.unwrap_or(AfterUntrusted::Off));
+            out.after_untrusted = rest.after_untrusted.max(out.after_untrusted);
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
         }
@@ -735,6 +750,10 @@ impl Loader<'_> {
         };
         out.items.push(item("config", &path.display().to_string(), origin, None));
         let weak = matches!(layer, policy::Layer::Project | policy::Layer::Imported);
+        if weak {
+            // It describes subagents to the model, and says what they are told.
+            out.instruction_files.push(crate::paths::normalize(path));
+        }
         if let Some(m) = cfg.model {
             if !weak {
                 out.model = Some(m);
@@ -746,6 +765,17 @@ impl Loader<'_> {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
         out.review_all |= cfg.review_all;
+        if let Some(v) = cfg.after_untrusted {
+            if layer == policy::Layer::System {
+                out.after_untrusted_floor = v;
+            }
+            let least = if weak { out.after_untrusted } else { out.after_untrusted_floor };
+            out.after_untrusted = v.max(least);
+            if v < least {
+                let why = if weak { "project config can only make this stricter" } else { "the administrator set a stricter one" };
+                out.skipped.push(item("after_untrusted", &format!("{v:?}").to_lowercase(), origin, Some(why.into())));
+            }
+        }
         out.own_copy |= cfg.own_copy;
         match layer {
             policy::Layer::User => out.limits = cfg.limits,
@@ -808,6 +838,9 @@ impl Loader<'_> {
             if layer == policy::Layer::Imported {
                 out.skipped.push(item("allow_rule", &r.id, origin, Some("imported config cannot add allow rules".into())));
                 continue;
+            }
+            if r.after_untrusted && weak {
+                out.skipped.push(item("allow_rule", &r.id, origin, Some("after_untrusted in a project's rule does not count; the rule itself does".into())));
             }
             out.allow.push(rule_from_spec(r, layer, self.env));
             out.items.push(item("allow_rule", &r.id, origin, None));
@@ -888,11 +921,60 @@ pub fn load_instructions(out: &mut LoadedConfig, path: &Path, origin: &str) {
     }
     out.items.push(item("instructions", &path.display().to_string(), origin, note));
     out.instructions.push((origin.to_string(), text));
+    out.instruction_files.push(crate::paths::normalize(path));
+}
+
+impl LoadedConfig {
+    /// What a client chose for its session. It cannot go below what the administrator set.
+    pub(crate) fn choose_after_untrusted(&mut self, v: AfterUntrusted) {
+        self.after_untrusted = v.max(self.after_untrusted_floor);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The administrator's value is the least there is, for the user's file, a project and a client.
+    #[test]
+    fn nobody_goes_below_what_the_administrator_set_for_outside_text() {
+        use AfterUntrusted::{Ask, Off, Review};
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let system = dir.path().join("system.toml");
+        let file = |p: &Path, v: Option<&str>| std::fs::write(p, v.map(|v| format!("after_untrusted = \"{v}\"\n")).unwrap_or_default()).unwrap();
+        let every = [ConfigSource::User, ConfigSource::Project];
+        let limits = [ConfigSource::UserLimits];
+        for (admin, user, project, client, sources, want) in [
+            (None, None, None, None, &every[..], Review),
+            (None, Some("off"), None, None, &every[..], Off),
+            (None, Some("off"), Some("ask"), None, &every[..], Ask),
+            (None, Some("ask"), Some("off"), None, &every[..], Ask),
+            (None, Some("ask"), None, Some(Off), &every[..], Off),
+            (Some("ask"), Some("off"), Some("off"), Some(Off), &every[..], Ask),
+            (Some("review"), Some("off"), Some("off"), Some(Off), &every[..], Review),
+            (Some("off"), Some("ask"), None, None, &every[..], Ask),
+            // An adapter reads only the limits of the user, never what loosens.
+            (None, Some("ask"), None, None, &limits[..], Ask),
+            (None, Some("off"), None, None, &limits[..], Review),
+            (None, Some("ask"), None, Some(Review), &limits[..], Ask),
+            (None, None, None, Some(Off), &limits[..], Off),
+            (Some("ask"), None, None, Some(Off), &limits[..], Ask),
+            (Some("ask"), None, None, Some(Off), &[], Ask),
+        ] {
+            file(&system, admin);
+            file(&dir.path().join("config.toml"), user);
+            file(&ws.join(".stewpot/config.toml"), project);
+            let e = env(&ws);
+            let mut out = Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(sources);
+            if let Some(c) = client {
+                out.choose_after_untrusted(c);
+            }
+            assert_eq!(out.after_untrusted, want, "{admin:?} {user:?} {project:?} {client:?} {sources:?}");
+        }
+    }
 
     fn env(ws: &Path) -> PlanEnv {
         PlanEnv { workspace: ws.to_path_buf(), scratch: ws.join(".scratch"), home: PathBuf::from("/home/u") }

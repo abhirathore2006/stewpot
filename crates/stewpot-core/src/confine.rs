@@ -566,6 +566,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         network,
         credentials: None,
         refused: Some(Refused::default()),
+        reached: None,
         limits: ResourceLimits::default(),
     };
     crate::copies::protect(&mut profile, around.deny);

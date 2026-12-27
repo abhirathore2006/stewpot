@@ -195,12 +195,27 @@ pub struct Rule {
     pub layer: Layer,
     /// Condition.
     pub matcher: Matcher,
+    /// For an allow rule: it also counts for a risky call after outside text was read (SEC-5).
+    /// Only the user's side may say so, see [`Rule::also_after_untrusted`].
+    after_untrusted: bool,
 }
 
 impl Rule {
     /// Build a rule.
     pub fn new(id: impl Into<String>, layer: Layer, matcher: Matcher) -> Self {
-        Rule { id: id.into(), layer, matcher }
+        Rule { id: id.into(), layer, matcher, after_untrusted: false }
+    }
+
+    /// Let an allow rule count for risky calls after outside text was read. Rules of a project or of
+    /// imported configuration cannot say this, and stay as they are.
+    pub fn also_after_untrusted(mut self) -> Self {
+        self.after_untrusted = matches!(self.layer, Layer::System | Layer::User | Layer::Session);
+        self
+    }
+
+    /// Whether it counts for risky calls after outside text was read.
+    pub fn after_untrusted(&self) -> bool {
+        self.after_untrusted
     }
 }
 
@@ -286,14 +301,19 @@ impl AllowList {
     /// needs a command rule for each one, and any other call needs a rule for every
     /// path and host it touches. So allowing `git` does not allow `git status; rm x`.
     pub fn first_match(&self, a: &Action) -> Option<&Rule> {
-        let whole = |r: &&Rule| matches!(r.matcher, Matcher::Tool(_) | Matcher::Mcp { .. }) && r.matcher.matches(a);
+        self.first_match_where(a, |_| true)
+    }
+
+    /// [`Self::first_match`], as if the list held only the rules for which `counts` is true.
+    pub(crate) fn first_match_where(&self, a: &Action, counts: impl Fn(&Rule) -> bool) -> Option<&Rule> {
+        let whole = |r: &&Rule| counts(r) && matches!(r.matcher, Matcher::Tool(_) | Matcher::Mcp { .. }) && r.matcher.matches(a);
         if let Some(r) = self.rules.iter().find(whole) {
             return Some(r);
         }
         if a.mcp.is_some() {
             return None;
         }
-        let find = |f: &dyn Fn(&Matcher) -> bool| self.rules.iter().find(|r| f(&r.matcher));
+        let find = |f: &dyn Fn(&Matcher) -> bool| self.rules.iter().find(|r| counts(r) && f(&r.matcher));
         let mut parts: Vec<Option<&Rule>> = vec![];
         if a.pipelines.is_empty() {
             for x in &a.reads {
