@@ -1035,6 +1035,114 @@
       ],
       "type": "object"
     },
+    "CheckMoment": {
+      "description": "Why checks ran.",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "The agent wants to end a turn in which files changed.",
+          "type": "string"
+        },
+        {
+          "const": "edit",
+          "description": "The agent just changed files that the check is about.",
+          "type": "string"
+        },
+        {
+          "const": "before",
+          "description": "Before the first change of the session, to know what failed already.",
+          "type": "string"
+        }
+      ]
+    },
+    "CheckOutcome": {
+      "description": "How a check ended.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "Its command ended with 0.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Its command ended with another code, or was ended for going over a limit of memory or size.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "It took too long and was ended.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "It was not run, because a rule closes what it does.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "The turn was interrupted.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "It could not run.",
+          "type": "string"
+        }
+      ]
+    },
+    "CheckResult": {
+      "description": "One check that ran.",
+      "properties": {
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "How long it ran, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "description": "The exit code, if the command ended by itself.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failed_before": {
+          "description": "It failed before the agent changed anything in this session, and has not passed since. Only\nknown for checks that run before the first change too.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name in the configuration.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it was refused or could not run, or what was different about this run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome",
+          "description": "How it ended."
+        },
+        "output": {
+          "description": "The end of what it printed. Empty when it passed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command",
+        "outcome",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
     "ClientCapabilities": {
       "description": "What a client can do.",
       "properties": {
@@ -3019,6 +3127,76 @@
             "type",
             "at",
             "results"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Checks of the project start to run (CHK-4).",
+          "properties": {
+            "names": {
+              "description": "Their names.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "checks.started",
+              "type": "string"
+            },
+            "when": {
+              "$ref": "#/$defs/CheckMoment",
+              "description": "Why now."
+            }
+          },
+          "required": [
+            "type",
+            "when",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`\nin a turn says what is known about the files as the agent left them.",
+          "properties": {
+            "definitions": {
+              "description": "Files that decide what the checks do, and that changed in this session.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "going_on": {
+              "description": "The agent was told, and goes on.",
+              "type": "boolean"
+            },
+            "not_checked": {
+              "description": "Why no check ran, or not all.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "results": {
+              "default": [],
+              "description": "How each ended. One that no file changed for since it last ran keeps that result.",
+              "items": {
+                "$ref": "#/$defs/CheckResult"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "checks.finished",
+              "type": "string"
+            },
+            "when": {
+              "$ref": "#/$defs/CheckMoment",
+              "description": "Why they ran."
+            }
+          },
+          "required": [
+            "type",
+            "when"
           ],
           "type": "object"
         },
@@ -7015,6 +7193,13 @@
             "null"
           ]
         },
+        "skip_checks": {
+          "description": "Names of the project's checks that this session does without, or `*` for all (CHK-1).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "system_prompt": {
           "description": "Extra system prompt text appended to the built-in one.",
           "type": [
@@ -8537,6 +8722,8 @@
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "checks.started",
+    "checks.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -8667,6 +8854,14 @@
       "default": true,
       "description": "Snapshot files before edits and allow rewind",
       "name": "checkpoints",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Run the project's own checks before the agent is done",
+      "name": "checks",
       "owner": "core",
       "remove_by": "1.0",
       "stage": "beta"

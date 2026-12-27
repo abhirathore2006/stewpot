@@ -149,6 +149,8 @@ pub struct Live {
     pub waiting_since: Option<std::time::Instant>,
     /// See `waiting_since`.
     pub waited: std::time::Duration,
+    /// When the turn began and how long it may take, if there is a limit. `waited` does not count.
+    pub time: Option<(std::time::Instant, std::time::Duration)>,
     /// Outside tools found by a search or already used, shown to the model (TOOL-12).
     pub loaded: std::collections::BTreeSet<String>,
     /// Hooks for its start have not run since it was opened; true when it was resumed.
@@ -323,6 +325,8 @@ pub struct Session {
     pub(crate) around_tasks: Mutex<HashMap<String, crate::checkpoint::Around>>,
     /// Held while a checkpoint is written.
     pub(crate) recording: Mutex<()>,
+    /// The checks that say what failed before the first change have had their moment.
+    pub(crate) looked_before: std::sync::atomic::AtomicBool,
     /// Keeps the copy it works in from being removed, until the session is closed.
     pub(crate) copy: Mutex<Option<std::fs::File>>,
     /// The record it answers from, when it is a replay.
@@ -422,78 +426,7 @@ pub fn select_tools(
 impl Session {
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4).
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
-        let live = lock(&self.live);
-        let decl = &spec.capabilities;
-        let mut write_roots: Vec<PathBuf> = vec![];
-        for s in &decl.fs_write {
-            if let policy::PathPattern::Under(p) = expand_path_scope(s, &self.env) {
-                write_roots.push(PathBuf::from(p));
-            }
-        }
-        for extra in &self.cfg.write_roots {
-            if let policy::PathPattern::Under(p) = expand_path_scope(extra, &self.env) {
-                if decl.fs_write.iter().any(|s| s == "workspace") {
-                    write_roots.push(PathBuf::from(p));
-                }
-            }
-        }
-        let mut deny_paths = vec![];
-        for r in live.deny_rules.iter().filter(|r| crate::copies::guards(r).is_none()) {
-            if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
-                match p {
-                    policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => deny_paths.push(PathBuf::from(d)),
-                    // In `denied`, with the hosts.
-                    policy::PathPattern::Glob(_) => {}
-                }
-            }
-        }
-        let allowed_hosts: Vec<String> = decl
-            .network
-            .iter()
-            .filter(|h| {
-                self.cfg.network.iter().any(|a| a == "*" || *a == **h)
-                    || spec.kind == ToolKind::Mcp
-                    || spec.kind == ToolKind::Command && !self.cfg.network.is_empty()
-            })
-            .cloned()
-            .collect();
-        let network = if decl.network.is_empty() {
-            if self.cfg.network.is_empty() {
-                NetworkAccess::None
-            } else if self.cfg.network.iter().any(|h| h == "*") {
-                NetworkAccess::Any
-            } else {
-                // Shell commands may reach the configured allowlist (SBX-3).
-                if spec.capabilities.exec.allowed {
-                    NetworkAccess::Hosts(self.cfg.network.clone())
-                } else {
-                    NetworkAccess::None
-                }
-            }
-        } else if allowed_hosts.iter().any(|h| h == "*") {
-            NetworkAccess::Any
-        } else {
-            NetworkAccess::Hosts(allowed_hosts)
-        };
-        let mut profile = SandboxProfile {
-            read_roots: vec![],
-            write_roots,
-            deny_paths,
-            denied: crate::denied::Denied::new(&live.deny_rules),
-            network,
-            credentials: None,
-            exceptions: vec![],
-            refused: None,
-            reached: None,
-            limits: ResourceLimits {
-                wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
-                max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
-                scratch: Some(self.pad.clone()),
-                ..self.cfg.command_limits()
-            },
-        };
-        crate::copies::protect(&mut profile, &live.deny_rules);
-        profile
+        profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, Some(self.pad.clone()), spec)
     }
 
     /// Current description.
@@ -702,6 +635,81 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
         Origin::ImportedConfig => policy::Origin::ImportedConfig,
         Origin::Trigger => policy::Origin::Message,
     }
+}
+
+/// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).
+pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pad: Option<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
+    let decl = &spec.capabilities;
+    let mut write_roots: Vec<PathBuf> = vec![];
+    for s in &decl.fs_write {
+        if let policy::PathPattern::Under(p) = expand_path_scope(s, env) {
+            write_roots.push(PathBuf::from(p));
+        }
+    }
+    for extra in &cfg.write_roots {
+        if let policy::PathPattern::Under(p) = expand_path_scope(extra, env) {
+            if decl.fs_write.iter().any(|s| s == "workspace") {
+                write_roots.push(PathBuf::from(p));
+            }
+        }
+    }
+    let mut deny_paths = vec![];
+    for r in deny_rules.iter().filter(|r| crate::copies::guards(r).is_none()) {
+        if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
+            match p {
+                policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => deny_paths.push(PathBuf::from(d)),
+                // In `denied`, with the hosts.
+                policy::PathPattern::Glob(_) => {}
+            }
+        }
+    }
+    let allowed_hosts: Vec<String> = decl
+        .network
+        .iter()
+        .filter(|h| {
+            cfg.network.iter().any(|a| a == "*" || *a == **h)
+                || spec.kind == ToolKind::Mcp
+                || spec.kind == ToolKind::Command && !cfg.network.is_empty()
+        })
+        .cloned()
+        .collect();
+    let network = if decl.network.is_empty() {
+        if cfg.network.is_empty() {
+            NetworkAccess::None
+        } else if cfg.network.iter().any(|h| h == "*") {
+            NetworkAccess::Any
+        } else {
+            // Shell commands may reach the configured allowlist (SBX-3).
+            if spec.capabilities.exec.allowed {
+                NetworkAccess::Hosts(cfg.network.clone())
+            } else {
+                NetworkAccess::None
+            }
+        }
+    } else if allowed_hosts.iter().any(|h| h == "*") {
+        NetworkAccess::Any
+    } else {
+        NetworkAccess::Hosts(allowed_hosts)
+    };
+    let mut profile = SandboxProfile {
+        read_roots: vec![],
+        write_roots,
+        deny_paths,
+        denied: crate::denied::Denied::new(deny_rules),
+        network,
+        credentials: None,
+        exceptions: vec![],
+        refused: None,
+        reached: None,
+        limits: ResourceLimits {
+            wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
+            max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
+            scratch: pad,
+            ..cfg.command_limits()
+        },
+    };
+    crate::copies::protect(&mut profile, deny_rules);
+    profile
 }
 
 /// How a session is being opened.
@@ -1006,6 +1014,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             rejection_count: 0,
             waiting_since: None,
             waited: Default::default(),
+            time: None,
             loaded: Default::default(),
             fresh: Some(resumed),
             typed: false,
@@ -1028,6 +1037,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         seen: Default::default(),
         around_tasks: Default::default(),
         recording: Default::default(),
+        looked_before: Default::default(),
         replay,
         copy: Mutex::new(entered.map(|e| e.held)),
         meta: Mutex::new(meta.clone()),

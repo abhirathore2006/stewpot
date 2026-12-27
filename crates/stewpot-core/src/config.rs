@@ -500,6 +500,9 @@ pub struct ConfigFile {
     /// Checks of what goes in and out (GRD-1).
     #[serde(default)]
     pub guardrails: GuardrailsSpec,
+    /// The project's own checks, which run before an agent is done (CHK-1).
+    #[serde(default)]
+    pub checks: crate::checks::ChecksToml,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -637,7 +640,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -678,6 +681,8 @@ pub struct LoadedConfig {
     pub masking: Rules,
     /// Checks of what goes in and out.
     pub guardrails: Guards,
+    /// The project's own checks.
+    pub checks: crate::checks::Checks,
     /// The administrator's part of that. Nothing goes below it.
     pub masking_floor: Rules,
     /// What is wrong with rules for safety. A session does not start with them left out.
@@ -865,6 +870,9 @@ impl Loader<'_> {
             }
             // They only make things stricter, so all that were read count.
             out.guardrails = rest.guardrails;
+            // Checks run programs, so only those come along that the administrator insists on.
+            rest.checks.only(|name| self.admin.locked(&format!("checks.{name}")));
+            out.checks = rest.checks;
             out.unsafe_config = rest.unsafe_config;
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.broken = rest.broken;
@@ -1022,6 +1030,13 @@ impl Loader<'_> {
             if layer == policy::Layer::System {
                 let _ = out.masking_floor.add(&cfg.masking, MaskLayer::Administrator);
             }
+        }
+        for (name, def) in &cfg.checks.each {
+            out.items.push(item("check", name, origin, (!def.enabled).then(|| "turned off".into())));
+        }
+        for (name, why) in out.checks.add(cfg.checks, origin, weak) {
+            out.items.retain(|i| i.kind != "check" || i.name != name || i.origin != origin);
+            out.skipped.push(item("check", &name, origin, Some(why)));
         }
         out.own_copy |= cfg.own_copy;
         match layer {

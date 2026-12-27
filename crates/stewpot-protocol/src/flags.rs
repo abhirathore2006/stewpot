@@ -83,6 +83,7 @@ pub fn registry() -> Vec<FlagDef> {
         def("timers", "Agent timers", Beta, true),
         def("schedules", "Schedules in service mode", Beta, true),
         def("checkpoints", "Snapshot files before edits and allow rewind", Beta, true),
+        def("checks", "Run the project's own checks before the agent is done", Beta, true),
         def("adapters.acp", "ACP server adapter", Experimental, false),
         def("adapters.a2a", "A2A adapter", Experimental, false),
         def("adapters.ag_ui", "AG-UI event adapter", Experimental, false),

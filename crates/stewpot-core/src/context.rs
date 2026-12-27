@@ -137,7 +137,12 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 }
                 push_user(&mut msgs, ContentBlock::text(format!("[{text}]")));
             }
-            _ => {}
+            k => {
+                if let Some(t) = crate::checks::for_context(k) {
+                    close_open(&mut msgs, &mut open_calls);
+                    push_user(&mut msgs, ContentBlock::text(t));
+                }
+            }
         }
     }
     // A trailing assistant message with unanswered calls means a crash mid-call (STB-2).

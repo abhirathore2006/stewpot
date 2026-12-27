@@ -291,6 +291,9 @@ pub struct SessionCreateParams {
     /// Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardrails: Option<crate::guardrails::GuardrailsSpec>,
+    /// Names of the project's checks that this session does without, or `*` for all (CHK-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_checks: Vec<String>,
     /// Somebody other than the user writes the turns, such as another company's agent. The session
     /// then counts as having read outside text from its start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

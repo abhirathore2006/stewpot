@@ -551,6 +551,56 @@ class CapabilityDecl(_CapabilityDeclOptional):
     effect: Effect
 
 
+# Why checks ran.
+CheckMoment = Literal[
+    "done",  # The agent wants to end a turn in which files changed.
+    "edit",  # The agent just changed files that the check is about.
+    "before",  # Before the first change of the session, to know what failed already.
+]
+
+
+# How a check ended.
+CheckOutcome = Literal[
+    "passed",  # Its command ended with 0.
+    "failed",  # Its command ended with another code, or was ended for going over a limit of memory or size.
+    "timeout",  # It took too long and was ended.
+    "refused",  # It was not run, because a rule closes what it does.
+    "cancelled",  # The turn was interrupted.
+    "error",  # It could not run.
+]
+
+
+class _CheckResultOptional(TypedDict, total=False):
+    #: The exit code, if the command ended by itself.
+    exit_code: Optional[int]
+
+    #: It failed before the agent changed anything in this session, and has not passed since. Only
+    #: known for checks that run before the first change too.
+    failed_before: bool
+
+    #: Why it was refused or could not run, or what was different about this run.
+    note: Optional[str]
+
+    #: The end of what it printed. Empty when it passed.
+    output: str
+
+
+class CheckResult(_CheckResultOptional):
+    """One check that ran."""
+
+    #: Its name in the configuration.
+    name: str
+
+    #: The command.
+    command: str
+
+    #: How it ended.
+    outcome: CheckOutcome
+
+    #: How long it ran, in milliseconds.
+    duration_ms: int
+
+
 class ClientCapabilities(TypedDict, total=False):
     """What a client can do."""
 
@@ -1649,6 +1699,43 @@ class EventGuardrailChecked(EventBase, _EventGuardrailCheckedOptional):
     results: List[GuardResult]
 
 
+class EventChecksStarted(EventBase):
+    """Checks of the project start to run (CHK-4)."""
+
+    type: Literal["checks.started"]
+
+    #: Why now.
+    when: CheckMoment
+
+    #: Their names.
+    names: List[str]
+
+
+class _EventChecksFinishedOptional(TypedDict, total=False):
+    #: Files that decide what the checks do, and that changed in this session.
+    definitions: List[str]
+
+    #: The agent was told, and goes on.
+    going_on: bool
+
+    #: Why no check ran, or not all.
+    not_checked: Optional[str]
+
+    #: How each ended. One that no file changed for since it last ran keeps that result.
+    results: List[CheckResult]
+
+
+class EventChecksFinished(EventBase, _EventChecksFinishedOptional):
+    """Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`
+    in a turn says what is known about the files as the agent left them.
+    """
+
+    type: Literal["checks.finished"]
+
+    #: Why they ran.
+    when: CheckMoment
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1858,6 +1945,8 @@ Event = Union[
     "EventNetworkRefused",
     "EventSensitiveFound",
     "EventGuardrailChecked",
+    "EventChecksStarted",
+    "EventChecksFinished",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -3596,6 +3685,9 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: to the session's model.
     reviewer_model: Optional[str]
 
+    #: Names of the project's checks that this session does without, or `*` for all (CHK-1).
+    skip_checks: List[str]
+
     #: Extra system prompt text appended to the built-in one.
     system_prompt: Optional[str]
 
@@ -4384,6 +4476,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "checks.started",
+    "checks.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -4433,6 +4527,8 @@ EventType = Literal[
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "checks.started",
+    "checks.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",
