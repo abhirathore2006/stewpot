@@ -80,7 +80,7 @@ Every event carries: session ID, sequence number, timestamp, type, the turn and 
 - Model: model.delta, model.message, usage.updated
 - Tools: tool.requested, tool.started, tool.output, tool.finished, file.changed
 - Policy: policy.decided, approval.requested, approval.resolved, mode.changed
-- Extensions: hook.ran, skill.loaded
+- Extensions: hook.ran, skill.loaded, checks.started, checks.finished
 - Context: context.compacted, checkpoint.created
 - Background: task.updated, message.received, subagent.started, subagent.finished
 - UI: ui.block (a typed payload such as A2UI or MCP Apps content)
@@ -581,6 +581,18 @@ Rules decide which calls may run (POL). Guardrails look at the content: what goe
 |GRD-3 |A guardrail MUST be able to refuse, ask a person, hide the found part, or only report. One that fails MUST count as refusing, unless it only reports. |
 |GRD-4 |The administrator's guardrails MUST hold for every session, and nobody below may loosen them. A project MAY only add stricter ones. |
 |GRD-5 |Every decision of a guardrail MUST be in the log with its name. A command MUST try guardrails on a text or a past session without running anything. |
+
+## Project checks
+What a project has to find its own mistakes: format, types, lint, tests.
+|ID |Requirement |
+|CHK-1 |Checks MUST be configurable by the administrator, the user and a trusted project. Each MUST be possible to turn off, for good and for one session. |
+|CHK-2 |A check of a project MUST need the same trust as its hooks, and MUST NOT replace one of the user or the administrator. What the administrator locked MUST run. |
+|CHK-3 |Checks MUST run in the session's folder and sandbox, with its deny rules, network rules, masking and limits. An interrupt MUST end them. |
+|CHK-4 |When an agent wants to end a turn in which files changed, the checks for these files MUST run. Without changes and in plan mode none may run. |
+|CHK-5 |How each ended MUST be an event with name, command, outcome, time and output, and MUST be shown at the end of the turn. When files changed and nothing was checked, that MUST be said. |
+|CHK-6 |A command MUST list the checks of a folder and suggest some from what the project has, without running or adding any. Another MUST run them. |
+|CHK-7 |What fails MUST go back to the agent as data, for a limited number of rounds without progress. One that failed before the agent's changes MUST NOT be blamed on it when that is known. |
+|CHK-8 |When files that decide what the checks do changed in the session, the result MUST name them. |
 
 ## Network control
 The sandbox closes the network to commands (SBX-3, SBX-5). This is about one policy for every way out.

@@ -57,6 +57,7 @@ PAGES = [
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
         ("outside-text.md", "Text from outside", "docs/outside-text.md"),
+        ("checks.md", "Project checks", "docs/checks.md"),
         ("guardrails.md", "Guardrails", "docs/guardrails.md"),
         ("masking.md", "Hiding sensitive information", "docs/masking.md"),
         ("replay.md", "Replay with changes", "docs/replay.md"),

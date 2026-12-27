@@ -78,6 +78,8 @@ Hooks see Stewpot's tools under the names they know. A matcher can use any name 
 Paths are absolute. A tool that replaces a built-in one keeps its own name and input, and a matcher for the built-in one
 fits it.
 
+To run the project's tests or linter before an agent is done, use [checks](checks.md): they show you how each ended.
+
 ### Input and output
 
 A hook gets `session_id`, `cwd`, `hook_event_name`, `permission_mode`, `model`, `turn_id`, `scratchpad_dir`, for a subagent

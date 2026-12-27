@@ -10,7 +10,7 @@ on X only as search results.
 | | What | Why | Stewpot today |
 | --- | --- | --- | --- |
 | 1 | A change can be reviewed before it is approved: a real diff, open, on every screen | [239 votes](https://github.com/anthropics/claude-code/issues/33932) and [247](https://github.com/openai/codex/issues/2998) | In the terminal. In the web app only for copies; others are JSON |
-| 2 | The project's own checks (tests, types, lint) run before an agent says it is done, and the answer shows what ran | In the survey 48 % trust AI when they can easily validate the answers | A `Stop` hook can do it, if you write one |
+| 2 | The project's own checks (tests, types, lint) run before an agent says it is done, and the answer shows what ran | In the survey 48 % trust AI when they can easily validate the answers | [Built](checks.md). The terminal, the web app and SDKs show what ran. Schedules and editors run none yet |
 | 3 | Language servers: errors after an edit, definitions, uses | [519 votes](https://github.com/openai/codex/issues/8745), the most wanted in Codex | None |
 | 4 | Review of all changes of a session: by file, comments on lines that go back to the agent, then commit or open a pull request | The two issues above; [commits by line, 168](https://github.com/zed-industries/zed/issues/45295) | Files can be picked from a copy. No comments, commit or pull request |
 | 5 | Pictures and PDFs in a request, by paste or drop | [199 votes](https://github.com/openai/codex/issues/1797) for PDFs | Models can take pictures, but no screen lets you add one |
