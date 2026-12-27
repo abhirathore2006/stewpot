@@ -477,3 +477,25 @@ async fn a_change_that_is_shown_before_it_is_made_keeps_values_hidden() {
     let raw = std::fs::read(h.ws("c.txt")).unwrap();
     assert!(!stewpot_core::ids::sha256_hex(&raw).starts_with(p["state"].as_str().unwrap()));
 }
+
+/// A file can have a name that is to be hidden. It is hidden there too, also when the edit would fail.
+#[tokio::test]
+async fn a_preview_hides_what_is_in_the_name_of_a_file() {
+    let mut h = harness(ALL);
+    std::fs::write(h.ws(MAIL), "one\n").unwrap();
+    let id = h.open(json!({"allow": []})).await.unwrap();
+    let edit = |old: &str| call("core__edit", json!({"path": MAIL, "old_string": old, "new_string": "two"}));
+    *h.model.steps.lock().unwrap() = vec![edit("one"), edit("not there")];
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    for _ in 0..2 {
+        let request = loop {
+            let n = tokio::time::timeout(Duration::from_secs(30), h.rx.recv()).await.unwrap().unwrap();
+            if n.params["event"]["type"] == "approval.requested" {
+                break n.params["event"]["request_id"].clone();
+            }
+        };
+        let p = h.call("approval/preview", json!({"session_id": id, "request_id": request})).await.unwrap();
+        assert!(!p.to_string().contains(MAIL) && p["path"].as_str().unwrap().contains("[stand-in email "), "{p}");
+        h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    }
+}

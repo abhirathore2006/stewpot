@@ -533,15 +533,17 @@ impl Masker {
         out
     }
 
-    /// Names a file and what is in it, or that there is none. Nobody without this computer's key can
+    /// Names a file, what is in it, or that there is none, and what a call would do to it. A call can
+    /// be asked about again with another input, after a restart. Nobody without this computer's key can
     /// check a guess of the content with it.
-    pub fn state(&self, path: &Path, content: Option<&[u8]>) -> String {
+    pub fn state(&self, path: &Path, content: Option<&[u8]>, input: &Value) -> String {
         let mut h = Sha256::new();
         h.update(self.key);
         h.update(b"state");
         h.update(path.as_os_str().as_encoded_bytes());
         h.update([0, content.is_some() as u8]);
-        h.update(content.unwrap_or_default());
+        h.update(Sha256::digest(content.unwrap_or_default()));
+        h.update(input.to_string());
         hex::encode(&h.finalize()[..16])
     }
 
@@ -805,6 +807,16 @@ mod tests {
     use crate::secrets::EnvSecrets;
 
     /// Known secrets and recognised ones go in every place, whatever the rules for the others are.
+    #[test]
+    fn what_was_shown_counts_for_that_input_only() {
+        let m = Masker::new(Arc::new(crate::secrets::EnvSecrets::new()), Rules::default(), [7; 32]);
+        let of = |bytes: Option<&[u8]>, input: &str| m.state(Path::new("/w/a"), bytes, &serde_json::json!({"new_string": input}));
+        assert_eq!(of(Some(b"x"), "one"), of(Some(b"x"), "one"));
+        for other in [of(Some(b"x"), "two"), of(Some(b"y"), "one"), of(Some(b""), "one"), of(None, "one")] {
+            assert_ne!(of(Some(b"x"), "one"), other);
+        }
+    }
+
     #[test]
     fn events_are_cleaned_where_they_tell_something() {
         let secrets = EnvSecrets::new();

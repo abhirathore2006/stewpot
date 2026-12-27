@@ -4,8 +4,16 @@
 use std::path::{Component, Path, PathBuf};
 
 /// Lexically clean a path (drop `.`, apply `..`), then resolve symlinks in the
-/// longest prefix that exists, so a link cannot move a path outside a checked root.
+/// longest prefix that exists, so a link cannot move a path outside a checked root. A link to
+/// something that is not there yet leads there too: a write would make it.
 pub fn normalize(p: &Path) -> PathBuf {
+    follow(p, 0)
+}
+
+/// As many links in a row as systems follow.
+const MOST_LINKS: u32 = 40;
+
+fn follow(p: &Path, links: u32) -> PathBuf {
     let mut clean = PathBuf::new();
     for c in p.components() {
         match c {
@@ -26,6 +34,12 @@ pub fn normalize(p: &Path) -> PathBuf {
                 out.push(t);
             }
             return strip_verbatim(out);
+        }
+        if let Some((to, at)) = std::fs::read_link(&existing).ok().zip(existing.parent()).filter(|_| links < MOST_LINKS) {
+            // Its folder first: `..` in the link starts from where that really is.
+            let mut out = follow(&follow(at, links + 1).join(to), links + 1);
+            out.extend(tail.iter().rev());
+            return out;
         }
         match (existing.file_name().map(|s| s.to_os_string()), existing.parent()) {
             (Some(name), Some(parent)) => {
@@ -71,6 +85,24 @@ pub fn to_policy_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_what_is_not_there_leads_there() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        let ws = top.join("ws/deep");
+        std::fs::create_dir_all(&ws).unwrap();
+        symlink(top.join("out"), ws.join("file")).unwrap();
+        symlink("../../up", ws.join("near")).unwrap();
+        symlink("file", ws.join("twice")).unwrap();
+        symlink("round", ws.join("round")).unwrap();
+        for (at, to) in [("file", "out"), ("file/x/y", "out/x/y"), ("near", "up"), ("twice", "out"), ("new/x", "ws/deep/new/x")] {
+            assert_eq!(normalize(&ws.join(at)), top.join(to), "{at}");
+        }
+        normalize(&ws.join("round/x"));
+    }
 
     #[cfg(unix)]
     #[test]

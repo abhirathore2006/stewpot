@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use stewpot_protocol::{
-    ApprovalDecision, ApprovalInfo, ApprovalPreviewParams, ApprovalPreviewResult, ApprovalRespondParams, Event, EventKind, MaskPlace, RpcError, SessionId,
+    ApprovalDecision, ApprovalInfo, ApprovalPreviewParams, ApprovalPreviewResult, ApprovalRespondParams, Event, EventKind, MaskPlace, RpcError, Scope, SessionId,
 };
 
 use crate::difference::{lines, unified_as};
@@ -129,7 +129,7 @@ pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRe
     let s = crate::dispatch::live_session(rt, client, &r.session_id).await?;
     // An answer to something that is not there any more is none. The call itself looks again.
     if let Some(seen) = r.seen.as_ref().filter(|_| r.decision != ApprovalDecision::Reject) {
-        if look(&s, &r.request_id, |s, f| Ok(s.mask.state(&f.path, f.bytes.as_deref()))).await? != *seen {
+        if look(&s, &r.request_id, |s, f| Ok(s.mask.state(&f.path, f.bytes.as_deref(), &f.input))).await? != *seen {
             return Err(RpcError::conflict("the file changed after this was shown; look at the change again"));
         }
     }
@@ -160,7 +160,7 @@ async fn look<T: Send + 'static>(s: &Arc<Session>, request: &str, then: impl FnO
         let a = open.get(request).ok_or_else(|| RpcError::not_found("no open approval request with that ID"))?;
         (a.action.clone(), a.call.clone().ok_or_else(|| RpcError::invalid_params("this request is not about a file"))?)
     };
-    let s = s.clone();
+    let (s, hide) = (s.clone(), s.clone());
     let work = move || {
         let plan = tool.plan(&input, &s.env).map_err(|e| RpcError::conflict(e.to_string()))?;
         let [path] = plan.writes.as_slice() else { return Err(RpcError::invalid_params("this request is not about one file")) };
@@ -181,25 +181,30 @@ async fn look<T: Send + 'static>(s: &Arc<Session>, request: &str, then: impl FnO
         let path = path.clone();
         then(&s, Found { tool, input, path, bytes })
     };
-    tokio::task::spawn_blocking(work).await.map_err(|e| RpcError::internal(e.to_string()))?
+    let done = tokio::task::spawn_blocking(work).await.map_err(|e| RpcError::internal(e.to_string()))?;
+    // A name can hold something that is hidden elsewhere.
+    done.map_err(|e| RpcError { message: hide.clean(&e.message), ..e })
 }
 
-/// What the call of an open request would do to its file. For clients that may answer the request:
-/// they could as well allow a call that reads the file.
+/// What the call of an open request would do to its file. For clients that may answer the request and
+/// read what a session did, as this shows a part of the file.
 pub(crate) async fn preview(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalPreviewParams) -> Result<ApprovalPreviewResult, RpcError> {
+    if !client.has(Scope::ReadEvents) {
+        return Err(RpcError::forbidden("approval/preview shows a part of a file, so it needs the read_events scope too"));
+    }
     crate::dispatch::check_visible(rt, client, &r.session_id)?;
     // Not opened for this: a session with an open request is open, here or in another process.
     let s = rt.live(&r.session_id).ok_or_else(|| RpcError::not_found("another process runs this session, and only that one can compare"))?;
     look(&s, &r.request_id, |s, f| {
         let was = f.bytes.as_deref().map(String::from_utf8_lossy);
         let mut out = ApprovalPreviewResult {
-            path: f.path.display().to_string(),
+            path: s.clean(&f.path.display().to_string()),
             exists: f.bytes.is_some(),
             diff: String::new(),
             problem: None,
             hidden: false,
             not_text: matches!(was, Some(Cow::Owned(_))),
-            state: s.mask.state(&f.path, f.bytes.as_deref()),
+            state: s.mask.state(&f.path, f.bytes.as_deref(), &f.input),
         };
         let was = was.unwrap_or_default();
         let is = match f.tool.would_write(&f.input, out.exists.then_some(&*was), Some(&s.mask)) {
@@ -210,6 +215,9 @@ pub(crate) async fn preview(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalPr
             }
             None => return Err(RpcError::invalid_params("this tool does not say what it would write")),
         };
+        if is.len() > MAX_COMPARED {
+            return Err(RpcError::conflict("the file would be too large to be compared"));
+        }
         let (a, b) = (lines(&was), lines(&is));
         let bare = |l: &str| l.strip_suffix('\n').unwrap_or(l).to_string();
         let (shown_a, shown_b) = (s.mask.seen_lines(&was), s.mask.seen_lines(&is));

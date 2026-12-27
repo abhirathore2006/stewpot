@@ -104,6 +104,9 @@ impl Tool for EditTool {
     }
 }
 
+/// Largest file that an edit makes.
+const LARGEST: usize = 64 << 20;
+
 /// The file after an edit, or why there is none.
 fn edited(input: &Value, before: Option<&str>, mask: Option<&Masker>) -> Result<String, String> {
     let path = str_arg(input, "path").unwrap_or_default();
@@ -121,9 +124,25 @@ fn edited(input: &Value, before: Option<&str>, mask: Option<&Masker>) -> Result<
         (Some(""), Some(_)) => Err("old_string is empty".into()),
         (Some(old), Some(b)) => match b.matches(old).count() {
             0 => Err("old_string was not found in the file".into()),
+            // Small inputs can make a file of any size, and this is also done before anybody allowed it.
+            n if n.saturating_mul(new_string.len()).saturating_add(b.len()) > LARGEST => Err("the file would be larger than 64 MB".into()),
             1 => Ok(b.replacen(old, new_string, 1)),
             _ if replace_all => Ok(b.replace(old, new_string)),
             n => Err(format!("old_string matches {n} times; add surrounding context or set replace_all")),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_edit_makes_no_huge_file() {
+        let (b, new) = ("a".repeat(100_000), "b".repeat(10_000));
+        let e = edited(&serde_json::json!({"path": "x", "old_string": "a", "new_string": new, "replace_all": true}), Some(&b), None);
+        assert!(e.unwrap_err().contains("larger than"));
+        let e = edited(&serde_json::json!({"path": "x", "old_string": "a", "new_string": "bc", "replace_all": true}), Some(&b), None);
+        assert_eq!(e.unwrap().len(), 200_000);
     }
 }

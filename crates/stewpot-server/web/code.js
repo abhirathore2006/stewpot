@@ -598,8 +598,8 @@ const Code = (() => {
         fill(...news,
           ...(p.not_text ? [says('The file has bytes that are not text. The call replaces them, also in lines that are not shown here.', true)] : []),
           ...(p.hidden ? [says('Some values are hidden, with a mark such as [REDACTED …] in their place. The file has or gets the values themselves.')] : []),
-          ...(p.diff ? oddNote(rows, p.path) : [says('Nothing would change: this is in the file already.')]),
-          ...(!p.exists ? [says('This file is new. This is all of it.')] : p.diff ? [says('Every line that changes is here, and of the others only those around them.')] : []),
+          ...(p.diff ? oddNote(rows, p.path) : p.exists ? [says('Nothing would change: this is in the file already.')] : []),
+          ...(!p.exists ? [says(p.diff ? 'This file is new. This is all of it.' : 'This file is new, and empty.')] : p.diff ? [says('Every line that changes is here, and of the others only those around them.')] : []),
           diff({ path: p.path, rows, text: p.diff }));
         return;
       }

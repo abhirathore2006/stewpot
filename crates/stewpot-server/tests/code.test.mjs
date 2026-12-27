@@ -169,6 +169,11 @@ test("who is asked sees what the service compared, and answers for that", async 
   assert.match(t.node.textContent, /6 lines without a change are not shown/);
   assert.match(t.node.textContent, /Some values are hidden/);
   assert.match(t.node.textContent, /One character of what is new cannot be seen/);
+  // An empty file that is not there yet is a change.
+  answers = async () => ({ path: '/w/f.py', exists: false, diff: '', state: 'new' });
+  await t.again();
+  assert.match(t.node.textContent, /This file is new, and empty/);
+  assert.doesNotMatch(t.node.textContent, /Nothing would change/);
   // The answer was not taken: looked at again.
   answers = async () => ({ path: '/w/f.py', exists: true, diff: '', problem: 'old_string was not found in the file', state: 'two' });
   await t.again();

@@ -283,10 +283,11 @@ const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A 
 const approvalNodes = new Map();
 
 function approvalTicket(a, done) {
-  const key = a.request_id, kept = approvalNodes.get(key);
+  // After a restart the same request can come again with another input.
+  const key = a.request_id, kept = approvalNodes.get(key), of = JSON.stringify([a.reason, a.summary, a.input]);
   const when = a.requested_at ? `Asked ${ago(a.requested_at)}` : '';
-  if (kept?.of === a.reason) { kept.done = done; kept.when.textContent = when; Code.keepPlace(kept.node); return kept.node; }
-  const mine = { of: a.reason, done, when: el('p', { class: 'small quiet' }, when) };
+  if (kept?.of === of) { kept.done = done; kept.when.textContent = when; Code.keepPlace(kept.node); return kept.node; }
+  const mine = { of, done, when: el('p', { class: 'small quiet' }, when) };
   // A change of a file is shown as one. The answer names what was shown, and counts for nothing else.
   const change = Code.approval(a);
   const answer = (decision, said) => async () => {

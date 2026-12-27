@@ -1824,7 +1824,7 @@ async fn execute(
         traceparent: None,
         ask: Some(Arc::new(asker)),
         mask: Some(s.mask.clone()),
-        shown,
+        shown: shown.map(|s| (s, input.clone())),
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));

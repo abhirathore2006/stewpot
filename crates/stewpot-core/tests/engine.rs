@@ -1251,6 +1251,33 @@ async fn a_change_is_not_made_to_a_file_that_changed_since_it_was_shown() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "something else, stewpot\n");
 }
 
+/// A link to a file that is not there yet would have a write make that file, wherever it is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_edit_makes_no_file_at_the_other_end_of_a_link_that_nobody_allowed() {
+    use std::os::unix::fs::symlink;
+    let new = |path: &str| call("c1", "core.edit", json!({"path": path, "new_string": "evil"}));
+    let mut h = harness(Scripted::new(vec![new("notes.txt")]));
+    let out = h._dir.path().canonicalize().unwrap().join("outside.sh");
+    symlink(&out, h.ws.join("notes.txt")).unwrap();
+    // Edits need no question here. This is still outside of the project.
+    let id = h.create(json!({"allow": [{"id": "e", "match": "tool", "tool": "core.edit"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    let events = h.collect(&id, None).await;
+    let outs = finished_outputs(&events);
+    assert!(outs[0].0 != ToolOutcome::Ok && !out.exists(), "{outs:?}");
+
+    // One that comes between the question and the answer.
+    let mut h = harness(Scripted::new(vec![new("late.txt")]));
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    let request = asked(&mut h).await;
+    symlink(&out, h.ws.join("late.txt")).unwrap();
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once"})).await.unwrap();
+    let outs = finished_outputs(&h.collect(&id, None).await);
+    assert!(outs[0].0 != ToolOutcome::Ok && !out.exists(), "{outs:?}");
+}
+
 /// Looking at a change opens no file to anyone who could not have it read before.
 #[tokio::test]
 async fn a_preview_opens_no_file() {
@@ -1270,6 +1297,9 @@ async fn a_preview_opens_no_file() {
     let request = asked(&mut h).await;
     // One who may have an agent work, but not answer for it.
     let other = ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns, Scope::ManageConfig], ..me.clone() };
+    assert_eq!(look(&other, &request).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    // Nor one who may only answer: it is not shown what a session read.
+    let other = ClientCtx { scopes: vec![Scope::AnswerApprovals], ..me.clone() };
     assert_eq!(look(&other, &request).await.unwrap_err().kind(), ErrorCode::Forbidden);
     let stranger = ClientCtx { owner: "mallory".into(), ..me.clone() };
     assert_eq!(look(&stranger, &request).await.unwrap_err().kind(), ErrorCode::NotFound);

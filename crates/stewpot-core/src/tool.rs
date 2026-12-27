@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use stewpot_policy as policy;
 use stewpot_protocol::{CapabilityDecl, Effect, FileChange, ToolSpec};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -169,7 +170,8 @@ pub struct ToolContext {
     /// What the session hides, for a tool that writes back what the model saw (MSK-4).
     pub mask: Option<Arc<crate::masking::Masker>>,
     /// Which file, and what in it, the user saw when they allowed the call ([`crate::masking::Masker::state`]).
-    pub shown: Option<String>,
+    /// It comes with the input of the call.
+    pub shown: Option<(String, Value)>,
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.
@@ -217,6 +219,8 @@ impl ToolContext {
 
     /// Read a file the call was approved to read.
     pub async fn read_file(&self, p: &Path) -> Result<Vec<u8>, ToolError> {
+        // A link may have come after the call was allowed.
+        let p = &crate::paths::normalize(p);
         self.check_read(p)?;
         tokio::fs::read(p).await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
     }
@@ -228,8 +232,8 @@ impl ToolContext {
             Ok(true) => Some(self.read_file(p).await?),
             _ => None,
         };
-        if let (Some(shown), Some(mask)) = (&self.shown, &self.mask) {
-            if *shown != mask.state(p, bytes.as_deref()) {
+        if let (Some((shown, input)), Some(mask)) = (&self.shown, &self.mask) {
+            if *shown != mask.state(p, bytes.as_deref(), input) {
                 return Err(ToolError::Failed(format!(
                     "Not written: {} changed after the user was shown this change and allowed it. Read it again, and ask again.",
                     p.display()
@@ -241,6 +245,8 @@ impl ToolContext {
 
     /// Write a file the call was approved to write.
     pub async fn write_file(&self, p: &Path, data: &[u8]) -> Result<(), ToolError> {
+        // A link may have come after the call was allowed.
+        let p = &crate::paths::normalize(p);
         self.check_write(p)?;
         if let Some(pad) = self.profile.limits.scratch.clone().filter(|s| s.holds(p)) {
             let old = std::fs::symlink_metadata(p).ok().map(|m| m.len());
@@ -251,7 +257,17 @@ impl ToolContext {
         if let Some(parent) = p.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| ToolError::Failed(e.to_string()))?;
         }
-        tokio::fs::write(p, data).await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
+        let mut how = tokio::fs::OpenOptions::new();
+        how.write(true).create(true).truncate(true);
+        // Nor one that comes now.
+        #[cfg(unix)]
+        how.custom_flags(libc::O_NOFOLLOW);
+        let write = async {
+            let mut f = how.open(p).await?;
+            f.write_all(data).await?;
+            f.flush().await
+        };
+        write.await.map_err(|e| ToolError::Failed(format!("{}: {e}", p.display())))
     }
 
     /// Get a declared secret by name (SEC-1). The value never enters the model context.
