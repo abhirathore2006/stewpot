@@ -9,7 +9,11 @@ import type {
   CapabilityDecl,
   Event,
   EventApprovalRequested,
+  EventHookRequested,
   EventToolRequested,
+  HookDecision,
+  HookMoment,
+  HookResultParams,
   IdempotencyKey,
   Mode,
   SessionForkParams,
@@ -83,6 +87,29 @@ export interface ClientToolDefinition<Input = any> {
   handler(input: Input, ctx: ToolCallContext): unknown | Promise<unknown>;
 }
 
+/** What a hook says to a call. Nothing, or `"continue"`: the policy decides as it would without the hook. */
+export type HookAnswer =
+  | void
+  | undefined
+  | HookDecision
+  | { decision: HookDecision; reason?: string }
+  /** The whole input the tool gets instead. It is checked like the first one, and the hook is asked once more. */
+  | { decision?: "continue"; input: unknown };
+
+/** Functions of this process around the tool calls of a session and its subagents (SDK-5). */
+export interface HookDefinition {
+  /** Name, for the log and for people. One with the same name takes the place of the first. */
+  name: string;
+  /** Which tools, as names with `*`. All when left out. */
+  tools?: string[];
+  /** How long `before` may take, in milliseconds: 60000 when left out, and at most 600000. The call is refused after that. */
+  timeoutMs?: number;
+  /** Asked before a call is decided on. It can only be stricter than the policy. Throwing refuses the call. */
+  before?(call: EventHookRequested, session: Session): HookAnswer | Promise<HookAnswer>;
+  /** Told after a call, with `outcome` and `output`. Not told of what ended while the connection was away. */
+  after?(call: EventHookRequested, session: Session): unknown;
+}
+
 type Answer = { decision: ApprovalDecision; seen?: string };
 
 /** How long a restarted service has to go on with a turn. */
@@ -94,6 +121,7 @@ export class Session extends SessionApi {
   private live?: Promise<void>;
   private readonly listeners = new Set<AsyncQueue<Event>>();
   private readonly handlers = new Map<string, ClientToolDefinition>();
+  private readonly hooks = new Map<string, HookDefinition>();
   private approval?: ApprovalHandler;
   private subscription?: string;
   /** Approvals and tool calls taken on, with the answer once there is one. */
@@ -276,6 +304,37 @@ export class Session extends SessionApi {
     this.handlers.set(tool.name, tool as ClientToolDefinition);
   }
 
+  /**
+   * Have functions of this process asked before the tool calls of this session, or told after them (SDK-5). The hook
+   * stays with the session: calls are refused while no program answers for it. Add it again after `resume` or `fork`.
+   */
+  async addHook(hook: HookDefinition): Promise<void> {
+    const at: HookMoment[] = [...(hook.before ? ["pre_tool" as const] : []), ...(hook.after ? ["post_tool" as const] : [])];
+    await this.ensureLive();
+    const old = this.hooks.get(hook.name);
+    // Before the call, so that a question that comes right after it finds the function.
+    this.hooks.set(hook.name, hook);
+    try {
+      await this.stewpot.request("hook/register", {
+        session_id: this.id,
+        name: hook.name,
+        at,
+        ...(hook.tools ? { tools: hook.tools } : {}),
+        ...(hook.timeoutMs !== undefined ? { timeout_ms: hook.timeoutMs } : {}),
+      });
+    } catch (e) {
+      if (old) this.hooks.set(hook.name, old);
+      else this.hooks.delete(hook.name);
+      throw e;
+    }
+  }
+
+  /** Take a hook away. */
+  async removeHook(name: string): Promise<void> {
+    await this.stewpot.request("hook/unregister", { session_id: this.id, name });
+    this.hooks.delete(name);
+  }
+
   /** Close the session. Event streams end. */
   async close(): Promise<void> {
     try {
@@ -327,6 +386,7 @@ export class Session extends SessionApi {
   private deliver(e: Event): void {
     if (e.type === "approval.requested") void this.answerApproval(e);
     if (e.type === "tool.requested" && e.client_side) void this.answerTool(e);
+    if (e.type === "hook.requested") void this.answerHook(e);
     for (const q of this.listeners) q.push(e);
     if (e.type === "session.closed") this.finish();
   }
@@ -387,6 +447,33 @@ export class Session extends SessionApi {
     }
     await this.stewpot
       .request("tool/result", { session_id: this.id, call_id: callId, output, is_error: isError })
+      .catch(() => undefined);
+  }
+
+  private async answerHook(e: EventHookRequested): Promise<void> {
+    const hook = this.hooks.get(e.hook);
+    if (!hook || this.answers.has(`hook:${e.request_id}`)) return;
+    this.answers.set(`hook:${e.request_id}`, Promise.resolve());
+    let given: Pick<HookResultParams, "decision" | "reason" | "input">;
+    try {
+      if (e.at === "post_tool") return void (await hook.after?.(e, this));
+      const r = (await hook.before?.(e, this)) ?? "continue";
+      given = typeof r === "string" ? { decision: r } : { ...r, decision: r.decision ?? ("input" in r ? "continue" : ("" as HookDecision)) };
+      if (!["continue", "reject", "ask"].includes(given.decision)) throw new TypeError(`it returned ${JSON.stringify(r)}`);
+    } catch (err) {
+      console.error(`stewpot: the hook ${e.hook} failed${e.at === "pre_tool" ? `; rejecting ${e.tool}` : ""}:`, err);
+      if (e.at === "post_tool") return;
+      given = { decision: "reject", reason: "the hook failed" };
+    }
+    const { decision, reason, input } = given;
+    await this.stewpot
+      .request("hook/result", {
+        session_id: this.id,
+        request_id: e.request_id,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        ...(input !== undefined ? { input } : {}),
+      })
       .catch(() => undefined);
   }
 

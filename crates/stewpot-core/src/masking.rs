@@ -451,6 +451,10 @@ impl Masker {
             ModelMessage { message, .. } => return self.at(place).message(message),
             SessionStarted { system_prompt: text, .. } | TurnStarted { text, .. } | InputAdded { text, .. } => texts.push(text),
             ToolRequested { input, .. } => values.push(input),
+            HookRequested { input, output, .. } => {
+                values.push(input);
+                texts.extend(output);
+            }
             ApprovalRequested { summary, input, reason, .. } => {
                 texts.extend([summary, reason]);
                 values.push(input);

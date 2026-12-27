@@ -1383,3 +1383,203 @@ fn an_older_log_without_model_calls_is_read() {
     assert!(matches!(&e, EventKind::UsageUpdated { model_call: None, .. }));
     assert!(serde_json::to_value(&e).unwrap().get("model_call").is_none());
 }
+
+impl H {
+    /// A turn whose questions to hooks are answered with `answers`, one after the other; none means silence.
+    async fn hooked(&mut self, id: &str, answers: Vec<Option<Value>>) -> Vec<Event> {
+        // The turn before may be putting its things away.
+        while self.call("turn/send", json!({"session_id": id, "text": "go"})).await.is_err_and(|e| e.kind() == ErrorCode::Conflict) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (mut out, mut answers) = (vec![], VecDeque::from(answers));
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(20), self.rx.recv()).await.expect("timed out waiting for events").unwrap();
+            let e = serde_json::from_value::<EventNotification>(n.params).unwrap().event;
+            if let EventKind::HookRequested { request_id, at: HookMoment::PreTool, .. } = &e.kind {
+                if let Some(mut a) = answers.pop_front().expect("one question too many") {
+                    a["session_id"] = json!(id);
+                    a["request_id"] = json!(request_id);
+                    self.call("hook/result", a.clone()).await.unwrap();
+                    assert_eq!(self.call("hook/result", a).await.unwrap_err().kind(), ErrorCode::NotFound);
+                }
+            }
+            let done = matches!(e.kind, EventKind::TurnFinished { .. }) && e.session_id.0 == id;
+            out.push(e);
+            if done {
+                assert!(answers.is_empty(), "not every question came");
+                return out;
+            }
+        }
+    }
+
+    async fn hook(&self, id: &str, more: Value) {
+        let mut p = json!({"session_id": id, "name": "guard", "at": ["pre_tool"]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.call("hook/register", p).await.unwrap();
+    }
+}
+
+fn read(id: &str, path: &str) -> Message {
+    call(id, "core.read", json!({"path": path}))
+}
+
+fn questions(events: &[Event]) -> usize {
+    events.iter().filter(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })).count()
+}
+
+const ALLOW_READ: &str = r#"[{"id": "read", "match": "tool", "tool": "core.read"}]"#;
+
+/// A hook in a client lets a call go on, refuses it, or changes its input (SDK-5).
+#[tokio::test]
+async fn a_client_hook_decides_before_a_call() {
+    let model = Scripted::new(vec![read("c1", "README.md"), read("c2", "README.md"), read("c3", "README.md"), Message::assistant_text("ok")]);
+    let mut h = harness(model);
+    std::fs::write(h.ws.join("other.md"), "another file\n").unwrap();
+    let id = h.create(json!({"allow": serde_json::from_str::<Value>(ALLOW_READ).unwrap()})).await;
+    h.hook(&id, json!({"at": ["pre_tool", "post_tool"], "tools": ["core.r*"]})).await;
+    let events = h
+        .hooked(&id, vec![
+            Some(json!({"decision": "continue"})),
+            Some(json!({"decision": "reject", "reason": "not on a Sunday"})),
+            Some(json!({"decision": "continue", "input": {"path": "other.md"}})),
+            // The changed input is shown once more.
+            Some(json!({"decision": "continue"})),
+        ])
+        .await;
+    let outs = finished_outputs(&events);
+    assert!(outs[0].0 == ToolOutcome::Ok && outs[0].1.contains("hello stewpot"), "{outs:?}");
+    assert!(outs[1].0 == ToolOutcome::Rejected && outs[1].1.contains("not on a Sunday"), "{outs:?}");
+    assert!(outs[2].0 == ToolOutcome::Ok && outs[2].1.contains("another file"), "{outs:?}");
+    // It is told what came of the calls that ran.
+    let told: Vec<_> = events.iter().filter_map(|e| match &e.kind {
+        EventKind::HookRequested { at: HookMoment::PostTool, input, outcome, output, .. } => Some((e.ephemeral, input["path"].clone(), *outcome, output.clone().unwrap())),
+        _ => None,
+    }).collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].0 && told[1].1 == "other.md" && told[1].2 == Some(ToolOutcome::Ok) && told[1].3.contains("another file"), "{told:?}");
+    let ran: Vec<_> = events.iter().filter_map(|e| match &e.kind { EventKind::HookRan { outcome, .. } => Some(outcome.clone()), _ => None }).collect();
+    assert_eq!(ran, ["continue", "reject", "narrow", "continue"]);
+}
+
+/// It can have the user asked, but nothing it says opens what the policy refuses or would ask about.
+#[tokio::test]
+async fn a_client_hook_is_only_ever_stricter() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("home/.ssh/id_ed25519").display().to_string();
+    let model = Scripted::new(vec![read("c1", "README.md"), read("c2", &key), read("c3", "README.md"), Message::assistant_text("ok")]);
+    let mut h = harness_with(dir, model.clone(), Scope::ALL.to_vec());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.hook(&id, json!({})).await;
+    let go = || Some(json!({"decision": "continue"}));
+    // A key asked for by the model, and one that the hook itself asks for.
+    let events = h.hooked(&id, vec![go(), go(), Some(json!({"decision": "continue", "input": {"path": key}})), go()]).await;
+    let outs = finished_outputs(&events);
+    assert_eq!(outs[0].0, ToolOutcome::Ok);
+    for o in &outs[1..3] {
+        assert!(o.0 == ToolOutcome::Rejected && o.1.contains("default.ssh"), "{outs:?}");
+    }
+
+    // In manual mode the user is asked as without it, and also when a rule allows the call.
+    for (allow, answer) in [("[]", json!({"decision": "continue"})), (ALLOW_READ, json!({"decision": "ask", "reason": "look at this"}))] {
+        model.steps.lock().unwrap().extend([read("c4", "README.md"), Message::assistant_text("ok")]);
+        let id = h.create(json!({"allow": serde_json::from_str::<Value>(allow).unwrap()})).await;
+        h.hook(&id, json!({})).await;
+        let (engine, client) = (h.engine.clone(), h.client.clone());
+        let of = id.clone();
+        let user = tokio::spawn(async move {
+            loop {
+                let open = engine.handle(&client, "approval/list", json!({})).await.unwrap()["approvals"].clone();
+                if let Some(a) = open.get(0) {
+                    engine.handle(&client, "approval/respond", json!({"session_id": of, "request_id": a["request_id"], "decision": "reject"})).await.unwrap();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let events = h.hooked(&id, vec![Some(answer)]).await;
+        user.abort();
+        assert_eq!((questions(&events), finished_outputs(&events)[0].0), (1, ToolOutcome::Rejected), "{allow}");
+    }
+}
+
+/// Silence refuses the call, also after a restart, and until the hook is taken away.
+#[tokio::test]
+async fn a_client_hook_that_does_not_answer_refuses() {
+    let model = Scripted::new(vec![read("c1", "README.md"), Message::assistant_text("ok"), read("c2", "README.md"), Message::assistant_text("ok"), read("c3", "README.md"), Message::assistant_text("ok")]);
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": serde_json::from_str::<Value>(ALLOW_READ).unwrap()})).await;
+    h.hook(&id, json!({"timeout_ms": 50})).await;
+    let outs = finished_outputs(&h.hooked(&id, vec![None]).await);
+    assert_eq!(outs[0].0, ToolOutcome::Rejected, "{outs:?}");
+    // As the meta on disk says, a session that is opened again has it still.
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    let info = h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": info["last_seq"].as_u64().unwrap() + 1})).await.unwrap();
+    while h.rx.try_recv().is_ok() {}
+    let outs = finished_outputs(&h.hooked(&id, vec![None]).await);
+    assert_eq!(outs[0].0, ToolOutcome::Rejected, "{outs:?}");
+    h.call("hook/unregister", json!({"session_id": id, "name": "guard"})).await.unwrap();
+    let outs = finished_outputs(&h.hooked(&id, vec![]).await);
+    assert_eq!(outs[0].0, ToolOutcome::Ok, "{outs:?}");
+}
+
+/// The hooks of a session see the calls of its subagents: a task given on is no way around them.
+#[tokio::test]
+async fn a_client_hook_holds_for_subagents() {
+    let model = Scripted::new(vec![call("c1", "core.agent", json!({"task": "read it"})), read("c2", "README.md"), Message::assistant_text("read"), Message::assistant_text("ok")]);
+    let mut h = harness(model);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.hook(&id, json!({"tools": ["core.read"]})).await;
+    let events = h.hooked(&id, vec![Some(json!({"decision": "reject", "reason": "nobody reads"}))]).await;
+    let sub = events.iter().find_map(|e| match &e.kind { EventKind::HookRequested { session, .. } => Some(session.clone()), _ => None }).unwrap();
+    assert_ne!(sub.0, id);
+    let r = h.call("events/read", json!({"session_id": sub, "from_seq": 1})).await.unwrap().to_string();
+    assert!(r.contains("nobody reads"), "{r}");
+}
+
+/// What the log hides is hidden from hooks too, and then they cannot change the input.
+#[tokio::test]
+async fn a_client_hook_does_not_see_what_is_masked() {
+    let write = |id: &str| call(id, "core.edit", json!({"path": "who.txt", "new_string": "ann@plums.org"}));
+    let model = Scripted::new(vec![write("c1"), write("c2"), Message::assistant_text("ok")]);
+    let mut h = harness(model);
+    let id = h.create(json!({"mode": "dangerous", "masking": {"kinds": {"email": "hide"}, "where": ["stored"]}})).await;
+    h.hook(&id, json!({})).await;
+    let events = h.hooked(&id, vec![Some(json!({"decision": "continue", "input": {"path": "who.txt", "new_string": "[REDACTED email], and more"}})), Some(json!({"decision": "continue"}))]).await;
+    assert!(!serde_json::to_string(&events).unwrap().contains("ann@plums.org"));
+    let outs = finished_outputs(&events);
+    assert_eq!((outs[0].0, outs[1].0), (ToolOutcome::Rejected, ToolOutcome::Ok), "{outs:?}");
+    assert_eq!(std::fs::read_to_string(h.ws.join("who.txt")).unwrap(), "ann@plums.org");
+}
+
+/// Only for one's own sessions, with the scope, and within limits.
+#[tokio::test]
+async fn client_hooks_have_limits() {
+    let h = harness(Scripted::new(vec![]));
+    let id = h.create(json!({})).await;
+    let p = |more: Value| {
+        let mut p = json!({"session_id": id, "name": "guard", "at": ["pre_tool"]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    for bad in [json!({"name": ""}), json!({"name": "a b"}), json!({"at": []}), json!({"timeout_ms": 0}), json!({"timeout_ms": 600001}), json!({"tools": [""]}), json!({"tools": vec!["x"; 65]})] {
+        assert_eq!(h.call("hook/register", p(bad.clone())).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{bad}");
+    }
+    let other = ClientCtx { owner: "someone".into(), scopes: vec![Scope::ManageConfig], ..h.client.clone() };
+    let less = ClientCtx { scopes: vec![Scope::SendTurns, Scope::ReadEvents, Scope::AnswerApprovals], ..h.client.clone() };
+    for method in ["hook/register", "hook/unregister", "hook/result"] {
+        let p = match method {
+            "hook/result" => json!({"session_id": id, "request_id": "x", "decision": "continue"}),
+            "hook/unregister" => json!({"session_id": id, "name": "guard"}),
+            _ => p(json!({})),
+        };
+        assert_eq!(h.engine.handle(&other, method, p.clone()).await.unwrap_err().kind(), ErrorCode::NotFound, "{method}");
+        assert_eq!(h.engine.handle(&less, method, p).await.unwrap_err().kind(), ErrorCode::Forbidden, "{method}");
+    }
+    for i in 0..32 {
+        h.call("hook/register", p(json!({"name": format!("h{i}")}))).await.unwrap();
+    }
+    assert_eq!(h.call("hook/register", p(json!({}))).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    // One that is there is changed, not added.
+    h.call("hook/register", p(json!({"name": "h0", "timeout_ms": 5}))).await.unwrap();
+}

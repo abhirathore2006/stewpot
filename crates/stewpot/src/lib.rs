@@ -46,7 +46,7 @@ pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
 pub use fold::DeltaFolder;
 pub use link::{LinkHandler, LinkState, WsOptions};
-pub use session::{attachment, ApprovalAnswer, ClientTool, Session, ToolHandler, TurnOutcome};
+pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer, HookCall, Session, ToolHandler, TurnOutcome};
 
 /// The protocol types this SDK speaks, re-exported so callers need no second dependency.
 pub use stewpot_protocol as protocol;

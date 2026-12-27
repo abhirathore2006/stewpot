@@ -1387,4 +1387,7 @@ export const LEFT_OUT: Readonly<Record<string, string>> = {
   "events/subscribe": "`session.events()` does it, and gives a stream",
   "tool/register": "`session.registerTool()` does it, and then answers the calls",
   "tool/result": "the SDK sends it when the function of a tool is done",
+  "hook/register": "`session.addHook()` does it, and then asks your function",
+  "hook/unregister": "`session.removeHook()` does it, and forgets your function",
+  "hook/result": "the SDK sends it when the function of a hook is done",
 };

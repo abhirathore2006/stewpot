@@ -2872,6 +2872,75 @@
           "type": "object"
         },
         {
+          "description": "A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of\nthe session with the hook, for the calls of its subagents too. The client answers one from before a\ncall with `hook/result`.",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/HookMoment",
+              "description": "Before or after."
+            },
+            "hook": {
+              "description": "Name of the hook.",
+              "type": "string"
+            },
+            "input": {
+              "description": "Its input, with what is masked in the log hidden."
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "After a call: how it ended."
+            },
+            "output": {
+              "description": "After a call: what came out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "description": "ID to answer to.",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session of the call: this one, or that of a subagent."
+            },
+            "timeout_ms": {
+              "description": "How long the answer may take.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "hook.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "hook",
+            "at",
+            "session",
+            "tool",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A skill body was loaded (SKL-2).",
           "properties": {
             "content_hash": {
@@ -4871,6 +4940,135 @@
       "required": [
         "guardrails",
         "tried"
+      ],
+      "type": "object"
+    },
+    "HookDecision": {
+      "description": "What a hook says to a tool call.",
+      "oneOf": [
+        {
+          "const": "continue",
+          "description": "It has nothing against it. The policy decides as it would without the hook.",
+          "type": "string"
+        },
+        {
+          "const": "reject",
+          "description": "The call is not to run.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "The user decides, even if a rule allows the call.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookMoment": {
+      "description": "When a hook of a client is told of a tool call (SDK-5).",
+      "oneOf": [
+        {
+          "const": "pre_tool",
+          "description": "Before it is decided on. The call waits for `hook/result`.",
+          "type": "string"
+        },
+        {
+          "const": "post_tool",
+          "description": "After it ended. Nobody waits for an answer.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookRegisterParams": {
+      "description": "`hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when\nthe client is gone: calls it wants to see are then refused.",
+      "properties": {
+        "at": {
+          "description": "When it wants to be told.",
+          "items": {
+            "$ref": "#/$defs/HookMoment"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name, for the log and for people. One with the same name takes the place of the first.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session it is for, with its subagents."
+        },
+        "timeout_ms": {
+          "description": "How long it may take to answer, in milliseconds: 60000 when absent, and at most 600000. The call is\nrefused after that.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tools": {
+          "default": [],
+          "description": "Which tools, as names with `*`. All when empty.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "at"
+      ],
+      "type": "object"
+    },
+    "HookResultParams": {
+      "description": "`hook/result` parameters: the answer to a `hook.requested` event from before a call.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/HookDecision",
+          "description": "What it says."
+        },
+        "input": {
+          "description": "The whole input the tool should get instead, with `continue`. It is checked like the first one."
+        },
+        "reason": {
+          "description": "Why, for the model, the user and the log.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "description": "ID from `hook.requested`.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session the hook is registered in."
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "HookUnregisterParams": {
+      "description": "`hook/unregister` parameters.",
+      "properties": {
+        "name": {
+          "description": "Name of the hook.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "name"
       ],
       "type": "object"
     },
@@ -9860,6 +10058,7 @@
     "config.changed",
     "config.loaded",
     "hook.ran",
+    "hook.requested",
     "skill.loaded",
     "context.compacted",
     "checkpoint.created",
@@ -10447,6 +10646,39 @@
         "$ref": "#/$defs/GuardrailsTryResult"
       },
       "scope": "read_events"
+    },
+    "hook/register": {
+      "about": "Be asked before the tool calls of a session, or told after them.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/HookRegisterParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "hook/result": {
+      "about": "Answer what a hook was asked.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/HookResultParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "hook/unregister": {
+      "about": "Take a hook of a client away.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/HookUnregisterParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
     },
     "initialize": {
       "about": "Agree on a protocol version, and learn what this client may do.",

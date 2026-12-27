@@ -184,6 +184,24 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             );
             ok(Empty {})
         }
+        "hook/register" => {
+            let r: HookRegisterParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::client_hooks::register(&s, r, &client.client_id)?;
+            ok(Empty {})
+        }
+        "hook/unregister" => {
+            let r: HookUnregisterParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::client_hooks::unregister(&s, &r.name, &client.client_id)?;
+            ok(Empty {})
+        }
+        "hook/result" => {
+            let r: HookResultParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::client_hooks::answer(&s, r)?;
+            ok(Empty {})
+        }
         "tool/list" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -591,6 +609,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         params: p.clone(),
         session_approved: vec![],
         client_tools: vec![],
+        client_hooks: vec![],
         closed: false,
         scratch: None,
         unfinished: false,
@@ -806,6 +825,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         params: of.params.clone(),
         session_approved: vec![],
         client_tools: vec![],
+        client_hooks: vec![],
         closed: false,
         scratch: None,
         unfinished: false,

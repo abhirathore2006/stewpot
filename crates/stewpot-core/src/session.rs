@@ -61,6 +61,9 @@ pub struct SessionMeta {
     /// Client-side tools registered.
     #[serde(default)]
     pub client_tools: Vec<ToolSpec>,
+    /// Hooks that run in clients (SDK-5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_hooks: Vec<crate::client_hooks::ClientHook>,
     /// Closed.
     #[serde(default)]
     pub closed: bool,
@@ -340,6 +343,8 @@ pub struct Session {
     pub questions: Mutex<HashMap<String, crate::questions::OpenQuestion>>,
     /// Pending client-side tool calls.
     pub client_calls: Mutex<HashMap<String, oneshot::Sender<(String, bool)>>>,
+    /// Questions to hooks of clients that wait for `hook/result`.
+    pub hook_calls: Mutex<HashMap<String, oneshot::Sender<stewpot_protocol::HookResultParams>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).
     pub inbox: Mutex<VecDeque<Input>>,
     /// The running turn.
@@ -1099,6 +1104,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         client_calls: Mutex::new(HashMap::new()),
+        hook_calls: Mutex::new(HashMap::new()),
         inbox: Mutex::new(VecDeque::new()),
         turn: Mutex::new(None),
         tasks: Mutex::new(BTreeMap::new()),

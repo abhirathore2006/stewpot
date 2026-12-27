@@ -150,6 +150,7 @@ fn repeatable(method: &str) -> bool {
         || matches!(
             method,
             "session/resume" | "session/close" | "session/set_model" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set" | "tool/register" | "tool/result"
+                | "hook/register" | "hook/unregister" | "hook/result"
                 | "agent/set_lead" | "agent/set_limits" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish"
         )
 }

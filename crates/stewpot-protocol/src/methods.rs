@@ -1071,6 +1071,75 @@ pub struct ToolResultParams {
     pub is_error: bool,
 }
 
+// ------------------------------------------------------------------ hooks
+
+/// When a hook of a client is told of a tool call (SDK-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookMoment {
+    /// Before it is decided on. The call waits for `hook/result`.
+    PreTool,
+    /// After it ended. Nobody waits for an answer.
+    PostTool,
+}
+
+/// `hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+/// the client is gone: calls it wants to see are then refused.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HookRegisterParams {
+    /// Session it is for, with its subagents.
+    pub session_id: SessionId,
+    /// Its name, for the log and for people. One with the same name takes the place of the first.
+    pub name: String,
+    /// When it wants to be told.
+    pub at: Vec<HookMoment>,
+    /// Which tools, as names with `*`. All when empty.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// How long it may take to answer, in milliseconds: 60000 when absent, and at most 600000. The call is
+    /// refused after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// `hook/unregister` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HookUnregisterParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Name of the hook.
+    pub name: String,
+}
+
+/// What a hook says to a tool call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookDecision {
+    /// It has nothing against it. The policy decides as it would without the hook.
+    Continue,
+    /// The call is not to run.
+    Reject,
+    /// The user decides, even if a rule allows the call.
+    Ask,
+}
+
+/// `hook/result` parameters: the answer to a `hook.requested` event from before a call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HookResultParams {
+    /// Session the hook is registered in.
+    pub session_id: SessionId,
+    /// ID from `hook.requested`.
+    pub request_id: String,
+    /// What it says.
+    pub decision: HookDecision,
+    /// Why, for the model, the user and the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The whole input the tool should get instead, with `continue`. It is checked like the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
+}
+
 // ------------------------------------------------------------------ policy
 
 /// `mode/set` parameters.
@@ -2528,6 +2597,9 @@ methods! {
     ToolRegister = "tool/register", Some(Scope::ManageConfig), ToolRegisterParams => Empty;
     ToolList = "tool/list", Some(Scope::ReadEvents), SessionRef => ToolListResult;
     ToolResult = "tool/result", Some(Scope::SendTurns), ToolResultParams => Empty;
+    HookRegister = "hook/register", Some(Scope::ManageConfig), HookRegisterParams => Empty;
+    HookUnregister = "hook/unregister", Some(Scope::ManageConfig), HookUnregisterParams => Empty;
+    HookResult = "hook/result", Some(Scope::ManageConfig), HookResultParams => Empty;
     ModeSet = "mode/set", Some(Scope::SendTurns), ModeSetParams => SessionInfo;
     PolicyGet = "policy/get", Some(Scope::ReadEvents), SessionRef => PolicyGetResult;
     PolicyExplain = "policy/explain", Some(Scope::ReadEvents), PolicyExplainParams => PolicyExplainResult;

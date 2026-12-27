@@ -16,6 +16,7 @@ pub mod attachments;
 pub mod backup;
 pub mod shared_tasks;
 pub mod checkpoint;
+pub mod client_hooks;
 pub mod checks;
 pub mod config;
 pub mod confine;

@@ -1,0 +1,184 @@
+{
+ "about": [
+  "What a hook that runs in a program says to calls of `core.read`, and what becomes of them. `says` is by the path of the call:",
+  "`fail` throws, and `stay_away` cuts the connection before it goes on. The user says no to what is asked."
+ ],
+ "files": {
+  "a.txt": "this is a\n",
+  "b.txt": "this is b\n",
+  "c.txt": "this is c\n",
+  "d.txt": "this is d\n",
+  "e.txt": "this is e\n",
+  "x.txt": "this is x\n"
+ },
+ "allow": [
+  {
+   "id": "read",
+   "match": "tool",
+   "tool": "core.read"
+  }
+ ],
+ "deny": [
+  {
+   "id": "never",
+   "match": "path",
+   "path": "workspace/x.txt"
+  }
+ ],
+ "model": [
+  {
+   "tool_calls": [
+    {
+     "id": "c0",
+     "name": "core.read",
+     "input": {
+      "path": "a.txt"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c1",
+     "name": "core.read",
+     "input": {
+      "path": "b.txt"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c2",
+     "name": "core.read",
+     "input": {
+      "path": "c.txt"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c3",
+     "name": "core.read",
+     "input": {
+      "path": "d.txt"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c4",
+     "name": "core.read",
+     "input": {
+      "path": "e.txt"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c5",
+     "name": "core.read",
+     "input": {
+      "path": "x.txt"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Done."
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c9",
+     "name": "core.read",
+     "input": {
+      "path": "b.txt"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Free."
+  }
+ ],
+ "says": {
+  "a.txt": {
+   "stay_away": true
+  },
+  "b.txt": {
+   "decision": "reject",
+   "reason": "not this one"
+  },
+  "c.txt": {
+   "fail": true
+  },
+  "d.txt": {
+   "input": {
+    "path": "a.txt"
+   }
+  },
+  "e.txt": {
+   "decision": "ask",
+   "reason": "look twice"
+  },
+  "x.txt": {
+   "decision": "continue"
+  }
+ },
+ "outcomes": [
+  [
+   "ok",
+   "this is a"
+  ],
+  [
+   "rejected",
+   "not this one"
+  ],
+  [
+   "rejected",
+   "the hook failed"
+  ],
+  [
+   "ok",
+   "this is a"
+  ],
+  [
+   "rejected",
+   "by the user"
+  ],
+  [
+   "rejected",
+   "never"
+  ]
+ ],
+ "asked": [
+  "a.txt",
+  "b.txt",
+  "c.txt",
+  "d.txt",
+  "a.txt",
+  "e.txt",
+  "x.txt"
+ ],
+ "told": [
+  [
+   "a.txt",
+   "ok",
+   "this is a"
+  ],
+  [
+   "a.txt",
+   "ok",
+   "this is a"
+  ]
+ ]
+}

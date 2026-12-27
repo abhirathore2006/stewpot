@@ -542,6 +542,33 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+    /// the session with the hook, for the calls of its subagents too. The client answers one from before a
+    /// call with `hook/result`.
+    #[serde(rename = "hook.requested")]
+    HookRequested {
+        /// ID to answer to.
+        request_id: String,
+        /// Name of the hook.
+        hook: String,
+        /// Before or after.
+        at: crate::HookMoment,
+        /// The session of the call: this one, or that of a subagent.
+        session: SessionId,
+        /// Tool name.
+        tool: String,
+        /// Its input, with what is masked in the log hidden.
+        input: serde_json::Value,
+        /// How long the answer may take.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+        /// After a call: how it ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<ToolOutcome>,
+        /// After a call: what came out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
     /// A skill body was loaded (SKL-2).
     #[serde(rename = "skill.loaded")]
     SkillLoaded {
@@ -865,6 +892,7 @@ impl EventKind {
             EventKind::ConfigChanged { .. } => "config.changed",
             EventKind::ConfigLoaded { .. } => "config.loaded",
             EventKind::HookRan { .. } => "hook.ran",
+            EventKind::HookRequested { .. } => "hook.requested",
             EventKind::SkillLoaded { .. } => "skill.loaded",
             EventKind::ContextCompacted { .. } => "context.compacted",
             EventKind::CheckpointCreated { .. } => "checkpoint.created",
@@ -894,9 +922,10 @@ impl EventKind {
         }
     }
 
-    /// True for events streamed to clients but not written to the log.
+    /// True for events streamed to clients but not written to the log. What a hook is told after a call is in the
+    /// log as the end of that call.
     pub fn is_ephemeral(&self) -> bool {
-        matches!(self, EventKind::ModelDelta { .. } | EventKind::ToolOutputChunk { .. })
+        matches!(self, EventKind::ModelDelta { .. } | EventKind::ToolOutputChunk { .. } | EventKind::HookRequested { at: crate::HookMoment::PostTool, .. })
     }
 }
 
@@ -945,6 +974,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "config.changed",
     "config.loaded",
     "hook.ran",
+    "hook.requested",
     "skill.loaded",
     "context.compacted",
     "checkpoint.created",

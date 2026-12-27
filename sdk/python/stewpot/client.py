@@ -34,6 +34,7 @@ from ._generated import (
     CapabilityDecl,
     Event,
     EventApprovalRequested,
+    EventHookRequested,
     EventToolRequested,
     InitializeResult,
     Mode,
@@ -130,6 +131,20 @@ def _call_approval(handler: Any, request: Any, session: Any) -> Any:
     except ValueError:  # no signature to look at
         pass
     return handler(request, session)
+
+
+#: What a hook says to a call: ``None`` or ``"continue"`` for nothing against it, ``"reject"``, ``"ask"``, or a mapping
+#: with ``decision`` and ``reason``. ``{"input": ...}`` gives the tool that whole input instead: it is checked like the
+#: first one, and the hook is asked once more.
+HookAnswer = Union[None, str, Mapping[str, Any]]
+#: Takes the call, and the session if it has a second parameter; may be sync or async.
+HookHandler = Callable[..., Any]
+
+
+@dataclass
+class _Hook:
+    before: Optional[HookHandler]
+    after: Optional[HookHandler]
 
 
 @dataclass
@@ -243,6 +258,7 @@ class Session(SessionApi):
         self._live: Optional["asyncio.Future[None]"] = None
         self._listeners: Set[EventStream] = set()
         self._handlers: Dict[str, ClientTool] = {}
+        self._hooks: Dict[str, _Hook] = {}
         self._approval: Optional[ApprovalHandler] = None
         self._subscription: Optional[str] = None
         # Approvals and tool calls taken on, with the answer once there is one.
@@ -425,6 +441,43 @@ class Session(SessionApi):
         await self._client.request("tool/register", {"session_id": self.id, "spec": tool.spec()})
         self._handlers[tool.name] = tool
 
+    async def add_hook(
+        self, name: str, *, before: Optional[HookHandler] = None, after: Optional[HookHandler] = None,
+        tools: Optional[Sequence[str]] = None, timeout_ms: Optional[int] = None,
+    ) -> None:
+        """Have functions asked before the tool calls of this session and its subagents, or told after them (SDK-5).
+
+        ``before`` returns a :data:`HookAnswer`. It can only be stricter than the policy, and raising refuses the call.
+        So does taking longer than ``timeout_ms``: 60000 when left out, and at most 600000. ``after`` gets ``outcome``
+        and ``output`` too; it is not told of what ended while the connection was away. ``tools`` are names with ``*``.
+
+        The hook stays with the session: calls are refused while no program answers for it. Add it again after
+        ``resume`` or ``fork``.
+        """
+        at = (["pre_tool"] if before is not None else []) + (["post_tool"] if after is not None else [])
+        await self._ensure_live()
+        params: Dict[str, Any] = {"session_id": self.id, "name": name, "at": at}
+        if tools is not None:
+            params["tools"] = list(tools)
+        if timeout_ms is not None:
+            params["timeout_ms"] = timeout_ms
+        old = self._hooks.get(name)
+        # Before the call, so that a question that comes right after it finds the function.
+        self._hooks[name] = _Hook(before, after)
+        try:
+            await self._client.request("hook/register", cast(Any, params))
+        except BaseException:
+            if old is not None:
+                self._hooks[name] = old
+            else:
+                self._hooks.pop(name, None)
+            raise
+
+    async def remove_hook(self, name: str) -> None:
+        """Take a hook away."""
+        await self._client.request("hook/unregister", {"session_id": self.id, "name": name})
+        self._hooks.pop(name, None)
+
     async def close(self) -> None:
         """Close the session. Event streams end."""
         try:
@@ -505,6 +558,8 @@ class Session(SessionApi):
             self._spawn(self._answer_approval(cast(EventApprovalRequested, e)))
         elif e["type"] == "tool.requested" and e.get("client_side"):
             self._spawn(self._answer_tool(cast(EventToolRequested, e)))
+        elif e["type"] == "hook.requested":
+            self._spawn(self._answer_hook(e))
         for s in list(self._listeners):
             s.push(e)
         if e["type"] == "session.closed":
@@ -540,6 +595,34 @@ class Session(SessionApi):
         except Exception:
             _log.exception("approval handler failed; rejecting %s", e.get("tool"))
         return {"decision": "reject"}
+
+    async def _answer_hook(self, e: EventHookRequested) -> None:
+        hook = self._hooks.get(e["hook"])
+        if hook is None or ("hook:" + e["request_id"]) in self._answered:
+            return
+        self._answered.add("hook:" + e["request_id"])
+        if e["at"] == "post_tool":
+            if hook.after is not None:
+                try:
+                    await _maybe_await(_call_approval(hook.after, e, self))
+                except Exception:
+                    _log.exception("hook %s failed after %s", e["hook"], e["tool"])
+            return
+        try:
+            r = await _maybe_await(_call_approval(hook.before, e, self)) if hook.before is not None else None
+            given: Dict[str, Any] = dict(r) if isinstance(r, Mapping) else {"decision": "continue" if r is None else r}
+            if "input" in given:
+                given.setdefault("decision", "continue")
+            if given.get("decision") not in ("continue", "reject", "ask"):
+                raise TypeError(f"it returned {r!r}")
+        except Exception:
+            _log.exception("hook %s failed; rejecting %s", e["hook"], e["tool"])
+            given = {"decision": "reject", "reason": "the hook failed"}
+        answer = {k: v for k, v in given.items() if k in ("decision", "reason", "input") and v is not None}
+        try:
+            await self._client.request("hook/result", cast(Any, {"session_id": self.id, "request_id": e["request_id"], **answer}))
+        except StewpotError:
+            pass
 
     async def _answer_tool(self, e: EventToolRequested) -> None:
         t = self._handlers.get(e["tool"])

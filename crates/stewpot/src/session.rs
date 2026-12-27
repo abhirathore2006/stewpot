@@ -10,6 +10,7 @@ use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use stewpot_protocol::{
+    HookDecision, HookMoment, HookRegister, HookRegisterParams, HookResult, HookResultParams, HookUnregister, HookUnregisterParams, ToolOutcome,
     ApprovalDecision, ApprovalRespond, ApprovalRespondParams, Attachment, AttachmentInput, AttachmentRead, AttachmentReadParams, CapabilityDecl, Event, EventKind, Mode, ModeSet,
     EventsRead, EventsReadParams, ModeSetParams, SessionClose, SessionCreate, SessionCreateParams, SessionDelete, SessionFork, SessionForkParams, SessionId, SessionInfo, SessionRef, SessionSetModel, SessionSetModelParams,
     SessionResume, SessionResumeParams, ToolKind, ToolRegister, ToolRegisterParams, ToolResult, ToolResultParams,
@@ -87,6 +88,86 @@ impl ClientTool {
     }
 }
 
+/// A tool call as a hook is told of it.
+#[derive(Clone, Debug)]
+pub struct HookCall {
+    /// The session of the call: the one with the hook, or that of a subagent.
+    pub session: SessionId,
+    /// Tool name.
+    pub tool: String,
+    /// Its input, with what is masked in the log hidden.
+    pub input: Value,
+    /// After a call: how it ended.
+    pub outcome: Option<ToolOutcome>,
+    /// After a call: what came out.
+    pub output: Option<String>,
+}
+
+/// What a hook says to a call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HookAnswer {
+    /// Nothing against it: the policy decides as it would without the hook.
+    Continue,
+    /// The whole input the tool gets instead. It is checked like the first one, and the hook is asked once more.
+    Change(Value),
+    /// The call is not to run, and why.
+    Reject(String),
+    /// The user decides, even if a rule allows the call. With a reason.
+    Ask(String),
+}
+
+type Before = Arc<dyn Fn(HookCall) -> BoxFuture<'static, HookAnswer> + Send + Sync>;
+type After = Arc<dyn Fn(HookCall) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// Functions of this process around the tool calls of a session and its subagents (SDK-5).
+#[derive(Clone)]
+pub struct ClientHook {
+    name: String,
+    tools: Vec<String>,
+    timeout: Option<Duration>,
+    before: Option<Before>,
+    after: Option<After>,
+}
+
+impl ClientHook {
+    /// A hook with this name, for the log and for people. One with the same name takes the place of the first.
+    pub fn new(name: impl Into<String>) -> Self {
+        ClientHook { name: name.into(), tools: vec![], timeout: None, before: None, after: None }
+    }
+
+    /// Only these tools, as names with `*`.
+    pub fn tools(mut self, tools: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tools = tools.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// How long `before` may take: a minute unless said, and at most ten. The call is refused after that.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Asked before a call is decided on. It can only be stricter than the policy. A panic refuses the call.
+    pub fn before<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(HookCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HookAnswer> + Send + 'static,
+    {
+        self.before = Some(Arc::new(move |c| Box::pin(f(c))));
+        self
+    }
+
+    /// Told after a call. Not told of what ended while the connection was away.
+    pub fn after<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(HookCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.after = Some(Arc::new(move |c| Box::pin(f(c))));
+        self
+    }
+}
+
 /// An answer to an approval request.
 #[derive(Clone, Debug)]
 pub struct ApprovalAnswer {
@@ -121,13 +202,15 @@ pub struct TurnOutcome {
     pub events: Vec<Event>,
 }
 
-/// A session. Background handlers started by [`Session::on_approval`] and
-/// [`Session::register_tool`] stop when the session is closed or dropped.
+/// A session. Background handlers started by [`Session::on_approval`],
+/// [`Session::register_tool`] and [`Session::add_hook`] stop when the session is closed or dropped.
 pub struct Session {
     client: Client,
     info: SessionInfo,
     next_seq: Arc<AtomicU64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Those that answer for hooks, by name.
+    hooks: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -138,9 +221,7 @@ impl std::fmt::Debug for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        for t in self.tasks.lock().unwrap().drain(..) {
-            t.abort();
-        }
+        self.stop_handlers();
     }
 }
 
@@ -190,7 +271,7 @@ impl Session {
     /// Wrap a session the core already described.
     pub fn new(client: Client, info: SessionInfo) -> Self {
         let next_seq = Arc::new(AtomicU64::new(info.last_seq + 1));
-        Session { client, info, next_seq, tasks: Mutex::new(vec![]) }
+        Session { client, info, next_seq, tasks: Mutex::new(vec![]), hooks: Mutex::default() }
     }
 
     /// The universal session ID.
@@ -278,17 +359,13 @@ impl Session {
 
     /// Stop background handlers and delete the session with its log and scratchpad (`session/delete`).
     pub async fn delete(&self) -> Result<(), Error> {
-        for t in self.tasks.lock().unwrap().drain(..) {
-            t.abort();
-        }
+        self.stop_handlers();
         self.client.call::<SessionDelete>(self.session_ref()).await.map(drop)
     }
 
     /// Stop background handlers and close the session (`session/close`).
     pub async fn close(&self) -> Result<(), Error> {
-        for t in self.tasks.lock().unwrap().drain(..) {
-            t.abort();
-        }
+        self.stop_handlers();
         self.client.call::<SessionClose>(self.session_ref()).await.map(drop)
     }
 
@@ -475,6 +552,79 @@ impl Session {
         });
         self.tasks.lock().unwrap().push(task);
         Ok(())
+    }
+
+    /// Have functions of this process asked before the tool calls of this session, or told after them (SDK-5). The
+    /// hook stays with the session: calls are refused while no program answers for it. Add it again after `resume` or
+    /// `fork`.
+    pub async fn add_hook(&self, hook: ClientHook) -> Result<(), Error> {
+        let at = [hook.before.as_ref().map(|_| HookMoment::PreTool), hook.after.as_ref().map(|_| HookMoment::PostTool)].into_iter().flatten().collect();
+        // From now on: what a hook of this name was asked before is answered or over.
+        let now = self.client.sessions().get(self.id()).await?.last_seq;
+        let mut stream = self.events(now + 1).await?;
+        let params = HookRegisterParams {
+            session_id: self.id().clone(),
+            name: hook.name.clone(),
+            at,
+            tools: hook.tools.clone(),
+            timeout_ms: hook.timeout.map(|t| t.as_millis() as u64),
+        };
+        let (client, session_id, name) = (self.client.clone(), self.id().clone(), hook.name.clone());
+        self.client.call::<HookRegister>(params).await?;
+        let task = tokio::spawn(async move {
+            let mut seen = HashSet::new();
+            while let Some(ev) = stream.recv().await {
+                let EventKind::HookRequested { request_id, hook: name, at, session, tool, input, outcome, output, .. } = ev.kind else { continue };
+                if name != hook.name || !seen.insert(request_id.clone()) {
+                    continue;
+                }
+                let call = HookCall { session, tool, input, outcome, output };
+                if at == HookMoment::PostTool {
+                    if let Some(f) = hook.after.clone() {
+                        tokio::spawn(async move { f(call).await });
+                    }
+                    continue;
+                }
+                let Some(f) = hook.before.clone() else { continue };
+                let (client, session_id) = (client.clone(), session_id.clone());
+                tokio::spawn(async move {
+                    // In a task of its own, so that a panic is an answer too.
+                    let a = tokio::spawn(async move { f(call).await }).await.unwrap_or_else(|_| HookAnswer::Reject("the hook failed".into()));
+                    let (decision, reason, input) = match a {
+                        HookAnswer::Continue => (HookDecision::Continue, None, None),
+                        HookAnswer::Change(input) => (HookDecision::Continue, None, Some(input)),
+                        HookAnswer::Reject(why) => (HookDecision::Reject, Some(why), None),
+                        HookAnswer::Ask(why) => (HookDecision::Ask, Some(why), None),
+                    };
+                    if let Err(e) = client.call::<HookResult>(HookResultParams { session_id, request_id, decision, reason, input }).await {
+                        tracing::warn!("hook/result failed: {e}");
+                    }
+                });
+            }
+        });
+        if let Some(old) = self.hooks.lock().unwrap().insert(name, task) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// Take a hook away.
+    pub async fn remove_hook(&self, name: &str) -> Result<(), Error> {
+        self.client.call::<HookUnregister>(HookUnregisterParams { session_id: self.id().clone(), name: name.into() }).await?;
+        self.forget_hook(name);
+        Ok(())
+    }
+
+    fn stop_handlers(&self) {
+        for t in self.tasks.lock().unwrap().drain(..).chain(self.hooks.lock().unwrap().drain().map(|(_, t)| t)) {
+            t.abort();
+        }
+    }
+
+    fn forget_hook(&self, name: &str) {
+        if let Some(t) = self.hooks.lock().unwrap().remove(name) {
+            t.abort();
+        }
     }
 }
 

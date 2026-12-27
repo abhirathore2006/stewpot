@@ -33,6 +33,8 @@ export {
   Session,
   attachment,
   type ClientToolDefinition,
+  type HookAnswer,
+  type HookDefinition,
   type RunOptions,
   type SendOptions,
   type ToolCallContext,

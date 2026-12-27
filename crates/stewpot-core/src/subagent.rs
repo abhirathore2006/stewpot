@@ -163,6 +163,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         params,
         session_approved: vec![],
         client_tools: vec![],
+        client_hooks: vec![],
         closed: false,
         scratch: None,
         unfinished: false,

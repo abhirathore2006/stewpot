@@ -1153,6 +1153,33 @@ export interface EventHookRan extends EventBase {
   message?: string | null;
 }
 
+/**
+ * A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+ * the session with the hook, for the calls of its subagents too. The client answers one from before a
+ * call with `hook/result`.
+ */
+export interface EventHookRequested extends EventBase {
+  type: "hook.requested";
+  /** ID to answer to. */
+  request_id: string;
+  /** Name of the hook. */
+  hook: string;
+  /** Before or after. */
+  at: HookMoment;
+  /** The session of the call: this one, or that of a subagent. */
+  session: SessionId;
+  /** Tool name. */
+  tool: string;
+  /** Its input, with what is masked in the log hidden. */
+  input: unknown;
+  /** After a call: how it ended. */
+  outcome?: ToolOutcome | null;
+  /** After a call: what came out. */
+  output?: string | null;
+  /** How long the answer may take. */
+  timeout_ms?: number | null;
+}
+
 /** A skill body was loaded (SKL-2). */
 export interface EventSkillLoaded extends EventBase {
   type: "skill.loaded";
@@ -1483,6 +1510,7 @@ export type Event =
   | EventConfigChanged
   | EventConfigLoaded
   | EventHookRan
+  | EventHookRequested
   | EventSkillLoaded
   | EventContextCompacted
   | EventCheckpointCreated
@@ -1913,6 +1941,59 @@ export interface GuardrailsTryResult {
   guardrails: GuardInfo[];
   /** What they would decide. For a session, the first 500 places where one finds or skips something. */
   tried: GuardTried[];
+}
+
+/** What a hook says to a tool call. */
+export type HookDecision =
+  | "continue" // It has nothing against it. The policy decides as it would without the hook.
+  | "reject" // The call is not to run.
+  | "ask"; // The user decides, even if a rule allows the call.
+
+/** When a hook of a client is told of a tool call (SDK-5). */
+export type HookMoment =
+  | "pre_tool" // Before it is decided on. The call waits for `hook/result`.
+  | "post_tool"; // After it ended. Nobody waits for an answer.
+
+/**
+ * `hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+ * the client is gone: calls it wants to see are then refused.
+ */
+export interface HookRegisterParams {
+  /** Session it is for, with its subagents. */
+  session_id: SessionId;
+  /** Its name, for the log and for people. One with the same name takes the place of the first. */
+  name: string;
+  /** When it wants to be told. */
+  at: HookMoment[];
+  /**
+   * How long it may take to answer, in milliseconds: 60000 when absent, and at most 600000. The call is
+   * refused after that.
+   */
+  timeout_ms?: number | null;
+  /** Which tools, as names with `*`. All when empty. */
+  tools?: string[];
+}
+
+/** `hook/result` parameters: the answer to a `hook.requested` event from before a call. */
+export interface HookResultParams {
+  /** Session the hook is registered in. */
+  session_id: SessionId;
+  /** ID from `hook.requested`. */
+  request_id: string;
+  /** What it says. */
+  decision: HookDecision;
+  /** The whole input the tool should get instead, with `continue`. It is checked like the first one. */
+  input?: unknown;
+  /** Why, for the model, the user and the log. */
+  reason?: string | null;
+}
+
+/** `hook/unregister` parameters. */
+export interface HookUnregisterParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Name of the hook. */
+  name: string;
 }
 
 /** `initialize` parameters (PROTO-3). */
@@ -3785,6 +3866,7 @@ export const EVENT_TYPES = [
   "config.changed",
   "config.loaded",
   "hook.ran",
+  "hook.requested",
   "skill.loaded",
   "context.compacted",
   "checkpoint.created",
@@ -3857,6 +3939,9 @@ export interface Methods {
   "file/read": { params: FileRef; result: FileReadResult };
   "flags/list": { params: Empty; result: FlagsListResult };
   "guardrails/try": { params: GuardrailsTryParams; result: GuardrailsTryResult };
+  "hook/register": { params: HookRegisterParams; result: Empty };
+  "hook/result": { params: HookResultParams; result: Empty };
+  "hook/unregister": { params: HookUnregisterParams; result: Empty };
   "initialize": { params: InitializeParams; result: InitializeResult };
   "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
@@ -3958,6 +4043,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "file/read": "send_turns",
   "flags/list": "read_events",
   "guardrails/try": "read_events",
+  "hook/register": "manage_config",
+  "hook/result": "manage_config",
+  "hook/unregister": "manage_config",
   "initialize": null,
   "masking/try": "read_events",
   "mcp/list": "read_events",

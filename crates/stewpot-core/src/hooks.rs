@@ -116,6 +116,8 @@ pub struct HookRun {
     pub interrupt: bool,
     /// For the user: what the hook says, or why it failed.
     pub message: Option<String>,
+    /// `updated_input` has the tool's own names for its fields, not the shared ones.
+    pub own_input: bool,
     /// It ran for one of the events shared with other harnesses.
     pub event_is_shared: bool,
     /// Duration.
@@ -123,11 +125,11 @@ pub struct HookRun {
 }
 
 impl HookRun {
-    fn new(verdict: HookOutcome) -> Self {
-        HookRun { name: String::new(), verdict, add_context: None, stop: None, updated_input: None, interrupt: false, message: None, event_is_shared: false, duration_ms: 0 }
+    pub(crate) fn new(verdict: HookOutcome) -> Self {
+        HookRun { name: String::new(), verdict, add_context: None, stop: None, updated_input: None, interrupt: false, message: None, own_input: false, event_is_shared: false, duration_ms: 0 }
     }
 
-    fn failed(why: impl Into<String>) -> Self {
+    pub(crate) fn failed(why: impl Into<String>) -> Self {
         HookRun { message: Some(why.into()), ..Self::new(HookOutcome::Failed) }
     }
 

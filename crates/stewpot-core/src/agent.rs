@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_calls, WAITED};
 use crate::eventlog::EventMeta;
+use crate::client_hooks;
 use crate::hooks::{self, Moment};
 use crate::interfaces::{CallPurpose, ModelCall};
 use crate::loops::{Circle, Seen, Watch};
@@ -1394,24 +1395,27 @@ async fn handle_call(
             call: Some(&call.input),
             portable: Some(portable),
         };
-        let mut wanted: Vec<(String, Value)> = vec![];
-        for run in hooks::fire(rt, s, &meta, cancel, moment).await {
+        let mut wanted: Vec<(String, Value, bool)> = vec![];
+        let mut runs = hooks::fire(rt, s, &meta, cancel, moment).await;
+        runs.extend(client_hooks::before(rt, s, &meta, &spec.name, &input, cancel).await);
+        for run in runs {
             verdicts.push(run.as_verdict());
             stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
             said.extend(run.add_context.filter(|c| !said.contains(c)));
-            if let Some(i) = run.updated_input.filter(|i| *i != call.input && !wanted.iter().any(|(_, w)| w == i)) {
-                wanted.push((run.name, i));
+            let now = if run.own_input { &input } else { &call.input };
+            if let Some(i) = run.updated_input.filter(|i| i != now && !wanted.iter().any(|(_, w, _)| w == i)) {
+                wanted.push((run.name, i, run.own_input));
             }
         }
         let no = |v: &policy::HookVerdict| matches!(v.outcome, policy::HookOutcome::Reject(_) | policy::HookOutcome::Failed);
-        let Some((hook, new)) = wanted.first().filter(|_| !verdicts.iter().any(no)).cloned() else { break };
+        let Some((hook, new, own)) = wanted.first().filter(|_| !verdicts.iter().any(no)).cloned() else { break };
         let new = if changed.is_some() {
             Err("hooks keep changing the input".to_string())
         } else if wanted.len() > 1 {
             Err("hooks want different inputs".to_string())
         } else {
-            hooks::own_input(&spec, &input, &call, &new)
-                .and_then(|mut i| for_the_call(s, &spec, &mut i).map(|_| i))
+            let new = if own { Ok(new) } else { hooks::own_input(&spec, &input, &call, &new) };
+            new.and_then(|mut i| for_the_call(s, &spec, &mut i).map(|_| i))
                 .and_then(|i| validate_input(&spec.input_schema, &i).and_then(|_| tool.plan(&i, &s.env)).map(|p| (i, p)).map_err(|e| e.to_string()))
                 .map_err(|e| format!("the input the hook wants cannot be used: {e}"))
         };
@@ -1719,6 +1723,7 @@ async fn handle_call(
         }
         stop = stop.or(run.stop.map(|why| format!("Stopped by hook {}: {why}", run.name)));
     }
+    client_hooks::after(rt, s, &meta, &spec.name, &input, outcome, &output);
     crate::checkpoint::after_hooks(s, writes).await;
     if let Some(why) = stop {
         lock(&s.live).hook_stop.get_or_insert(why);
