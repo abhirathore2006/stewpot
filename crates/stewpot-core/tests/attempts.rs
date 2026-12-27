@@ -391,7 +391,9 @@ async fn one_that_cannot_begin_does_not_stop_the_others() {
     // Once it has begun after all, nothing says that it did not.
     h.call("turn/send", json!({"session_id": a.attempts[1].session.session_id, "text": "all: true"})).await.unwrap();
     for _ in 0..200 {
-        if h.get(&a.attempts_id).await.attempts[1].result.as_ref().unwrap().ended.is_some() {
+        let ended = h.get(&a.attempts_id).await.attempts[1].result.as_ref().unwrap().ended.clone();
+        assert_ne!(ended.as_deref(), Some("shutdown"), "nothing died");
+        if ended.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
