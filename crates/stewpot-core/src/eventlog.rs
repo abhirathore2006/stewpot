@@ -196,8 +196,9 @@ impl EventLog {
         inner.writer.append(e.seq, &line)?;
         inner.next_seq += 1;
         inner.last_hash = h;
-        drop(inner);
+        // Still under the lock, so that events go out in the order of their numbers. Sending waits for nobody.
         let _ = self.tx.send(e.clone());
+        drop(inner);
         Ok(e)
     }
 
@@ -250,6 +251,29 @@ mod tests {
         // Each writer that takes the log over is told apart.
         let e = EventLog::open(store, id).unwrap().append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
         assert_eq!((e.seq, e.epoch), (3, 2));
+    }
+
+    /// Clients leave out what is not newer than the last event they got, so an event that overtakes
+    /// another one would hide it from them.
+    #[test]
+    fn events_go_out_in_their_order_when_several_write() {
+        let log = Arc::new(EventLog::open(Arc::new(MemStore::new()), sid()).unwrap());
+        for _ in 0..50 {
+            let mut rx = log.subscribe();
+            let start = Arc::new(std::sync::Barrier::new(8));
+            let writers: Vec<_> = (0..8)
+                .map(|_| {
+                    let (log, start) = (log.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        (0..10).for_each(|_| _ = log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap());
+                    })
+                })
+                .collect();
+            writers.into_iter().for_each(|w| w.join().unwrap());
+            let got: Vec<u64> = std::iter::from_fn(|| rx.try_recv().ok()).map(|e| e.seq).collect();
+            assert!(got.len() == 80 && got.is_sorted(), "{got:?}");
+        }
     }
 
     #[test]
