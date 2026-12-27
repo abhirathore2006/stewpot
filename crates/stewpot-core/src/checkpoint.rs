@@ -829,7 +829,7 @@ pub(crate) fn folder(m: &SessionMeta) -> PathBuf {
 
 /// A session, those it was forked from, and the subagents of all of them that shared its folder, each
 /// with the last event that counts.
-fn line(rt: &Runtime, of: &SessionMeta) -> Vec<(SessionMeta, u64)> {
+fn line(rt: &Runtime, of: &SessionMeta) -> io::Result<Vec<(SessionMeta, u64)>> {
     let all_meta = rt.all_meta();
     let mut line = vec![(of.clone(), u64::MAX)];
     while let Some(p) = line.last().and_then(|(m, _)| m.parent.clone()).filter(|p| p.kind == ParentKind::Fork && line.len() < 64) {
@@ -842,7 +842,7 @@ fn line(rt: &Runtime, of: &SessionMeta) -> Vec<(SessionMeta, u64)> {
         // Those that started after the fork are none of its business.
         let later: std::collections::HashSet<SessionId> = match upto {
             u64::MAX => Default::default(),
-            _ => rt.events(&above.session_id).unwrap_or_default().into_iter().filter(|e| e.seq > upto).filter_map(|e| match e.kind {
+            _ => rt.events(&above.session_id).map_err(io::Error::other)?.into_iter().filter(|e| e.seq > upto).filter_map(|e| match e.kind {
                 EventKind::SubagentStarted { child, .. } => Some(child),
                 _ => None,
             }).collect(),
@@ -853,7 +853,7 @@ fn line(rt: &Runtime, of: &SessionMeta) -> Vec<(SessionMeta, u64)> {
         line.extend(all_meta.iter().filter(below).map(|m| (m.clone(), u64::MAX)));
         i += 1;
     }
-    line
+    Ok(line)
 }
 
 /// The checkpoints of these sessions with their folders, oldest first.
@@ -918,7 +918,7 @@ impl Began {
 /// session it was forked from counts too, and subagents that worked in the same folder. Reads no file
 /// of the project.
 pub(crate) fn began(rt: &Runtime, of: &SessionMeta) -> io::Result<(BTreeMap<String, Began>, Vec<LeftOut>)> {
-    let line = line(rt, of);
+    let line = line(rt, of)?;
     let ws = folder(of);
     let mut left_out: Vec<LeftOut> = vec![];
     let mut blind: std::collections::BTreeSet<String> = Default::default();
@@ -996,7 +996,7 @@ pub(crate) fn began(rt: &Runtime, of: &SessionMeta) -> io::Result<(BTreeMap<Stri
 }
 
 fn start_again_now(rt: &Runtime, s: &Session, of: &SessionMeta) -> io::Result<(Vec<String>, Vec<LeftOut>)> {
-    let records = records(&*s.store, &line(rt, of))?;
+    let records = records(&*s.store, &line(rt, of)?)?;
 
     let root = Root::open(&s.env.workspace)?;
     let shut = closed(s);

@@ -1570,6 +1570,10 @@
           "$ref": "#/$defs/RewindAction",
           "description": "What happens to it in the source when it is brought back."
         },
+        "by_setup": {
+          "description": "The commands that prepared the copy changed this file as well. That part comes along when it is\nbrought back, and the diff has it.",
+          "type": "boolean"
+        },
         "conflict": {
           "description": "Why it is left as it is, if it is.",
           "type": [
@@ -3268,6 +3272,19 @@
         {
           "description": "The commands that prepare the session's new copy ended. The agent starts after this, also\nwhen one failed (CPS-4).",
           "properties": {
+            "changed": {
+              "description": "Files that the project had and that are different or gone in the copy now. The first few.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "changed_more": {
+              "description": "How many more there are.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "results": {
               "description": "How each ended.",
               "items": {

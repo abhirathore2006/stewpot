@@ -602,7 +602,7 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-3 |They MUST run in the sandbox, with deny rules, masking and limits, and write only in the copy and where the user or the administrator said. The network MUST be closed unless one of them named hosts, and closed after text from outside unless they said otherwise beforehand. |
 |CPS-4 |They MUST be over before the agent starts. How each ended MUST be an event with name, command, outcome, time and output, and MUST be shown. A failure MUST reach the agent as data, and whoever started it. |
 |CPS-5 |They MUST run once in each copy, also when several sessions start in it at the same time. Interrupted ones MUST end with all they started, and run again before the next turn. |
-|CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. |
+|CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. When a file comes back that they changed too, that MUST be shown before, and when an agent brings it back a person MUST decide unless the mode is dangerous. |
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 
@@ -625,12 +625,12 @@ Programs that read a project as an editor does, and say what is wrong in it. The
 |LSP-1 |After a step in which files changed, errors that a language server newly reports for them MUST go to the agent as data, limited in number and size. When it is not known which were there before, that MUST be said. |
 |LSP-2 |A step MUST NOT wait for a server longer than a limit that can be set. When nothing is known because the server was not ready, that MUST be said. |
 |LSP-3 |Servers MUST be configurable by the administrator, the user and a trusted project. One that nobody configured MUST NOT start, and none in a folder that is not trusted. A project MUST NOT replace another's or open the sandbox, and what the administrator locked MUST stay as it is. |
-|LSP-4 |A server MUST run in the sandbox: it reads the project, writes only in its own folder and where the user allows it, and has no network unless the user gives it some. Deny rules MUST hold. After text from outside it MUST NOT have network. |
+|LSP-4 |A server MUST run in the sandbox: it reads the project, writes only in its own folder and where the user allows it, and has no network unless the user gives it some. Deny rules MUST hold. After text from outside it MUST NOT have network, also when the text came into another session in that folder. |
 |LSP-5 |What was found MUST be an event with server, file, line and message, and MUST be shown to people in one line. |
 |LSP-6 |A command MUST list the servers of a folder, suggest some from what the project has, and try one, without installing any. |
 |LSP-7 |An agent MUST be able to ask for definitions, uses, symbols, descriptions and errors. That MUST change nothing, and MUST NOT show anything of files that deny rules close or that are outside the project. |
 |LSP-8 |What a server sends MUST be limited in size, number, nesting and time, and masked. What it wants to have changed, run or opened MUST be refused. One that is broken MUST NOT hurt the session, and MUST NOT be started without end. |
-|LSP-9 |Each session MUST have its own servers. They MUST end with the session, with Stewpot, and after a time without use, with everything they started. |
+|LSP-9 |Each session MUST have its own servers. They MUST end with the session, with Stewpot, and after a time without use, with everything they started. What they built MUST go when nobody used it for long. |
 
 ## Network control
 The sandbox closes the network to commands (SBX-3, SBX-5). This is about one policy for every way out.

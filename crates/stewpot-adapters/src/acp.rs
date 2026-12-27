@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn how_a_setup_ended_comes_as_text() {
         use stewpot_protocol::{SetupOutcome, SetupResult};
-        let u = AcpMapper::new("/ws").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }] }, None));
+        let u = AcpMapper::new("/ws").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }], changed: vec![], changed_more: 0 }, None));
         assert!(u[0]["sessionUpdate"] == "agent_message_chunk" && u[0]["content"]["text"].as_str().unwrap().contains("npm failed (1 s)"), "{u:?}");
     }
 

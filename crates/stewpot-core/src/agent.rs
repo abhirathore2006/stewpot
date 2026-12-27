@@ -1415,6 +1415,10 @@ async fn handle_call(
             }
         }
     }
+    if let Some(why) = plan.person.as_ref().filter(|_| lock(&s.live).policy.mode() != policy::Mode::Dangerous) {
+        only_user = Some(why.clone());
+        verdicts.push(policy::HookVerdict { name: spec.name.clone(), outcome: policy::HookOutcome::Ask(why.clone()) });
+    }
     let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let allowed_as = signature(&spec.name, &input);

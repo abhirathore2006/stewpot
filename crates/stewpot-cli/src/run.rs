@@ -736,7 +736,7 @@ impl Client {
                 }
             }
             EventKind::SetupStarted { names } => line(t.dim(&format!("  Setup of the copy: {}", clean(&names.join(", "))))),
-            k @ EventKind::SetupFinished { results } => {
+            k @ EventKind::SetupFinished { results, .. } => {
                 if let Some((told, bad)) = stewpot_protocol::setup_shown(k) {
                     let told = format!("  {}", clean(&told));
                     line(if bad { t.ember(&told) } else { t.dim(&told) });

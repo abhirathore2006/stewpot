@@ -102,11 +102,47 @@ struct Known {
 pub(crate) enum Setup {
     /// They run before the first turn in it.
     Due,
-    /// They run, or were cut short with Stewpot itself. What differs is theirs, but for `others`.
-    Running { others: BTreeSet<String> },
+    /// They run, or were cut short with Stewpot itself. What is new is theirs, but for this, which was
+    /// there before they began, and what it was then.
+    Running {
+        others: BTreeMap<String, State>,
+        /// Parts that nobody looked into.
+        #[serde(default)]
+        hidden: BTreeSet<String>,
+        #[serde(default)]
+        commits: BTreeSet<String>,
+    },
     /// Nothing is left to run. Also said of copies that are older than this.
     #[default]
     Over,
+}
+
+/// What the setup did in a copy. It stays when a file is brought back or changed again, so that a
+/// person is asked each time (CPS-6).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct BySetup {
+    #[serde(default)]
+    paths: BTreeSet<String>,
+    /// Hashes of what it left, to know a file again that was moved or copied.
+    #[serde(default)]
+    texts: BTreeSet<String>,
+    /// It was cut short, so any file may be its work.
+    #[serde(default)]
+    any: bool,
+}
+
+impl BySetup {
+    fn has(&self, path: &str, mine: &State) -> bool {
+        self.any || self.paths.contains(path) || matches!(mine, State::File { hash, .. } if self.texts.contains(hash))
+    }
+
+    fn add(&mut self, path: &str, is: &State) {
+        self.paths.insert(path.into());
+        // Empty files are all the same.
+        if let State::File { hash, size: 1.., .. } = is {
+            self.texts.insert(hash.clone());
+        }
+    }
 }
 
 type Files = BTreeMap<String, Known>;
@@ -137,12 +173,20 @@ struct Record {
     commits: BTreeSet<String>,
     #[serde(default)]
     setup: Setup,
+    #[serde(default)]
+    by_setup: BySetup,
     /// What of the setup did not work, for every agent that comes to work here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     broken: Vec<SetupResult>,
     /// Where text in their output may come from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outside: Vec<OutsideSource>,
+    /// The commands that are over, while others are due.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    done: BTreeSet<String>,
+    /// Those that the time limit of a turn cut short once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    cut: BTreeSet<String>,
 }
 
 impl Record {
@@ -401,6 +445,8 @@ struct Item {
     theirs: State,
     /// Why it stays as it is in the source, and whether naming it helps.
     conflict: Option<(String, bool)>,
+    /// The setup of the copy changed it as well.
+    by_setup: bool,
 }
 
 impl Item {
@@ -416,6 +462,8 @@ impl Item {
 /// How a copy differs from its source.
 struct Compared {
     items: Vec<Item>,
+    /// Parts that nobody looked into and that were not there at the start.
+    unseen: BTreeSet<String>,
     /// Files that are the same in both by now, though the copy started with something else.
     same: Vec<(String, Option<Known>)>,
     left_out: Vec<LeftOut>,
@@ -686,11 +734,13 @@ impl Copies {
         let base = self.base(&r.place.id)?;
         let mine = Root::open(&path).map_err(|e| say(format!("its folder is gone: {e}")))?;
         let theirs = Root::open(&source).map_err(|e| say(format!("the folder it is a copy of is gone: {e}")))?;
-        let mut out = Compared { items: vec![], same: vec![], left_out: vec![], hidden: false, commits: false, now: Files::new() };
+        let mut out = Compared { items: vec![], unseen: BTreeSet::new(), same: vec![], left_out: vec![], hidden: false, commits: false, now: Files::new() };
         let skipped;
         (out.now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
-        out.hidden = skipped.iter().any(|(p, why)| !r.skipped.contains_key(p) && (why != BY_TOOLS || had_files(&base, p)));
+        out.unseen = skipped.iter().filter(|(p, why)| !r.skipped.contains_key(*p) && (*why != BY_TOOLS || had_files(&base, p))).map(|(p, _)| p.clone()).collect();
+        out.hidden = !out.unseen.is_empty();
         let paths: BTreeSet<&String> = base.keys().chain(out.now.keys()).collect();
+        let cut_short = matches!(r.setup, Setup::Running { .. });
         for p in paths {
             let was = base.get(p).map_or(State::Absent, |k| k.state.clone());
             let mine = out.now.get(p).map_or(State::Absent, |k| k.state.clone());
@@ -715,7 +765,8 @@ impl Copies {
             } else {
                 None
             };
-            out.items.push(Item { path: p.clone(), mine, theirs, conflict });
+            let by_setup = cut_short || r.by_setup.has(p, &mine);
+            out.items.push(Item { path: p.clone(), mine, theirs, conflict, by_setup });
         }
         out.commits = !git::commits(&mine).is_subset(&r.commits);
         out.left_out = left_out(&path, &skipped);
@@ -726,10 +777,10 @@ impl Copies {
     /// runs it, all of that shows: nothing says then that it is not work.
     fn compare(&self, r: &Record, rules: &[policy::Rule]) -> io::Result<Compared> {
         let mut out = self.compared(r, rules)?;
-        if let Setup::Running { others } = &r.setup {
+        if let Setup::Running { others, hidden, commits } = &r.setup {
             if self.hold_setup(&r.place.id)?.is_none() {
-                out.items.retain(|i| others.contains(&i.path));
-                (out.hidden, out.commits) = (false, false);
+                out.items.retain(|i| others.contains_key(&i.path));
+                (out.hidden, out.commits) = (!hidden.is_empty(), !commits.is_empty());
             }
         }
         Ok(out)
@@ -746,44 +797,63 @@ impl Copies {
 
     /// The setup is about to run. What differs by now is not its work.
     fn begin_setup(&self, mut r: Record, rules: &[policy::Rule]) -> io::Result<Record> {
-        // Cut short, it goes on from where it began and not from what it left.
-        if r.setup == Setup::Due {
-            r.setup = Setup::Running { others: self.compare(&r, rules)?.items.into_iter().map(|i| i.path).collect() };
-            self.save(&r)?;
-        }
+        // After a crash nobody can tell what it left from what somebody did since. So all of it counts as
+        // work: to show too much is better than to lose some.
+        let now = self.compared(&r, rules)?;
+        let same = now.same.into_iter().map(|(p, k)| (p, k.map_or(State::Absent, |k| k.state)));
+        let others = now.items.into_iter().map(|i| (i.path, i.mine)).chain(same).collect();
+        r.by_setup.any |= matches!(r.setup, Setup::Running { .. });
+        let commits = git::commits(&Root::open(Path::new(&r.place.path))?).difference(&r.commits).cloned().collect();
+        r.setup = Setup::Running { others, hidden: now.unseen, commits };
+        self.save(&r)?;
         Ok(r)
     }
 
     /// The setup ended. What it left is how the copy started, so none of it is a change of the agent.
-    fn end_setup(&self, mut r: Record, rules: &[policy::Rule], then: Setup) -> io::Result<()> {
+    /// Returns the files it changed that the project had.
+    fn end_setup(&self, mut r: Record, rules: &[policy::Rule], then: Setup) -> io::Result<Vec<String>> {
         let (source, path) = (r.source().to_path_buf(), PathBuf::from(&r.place.path));
         let closed = Closed::new(rules);
         let mut base = self.base(&r.place.id)?;
         let mine = Root::open(&path)?;
         let (mut now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
-        let others = match &r.setup {
-            Setup::Running { others } => others.clone(),
-            _ => BTreeSet::new(),
+        let (others, hidden, commits) = match &r.setup {
+            Setup::Running { others, hidden, commits } => (others.clone(), hidden.clone(), commits.clone()),
+            _ => Default::default(),
         };
-        let paths: BTreeSet<String> = base.keys().chain(now.keys()).filter(|p| !others.contains(*p)).cloned().collect();
+        let mut changed = vec![];
+        let paths: BTreeSet<String> = base.keys().chain(now.keys()).cloned().collect();
         for p in paths {
+            // Still work of somebody else, but now with something of the setup in it.
+            if let Some(was) = others.get(&p) {
+                let is = now.get(&p).map_or(State::Absent, |k| k.state.clone());
+                if is != *was {
+                    r.by_setup.add(&p, &is);
+                }
+                continue;
+            }
             let was = base.get(&p).map_or(State::Absent, |k| k.state.clone());
             let is = now.remove(&p);
             if is.as_ref().map_or(State::Absent, |k| k.state.clone()) == was || is.is_none() && !covered(&p, &skipped) {
                 continue;
             }
             let source = base.get(&p).and_then(|k| k.source.clone()).or(Some(was));
+            if source != Some(State::Absent) {
+                changed.push(p.clone());
+            }
             let is = is.unwrap_or(Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None });
+            r.by_setup.add(&p, &is.state);
             base.insert(p, Known { source, ..is });
         }
         // A folder of the project that looks like one of a tool now can still get work of the agent.
-        r.skipped.extend(skipped.into_iter().filter(|(p, why)| why != BY_TOOLS || !had_files(&base, p)));
-        r.commits.extend(git::commits(&mine));
+        r.skipped.extend(skipped.into_iter().filter(|(p, why)| !hidden.contains(p) && (why != BY_TOOLS || !had_files(&base, p))));
+        r.commits.extend(git::commits(&mine).into_iter().filter(|c| !commits.contains(c)));
         // As when the copy was made.
         std::thread::sleep(Duration::from_millis(20));
         self.save_base(&r.place.id, &base)?;
         r.setup = then;
-        self.save(&r)
+        self.save(&r)?;
+        Ok(changed)
     }
 
     /// Bring changes back into the source. `may` has the last word about each file.
@@ -1013,8 +1083,11 @@ fn record_of(m: &SessionMeta, place: &InCopy) -> Record {
         skipped: Skipped::new(),
         commits: BTreeSet::new(),
         setup: Setup::Due,
+        by_setup: BySetup::default(),
         broken: vec![],
         outside: vec![],
+        done: BTreeSet::new(),
+        cut: BTreeSet::new(),
     }
 }
 
@@ -1183,7 +1256,14 @@ pub(crate) async fn report(rt: &Arc<Runtime>, place: &InCopy) -> String {
 }
 
 fn names(what: &str, items: &[Item]) -> String {
-    let some: Vec<String> = items.iter().take(30).map(|i| format!("{}{}", i.path, if i.conflict.is_some() { " (conflict)" } else { "" })).collect();
+    let note = |i: &Item| match (i.conflict.is_some(), i.by_setup) {
+        (true, _) => " (conflict)",
+        (_, true) => " (its setup changed this too, and that comes along)",
+        _ => "",
+    };
+    // Those with a note first, so that it is not among those that are only counted.
+    let (noted, plain): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| !note(i).is_empty());
+    let some: Vec<String> = noted.into_iter().chain(plain).take(30).map(|i| format!("{}{}", stewpot_protocol::file_shown(&i.path), note(i))).collect();
     let more = if items.len() > 30 { format!(" and {} more", items.len() - 30) } else { String::new() };
     format!("{what}: {}{more}.", if some.is_empty() { "none".into() } else { some.join(", ") })
 }
@@ -1234,7 +1314,7 @@ fn changes(items: &[Item], roots: Option<(&Root, &Root)>, mask: &crate::masking:
             room = room.saturating_sub(d.len());
             d
         });
-        CopyChange { path: i.path.clone(), action: i.action(), conflict: i.conflict.as_ref().map(|c| c.0.clone()), diff }
+        CopyChange { path: i.path.clone(), action: i.action(), conflict: i.conflict.as_ref().map(|c| c.0.clone()), by_setup: i.by_setup, diff }
     };
     items.iter().map(&mut one).collect()
 }
@@ -1294,7 +1374,32 @@ pub(crate) async fn ready(rt: &Arc<Runtime>, place: &InCopy) -> Result<Ready, St
     .map_err(|e| e.to_string())
 }
 
+/// How the commands of a turn ended.
+#[derive(Default)]
+pub(crate) struct Outcome {
+    /// Those that are over, whether they worked or not.
+    pub done: Vec<String>,
+    /// Those that the time limit of the turn cut short.
+    pub cut: Vec<String>,
+    /// Those that did not work.
+    pub broken: Vec<SetupResult>,
+    /// Where text in what they printed may come from.
+    pub outside: Vec<OutsideSource>,
+    /// Some have to run before the next turn.
+    pub again: bool,
+}
+
 impl Unprepared {
+    /// Whether this command is over, from an earlier turn.
+    pub fn done(&self, name: &str) -> bool {
+        self.r.done.contains(name)
+    }
+
+    /// Whether the time limit of a turn cut it short before.
+    pub fn cut(&self, name: &str) -> bool {
+        self.r.cut.contains(name)
+    }
+
     /// Before the first command runs.
     pub async fn begin(mut self: Box<Self>) -> Result<Box<Self>, String> {
         aside(move || {
@@ -1306,21 +1411,29 @@ impl Unprepared {
         .map_err(|e| e.to_string())
     }
 
-    /// Nothing has to run here.
+    /// Nothing has to run here any more. Another session, or `Ready::Over`, tells what did not work.
     pub async fn nothing(mut self: Box<Self>) -> Result<(), String> {
         self.r.setup = Setup::Over;
         aside(move || self.rt.copies.save(&self.r)).await?.map_err(|e| e.to_string())
     }
 
-    /// The commands ended. With `again`, they were cut short and run before the next turn.
-    pub async fn end(mut self: Box<Self>, broken: Vec<SetupResult>, outside: Vec<OutsideSource>, again: bool) -> Result<(), String> {
-        (self.r.broken, self.r.outside) = if again { Default::default() } else { (broken, outside) };
+    /// The commands ended. Returns the files they changed that the project had.
+    pub async fn end(mut self: Box<Self>, o: Outcome) -> Result<Vec<String>, String> {
+        self.r.done.extend(o.done);
+        self.r.cut.extend(o.cut);
+        self.r.broken.extend(o.broken);
+        for from in o.outside {
+            if !self.r.outside.contains(&from) {
+                self.r.outside.push(from);
+            }
+        }
         aside(move || {
             let c = &self.rt.copies;
-            let then = if again { Setup::Due } else { Setup::Over };
+            let then = if o.again { Setup::Due } else { Setup::Over };
             c.end_setup(self.r.clone(), &self.rules, then.clone()).inspect_err(|_| {
                 // Its files show as changes then, but it does not run over the agent's work.
-                let _ = c.save(&Record { setup: then, ..self.r.clone() });
+                let by_setup = BySetup { any: true, ..self.r.by_setup.clone() };
+                let _ = c.save(&Record { setup: then, by_setup, ..self.r.clone() });
             })
         })
         .await?
@@ -1365,7 +1478,7 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
 /// Which files of a copy differ from its source, for a review of the session that works in it.
 pub(crate) struct Differs {
     pub source: PathBuf,
-    /// Each with what stands against bringing it back.
+    /// Each with what stands against bringing it back, and whether the copy's setup changed it too.
     pub files: Vec<(String, Option<String>)>,
     pub left_out: Vec<LeftOut>,
 }
@@ -1373,7 +1486,9 @@ pub(crate) struct Differs {
 pub(crate) fn differs(rt: &Runtime, id: &str) -> io::Result<Differs> {
     let r = rt.copies.record(id)?.filter(|r| r.ready && !r.discarded).ok_or_else(|| say("the copy this session worked in is gone"))?;
     let now = compared(rt, &r)?;
-    let files = now.items.into_iter().map(|i| (i.path, i.conflict.map(|c| c.0))).collect();
+    let by_setup = |i: &Item| i.by_setup.then(|| "the setup of the copy changed it too".to_string());
+    let note = |i: &Item| Some([i.conflict.as_ref().map(|c| c.0.clone()), by_setup(i)].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty());
+    let files = now.items.iter().map(|i| (i.path.clone(), note(i))).collect();
     Ok(Differs { source: r.source().to_path_buf(), files, left_out: now.left_out })
 }
 
@@ -1420,7 +1535,14 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
         let now = rt.copies.compare(&r, &rules)?;
         let items = want.pick(now.items, r.source())?;
         if p.preview {
-            return Ok(CopyApplyResult { files: vec![], changes: changes(&items, None, &mask), left_out: short(now.left_out), replaced: None });
+            // Nobody expects what a setup did to a file that the agent changed, so that is shown here too.
+            let (mine, theirs) = (Root::open(Path::new(&r.place.path))?, Root::open(r.source())?);
+            let mut all = changes(&items, None, &mask);
+            let (odd, _): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.by_setup);
+            for c in changes(&odd, Some((&mine, &theirs)), &mask) {
+                all.iter_mut().filter(|a| a.path == c.path).for_each(|a| a.diff.clone_from(&c.diff));
+            }
+            return Ok(CopyApplyResult { files: vec![], changes: all, left_out: short(now.left_out), replaced: None });
         }
         // As a call of an agent that names its files.
         let shared = rt.shared(r.source())?;
@@ -1593,7 +1715,16 @@ impl Tool for CopyTool {
                 let items = wanted(input).pick(compared(&rt, &r).map_err(bad)?.items, r.source()).map_err(bad)?;
                 let (keep, take): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.conflict.is_some());
                 let left = if keep.is_empty() { String::new() } else { format!(" {}", names("Left as they are", &keep)) };
+                // The work of a script in some package, which nobody has looked at (CPS-6).
+                let by_setup: Vec<&str> = take.iter().filter(|i| i.by_setup).map(|i| i.path.as_str()).collect();
+                let person = (!by_setup.is_empty()).then(|| {
+                    let some: Vec<String> = by_setup.iter().take(5).map(|p| stewpot_protocol::file_shown(p).to_string()).collect();
+                    let more = if by_setup.len() > 5 { format!(" and {} more", by_setup.len() - 5) } else { String::new() };
+                    let did = if r.by_setup.any || matches!(r.setup, Setup::Running { .. }) { "was cut short and may have changed" } else { "changed" };
+                    format!("the setup of the copy {did} {}{more} too, and only you can let that into the project. To see it: stewpot copies diff {}", some.join(", "), r.place.id)
+                });
                 Ok(CallPlan {
+                    person,
                     summary: format!("bring back changes from {}. {}{left}", r.place.id, names("Files", &take)),
                     writes: take.iter().map(|i| env.workspace.join(&i.path)).collect(),
                     effect: Some(Effect::Mutating),

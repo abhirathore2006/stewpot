@@ -161,11 +161,16 @@ fn differences(r: &CopyDiffResult) {
     }
     for c in &r.changes {
         let why = c.conflict.as_ref().map(|w| format!(" (conflict: {})", clean(w))).unwrap_or_default();
-        println!("== {}{why}", clean(&c.path));
+        println!("== {}{why}{}", clean(&c.path), by_setup(c));
         print!("{}", c.diff.as_deref().map(clean).unwrap_or_default());
     }
     commits(r.copy.commits);
     left_out(&r.left_out);
+}
+
+/// What a setup did to a file comes along with what the agent did, so nobody should miss it.
+fn by_setup(c: &CopyChange) -> &'static str {
+    if c.by_setup { " (the setup of the copy changed it too, and that comes along)" } else { "" }
 }
 
 fn commits(any: bool) {
@@ -184,7 +189,8 @@ fn show(changes: &[CopyChange], left: &[LeftOut], would: bool) {
             RewindAction::Replace => "changed",
             RewindAction::Remove => "removed",
         };
-        println!("{}{what}: {}", if would { "would be " } else { "" }, clean(&c.path));
+        println!("{}{what}: {}{}", if would { "would be " } else { "" }, clean(&c.path), by_setup(c));
+        print!("{}", c.diff.as_deref().map(clean).unwrap_or_default());
     }
     for c in changes {
         if let Some(why) = &c.conflict {

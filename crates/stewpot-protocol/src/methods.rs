@@ -746,6 +746,10 @@ pub struct CopyChange {
     /// Why it is left as it is, if it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<String>,
+    /// The commands that prepared the copy changed this file as well. That part comes along when it is
+    /// brought back, and the diff has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_setup: bool,
     /// From the source as it is now to the copy, as a unified diff; or what kind of change it is,
     /// when there is no text to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]

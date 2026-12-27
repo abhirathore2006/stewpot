@@ -1132,6 +1132,25 @@ fn a_run_says_how_the_setup_of_its_copy_ended() {
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("made"), "{out:?}");
 }
 
+/// What a setup did to a file that the agent changed is on the screen before it is brought back (CPS-6).
+#[test]
+fn bringing_back_shows_what_the_setup_did() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo by the agent>> a.txt"}}]}, {"text": "Done."}]}));
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[setup.deps]\nrun = \"echo by the package>> a.txt\"\n").unwrap();
+    std::fs::write(f.ws().join("a.txt"), "one\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = run(&["run", "--own-copy", "--approve-all", "go"]);
+    assert!(said.contains("It changed files of the project in the copy: a.txt"), "{said}");
+    for args in [&["copies", "diff"][..], &["copies", "apply", "--preview"]] {
+        let said = run(args);
+        assert!(said.contains("the setup of the copy changed it too") && said.contains("+by the package") && said.contains("+by the agent"), "{args:?} {said}");
+    }
+}
+
 /// With the sandbox of this computer: only the copy and what is configured, none of Stewpot's keys, no host (CPS-3).
 #[test]
 fn a_setup_cannot_leave_the_sandbox() {
@@ -1258,6 +1277,15 @@ fn language_servers_are_listed_suggested_and_tried() {
     assert!(!ok && said.contains("there is no language server other here"), "{said}");
     let (_, said) = run(&["run", "--approve-all", "go"]);
     assert!(said.contains("Language server toy: 1 new error: b.toy:1 do not write BAD"), "{said}");
+    // As rust-analyzer does it: slow, with nothing at first, and the compiler says what it found on its own.
+    std::fs::write(f.dir.path().join("data/config.toml"), toy_server(&["--pull".into(), "--rust".into(), "--slow=3".into()])).unwrap();
+    std::fs::write(f.ws().join("a.toy"), "BAD\nTYPE\n").unwrap();
+    let (_, said) = run(&["lsp", "test", "toy", "a.toy"]);
+    assert!(said.contains("In the file it finds:\n    1:1: error[E1]: do not write BAD\n    2:2: error[E2]: cannot find TYPE\n"), "{said}");
+    assert!(said.contains("Waiting for toy"), "{said}");
+    std::fs::write(f.dir.path().join("data/config.toml"), "[lsp_servers.toy]\ncommand = \"no-such-server\"\nextensions = [\".toy\"]\n").unwrap();
+    let (ok, said) = run(&["lsp", "test", "toy"]);
+    assert!(!ok && said.contains("no-such-server is not installed") && !said.contains("network"), "{said}");
 }
 
 /// With the sandbox of this computer: it reads the project and writes in its own folder only. No key of

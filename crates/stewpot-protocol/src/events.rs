@@ -668,6 +668,12 @@ pub enum EventKind {
     SetupFinished {
         /// How each ended.
         results: Vec<crate::setup::SetupResult>,
+        /// Files that the project had and that are different or gone in the copy now. The first few.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
+        /// How many more there are.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        changed_more: u64,
     },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]

@@ -116,6 +116,9 @@ impl Runtime {
         }
         crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
+        // It can be a lot, and nobody has to wait for it.
+        let (servers, keep) = (crate::paths::normalize(&rt.cfg.data_dir).join("servers"), rt.cfg.scratch_retention);
+        std::thread::spawn(move || crate::lsp::folders::sweep(&servers, keep));
         std::thread::spawn(move || crate::shared::clean(&all));
         let weak = Arc::downgrade(&rt);
         std::thread::spawn(move || crate::copies::clean(&weak));
