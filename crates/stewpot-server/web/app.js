@@ -122,10 +122,9 @@ function newScreen() {
         if (!folderNow) throw new Error('Choose a folder first.');
         const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
         // Not ticked leaves the copy to the user's settings, which can ask for one every time.
-        const make = (more) => {
-          const session = { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] };
-          return attempts ? call('attempt/start', { session, text, attachments, attempts, idempotency_key: onceKey() }) : call('session/create', session);
-        };
+        const make = (more) => (attempts
+          ? call('attempt/start', { session: { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] }, text, attachments, attempts, idempotency_key: onceKey() })
+          : call('session/create', { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] }));
         const made = await make({}).catch(async (e) => {
           if (!/acknowledge_no_sandbox/.test(e.message)) throw e;
           if (!(await ask({ title: 'There is no sandbox here', action: 'Start it all the same', danger: true, body: el('p', null, `Nothing on this computer can hold what commands do. In the mode ${modeName(p.mode)} they run with all your rights, and you are not asked about each.`) }))) throw new Error('Not started. Choose the mode Manual to be asked instead.');

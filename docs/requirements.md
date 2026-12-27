@@ -635,6 +635,19 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 
+## Attempts
+
+|ID |Requirement |
+|--|--|
+|ATM-1 |A person MUST be able to give one task to two to six attempts at once, each by a model or an external agent they choose, the same one more than once if they like, each in its own copy of the project: in the web and desktop app, on the command line and through the protocol. |
+|ATM-2 |All attempts at a task MUST begin with the same files, also when the project changes while the copies are made, and in projects without Git. |
+|ATM-3 |Starting several MUST NOT give more than starting a session: the same rights, rules and limits of the administrator hold for each. Budgets hold for each attempt, and the number that works at the same time MUST be limited. A client that is limited to some sessions MUST see only those attempts and start none. |
+|ATM-4 |They MUST be shown side by side with model, state, time, tokens, cost, checks, changed files and answer, each with its difference from the start, and any two with the difference between them. This MUST still hold after one was brought back. What is not known, such as a price or how a file was, MUST be said and not guessed. |
+|ATM-5 |If a session or copy cannot be made, none MUST begin, and nothing MUST be left or spent. If one turn cannot begin, the others MUST go on, and that one MUST say why. |
+|ATM-6 |Only a person chooses. Work MUST come back only as that of any copy does, with a preview and conflicts, and copies MUST only go after it was shown what is lost and somebody agreed. One that changed meanwhile MUST stay. |
+|ATM-7 |Each attempt MUST be a session like any other: it can be opened, answered, stopped, gone on with and deleted by itself, and outlives a restart. Who is asked MUST be told by which attempt. |
+|ATM-8 |Names, answers and output come from models and projects: they MUST be limited, masked and shown as text. Deny rules MUST hold in the comparison. A list of tasks MUST NOT read their files, and a difference MUST only be made for files that were asked for. |
+
 ## Review of changes
 
 |ID |Requirement |

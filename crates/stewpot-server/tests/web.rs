@@ -321,8 +321,8 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     // What the app itself asks for.
     let app = app();
     let sources = "config_sources: [{ kind: 'user' }, { kind: 'project' }]";
-    let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'")).collect();
-    assert!(!creates.is_empty() && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
+    let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'") || l.contains("call('attempt/start'")).collect();
+    assert!(creates.len() > 1 && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
 
     let base = json!({"workspace": ws, "model": "idle/x", "mode": "manual", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
     let r = call(&mut s, "session/create", base.clone()).await;

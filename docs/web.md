@@ -43,6 +43,12 @@ your device, the app asks before the first time, and **Settings** takes the yes 
 leave the session or hide the page. It needs an `https` address or the computer itself, and a browser that can do it; others say
 why not, and the dictation of your keyboard works there. Only the app's own page may ask for the microphone; artifacts cannot.
 
+## Several attempts
+
+Tick **Several attempts** under **New session** to give a task to two to six models or agents at once. The page that opens has
+them side by side, with time, cost, checks, files and answer. Below, compare one with the start or with another. **Keep this one**
+leads to its copy, where you bring the changes back. See [attempts](attempts.md).
+
 ## Calls and telemetry
 
 The names are those of the [spans that Stewpot sends](telemetry.md#what-is-sent), such as `chat` and `execute_tool`, so a call here

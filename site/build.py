@@ -57,6 +57,7 @@ PAGES = [
         ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
+        ("attempts.md", "Several attempts", "docs/attempts.md"),
         ("review.md", "Review of changes", "docs/review.md"),
         ("usage.md", "Usage, context and inbox", "docs/usage.md"),
         ("untrusted-content.md", "Untrusted content", "docs/untrusted-content.md"),
