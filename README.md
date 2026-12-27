@@ -411,7 +411,17 @@ scratchpad.
 sessions = "/mnt/big-disk/stewpot"
 scratch = "temporary"        # the system's temporary folder
 scratch_retention_days = 7   # after a session is closed; default 14
+scratch_max = "5 GB"         # in one scratchpad; this and the next two are the defaults
+scratch_max_files = 200000   # files, folders and links in one
+scratch_total_max = "20 GB"  # in all of them
 ```
+
+**A full scratchpad** stops what fills it, and nothing is deleted for that. File tools are refused, and a command that goes over a
+limit is ended with everything it started; you and the agent are told which limit it was. A command that only removes files still
+runs. Temporary files of commands count, because they go there. `"off"` lifts a limit, `stewpot storage show` lists the largest
+scratchpads, and `scratch/list` says what one holds. The limits are not exact while a command runs: no system limits the size of
+one folder for an ordinary user, so Stewpot looks up to five times a second, less often when there are very many files. What is
+written between two looks goes over, which can be a few gigabytes on a fast disk. What other sessions hold can be five minutes old.
 
 `sessions = "temporary"` keeps sessions in memory only: they cannot be resumed. `--data-dir` and
 `--scratch-dir` (and `--copies-dir`) override the defaults for one command, and `stewpot doctor` shows what is in use.
@@ -434,7 +444,8 @@ When something goes wrong:
 - **Modes.** `plan` (read-only tools only), `manual` (ask), `auto` (a reviewer model decides,
   escalating to you), `dangerous` (no prompts). The **deny list applies in every mode**: SSH
   keys, cloud credentials and Stewpot's own state cannot be read, even in dangerous mode. Add
-  your own rules for anything else, such as `.env` files.
+  your own rules for anything else, such as `.env` files. The sandbox enforces them for commands as well:
+  [what a deny rule closes](#what-a-deny-rule-closes).
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
@@ -451,6 +462,38 @@ When something goes wrong:
 
 See [docs/threat-model.md](docs/threat-model.md) for the full threat model, including the
 known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+### What a deny rule closes
+
+```toml
+[[deny]]
+id = "env-files"
+match = "path"               # or "read", "write"
+path = "workspace/*.env"     # `*` also matches `/`, so this is every .env file in the project
+
+[[deny]]
+id = "no-uploads"
+match = "host"
+host = "*.example.com"       # and example.com itself
+```
+
+A deny rule wins over every allow rule, mode and grant. It holds for file tools, and in the sandbox for whatever a command,
+hook or local MCP server does, whether or not the command names the file or host.
+
+- **Files, on macOS:** the sandbox knows the pattern. It also closes files that appear while a command runs, whatever the letter
+  case, and links to them. What lies in a folder that matches is closed too.
+- **Files, on Linux:** the sandbox can hide only files that are there when the command starts. **A matching file that appears while a
+  command runs can be read and written until that command ends,** by it and by others that
+  were running already; the next one does not see it. The same goes for a
+  rule without `*` whose file does not exist yet. For each command, Stewpot looks for matches where the pattern can match. If that
+  is too much (two million files, ten seconds or 2000 matches), or a folder cannot be read, the command does not run and the
+  error names the rule. So write `workspace/*.env`, not `*.env`. A pattern that starts with `*` is not looked for in system folders
+  such as `/etc` and `/usr`.
+- **Hosts:** commands then reach the network only through Stewpot's proxy, also with `network = ["*"]`. That is HTTP and HTTPS, and
+  what else can use an HTTP proxy; other programs, such as `ssh` and `ping`, have no network. The proxy judges every request, so also one after a
+  redirect, by the name asked for and the addresses it leads to. With `network = ["*"]` and a denied name, plain IP addresses are
+  refused, except this computer's, as they could belong to that name. Another name for the same server, which the rule does not
+  name, stays open.
 
 ### What one command may use
 

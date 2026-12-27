@@ -93,6 +93,15 @@ pub struct StorageToml {
     /// Days to keep the scratchpad of a closed session.
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
+    /// The most one scratchpad may hold, such as `"5 GB"`, or `"off"`.
+    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    pub scratch_max: Option<u64>,
+    /// The most files in one scratchpad, or `"off"`.
+    #[serde(default, deserialize_with = "crate::limits::count", skip_serializing_if = "Option::is_none")]
+    pub scratch_max_files: Option<u64>,
+    /// The most all scratchpads may hold together, such as `"20 GB"`, or `"off"`.
+    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    pub scratch_total_max: Option<u64>,
     /// What keeps session logs, records and locks: files, the default, or the database below.
     #[serde(default)]
     pub state: Option<StateIn>,
@@ -204,6 +213,9 @@ impl StorageToml {
             memory: user.memory.or(system.memory),
             copies: user.copies.or(system.copies),
             scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
+            scratch_max: user.scratch_max.or(system.scratch_max),
+            scratch_max_files: user.scratch_max_files.or(system.scratch_max_files),
+            scratch_total_max: user.scratch_total_max.or(system.scratch_total_max),
             state: user.state.or(system.state),
             large: user.large.or(system.large),
             postgres: user.postgres.or(system.postgres),
@@ -257,6 +269,12 @@ impl StorageToml {
         }
         if let Some(d) = self.scratch_retention_days {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
+        }
+        let l = &mut cfg.scratch_limits;
+        for (to, set) in [(&mut l.bytes, self.scratch_max), (&mut l.files, self.scratch_max_files), (&mut l.total, self.scratch_total_max)] {
+            if let Some(n) = set {
+                *to = (n != crate::limits::OFF).then_some(n);
+            }
         }
         Ok(())
     }
@@ -1117,6 +1135,23 @@ mod tests {
             assert_eq!(out.locked_flags, ["tools.code_mode"]);
         }
         assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
+    }
+
+    #[test]
+    fn scratchpad_limits_are_read() {
+        let t = tempfile::tempdir().unwrap();
+        let read = |user: &str, system: &str| {
+            std::fs::write(t.path().join("config.toml"), format!("[storage]\n{user}")).unwrap();
+            std::fs::write(t.path().join("system.toml"), format!("[storage]\n{system}")).unwrap();
+            let mut cfg = crate::EngineConfig::from_home();
+            StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).and_then(|s| s.apply(&mut cfg)).map(|()| cfg.scratch_limits)
+        };
+        assert_eq!(read("", "").unwrap(), crate::scratch::Limits::default());
+        let l = read("scratch_max = \"500 MB\"\nscratch_total_max = \"off\"\n", "scratch_max = \"1 GB\"\nscratch_max_files = 300\n").unwrap();
+        assert_eq!((l.bytes, l.files, l.total), (Some(500 << 20), Some(300), None));
+        for bad in ["scratch_max = \"5\"", "scratch_max = 0", "scratch_max_files = -1", "scratch_total_max = \"lots\""] {
+            assert!(read(bad, "").is_err(), "{bad}");
+        }
     }
 
     #[test]

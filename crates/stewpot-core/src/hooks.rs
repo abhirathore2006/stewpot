@@ -267,7 +267,7 @@ struct How {
 }
 
 fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
-    let limits = s.cfg.command_limits();
+    let limits = ResourceLimits { scratch: Some(s.pad.clone()), ..s.cfg.command_limits() };
     let deny = lock(&s.live).deny_rules.clone();
     let owner = lock(&s.meta).owner.clone();
     let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };

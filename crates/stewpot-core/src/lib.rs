@@ -19,6 +19,7 @@ pub mod confine;
 pub mod context;
 mod copies;
 pub mod declarative;
+pub mod denied;
 pub mod engine;
 pub mod evaluation;
 pub mod eventlog;

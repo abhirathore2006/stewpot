@@ -2173,6 +2173,8 @@ export interface ScratchListResult {
   root: string;
   /** Files, relative to the root. */
   files: string[];
+  /** What it holds, and the limits. Not from servers before this was added. */
+  usage?: ScratchUsage | null;
 }
 
 /** `scratch/read` parameters. */
@@ -2187,6 +2189,22 @@ export interface ScratchReadParams {
 export interface ScratchReadResult {
   /** File content as UTF-8, lossily decoded. */
   content: string;
+}
+
+/** What a scratchpad holds, and the most it may hold. A limit that is not there is off. */
+export interface ScratchUsage {
+  /** Bytes on the disk. */
+  bytes: number;
+  /** Files, folders and links. */
+  files: number;
+  /** Bytes in the scratchpads of all sessions. Can be some minutes old. */
+  total_bytes: number;
+  /** The most bytes in one scratchpad. */
+  max_bytes?: number | null;
+  /** The most files in one scratchpad. */
+  max_files?: number | null;
+  /** The most bytes in all of them. */
+  max_total_bytes?: number | null;
 }
 
 /** Server identity. */

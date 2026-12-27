@@ -136,6 +136,7 @@ impl Judge<'_> {
             read_roots: vec![],
             write_roots: vec![work.to_path_buf(), tmp.to_path_buf()],
             deny_paths: self.closed.clone(),
+            denied: Default::default(),
             exceptions: vec![(place.to_path_buf(), true)],
             network: NetworkAccess::None,
             credentials: None,

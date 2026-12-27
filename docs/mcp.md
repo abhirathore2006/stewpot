@@ -46,6 +46,7 @@ can be known, and which lines to write to allow it. They work from the next sess
 - `${workspace}` in `args`, `env`, `cwd`, `read` and `write` stands for the session's folder. Each session then has a server of its
   own.
 - A server works in its own folder, one of a project in the project's, unless `cwd` says otherwise.
+- A host that your `deny` rules name stays closed, also with `network = ["*"]`. That then means HTTP and HTTPS through the proxy.
 - Folders with keys, such as `~/.ssh` and `~/.aws`, open only when you name them or something in them. What your own `deny` rules
   close, and Stewpot's own folder, stay closed.
 - A server may use as much memory and as many processes as [one command](../README.md#what-one-command-may-use). It can run for days,

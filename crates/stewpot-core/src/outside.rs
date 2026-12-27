@@ -426,7 +426,7 @@ fn only_names(argv: &[String]) -> bool {
 
 /// Watch which hosts a call reaches, where the sandbox can tell.
 pub(crate) fn watch(spec: &ToolSpec, p: &SandboxProfile) -> Option<Reached> {
-    (runs(spec) && (p.credentials.is_some() || matches!(p.network, NetworkAccess::Hosts(_)))).then(Reached::default)
+    (runs(spec) && (p.credentials.is_some() || matches!(p.network, NetworkAccess::Hosts(_)) || p.network == NetworkAccess::Any && !p.open_network())).then(Reached::default)
 }
 
 /// The outside text that a call would bring into a session without any: a file on the list that it

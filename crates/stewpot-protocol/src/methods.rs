@@ -1174,6 +1174,29 @@ pub struct ScratchListResult {
     pub root: String,
     /// Files, relative to the root.
     pub files: Vec<String>,
+    /// What it holds, and the limits. Not from servers before this was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ScratchUsage>,
+}
+
+/// What a scratchpad holds, and the most it may hold. A limit that is not there is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScratchUsage {
+    /// Bytes on the disk.
+    pub bytes: u64,
+    /// Files, folders and links.
+    pub files: u64,
+    /// The most bytes in one scratchpad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// The most files in one scratchpad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_files: Option<u64>,
+    /// Bytes in the scratchpads of all sessions. Can be some minutes old.
+    pub total_bytes: u64,
+    /// The most bytes in all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_bytes: Option<u64>,
 }
 
 /// `scratch/read` parameters.

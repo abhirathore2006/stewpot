@@ -235,13 +235,27 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "scratch/list" => {
             let r: SessionRef = params(p)?;
             let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
-            ok(ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root) })
+            let quota = rt.scratch.clone();
+            // Looks at every file.
+            let listed = tokio::task::spawn_blocking(move || {
+                let (own, l) = (quota.measure(&root), quota.limits);
+                let usage = ScratchUsage {
+                    bytes: own.bytes,
+                    files: own.files,
+                    max_bytes: l.bytes,
+                    max_files: l.files,
+                    total_bytes: quota.all(Some(&root)).iter().map(|(_, u)| u.bytes).sum(),
+                    max_total_bytes: l.total,
+                };
+                ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root), usage: Some(usage) }
+            });
+            ok(listed.await.map_err(|e| RpcError::internal(e.to_string()))?)
         }
         "scratch/read" => {
             let r: ScratchReadParams = params(p)?;
             let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
-            let path = crate::scratch::resolve(&root, &r.path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
-            let bytes = std::fs::read(&path).map_err(|_| RpcError::not_found("no such scratch file"))?;
+            let bytes = crate::scratch::read(&root, &r.path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
+            let bytes = bytes.map_err(|_| RpcError::not_found("no such scratch file"))?;
             ok(ScratchReadResult { content: String::from_utf8_lossy(&bytes).into_owned() })
         }
         "timer/list" => {
@@ -624,7 +638,13 @@ async fn fork_from(
         prepared = Some(crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?);
     }
     // A fork gets a copy of the scratchpad (SCR-5).
-    let _ = crate::scratch::copy(&rt.scratch_of(parent), &rt.cfg.scratch_dir.join(&id.0));
+    let (from, pad) = (rt.scratch_of(parent), crate::scratch::Pad { root: rt.cfg.scratch_dir.join(&id.0), quota: rt.scratch.clone() });
+    let copied = tokio::task::spawn_blocking(move || {
+        pad.take(crate::scratch::usage(&from).bytes, true).map_err(|o| format!("there is no room for a copy of the scratchpad: {}", o.scratch().unwrap_or_default()))?;
+        let _ = crate::scratch::copy(&from, &pad.root);
+        Ok(())
+    });
+    copied.await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e: String| RpcError::conflict(e))?;
     let _g = rt.open_lock.lock().await;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     if let Some(p) = prepared {

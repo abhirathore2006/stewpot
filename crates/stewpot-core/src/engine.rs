@@ -33,6 +33,8 @@ pub struct EngineConfig {
     pub scratch_dir: PathBuf,
     /// How long the scratchpad of a closed session is kept (SCR-9).
     pub scratch_retention: std::time::Duration,
+    /// The most that scratchpads may hold.
+    pub scratch_limits: crate::scratch::Limits,
     /// Where the own copies of projects go that sessions and subagents work in (SUB-5). Outside any
     /// workspace and outside `data_dir`; made when the first copy is.
     pub copies_dir: PathBuf,
@@ -112,6 +114,7 @@ impl EngineConfig {
             copies_dir: scratch.with_file_name("copies"),
             scratch_dir: scratch,
             scratch_retention: std::time::Duration::from_secs(14 * 24 * 3600),
+            scratch_limits: Default::default(),
             memory_dir: None,
             home,
             providers: ProviderRegistry::new(),
