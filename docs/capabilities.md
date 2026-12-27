@@ -217,7 +217,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-10 | Built | `danger::download_piped_to_shell`, `engine::auto_mode_reviews_with_the_session_model` |
 | POL-11 | Built | `engine::review_all_with_a_chosen_reviewer` |
 | POL-12 | Built | `longrun::the_reviewer_does_not_take_a_parents_task_for_the_users_request` |
-| POL-13 | Built | `reviewer::verdicts_fail_closed`, `engine::an_unsure_reviewer_tells_the_user_why` |
+| POL-13 | Built | `reviewer::verdicts_fail_closed`, `reviewer::an_answer_that_cannot_be_read_is_asked_for_once_more`, `engine::an_unsure_reviewer_tells_the_user_why` |
 | POL-14 | Built | `engine::rejection_reaches_the_model`, `engine::three_rejections_pause` |
 | POL-15 | Built | `invariants::auto_reviews_destructive` |
 | POL-16 | Built | `config::project_cannot_loosen`, `invariants::loosening_needs_user_or_client` |
