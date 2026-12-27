@@ -22,7 +22,7 @@ code and its tests on 27 December 2026.
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 21 | 2 | 5 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 15 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 13 | 0 | 0 | 0 |
@@ -50,7 +50,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 3 | 2 |
-| **All 477** | **341** | **16** | **88** | **32** |
+| **All 480** | **344** | **16** | **88** | **32** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -402,6 +402,9 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
 | SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
 | SUB-6 | Built | `longrun::subagent_returns_its_answer_to_the_parent` |
+| SUB-7 | Built | In the terminal, on the command line and in the web app. `tui::a_subagent_is_opened_followed_and_gone_on_with`, `cli-sessions::subagents_are_listed_below_their_session`, `tui-words::a_subagent_is_opened_while_its_lead_works` |
+| SUB-8 | Built | `subagents::a_lead_agent_goes_on_with_a_subagent`, `subagents::a_working_subagent_reads_what_its_lead_adds`, `subagents::the_user_goes_on_with_a_subagent_alone`, `subagents::the_user_steers_a_working_subagent`, `subagents::only_own_subagents_are_gone_on_with`, `subagents::a_subagent_opened_again_is_held_to_its_parent`, `subagents::a_subagent_opened_again_gets_no_other_tools_and_all_rules`, `subagents::a_used_up_budget_stops_the_users_turn_too` |
+| SUB-9 | Built | `subagents::a_lead_agent_answers_a_question`, `subagents::a_lead_agent_leaves_a_question_to_the_user`, `subagents::the_users_answer_counts_first`, `subagents::a_forgotten_question_goes_to_the_user`, `subagents::an_answer_that_does_not_fit_leaves_the_question_open`, `external-agents::it_is_not_asked_by_subagents_but_asks_the_agent_that_leads_it`. Not for subagents of `core.team`, of scripts and of external agents that lead: these ask the user alone |
 | TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
 | TASK-2 | Partial | `longrun::background_subagent_reports_later`. Progress is never filled in |
 | TASK-3 | Built | `longrun::a_task_cut_off_by_a_crash_is_reported_as_lost` |
@@ -768,7 +771,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#orchestration)
 | CLD-38 | Partial | `longrun::team_patterns_split_the_work`. Only a model can start one |
 | CLD-39 | Built | `longrun::the_team_view_shows_who_waits_for_whom_from_any_process` |
 | CLD-40 | Built | `longrun::artifacts_stay_with_their_owner_and_workspace` |
-| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions, or decide for an agent in another process |
+| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions of the agents it leads, only those of its own subagents (SUB-9), or decide for an agent in another process |
 
 ## Safe auto mode (cloud)
 
@@ -885,6 +888,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | external-config | [crates/stewpot-core/src/external_agents.rs](../crates/stewpot-core/src/external_agents.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
+| subagents | [crates/stewpot-core/tests/subagents.rs](../crates/stewpot-core/tests/subagents.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
@@ -985,6 +989,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
 | real-service | [scripts/service-test.sh](../scripts/service-test.sh) |
 | remote | [crates/stewpot-cli/tests/remote.rs](../crates/stewpot-cli/tests/remote.rs) |
+| cli-sessions | [crates/stewpot-cli/src/sessions.rs](../crates/stewpot-cli/src/sessions.rs) |
 | tui-words | [crates/stewpot-cli/src/tui/tests.rs](../crates/stewpot-cli/src/tui/tests.rs) |
 | tui-input | [crates/stewpot-cli/src/tui/input.rs](../crates/stewpot-cli/src/tui/input.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |

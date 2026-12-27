@@ -84,6 +84,7 @@ const untrustedText = (s) => (UNTRUSTED[s.kind] || ((n) => n))(s.name);
 const asker = (q) => {
   const n = q.server || '';
   if (n.startsWith(EXTERNAL_MODEL)) return [`The external agent ${n.slice(EXTERNAL_MODEL.length)}`, n.slice(EXTERNAL_MODEL.length)];
+  if (/^subagent( |$)/.test(n)) return [n === 'subagent' ? 'A subagent' : `The ${n}`, 'the subagent'];
   return [`The MCP server ${n}`, n || 'the server'];
 };
 
@@ -167,10 +168,11 @@ function formField(f, key) {
 /** Tickets of open questions. Kept, so that drawing the page again does not empty a form. */
 const questionNodes = new Map();
 
-/** A question of an MCP server. Everything in it is the server's words. */
+/** A question of an MCP server or an agent. Everything in it is their words. */
 function questionTicket(q, done) {
   const kept = questionNodes.get(q.request_id);
-  if (kept) return kept;
+  // It is asked again when the lead agent leaves it to the user.
+  if (kept) { kept.querySelector('.lead').hidden = !q.lead; return kept; }
   const key = q.request_id;
   const send = async (action, said, content) => {
     if (tooSoon()) return;
@@ -212,6 +214,7 @@ function questionTicket(q, done) {
   const node = el('article', { class: 'ticket' },
     el('h2', null, `${asker(q)[0]} asks you`),
     el('p', { class: 'small quiet' }, 'In a call of ', who(q)),
+    el('p', { class: 'small quiet lead', hidden: !q.lead }, `${q.lead}, its lead agent, was asked too. Your answer counts first.`),
     el('p', { class: 'text' }, q.question),
     answer);
   questionNodes.set(key, node);

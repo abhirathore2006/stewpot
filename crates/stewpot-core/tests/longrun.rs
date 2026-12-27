@@ -2712,7 +2712,7 @@ async fn only_the_user_answers_a_question() {
     let request = question(&mut h, &id).await;
     h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
     let events = h.until(10, over).await;
-    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::QuestionResolved { answer: None, request_id } if *request_id == request)));
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::QuestionResolved { answer: None, request_id, .. } if *request_id == request)));
     assert!(h.call("question/respond", json!({"session_id": id, "request_id": request, "action": "decline"})).await.is_err());
 
     // One log that ends in the middle of a question, as after a crash.
@@ -3254,14 +3254,24 @@ async fn every_model_call_counts_once() {
     let mut meta: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
     assert!(meta.as_object_mut().unwrap().remove("copied").is_some());
     std::fs::write(&at, meta.to_string()).unwrap();
-    let h = harness_at(dir.path(), Model::scripted(vec![]), false);
+    let mut h = harness_at(dir.path(), Model::scripted(vec![]), false);
     assert_eq!(all_calls(&used(&h, json!({})).await), 4);
 
-    // What a deleted subagent used still counts where it was reported.
+    // What the user has a subagent do is charged to its parent as well, without a call of it.
     let subagent = u.sessions[1].session_id.clone();
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    h.call("session/resume", json!({"session_id": subagent})).await.unwrap();
+    h.follow(&subagent.0).await;
+    h.turn(&subagent.0, "count again").await;
+    h.follow(&id).await;
+    h.turn(&id, "so?").await;
+    let charged = h.events(&id).await.iter().filter(|e| matches!(&e.kind, EventKind::UsageUpdated { subagent: Some(_), .. })).count();
+    assert_eq!((all_calls(&used(&h, json!({})).await), charged), (6, 2));
+
+    // What a deleted subagent used still counts where it was reported.
     h.call("session/delete", json!({"session_id": subagent})).await.unwrap();
     let left = used(&h, json!({})).await;
-    assert_eq!((all_calls(&left), left.rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>()), (4, 60), "{left:?}");
+    assert_eq!((all_calls(&left), left.rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>()), (6, 90), "{left:?}");
 }
 
 #[tokio::test]

@@ -329,7 +329,7 @@ function agentsTab(id) {
     await Promise.all([...new Set([...parents, ...below.map((s) => s.session_id)])].map(async (s) => { await readLog(s, parents.includes(s)); await catchUp(s); }));
     const depth = (s) => (s.parent?.session_id === id ? 0 : 1 + depth(sessionOf(s.parent?.session_id) || {}));
     return below.sort((a, b) => a.created_at.localeCompare(b.created_at)).map((s) => {
-      const from = logOf(s.parent.session_id).events, begun = from.find((e) => e.type === 'subagent.started' && e.subagent === s.session_id), over = from.find((e) => e.type === 'subagent.finished' && e.subagent === s.session_id);
+      const { begun, over } = Logic.lastWork(logOf(s.parent.session_id).events, s.session_id);
       const own = logOf(s.session_id).events, used = own.findLast((e) => e.type === 'usage.updated')?.total, calls = own.filter((e) => e.type === 'tool.requested').length;
       const last = own.findLast((e) => e.type === 'tool.requested');
       return { s, depth: Math.min(depth(s), 4), name: begun?.name && begun.name !== 'subagent' ? begun.name : firstLine(begun?.task) || Logic.titleOf(s), task: begun?.name && begun.name !== 'subagent' ? begun.task : '', ok: over?.ok, summary: over?.summary, used, calls, ms: begun && over ? Date.parse(over.ts) - Date.parse(begun.ts) : null, since: begun?.ts, last: !over && last ? `${Logic.verbOf(last.tool)} ${Logic.targetOf(last.tool, last.input, s.workspace)}` : '' };

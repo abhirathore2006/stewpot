@@ -2475,6 +2475,17 @@
               ],
               "description": "The one model call this is about. Absent for what a subagent or an external agent used, and\nin logs written before it was kept."
             },
+            "subagent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The subagent that used this. Its own log has the calls, so do not count them twice."
+            },
             "total": {
               "$ref": "#/$defs/Usage",
               "description": "Session total."
@@ -2767,7 +2778,7 @@
           "type": "object"
         },
         {
-          "description": "The user is asked a question. Only they may answer it.",
+          "description": "The user is asked a question. Only they may answer it, except when `lead` is there. It comes again\nwith the same ID and without `lead` when the lead agent leaves it to the user.",
           "properties": {
             "fields": {
               "description": "What to fill in. When this and `url` are absent, it is a yes or no.",
@@ -2775,6 +2786,13 @@
                 "$ref": "#/$defs/FormField"
               },
               "type": "array"
+            },
+            "lead": {
+              "description": "The lead agent that was asked too, and may answer first. The user can answer all the same.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "question": {
               "description": "The question.",
@@ -2785,7 +2803,7 @@
               "type": "string"
             },
             "server": {
-              "description": "The MCP server that asks. Show its name. The question, `fields` and `url` are its own\nwords, and untrusted.",
+              "description": "The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its\nname. The question, `fields` and `url` are its own words, and untrusted.",
               "type": [
                 "string",
                 "null"
@@ -2822,6 +2840,13 @@
           "properties": {
             "answer": {
               "description": "`accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in\nis not recorded.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "by": {
+              "description": "Name of the lead agent that answered. Absent when the user did.",
               "type": [
                 "string",
                 "null"

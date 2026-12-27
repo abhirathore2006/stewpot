@@ -333,9 +333,9 @@ pub(crate) fn approval_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &s
     waits_for_user(rt, s, request_id, NotificationType::PermissionPrompt, if led { LEAD_FACTOR } else { 1 });
 }
 
-/// The user was asked a question, which nobody else may answer.
-pub(crate) fn question_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str) {
-    waits_for_user(rt, s, request_id, NotificationType::AgentNeedsInput, 1);
+/// The user was asked a question. A lead agent that may answer it (`led`) gets some minutes to do so.
+pub(crate) fn question_asked(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, led: bool) {
+    waits_for_user(rt, s, request_id, NotificationType::AgentNeedsInput, if led { LEAD_FACTOR } else { 1 });
 }
 
 /// Whether the request a notification is about still waits.

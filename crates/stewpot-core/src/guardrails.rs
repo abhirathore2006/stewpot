@@ -614,7 +614,7 @@ impl Live<'_> {
             };
             lock(&s.guard_usage).add(&resp.usage);
             crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
-            s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Guardrail, chain.asked(), took)) }, self.meta.clone());
+            s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Guardrail, chain.asked(), took)), subagent: None }, self.meta.clone());
             match (resp.stop_reason, found(&resp.message.text())) {
                 (StopReason::MaxTokens, _) => return Err("the model's answer was cut off".into()),
                 (StopReason::Refusal, _) => return Err("the model declined to judge it".into()),

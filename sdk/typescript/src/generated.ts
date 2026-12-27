@@ -991,6 +991,8 @@ export interface EventUsageUpdated extends EventBase {
    * in logs written before it was kept.
    */
   model_call?: ModelCallInfo | null;
+  /** The subagent that used this. Its own log has the calls, so do not count them twice. */
+  subagent?: SessionId | null;
 }
 
 /** The model asked for a tool call. */
@@ -1097,7 +1099,10 @@ export interface EventApprovalResolved extends EventBase {
   timed_out?: boolean;
 }
 
-/** The user is asked a question. Only they may answer it. */
+/**
+ * The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+ * with the same ID and without `lead` when the lead agent leaves it to the user.
+ */
 export interface EventQuestionRequested extends EventBase {
   type: "question.requested";
   /** Request ID to answer with question/respond. */
@@ -1108,9 +1113,11 @@ export interface EventQuestionRequested extends EventBase {
   timeout_ms: number;
   /** What to fill in. When this and `url` are absent, it is a yes or no. */
   fields?: FormField[];
+  /** The lead agent that was asked too, and may answer first. The user can answer all the same. */
+  lead?: string | null;
   /**
-   * The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-   * words, and untrusted.
+   * The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+   * name. The question, `fields` and `url` are its own words, and untrusted.
    */
   server?: string | null;
   /** A page the user is asked to open. Show all of it, and open it only when they say so. */
@@ -1127,6 +1134,8 @@ export interface EventQuestionResolved extends EventBase {
    * is not recorded.
    */
   answer?: string | null;
+  /** Name of the lead agent that answered. Absent when the user did. */
+  by?: string | null;
 }
 
 /** A stored credential was added to a command's request, which the command itself never saw. */

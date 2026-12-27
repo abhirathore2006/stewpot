@@ -42,6 +42,7 @@ pub mod guardrails;
 pub mod masking;
 pub mod memory;
 pub mod limits;
+mod leads;
 pub mod lsp;
 pub mod paths;
 pub mod patterns;

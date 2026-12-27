@@ -141,7 +141,7 @@ pub fn recover(s: &Session, cut: Cut) {
     drop(live);
     // The call that asked is gone, so nobody can use an answer any more.
     for (request_id, meta) in asked {
-        s.emit(EventKind::QuestionResolved { request_id, answer: None }, meta);
+        s.emit(EventKind::QuestionResolved { request_id, answer: None, by: None }, meta);
     }
     s.restore_inbox(&events, unread);
     for (call, tool, turn) in open {
@@ -663,7 +663,7 @@ pub async fn run_turn(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
         );
-        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken, model_call: Some(clock.info(CallPurpose::Turn, chain.asked(), took)) }, tmeta.clone());
+        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken, model_call: Some(clock.info(CallPurpose::Turn, chain.asked(), took)), subagent: None }, tmeta.clone());
         let _ = s.log.sync();
         let own = ("post_model", json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), None);
         hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
@@ -1071,6 +1071,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     }
     s.save_notes();
     lock(&s.live).state = SessionState::Idle;
+    crate::subagent::turn_over(rt, s);
     let ended = lock(&s.turn).take();
     let _ = s.log.sync();
     s.save_meta();
@@ -1195,7 +1196,7 @@ async fn compact(
         live.usage.add(&resp.usage);
         live.usage
     };
-    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Compaction, chain.asked(), took)) }, meta.clone());
+    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Compaction, chain.asked(), took)), subagent: None }, meta.clone());
     let mut summary = resp.message.text();
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
@@ -1529,7 +1530,7 @@ async fn handle_call(
                                 };
                                 let session = lock(&s.meta).clone();
                                 crate::agents::charge(rt, &session, &call, crate::agents::unpriced(&call));
-                                s.emit(EventKind::UsageUpdated { call, total, cache_broken: false, model_call }, meta.clone());
+                                s.emit(EventKind::UsageUpdated { call, total, cache_broken: false, model_call, subagent: None }, meta.clone());
                             }
                             review.verdict
                         }

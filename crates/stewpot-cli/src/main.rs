@@ -31,6 +31,7 @@ mod review;
 mod rewind;
 mod run;
 mod schedules;
+mod sessions;
 mod setup;
 mod storage;
 mod team;
@@ -810,14 +811,15 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                 if sessions.is_empty() {
                     println!("no sessions");
                 }
-                for s in sessions {
+                for (deep, s) in sessions::nested(sessions) {
+                    let name = if deep > 0 { Some(sessions::label(deep, s)) } else { s["name"].as_str().map(String::from) };
                     println!(
                         "{}  {:<8} {:<9} {}  {}",
                         s["session_id"].as_str().unwrap_or(""),
                         s["state"].as_str().unwrap_or(""),
                         s["mode"].as_str().unwrap_or(""),
                         s["created_at"].as_str().unwrap_or(""),
-                        tui::clean(&(s["name"].as_str().map(|n| format!("{n}  ")).unwrap_or_default() + s["workspace"].as_str().unwrap_or("")))
+                        tui::clean(&(name.map(|n| format!("{n}  ")).unwrap_or_default() + s["workspace"].as_str().unwrap_or("")))
                     );
                 }
             }

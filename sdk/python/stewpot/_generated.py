@@ -1316,6 +1316,9 @@ class _EventUsageUpdatedOptional(TypedDict, total=False):
     #: in logs written before it was kept.
     model_call: Optional[ModelCallInfo]
 
+    #: The subagent that used this. Its own log has the calls, so do not count them twice.
+    subagent: Optional[SessionId]
+
 
 class EventUsageUpdated(EventBase, _EventUsageUpdatedOptional):
     """Usage after a model call."""
@@ -1487,8 +1490,11 @@ class _EventQuestionRequestedOptional(TypedDict, total=False):
     #: What to fill in. When this and `url` are absent, it is a yes or no.
     fields: List[FormField]
 
-    #: The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-    #: words, and untrusted.
+    #: The lead agent that was asked too, and may answer first. The user can answer all the same.
+    lead: Optional[str]
+
+    #: The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+    #: name. The question, `fields` and `url` are its own words, and untrusted.
     server: Optional[str]
 
     #: A page the user is asked to open. Show all of it, and open it only when they say so.
@@ -1496,7 +1502,9 @@ class _EventQuestionRequestedOptional(TypedDict, total=False):
 
 
 class EventQuestionRequested(EventBase, _EventQuestionRequestedOptional):
-    """The user is asked a question. Only they may answer it."""
+    """The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+    with the same ID and without `lead` when the lead agent leaves it to the user.
+    """
 
     type: Literal["question.requested"]
 
@@ -1514,6 +1522,9 @@ class _EventQuestionResolvedOptional(TypedDict, total=False):
     #: `accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in
     #: is not recorded.
     answer: Optional[str]
+
+    #: Name of the lead agent that answered. Absent when the user did.
+    by: Optional[str]
 
 
 class EventQuestionResolved(EventBase, _EventQuestionResolvedOptional):

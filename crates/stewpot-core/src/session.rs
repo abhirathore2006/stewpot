@@ -105,6 +105,9 @@ pub struct SessionMeta {
     /// In a fork: events up to this one were copied from its parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied: Option<u64>,
+    /// For a subagent: what of its use its parent was charged with. None before that was written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billed: Option<Usage>,
 }
 
 /// Longest title of a session, in characters.
@@ -1023,6 +1026,9 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
     if stewpot_protocol::flags::is_on(&flags, "subagents") {
         builtins.push(Arc::new(crate::copies::CopyTool::new(rt, &meta)));
+        if meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent) {
+            builtins.push(Arc::new(crate::leads::AskTool));
+        }
     }
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));

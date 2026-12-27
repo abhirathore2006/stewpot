@@ -34,6 +34,8 @@ pub(crate) struct Read {
 }
 
 struct Used {
+    /// The subagents it was reported for. Their own logs have it, and it counts here only if those are gone.
+    of: Vec<SessionId>,
     quarter: i64,
     model: String,
     purpose: Option<ModelCallPurpose>,
@@ -42,24 +44,30 @@ struct Used {
     unpriced: u32,
 }
 
-/// The model calls in a log. `known`: the sessions there are. What a subagent used is in its own log, and
-/// here only if that one is gone. `copied`: how much of a fork belongs to its parent.
-fn calls(meta: &SessionMeta, events: &[Event], copied: Copied, known: &HashSet<SessionId>) -> Vec<Used> {
-    let mut out: BTreeMap<(i64, String, Option<u8>), Used> = BTreeMap::new();
-    let helped: HashSet<&str> = events
-        .iter()
-        .filter(|e| matches!(&e.kind, EventKind::SubagentStarted { subagent, .. } if known.contains(subagent)))
-        .filter_map(|e| e.call_id.as_deref())
-        .collect();
+/// The model calls in a log. `copied`: how much of a fork belongs to its parent.
+fn calls(meta: &SessionMeta, events: &[Event], copied: Copied) -> Vec<Used> {
+    let mut out: BTreeMap<(i64, String, Option<u8>, Vec<SessionId>), Used> = BTreeMap::new();
+    let mut started: HashMap<&str, Vec<SessionId>> = HashMap::new();
+    for e in events {
+        if let (EventKind::SubagentStarted { subagent, .. }, Some(call)) = (&e.kind, &e.call_id) {
+            started.entry(call).or_default().push(subagent.clone());
+        }
+    }
     let mut nth = 0;
     for e in events {
-        let EventKind::UsageUpdated { call, model_call, .. } = &e.kind else { continue };
+        let EventKind::UsageUpdated { call, model_call, subagent, .. } = &e.kind else { continue };
         nth += 1;
         let theirs = match copied {
             Copied::Until(seq) => e.seq <= seq,
             Copied::Calls(n) => nth <= n,
         };
-        if theirs || model_call.is_none() && e.call_id.as_deref().is_some_and(|c| helped.contains(c)) {
+        // Older logs do not name the subagent. There it is told by the call that started it.
+        let of = match (subagent, &e.call_id) {
+            (Some(s), _) => vec![s.clone()],
+            (None, Some(c)) if model_call.is_none() => started.get(c.as_str()).cloned().unwrap_or_default(),
+            _ => vec![],
+        };
+        if theirs {
             continue;
         }
         let Some(at) = parse_time(&e.ts) else { continue };
@@ -69,7 +77,7 @@ fn calls(meta: &SessionMeta, events: &[Event], copied: Copied, known: &HashSet<S
             (None, None) => meta.model.clone(),
         };
         let (quarter, purpose) = (at.unix_timestamp().div_euclid(QUARTER), model_call.as_ref().map(|c| c.purpose));
-        let u = out.entry((quarter, model.clone(), purpose.map(|p| p as u8))).or_insert_with(|| Used { quarter, model, purpose, usage: Usage::default(), calls: 0, unpriced: 0 });
+        let u = out.entry((quarter, model.clone(), purpose.map(|p| p as u8), of.clone())).or_insert_with(|| Used { of, quarter, model, purpose, usage: Usage::default(), calls: 0, unpriced: 0 });
         u.usage.add(call);
         u.calls += 1;
         u.unpriced += u32::from(crate::agents::unpriced(call));
@@ -128,13 +136,13 @@ fn sum(rt: &Arc<Runtime>, mine: Vec<SessionMeta>, known: &HashSet<SessionId>, si
     let (mut sessions, mut unreadable) = (vec![], 0);
     lock(&rt.longrun.usage).retain(|id, _| known.contains(id));
     for m in mine {
-        let Some(used) = read(rt, &m, known) else {
+        let Some(used) = read(rt, &m) else {
             unreadable += 1;
             continue;
         };
         let mut s = UsageSession { session_id: m.session_id.clone(), title: m.name.clone().or(m.title.clone()), workspace: m.workspace.clone(), usage: Usage::default(), calls: 0, unpriced: 0 };
         let agent = m.external_agent.as_ref().map(|a| a.name.clone()).or(m.agent.clone());
-        for u in used.iter().filter(|u| u.quarter >= first && last.is_none_or(|l| u.quarter < l)) {
+        for u in used.iter().filter(|u| !u.of.iter().any(|s| known.contains(s)) && u.quarter >= first && last.is_none_or(|l| u.quarter < l)) {
             let Ok(at) = OffsetDateTime::from_unix_timestamp(u.quarter * QUARTER) else { continue };
             let day = at.to_offset(offset).date().to_string();
             let key = (std::cmp::Reverse(day.clone()), m.workspace.clone(), agent.clone(), u.model.clone(), u.purpose.map(|p| p as u8));
@@ -159,7 +167,7 @@ fn sum(rt: &Arc<Runtime>, mine: Vec<SessionMeta>, known: &HashSet<SessionId>, si
 }
 
 /// What a session used. Its log is read again only when it has grown. None: it cannot be read.
-fn read(rt: &Arc<Runtime>, m: &SessionMeta, known: &HashSet<SessionId>) -> Option<Arc<Vec<Used>>> {
+fn read(rt: &Arc<Runtime>, m: &SessionMeta) -> Option<Arc<Vec<Used>>> {
     let live = rt.live(&m.session_id);
     let seq = live.as_ref().map_or(m.last_seq, |s| s.log.last_seq());
     // Another program may be working in it, and says how far it is only when a turn ends.
@@ -169,7 +177,7 @@ fn read(rt: &Arc<Runtime>, m: &SessionMeta, known: &HashSet<SessionId>) -> Optio
         return Some(r.used);
     }
     let events = rt.events(&m.session_id).map_err(|e| tracing::warn!(session = %m.session_id, "its use is not counted: {e}")).ok()?;
-    let used = Arc::new(calls(m, &events, copied(rt, m), known));
+    let used = Arc::new(calls(m, &events, copied(rt, m)));
     lock(&rt.longrun.usage).insert(m.session_id.clone(), Read { seq, at: m.active_at.clone(), used: used.clone() });
     Some(used)
 }
