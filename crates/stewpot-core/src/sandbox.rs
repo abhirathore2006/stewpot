@@ -86,7 +86,7 @@ impl SandboxProfile {
     /// Whether the network is open without a proxy between. With a denied host it never is: only the
     /// proxy can tell which host a command asks for.
     pub fn open_network(&self) -> bool {
-        self.network == NetworkAccess::Any && self.denied.hosts.is_empty()
+        self.network == NetworkAccess::Any && !self.denied.any_host()
     }
 }
 
@@ -97,6 +97,7 @@ pub struct Refused(std::sync::Arc<std::sync::Mutex<RefusedInner>>);
 #[derive(Default)]
 struct RefusedInner {
     hosts: std::collections::BTreeSet<String>,
+    by: std::collections::BTreeSet<(String, String)>,
     kept: Option<Box<dyn std::any::Any + Send>>,
 }
 
@@ -122,6 +123,19 @@ impl Refused {
         if before == self.hosts().len() && !self.hosts().iter().any(|h| h == host) {
             self.inner().hosts.insert("another host".into());
         }
+    }
+
+    /// Write down that a host was refused, and the rule that did it.
+    pub fn refused(&self, host: &str, rule: &str) {
+        let mut i = self.inner();
+        if i.by.len() < 10 {
+            i.by.insert((host.chars().filter(|c| !c.is_control()).take(253).collect(), rule.to_string()));
+        }
+    }
+
+    /// What [`Self::refused`] wrote down.
+    pub fn refusals(&self) -> Vec<(String, String)> {
+        self.inner().by.iter().cloned().collect()
     }
 
     /// The hosts so far.
@@ -192,6 +206,9 @@ pub trait Sandbox: Send + Sync {
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError>;
 }
 
+/// Why nothing runs outside a sandbox when the administrator limited the network.
+pub const UNHELD: &str = "the administrator of this computer limited which hosts may be reached, and only a sandbox can hold a program to that; there is none here, so it was not started";
+
 /// The `none` backend: runs commands as they are and says so (SBX-7).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoSandbox;
@@ -203,7 +220,10 @@ impl Sandbox for NoSandbox {
     fn is_enforcing(&self) -> bool {
         false
     }
-    fn wrap(&self, cmd: CommandSpec, _profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+    fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        if profile.denied.network.administered() {
+            return Err(SandboxError(UNHELD.into()));
+        }
         Ok(cmd)
     }
 }

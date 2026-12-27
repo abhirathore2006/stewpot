@@ -36,6 +36,7 @@ pub mod paths;
 pub mod patterns;
 pub mod plugins;
 pub mod provider;
+pub mod reach;
 pub mod reviewer;
 pub mod reviewer_eval;
 pub mod sandbox;

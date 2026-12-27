@@ -56,6 +56,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 return Err(RpcError::invalid_params(format!("no provider for model {}", r.model)));
             }
             let s = live_session(rt, client, &r.session_id).await?;
+            approved(rt, &r.model)?;
             s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
             let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
             if old != r.model {
@@ -568,10 +569,20 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         .clone()
         .or_else(|| rt.cfg.providers.default_model())
         .ok_or_else(|| RpcError::invalid_params("no model given and no default model configured"))?;
+    approved(rt, &meta.model)?;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     prepared.taken();
     lock(&rt.sessions).insert(id, s.clone());
     Ok(s.info())
+}
+
+/// Whether the administrator lets this model be used (NET-4). Every request to one is checked again,
+/// which also covers reviewers, subagents and sessions from before.
+fn approved(rt: &Runtime, model: &str) -> Result<(), RpcError> {
+    match rt.cfg.providers.resolve(model) {
+        Some((p, m)) => crate::reach::model(p.id(), &m).map_err(RpcError::forbidden),
+        None => Ok(()),
+    }
 }
 
 async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeParams) -> Result<SessionInfo, RpcError> {

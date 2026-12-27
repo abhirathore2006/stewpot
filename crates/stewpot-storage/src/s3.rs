@@ -112,7 +112,7 @@ impl S3 {
         if !plain(&at.bucket) || !plain(&region) || !prefix.split('/').all(|p| plain(p) && !p.starts_with('.')) || at.bucket.starts_with('.') {
             return Err("storage.s3: the bucket, region and prefix can have letters, digits, '.', '_' and '-', and the prefix '/' too".into());
         }
-        let mut b = reqwest::Client::builder()
+        let mut b = stewpot_net::follow(reqwest::Client::builder())
             .https_only(base.scheme() == "https")
             // A redirect would take the data to a host the user did not name.
             .redirect(reqwest::redirect::Policy::none())
@@ -136,7 +136,7 @@ impl S3 {
         })
     }
 
-    async fn once(&self, method: &str, name: &str, query: &str, body: &[u8]) -> Result<Answer, reqwest::Error> {
+    async fn once(&self, method: &str, name: &str, query: &str, body: &[u8]) -> Result<Answer, stewpot_net::Failed> {
         let keys = self.keys.known();
         let (id, secret) = (keys.first().map_or("", |k| k), keys.get(1).map_or("", |k| k));
         let host = match self.base.port() {
@@ -161,7 +161,7 @@ impl S3 {
             .header("x-amz-date", time)
             .header("authorization", auth);
         let sent = if method == reqwest::Method::PUT { sent.body(body.to_vec()) } else { sent };
-        let r = sent.send().await?;
+        let r = stewpot_net::send(sent).await?;
         Ok(Answer { status: r.status().as_u16(), body: r.bytes().await?.to_vec() })
     }
 
@@ -180,7 +180,9 @@ impl S3 {
                         return Err(io::Error::other(format!("{place} answered with a redirect, which is not followed. Is the region right?")));
                     }
                     Ok(a) => return Ok(a),
-                    Err(e) => cause(&e.without_url()).to_string(),
+                    // Asking again changes nothing.
+                    Err(stewpot_net::Failed::Refused(r)) => return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{place}: {r}"))),
+                    Err(stewpot_net::Failed::Http(e)) => cause(&e.without_url()).to_string(),
                 };
                 if Instant::now() > until {
                     return Err(io::Error::new(io::ErrorKind::NotConnected, format!("{place} does not answer: {}", why.trim())));

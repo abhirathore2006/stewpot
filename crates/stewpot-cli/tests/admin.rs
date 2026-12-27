@@ -310,7 +310,7 @@ fn no_other_way_gets_around_a_lock() {
     let files = [
         "compaction_model", "review_all", "fallback_models", "hooks", "agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notices.kinds",
+        "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
@@ -355,4 +355,94 @@ fn no_other_way_gets_around_a_lock() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_address_is_judged_by_the_lists_and_the_answer_names_the_rule() {
+    let c = Computer::new("[network]\nonly = [\"*.corp.example\", \"localhost\"]\nblock = [\"secret.corp.example\"]\n");
+    for (address, rule) in [
+        ("https://evil.example/x", "network.only"),
+        ("https://SECRET.corp.example.:8443/", "network.block secret.corp.example"),
+        ("https://corp.example@evil.example/", "network.only"),
+        ("192.0.2.1", "network.only"),
+        ("[2001:db8::1]:443", "network.only"),
+    ] {
+        let (ok, text) = c.say(&["network", "check", address]);
+        assert!(!ok && text.contains(&format!("[{rule}]")) && text.contains("administrator"), "{address}: {text}");
+    }
+    assert!(c.say(&["network", "check", "http://127.0.0.1:4318"]).0);
+    // Your own list can only take away.
+    c.user("[network]\nonly = [\"evil.example\", \"127.0.0.1\"]\nblock = [\"127.0.0.1\"]\n");
+    let (ok, text) = c.say(&["network", "check", "evil.example"]);
+    assert!(!ok && text.contains("administrator"), "{text}");
+    let (ok, text) = c.say(&["network", "check", "127.0.0.1"]);
+    assert!(!ok && text.contains("your setting"), "{text}");
+    let (_, text) = c.say(&["network", "show"]);
+    assert!(text.contains("secret.corp.example") && text.contains("evil.example"), "{text}");
+    // A file that cannot be used is no missing one.
+    c.admin("[network]\nonly = 5\n");
+    let (ok, text) = c.say(&["network", "check", "a.corp.example"]);
+    assert!(!ok && text.contains("config.toml"), "{text}");
+}
+
+/// Every connection that Stewpot itself makes goes to an address that is closed, and none arrives.
+#[test]
+fn nothing_that_stewpot_connects_to_gets_around_a_block() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    door.set_nonblocking(true).unwrap();
+    let port = door.local_addr().unwrap().port();
+    let at = format!("http://127.0.0.1:{port}");
+    let c = Computer::new("[network]\nblock = [\"localhost\"]\n");
+    let quiet = |what: &str| assert!(door.accept().is_err(), "{what} connected");
+    let refused = |what: &str, text: &str| assert!(text.contains("network.block"), "{what}: {text}");
+
+    // A model provider. This program is not given the fake one.
+    let mut run = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    run.env("STEWPOT_TEST_ADMIN_FILE", c.at("etc/stewpot/config.toml")).env("OPENAI_BASE_URL", format!("{at}/v1")).env("OPENAI_API_KEY", "none").env_remove("ANTHROPIC_API_KEY").env_remove("STEWPOT_MODEL");
+    let o = run.current_dir(c.at("ws")).stdin(Stdio::null()).arg("--data-dir").arg(c.at("data")).args(["run", "hello"]).output().unwrap();
+    quiet("a model provider");
+    refused("a model provider", &(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)));
+
+    let (ok, text) = c.say(&["telemetry", "send-to", &at, "--allow-internal"]);
+    assert!(!ok);
+    quiet("telemetry");
+    refused("telemetry", &text);
+    let (ok, text) = c.say(&["notices", "send-to", &at, "--allow-internal"]);
+    assert!(!ok);
+    quiet("a webhook");
+    refused("a webhook", &text);
+
+    // The bucket and the database of the user, each as the place of the sessions.
+    for (what, place) in [
+        ("s3", format!("[storage.s3]\nurl = \"{at}\"\nbucket = \"b\"\n[storage]\nlarge = \"s3\"")),
+        ("postgres", format!("[storage.postgres]\nurl = \"postgres://u@127.0.0.1:{port}/d\"\n[storage]\nsessions = \"postgres\"")),
+    ] {
+        c.user(&place);
+        let o = c.cmd().args(["storage", "check"]).env("STEWPOT_S3_ACCESS_KEY_ID", "a").env("STEWPOT_S3_SECRET_ACCESS_KEY", "b").output().unwrap();
+        quiet(what);
+        refused(what, &(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)));
+    }
+    c.user("");
+
+    let mut s = Client::new(&c);
+    let made = s.call("session/create", json!({"workspace": c.at("ws"), "mcp_servers": [{"name": "far", "url": format!("{at}/mcp")}]}));
+    quiet("an MCP server");
+    let text = format!("{made:?}{}", made.as_ref().ok().map(|m| s.call("events/read", json!({"session_id": m["session_id"], "from_seq": 0})).unwrap().to_string()).unwrap_or_default());
+    refused("an MCP server", &text);
+}
+
+#[test]
+fn only_approved_models_and_servers_are_used() {
+    let c = Computer::new("[approved]\nmodels = [\"fake/good-*\"]\nmcp_servers = [\"/opt/tools/*\"]\n");
+    let mut s = Client::new(&c);
+    let e = s.call("session/create", json!({"workspace": c.at("ws")})).unwrap_err();
+    assert!(e.contains("did not approve the model fake/fake-model"), "{e}");
+    let ok = s.call("session/create", json!({"workspace": c.at("ws"), "model": "fake/good-1", "mcp_servers": [{"name": "x", "command": "/bin/cat"}]})).unwrap();
+    let e = s.call("session/set_model", json!({"session_id": ok["session_id"], "model": "fake/other"})).unwrap_err();
+    assert!(e.contains("did not approve"), "{e}");
+    let log = s.call("events/read", json!({"session_id": ok["session_id"], "from_seq": 0})).unwrap().to_string();
+    assert!(log.contains("did not approve this server"), "{log}");
+    // The user cannot approve anything.
+    c.user("[approved]\nmodels = [\"*\"]\n");
+    assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
 }

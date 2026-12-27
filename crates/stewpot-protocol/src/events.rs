@@ -569,6 +569,14 @@ pub enum EventKind {
         #[serde(default)]
         after_untrusted: AfterUntrusted,
     },
+    /// A command asked for a host that it may not reach (NET-5).
+    #[serde(rename = "network.refused")]
+    NetworkRefused {
+        /// The host.
+        host: String,
+        /// The setting that refused it, such as `network.only` or `sandbox.network`.
+        rule: String,
+    },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]
     CopyCreated {
@@ -724,6 +732,7 @@ impl EventKind {
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
             EventKind::ContextUntrusted { .. } => "context.untrusted",
+            EventKind::NetworkRefused { .. } => "network.refused",
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
@@ -796,6 +805,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "copy.created",
     "copy.applied",
     "copy.discarded",

@@ -79,7 +79,7 @@ impl HttpTransport {
                 given.insert(name, HeaderValue::from_bytes(v.as_bytes()).map_err(|_| bad())?);
             }
         }
-        let mut http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none());
+        let mut http = stewpot_net::follow(reqwest::Client::builder().connect_timeout(Duration::from_secs(10))).redirect(reqwest::redirect::Policy::none());
         if stewpot_net::is_loopback(&parsed) {
             // A proxy would get what is meant for this computer, tokens included.
             http = http.no_proxy();
@@ -165,14 +165,10 @@ impl HttpTransport {
         let mut refused: Option<String> = None;
         loop {
             let token = self.authorize(&mut headers, refused.as_deref()).await?;
-            let resp = self
-                .http
-                .post(&self.url)
-                .headers(headers.clone())
-                .json(msg)
-                .send()
-                .await
-                .map_err(|e| McpError::Transport(e.without_url().to_string()))?;
+            let resp = stewpot_net::send(self.http.post(&self.url).headers(headers.clone()).json(msg)).await.map_err(|e| match e {
+                stewpot_net::Failed::Refused(r) => McpError::Transport(r.why),
+                stewpot_net::Failed::Http(e) => McpError::Transport(e.without_url().to_string()),
+            })?;
             let Some(sign_ins) = &self.sign_ins else { return Ok(resp) };
             match resp.status().as_u16() {
                 401 if token.is_some() && refused.is_none() => refused = token,
@@ -405,7 +401,7 @@ impl Transport for HttpTransport {
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 let mut headers = self.headers();
                 let _ = self.authorize(&mut headers, None).await;
-                self.http.delete(&self.url).headers(headers).send().await
+                let _ = stewpot_net::send(self.http.delete(&self.url).headers(headers)).await;
             })
             .await;
         }

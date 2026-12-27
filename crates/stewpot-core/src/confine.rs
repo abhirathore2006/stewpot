@@ -418,7 +418,9 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     let (spec, from) = (&server.spec, &server.from);
     let limits = ResourceLimits { cpu_secs: None, ..around.limits.clone() };
     let grant = granted(allow, from, Some(&spec.name), None, spec.sandbox.as_ref());
-    if grant.off || !around.sandbox.is_enforcing() {
+    // Outside the sandbox nothing holds a program to the administrator's lists.
+    let free = grant.off && !crate::reach::network().administered();
+    if free || !around.sandbox.is_enforcing() {
         return ServerRun { sandbox: None, limits };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
@@ -495,7 +497,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
 pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile) -> Option<Confined> {
     let from = &h.extra.from;
     let grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
-    if grant.off || !around.sandbox.is_enforcing() {
+    if grant.off && !crate::reach::network().administered() || !around.sandbox.is_enforcing() {
         return None;
     }
     let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());
@@ -669,6 +671,7 @@ impl Confined {
     fn say(&self, text: &str, closed: &[PathBuf]) -> String {
         let hosts = self.profile.refused.as_ref().map(Refused::hosts).unwrap_or_default();
         // No grant opens those.
+        let (listed, hosts): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|h| self.profile.denied.network.name(h).is_err());
         let (denied, hosts): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|h| self.profile.denied.host(h));
         let mut files = self.refused_files(text);
         // What it named itself says more than what it complained about, which is inside.
@@ -687,6 +690,9 @@ impl Confined {
         out += &format!(" {}", self.reach());
         if !denied.is_empty() {
             out += &format!(" Your deny rules close {}, and nothing below opens that.", denied.join(", "));
+        }
+        if let Some(why) = listed.iter().find_map(|h| self.profile.denied.network.name(h).err()) {
+            out += &format!(" {why}. Nothing below opens that.");
         }
         if !self.astray.is_empty() {
             out += &format!(" You gave it {}, but a link that you may not have made leads elsewhere from there. Name the place itself.", self.astray.join(", "));
@@ -709,7 +715,7 @@ impl Confined {
     pub fn reach(&self) -> String {
         let network = match &self.profile.network {
             NetworkAccess::Any if self.profile.open_network() => "the whole network".to_string(),
-            NetworkAccess::Any => "every host but those you deny, by HTTP and HTTPS".to_string(),
+            NetworkAccess::Any => "every host that no rule closes, by HTTP and HTTPS".to_string(),
             NetworkAccess::Hosts(h) if !h.is_empty() => h.join(", "),
             _ => "no host".into(),
         };

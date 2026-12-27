@@ -106,6 +106,10 @@ impl Runtime {
             longrun: Default::default(),
             calls: Default::default(),
         });
+        // Before anything connects. If it cannot be used, nothing does, and a session says why.
+        if let Err(e) = rt.admin() {
+            tracing::error!("nothing outside this computer can be reached, and no session starts: {e}");
+        }
         crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
@@ -136,8 +140,9 @@ impl Runtime {
     }
 
     /// What the administrator decided, as the file is now. An error means that no session may start.
+    /// What may be reached follows it from here on, in the whole program.
     pub fn admin(&self) -> Result<crate::admin::Admin, String> {
-        self.cfg.admin.read()
+        crate::reach::follow(&self.cfg.data_dir, &self.cfg.admin)
     }
 
     /// A live session.

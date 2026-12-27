@@ -89,6 +89,11 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("storage.large", Kind::Plain),
     ("storage.postgres", Kind::Plain),
     ("storage.s3", Kind::Plain),
+    ("network.only", Kind::Always),
+    ("network.block", Kind::Always),
+    ("approved.providers", Kind::Always),
+    ("approved.models", Kind::Always),
+    ("approved.mcp_servers", Kind::Always),
     ("telemetry", Kind::Plain),
     ("notices.web", Kind::Plain),
     ("notices.kinds", Kind::Plain),
@@ -173,9 +178,13 @@ impl Admin {
         if cfg.admin.take().is_some() {
             out.push(("admin".to_string(), "only the administrator's file can lock settings".to_string()));
         }
+        if std::mem::take(&mut cfg.approved) != Default::default() {
+            out.push(("approved".to_string(), "only the administrator's file can approve".to_string()));
+        }
         let Some(a) = &self.cfg.admin else { return Ok((cfg, out)) };
         let mut table: toml::Table = toml::from_str(text).map_err(|_| format!("{origin}: not TOML"))?;
         table.remove("admin");
+        table.remove("approved");
         let before = out.len();
         for key in &a.locked {
             if take(&mut table, key) {

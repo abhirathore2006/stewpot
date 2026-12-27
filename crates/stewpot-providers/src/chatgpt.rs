@@ -344,7 +344,7 @@ impl ChatGptProvider {
             confirmed = false;
             for wait in [0, 1, 3] {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                if self.client.post(&self.at.revoke).form(&form).timeout(Duration::from_secs(20)).send().await.is_ok_and(|r| r.status().is_success()) {
+                if http::reach(self.client.post(&self.at.revoke).form(&form).timeout(Duration::from_secs(20))).await.is_ok_and(|r| r.status().is_success()) {
                     confirmed = true;
                     break;
                 }
@@ -359,7 +359,7 @@ impl ChatGptProvider {
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<TokenResponse, ProviderError> {
-        let resp = self.client.post(&self.at.token).form(form).timeout(Duration::from_secs(30)).send().await.map_err(http::network_error)?;
+        let resp = http::reach(self.client.post(&self.at.token).form(form).timeout(Duration::from_secs(30))).await?;
         let status = resp.status().as_u16();
         let body = resp.text().await.map_err(http::network_error)?;
         if status == 200 {
@@ -381,7 +381,7 @@ impl ChatGptProvider {
         if head["alg"] != "RS256" {
             return Err(bad("algorithm"));
         }
-        let keys = self.client.get(&self.at.jwks).timeout(Duration::from_secs(30)).send().await.map_err(http::network_error)?;
+        let keys = http::reach(self.client.get(&self.at.jwks).timeout(Duration::from_secs(30))).await?;
         let keys: Value = keys.json().await.map_err(http::network_error)?;
         let key = keys["keys"].as_array().into_iter().flatten().find(|k| k["kid"] == head["kid"] && k["kty"] == "RSA").ok_or_else(|| bad("unknown key"))?;
         let part = |k: &str| decode(key[k].as_str().unwrap_or_default());
@@ -692,8 +692,7 @@ impl ModelProvider for ChatGptProvider {
 
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let token = self.token().await?;
-        let sent = self.client.post(format!("{}/responses", self.at.api)).bearer_auth(&token).json(&build_body(req)).send().await;
-        let resp = sent.map_err(http::network_error)?;
+        let resp = http::reach(self.client.post(format!("{}/responses", self.at.api)).bearer_auth(&token).json(&build_body(req))).await?;
         let status = resp.status();
         if !status.is_success() {
             let retry = http::retry_after(resp.headers());

@@ -823,6 +823,10 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             };
             let share = stewpot_protocol::flags::is_on(&flags, "mcp.shared_instances");
             for mut s in servers {
+                if let Err(why) = admin.check_server(&s.spec) {
+                    cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.spec.name.clone(), origin: "session".into(), note: Some(why) });
+                    continue;
+                }
                 if !share {
                     s.spec.instance = "per_session".into();
                 }

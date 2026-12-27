@@ -36,6 +36,7 @@ use rand::Rng as _;
 use stewpot_core::credentials::CredentialAccess;
 use stewpot_core::denied::Denied;
 use stewpot_core::policy::HostPattern;
+use stewpot_core::reach::Network;
 use stewpot_core::sandbox::{NetworkAccess, Reached, Refused, SandboxError, SandboxProfile};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -138,28 +139,48 @@ impl State {
         self.reached = profile.reached.clone();
     }
 
+    /// Write down that a host was refused, and why.
+    fn note(&self, host: &str, rule: &str) {
+        if let Some(r) = &self.refused {
+            r.add(host);
+        }
+        if let Some(r) = &self.reached {
+            r.refused(host, rule);
+        }
+        tracing::info!(%host, rule, "egress proxy refused a host");
+    }
+
     /// Why a host is closed whatever else is said about it, judged by the name asked for.
-    fn closed(&self, name: &str) -> Option<String> {
+    fn closed(&self, name: &str) -> Option<(String, String)> {
+        if let Err(r) = self.denied.network.name(name) {
+            return Some((r.rule, r.why));
+        }
         if self.denied.hosts.is_empty() {
             return None;
         }
+        let deny = |why| Some(("deny".to_string(), why));
         // Some systems turn `ｅvil.example` into `evil.example` when they look it up.
         if !name.is_ascii() {
-            return Some(format!("host has letters outside ASCII, which cannot be checked against the deny list; write it as xn--…: {name}"));
+            return deny(format!("host has letters outside ASCII, which cannot be checked against the deny list; write it as xn--…: {name}"));
         }
-        self.denied.host(name).then(|| format!("host is on the deny list: {name}"))
+        self.denied.host(name).then(|| format!("host is on the deny list: {name}")).and_then(deny)
     }
 
     /// The same, by the addresses that the name led to. The connection goes to these and no others.
-    fn closed_at(&self, name: &str, to: &[SocketAddr]) -> Option<String> {
+    fn closed_at(&self, name: &str, to: &[SocketAddr]) -> Option<(String, String)> {
+        if let Some(r) = to.iter().find_map(|a| self.denied.network.address(name, a.ip()).err()) {
+            return Some((r.rule, r.why));
+        }
+        let deny = |why| Some(("deny".to_string(), why));
         if let Some(a) = to.iter().find(|a| self.denied.address(a.ip())) {
-            return Some(format!("host is on the deny list: {name} is {}", a.ip()));
+            return deny(format!("host is on the deny list: {name} is {}", a.ip()));
         }
         // Nobody chose this address by allowing it, and it may be that of a denied name.
         let chosen = !self.any || self.allow.matches(name);
         let elsewhere = to.iter().any(|a| !a.ip().is_loopback());
         (is_number(name) && !chosen && elsewhere && self.denied.names())
             .then(|| format!("host is an address, which cannot be checked against the names on the deny list; ask for it by name: {name}"))
+            .and_then(deny)
     }
 }
 
@@ -370,8 +391,8 @@ impl HostFilterProxy {
 }
 
 /// What makes two shared proxies different: whether it is isolated in its own network namespace, its
-/// host set, whether every host is allowed, and the denied hosts.
-type PoolKey = (bool, Vec<String>, bool, Vec<HostPattern>);
+/// host set, whether every host is allowed, and what is closed.
+type PoolKey = (bool, Vec<String>, bool, Vec<HostPattern>, Network);
 
 /// Proxies shared per distinct host set.
 ///
@@ -416,7 +437,7 @@ impl ProxyPool {
 
     fn shared(&self, hosts: &[String], any: bool, denied: &Denied, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
         let entries = HostAllowlist::new(hosts).entries();
-        let key = (isolated, entries, any, denied.hosts.clone());
+        let key = (isolated, entries, any, denied.hosts.clone(), denied.network.clone());
         let mut all = self.proxies.lock().map_err(|_| SandboxError("proxy pool lock poisoned".into()))?;
         if let Some((_, h)) = all.iter().find(|(k, _)| *k == key) {
             return Ok(h.clone());
@@ -425,7 +446,7 @@ impl ProxyPool {
             let (handle, mut state) = HostFilterProxy::prepare(&key.1, port);
             if let Some(s) = Arc::get_mut(&mut state) {
                 s.any = any;
-                s.denied.hosts = key.3.clone();
+                s.denied = Denied { paths: vec![], hosts: key.3.clone(), network: key.4.clone() };
             }
             (handle, state)
         };
@@ -640,11 +661,8 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
     };
 
     let name = normalize_host(&host);
-    let deny = |why: String| {
-        if let Some(r) = &state.refused {
-            r.add(&name);
-        }
-        tracing::info!(host = %host, port, "egress proxy refused a denied host");
+    let deny = |(rule, why): (String, String)| {
+        state.note(&name, &rule);
         why + "\n"
     };
     if let Some(why) = state.closed(&name) {
@@ -654,7 +672,7 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
     let adds = state.credentials.as_ref().filter(|a| connect && a.takes(&name, port));
     // Looked up once: what is checked here is what the connection goes to.
     let mut to = vec![];
-    if open || adds.is_some() && !state.denied.hosts.is_empty() {
+    if open || adds.is_some() && state.denied.any_host() {
         to = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await {
             Ok(Ok(a)) => a.collect(),
             Ok(Err(e)) => return respond(&mut client, 502, "Bad Gateway", &format!("cannot reach {host}:{port}: {e}\n")).await,
@@ -675,10 +693,7 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         return adds.clone().serve(stream, normalize_host(&host), port, open).await;
     }
     if !open {
-        if let Some(r) = &state.refused {
-            r.add(&normalize_host(&host));
-        }
-        tracing::info!(host = %host, port, "egress proxy denied host");
+        state.note(&name, "sandbox.network");
         return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
     }
 
