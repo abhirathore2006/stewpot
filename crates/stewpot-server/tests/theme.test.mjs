@@ -57,7 +57,7 @@ const MARKS = [
 ];
 const each = (f) => { for (const theme of THEMES) for (const vision of VISIONS) f(tokens(theme, vision), theme, vision); };
 
-test('text and marks can be read in every theme and mode', () => {
+test("text and marks can be read in every theme and mode", () => {
   const bad = [];
   each((t, theme, vision) => {
     const high = theme.endsWith('high-contrast'), look = (pairs, least) => { for (const [a, b] of pairs) { const c = contrast(t[a], t[b]); if (c < least) bad.push(`${theme}, ${vision}: ${a} on ${b} is ${c.toFixed(2)}, less than ${least}`); } };
@@ -68,7 +68,7 @@ test('text and marks can be read in every theme and mode', () => {
   assert.deepEqual(bad, []);
 });
 
-test('two states never look the same, for who sees fewer colours too', () => {
+test("two states never look the same, for who sees fewer colours too", () => {
   const bad = [];
   // What each mode is made for has to be plain, and no mode may be useless for anybody.
   const made = { default: ['everything'], 'red-green': ['everything', 'protanopia', 'deuteranopia'], 'blue-yellow': ['everything', 'tritanopia'], monochrome: Object.keys(SEES) };
@@ -86,7 +86,7 @@ test('two states never look the same, for who sees fewer colours too', () => {
   assert.deepEqual(bad, []);
 });
 
-test('nothing rests on colour in monochrome', () => {
+test("nothing rests on colour in monochrome", () => {
   for (const theme of THEMES) {
     const t = tokens(theme, 'monochrome');
     for (const k of ['ok', 'failed', 'waiting', 'running', 'resting', 'added', 'removed', 'added-line', 'removed-line', 'added-word', 'removed-word', 'ember', 'ember-hover', 'ember-edge', 'side-hot', 'focus', 'side-focus', 'odd', 'bar-turn', 'bar-model', 'bar-tool', 'bar-other', ...SYNTAX]) {
@@ -96,7 +96,7 @@ test('nothing rests on colour in monochrome', () => {
   }
 });
 
-test('every colour is a token of theme.css', () => {
+test("every colour is a token of theme.css", () => {
   const all = Object.keys(tokens('light', 'default'));
   each((t) => assert.deepEqual(Object.keys(t).sort(), [...all].sort()));
   const used = new Set();
@@ -109,7 +109,7 @@ test('every colour is a token of theme.css', () => {
   for (const k of used) assert.ok(all.includes(k) || ['round', 'mono', 'side', 'panel', 'depth', 'w', 'tear'].includes(k), `nothing sets --${k}`);
 });
 
-test('the pages of the desktop app have the same colours', () => {
+test("the pages of the desktop app have the same colours", () => {
   const desktop = new URL('../../../desktop/ui/', import.meta.url);
   for (const f of ['theme.css', 'theme.js']) assert.equal(read(f, desktop), read(f), `copy web/${f} to desktop/ui`);
 });
@@ -125,7 +125,7 @@ function page({ kept = {}, dark = false, contrast = false } = {}) {
   const Theme = new Function(...Object.keys(world), `${read('theme.js')}\nreturn Theme;`)(...Object.values(world));
   return { Theme, root, media, kept };
 }
-test('the choice is there before the page is, and follows the system when it is left to it', () => {
+test("the choice is there before the page is, and follows the system when it is left to it", () => {
   assert.deepEqual(page().root.dataset, { theme: 'light', vision: 'default', text: 'usual' });
   assert.equal(page({ dark: true }).root.dataset.theme, 'dark');
   assert.equal(page({ contrast: true }).root.dataset.theme, 'light-high-contrast');

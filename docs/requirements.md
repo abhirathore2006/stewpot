@@ -630,6 +630,21 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |FIL-2 |Nothing MUST lead out of that folder, and links MUST NOT be followed. What a deny rule closes MUST NOT be named or read, however it is asked for, and what masking hides in the log MUST be hidden. |
 |FIL-3 |This MUST need the right to send requests: who may only read the log MUST get no files from it. |
 
+## The web app
+
+|ID |Requirement |
+|--|--|
+|WEB-1 |The web app MUST show what a session said, changed and called, its files, its subagents and what it used, in one place, with an address for each view. |
+|WEB-2 |Every turn, model call, tool call and policy decision MUST be listed with its time, tokens and cost, under the names used for telemetry. What the log does not say MUST NOT be made up. |
+|WEB-3 |A person MUST be able to save the trace of a session as OTLP without a collector. It MUST hold no content. |
+|WEB-4 |Text from models, tools, files and servers MUST be shown as text. The app MUST load nothing from elsewhere, and need no inline script or style. |
+|WEB-5 |A client MUST be offered only what it may do. |
+|WEB-6 |Dictated words MUST go into the message box and never be sent by themselves. When the sound may leave the device, the person MUST be asked first. Only the app’s own page MUST be able to use the microphone. |
+|WEB-7 |There MUST be light, dark and high-contrast themes, and colours for red-green and blue-yellow colour blindness and for none at all, in the web app, the desktop app and the terminal, with the same names. |
+|WEB-8 |Text MUST have a contrast of 4.5:1, in high contrast 7:1, and borders and focus 3:1. Nothing MUST be said by colour alone. |
+|WEB-9 |The chosen theme MUST be there before the page is drawn. |
+|WEB-10 |The desktop app MUST have the same look, a menu with the usual commands and keys, and no new way for a page to reach the computer. |
+
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.
 |ID |Requirement |

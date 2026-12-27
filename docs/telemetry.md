@@ -92,6 +92,11 @@ each up to 16 KiB. Stored model keys, the collector's headers, and the values of
 `SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first, and so is what [masking](masking.md) recognises. A secret it does not
 recognise is sent as it is.
 
+## Without a collector
+
+The [web app](web.md#calls-and-telemetry) shows the same spans for each session, under **Calls**, and saves them as OTLP JSON. That is made from
+the session's log on your computer, holds no content, and works while telemetry is off.
+
 ## The trace goes along
 
 Calls to MCP servers carry `traceparent` in `_meta`, so a server that sends traces to the same place shows up under the tool

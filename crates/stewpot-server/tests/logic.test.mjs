@@ -10,11 +10,11 @@ const session = (id, more) => ({ session_id: id, workspace: '/work/shop', state:
 const log = (...rows) => rows.map(([ms, type, more], i) => ({ session_id: 's', turn_id: 't', seq: i + 1, ts: ts(ms), type, ...more }));
 const usage = (n) => ({ input_tokens: n, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 });
 
-test('times are short, and never less than nothing', () => {
+test("times are short, and never less than nothing", () => {
   assert.deepEqual([5, 400, 2500, 12_000, 134_000, 11_100_000, -3, null, NaN].map(L.lasted), ['5 ms', '400 ms', '2.5 s', '12 s', '2m 14s', '3h 05m', '0 ms', '', '']);
 });
 
-test('sessions that wait come first, then projects, with subagents below their session', () => {
+test("sessions that wait come first, then projects, with subagents below their session", () => {
   const sub = (id, of, more) => session(id, { parent: { kind: 'subagent', session_id: of }, ...more });
   const all = [
     session('old', { active_at: ts(1) }), session('new', { active_at: ts(9), title: 'Fix the till' }), session('else', { workspace: '/home/shop', active_at: ts(5) }),
@@ -31,7 +31,7 @@ test('sessions that wait come first, then projects, with subagents below their s
   assert.ok(Array.isArray(L.groupSessions([sub('a', 'b'), sub('b', 'a')])));
 });
 
-test('a turn is what was asked, the steps and the answer', () => {
+test("a turn is what was asked, the steps and the answer", () => {
   const c = L.conversation((e) => (e.type === 'error' ? { text: e.message, look: 'bad' } : null));
   const says = (text) => ({ message: { content: [{ type: 'text', text }] } });
   for (const e of log(
@@ -54,14 +54,14 @@ test('a turn is what was asked, the steps and the answer', () => {
   assert.deepEqual(L.inSight(t).map((s) => s.key), ['c2']);
 });
 
-test('what was cut off is not taken for done', () => {
+test("what was cut off is not taken for done", () => {
   const c = L.conversation();
   for (const e of log([0, 'turn.started', { text: 'x', provenance: 'user' }], [1, 'tool.requested', { call_id: '1', tool: 'core.shell', input: {} }], [2, 'tool.started', { call_id: '1' }], [9, 'turn.finished', { reason: 'interrupted' }])) c.add(e);
   assert.equal(c.calls.get('1').state, 'unknown');
   assert.equal(c.turns[0].steps.at(-1).kind, 'note');
 });
 
-test('spans have the times of the log, and no made-up ones', () => {
+test("spans have the times of the log, and no made-up ones", () => {
   const t = L.spans();
   for (const e of log(
     [0, 'session.started', { workspace: '/work', model: 'm', agent: 'cook' }],
@@ -88,7 +88,7 @@ test('spans have the times of the log, and no made-up ones', () => {
   assert.deepEqual((({ ms, tools, failed }) => ({ ms, tools, failed }))(L.sums(t.list, t.totals, 's')), { ms: 1000, tools: 2, failed: 1 });
 });
 
-test('filters keep what a hit belongs to in the timeline only', () => {
+test("filters keep what a hit belongs to in the timeline only", () => {
   const s = (id, parent, kind, more) => ({ id, parent, kind, name: kind, what: '', state: 'ok', ...more });
   const list = [s('t', null, 'turn'), s('a', 't', 'tool', { tool: 'core.shell', what: 'cargo test', state: 'failed' }), s('b', 't', 'tool', { tool: 'core.read' }), s('m', 't', 'model')];
   const ids = (o) => L.pick(list, o).map((x) => x.id);
@@ -99,7 +99,7 @@ test('filters keep what a hit belongs to in the timeline only', () => {
   assert.deepEqual(ids({ tool: 'core.read' }), ['b']);
 });
 
-test('how full the context is comes from the log, or is not told', () => {
+test("how full the context is comes from the log, or is not told", () => {
   const used = { type: 'usage.updated', seq: 3, call: usage(99), model_call: { purpose: 'turn', provider: 'a', model: 'm' } };
   assert.deepEqual(L.contextOf([used], [{ model: 'a/m', context: 1000 }]), { used: 100, most: 1000, model: 'a/m' });
   assert.equal(L.contextOf([used], []).most, null);
@@ -107,31 +107,31 @@ test('how full the context is comes from the log, or is not told', () => {
   assert.equal(L.contextOf([used, { type: 'context.compacted', seq: 4 }], []), null, 'it is another one now');
 });
 
-test('search puts whole words before scattered letters', () => {
+test("search puts whole words before scattered letters", () => {
   assert.deepEqual(L.search(['a/bxaxsxe.js', 'web/base.js', 'other'], 'base', (x) => x), ['web/base.js', 'a/bxaxsxe.js']);
   const models = [{ model: 'z/one' }, { model: 'a/two', name: 'Two' }, { model: 'b/usual' }];
   assert.deepEqual(L.modelsFor({ models, default: 'b/usual' }, ['own/typed']).map((m) => m.model), ['b/usual', 'own/typed', 'a/two', 'z/one']);
 });
 
-test('only a command at the start and a name after a space are looked for', () => {
+test("only a command at the start and a name after a space are looked for", () => {
   assert.deepEqual(L.typed('/mo', 3), { sign: '/', word: 'mo', from: 0 });
   assert.deepEqual(L.typed('see @src/a', 10), { sign: '@', word: 'src/a', from: 4 });
   for (const t of ['mail ann@b', 'a /mode', '/mode now']) assert.equal(L.typed(t, t.length), null);
 });
 
-test('folders with one folder in them are one line', () => {
+test("folders with one folder in them are one line", () => {
   const t = L.tree(['src/web/a.js', 'src/web/b.js', 'z.md']);
   assert.equal(t.folders[0].name, 'src/web');
   assert.deepEqual(t.folders[0].files.map((f) => f.path), ['src/web/a.js', 'src/web/b.js']);
   assert.equal(t.files[0].name, 'z.md');
 });
 
-test('the form for times gives back what it was given', () => {
+test("the form for times gives back what it was given", () => {
   for (const when of ['cron:30 9 * * *', 'cron:5 18 * * 1-5', 'cron:0 8 * * 3', 'every:6h', 'cron:*/5 * * * *', 'cron:0 8 1 * *', 'once:2026-05-04T03:00:00.000Z']) assert.equal(L.writeWhen({ ...L.readWhen(when) }), when);
   assert.deepEqual(['cron:30 9 * * *', 'cron:5 18 * * 1-5', 'cron:0 8 * * 0', 'cron:0 8 1 * *'].map((w) => L.readWhen(w).kind), ['day', 'weekdays', 'week', 'cron']);
 });
 
-test('settings are found by any of their words, in their sections', () => {
+test("settings are found by any of their words, in their sections", () => {
   const s = [{ title: 'Masking', rows: [{ name: 'Email addresses', key: 'masking.kinds.email' }, { name: 'Phone numbers' }] }, { title: 'Network', rows: [{ name: 'Only these hosts', about: 'where it connects' }] }];
   const found = (q) => L.findSettings(s, q).map((x) => [x.title, x.rows.length]);
   assert.deepEqual(found(''), [['Masking', 2], ['Network', 1]]);
@@ -139,4 +139,28 @@ test('settings are found by any of their words, in their sections', () => {
   assert.deepEqual(found('EMAIL mask'), [['Masking', 1]]);
   assert.deepEqual(found('connects'), [['Network', 1]]);
   assert.deepEqual(found('nothing like it'), []);
+});
+
+test("what is said becomes text in the box, after a yes, and is never sent", async () => {
+  const kept = new Map(), asked = [], shown = [], said = { tell: 0, ask: true }, on = {};
+  const listen = { addEventListener: (k, f) => { on[k] = f; } };
+  const names = ['keep', 'ask', 'tell', 'el', 'toast', 'window', 'document', 'navigator', 'Event', 'call'];
+  const D = new Function(...names, `${readFileSync(new URL('../web/dictation.js', import.meta.url), 'utf8')}\nreturn Dictation;`)(
+    { get: (k, d) => kept.get(k) ?? d, set: (k, v) => kept.set(k, v) }, async (x) => { asked.push(x.title); return said.ask; }, () => { said.tell += 1; }, () => null, () => {},
+    listen, { ...listen, hidden: true }, { language: 'en-US', userAgent: '' }, Event, () => { throw new Error('something was sent'); });
+  const box = { value: 'Look at', selectionStart: 7, selectionEnd: 7, setRangeText(t) { this.value += t; this.selectionStart = this.selectionEnd = this.value.length; }, dispatchEvent() {}, focus() {} };
+  const btn = { setAttribute() {} };
+  let hears = null, stopped = 0;
+  const by = { where: async () => ({ away: true }), start: (_, here, to) => { assert.equal(here, false); hears = to; return () => { stopped += 1; to.end(null); }; } };
+  const press = () => D.toggle(box, btn, (t) => shown.push(t), by);
+
+  said.ask = false; await press(); // the sound may go to the maker of the browser: without a yes nothing listens
+  assert.ok(!hears && !D.on);
+  said.ask = true; await press(); assert.ok(D.on);
+  hears.words('the ca', false); assert.equal(box.value, 'Look at'); assert.equal(shown.at(-1), 'the ca');
+  hears.words(' the cart ', true); assert.equal(box.value, 'Look at the cart');
+  await press(); assert.ok(!D.on && stopped === 1);
+  await press(); assert.equal(asked.length, 2, 'the yes is remembered');
+  on.visibilitychange(); assert.ok(!D.on, 'a page nobody looks at does not listen');
+  await D.toggle(box, btn, () => {}, { where: async () => ({ no: 'It cannot.' }) }); assert.ok(said.tell === 1 && !D.on);
 });

@@ -7,7 +7,12 @@ adds what a browser tab cannot do:
 - It shows a notification when an agent needs you, has finished or has failed. A click opens the right page.
 - It shows how many requests are open: in the title of the window, in the menu bar on a Mac, and on the icon where the desktop
   can do that.
-- Its menu in the menu bar or tray has Open, Pause all agents, Show notifications, Choose a Stewpot and Quit.
+- Its menu in the menu bar or tray has Open, New session, Pause all agents, Show notifications, Choose a Stewpot and Quit.
+- On a Mac, the menu of the app has the commands of the web app: settings (⌘,), new session (⌘N), search (⇧⌘F), find everything (⌘K), the
+  session before or after (⌥↑ ⌥↓), and showing or hiding the sessions (⌘B) and the panel (⌘J). On Linux the page takes most of the
+  [same keys](web.md#keys).
+- Its title bar and its own page follow the [theme](web.md#themes) you choose in the web app.
+- It remembers the size and place of its window.
 - It opens Stewpots on other computers, and switches between them.
 
 It runs on macOS and Linux. It is not tried on Windows.
@@ -69,9 +74,18 @@ the page Devices.
 - **Signing in** uses the same link as `stewpot web login`: it works once. Before the app sends it, your service has to prove that
   it runs with your data folder, so another program on the port gets nothing. The sign-in is a cookie that pages cannot read. The
   app writes no tokens to logs or files; the cookie is kept by the system's web view, in your own folder.
+- **What a page can ask the system for** is the microphone, and then you are asked. The camera, your location and the screen are refused.
+- **The menu and the theme** work without commands: the app tells the page which menu item was chosen, and asks it for the theme, which
+  counts only if it is one of the fixed names.
 - There are no developer tools in release builds.
 
 The [threat model](threat-model.md) has the rest.
+
+## Dictation
+
+The [microphone button](web.md#the-message-box) uses what the web view of the system has. On a Mac that is Apple's speech recognition:
+macOS asks for the microphone and for speech recognition the first time, and Apple may get the sound. On Linux the web view has none, and the button
+says so. The dictation of the system works in the box everywhere. This was not tried with a real microphone.
 
 ## Limits
 

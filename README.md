@@ -271,10 +271,13 @@ stewpot web devices                          # who is signed in
 stewpot web revoke tok_…                     # or --all; open pages stop within seconds
 ```
 
-See what your agents do and what they cost, create, pause and resume them, set their daily limits, answer their requests,
-follow and write to a session, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
+[Three columns](docs/web.md): your sessions, the conversation, and a panel with the changes, the files, every call with its time and cost,
+the subagents and the details. Choose the mode and the model below the message, or dictate it. Pause agents and set
+their limits, answer requests, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
 an [own copy](docs/copies.md) of the folder, [go back](docs/rewind.md) to before a change, or [run again](docs/replay.md) with another
-model. When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
+model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all. `?` lists the keys.
+
+When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
 unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
 change them. A schedule goes on after the browser that made it is signed out.
 
@@ -290,7 +293,7 @@ be written, with line numbers and the changed words marked. Characters that cann
 get a mark, and values that [masking](docs/masking.md) hides stay hidden. If the file changes before you answer, your answer is
 not taken and you are shown the new comparison. If it changes after that, nothing is written. **Everything it sends** has the
 exact input. On a wide screen, **Side by side** puts the old and the new version next to each other. Steps of a session and
-[copies](docs/copies.md) show changes the same way. **Review** in a session shows all files it changed: press the number of a line to
+[copies](docs/copies.md) show changes the same way. **Changes** in a session shows all files it changed: press the number of a line to
 comment on it, [send the comments together](docs/review.md), and commit the files you tick.
 
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are

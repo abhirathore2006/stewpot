@@ -42,11 +42,12 @@ Other files are not settings but records or sign-ins, with commands of their own
 | `auth/webhooks.json`, `auth/credentials.json`, `auth/model-keys.json`, `auth/remotes.json`, `auth/mcp/` | Each entry is a key with what belongs to it |
 | `auth/push.json`, `auth/web-devices.json`, `auth/tokens.json` | Browsers and programs that are signed in |
 | Agents, schedules and tasks | Made and changed while Stewpot runs, also from other computers. They are in the [storage](storage.md) you chose |
+| `terminal.json` | The [theme](web.md#themes) of the terminal. The web app keeps its own in each browser |
 | `plugins/` | What is installed, with its version and checksum |
 
 ## In the web app
 
-**Settings** in the web app and the desktop app shows what counts, which file it comes from and what the administrator locked. It
+**Settings** in the [web app](web.md#settings) and the desktop app shows what counts, which file it comes from and what the administrator locked. It
 shows rules by their names: words to mask, commands and keys never reach the page. Projects have settings of their own, which
 `stewpot config show` lists in their folder.
 
@@ -68,7 +69,7 @@ enough, so a lost phone or an agent cannot do it. Only your own file is changed,
 | `[network]` `only` and `block` | At once in the service. Other Stewpot programs that run follow when they next read the files, such as for a new session |
 | `[external_agents.<name>]` `enabled` | For sessions that start or are opened again |
 
-Everything else is changed in the file: hooks, servers, tools, plugins, what programs run and with which arguments, files and
+Everything else is changed in the file, and the page shows the line for it to copy: hooks, servers, tools, plugins, what programs run and with which arguments, files and
 folders, the sandbox, storage, telemetry, your own masking patterns and rules, and dangerous mode.
 
 - When a change protects less, the page says what will no longer hold, and nothing is written without a yes to that.
