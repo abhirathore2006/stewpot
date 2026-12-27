@@ -98,18 +98,21 @@ mod tests {
     fn the_usual_folder_counts_when_it_is_there_and_when_nobody_asked() {
         let t = tempfile::tempdir().unwrap();
         let h = t.path();
+        // Absolute on every system.
+        let (c, s) = (h.join("c"), h.join("s"));
+        let (c, s) = (c.to_str().unwrap(), s.to_str().unwrap());
         assert_eq!(folders(h, &[]).data(), h.join(".stewpot"));
-        let asked = folders(h, &[("XDG_CONFIG_HOME", "/c")]);
-        assert_eq!((asked.data(), asked.config_of(asked.data())), (h.join(".local/state/stewpot").as_path(), PathBuf::from("/c/stewpot")));
-        let asked = folders(h, &[("XDG_STATE_HOME", "/s")]);
-        assert_eq!((asked.data(), asked.config_of(asked.data())), (Path::new("/s/stewpot"), h.join(".config/stewpot")));
+        let asked = folders(h, &[("XDG_CONFIG_HOME", c)]);
+        assert_eq!((asked.data(), asked.config_of(asked.data())), (h.join(".local/state/stewpot").as_path(), h.join("c/stewpot")));
+        let asked = folders(h, &[("XDG_STATE_HOME", s)]);
+        assert_eq!((asked.data(), asked.config_of(asked.data())), (h.join("s/stewpot").as_path(), h.join(".config/stewpot")));
         // Neither empty nor relative says anything.
         assert_eq!(folders(h, &[("XDG_CONFIG_HOME", ""), ("XDG_STATE_HOME", "s")]).data(), h.join(".stewpot"));
         // An app that is started without the variables finds the folder too.
         std::fs::create_dir_all(h.join(".config/stewpot")).unwrap();
         assert_eq!(folders(h, &[]).data(), h.join(".local/state/stewpot"));
         std::fs::create_dir(h.join(".stewpot")).unwrap();
-        assert_eq!(folders(h, &[("XDG_CONFIG_HOME", "/c"), ("XDG_STATE_HOME", "/s")]).data(), h.join(".stewpot"));
+        assert_eq!(folders(h, &[("XDG_CONFIG_HOME", c), ("XDG_STATE_HOME", s)]).data(), h.join(".stewpot"));
     }
 
     #[test]
