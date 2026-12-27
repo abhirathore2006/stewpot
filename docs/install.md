@@ -51,10 +51,11 @@ stewpot service install --web 127.0.0.1:7343         # takes all options of `ste
 stewpot service status
 ```
 
-It shows the file it is going to write, and asks. The file is `~/Library/LaunchAgents/io.github.abhirathore2006.stewpot.plist` on
+`install` shows the file it is going to write, and asks. The file is `~/Library/LaunchAgents/io.github.abhirathore2006.stewpot.plist` on
 macOS (launchd) and `~/.config/systemd/user/stewpot.service` on Linux (systemd).
 
 - **It runs as you**, never as root.
+- **A new key** is found after `stewpot service restart`. Without a model, the web app says so on its first screen, with the command.
 - **The options are kept** as you give them, with whole paths. To change them, run `install` again with all the options you
   want. Without any it keeps those from before.
 - **No keys are in the file.** From your shell it takes over `PATH`, which agents need to find your tools, the language, the

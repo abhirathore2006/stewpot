@@ -2010,6 +2010,10 @@ class InitializeParams(_InitializeParamsOptional):
 
 
 class _InitializeResultOptional(TypedDict, total=False):
+    #: Model of sessions for which nobody names one, as `provider/model`. Absent when no model is set
+    #: up on the computer that runs this service, so that no session could answer.
+    default_model: Optional[str]
+
     #: Methods that take an `idempotency_key` next to their parameters. Sent again with the same
     #: key and parameters, such a call is not done twice, for 24 hours and through restarts.
     keyed_methods: List[str]

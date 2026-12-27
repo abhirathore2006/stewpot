@@ -311,6 +311,91 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     assert!(!list.contains("mcp_servers") && !list.contains("allow"), "{r} {list}");
 }
 
+/// Every method the app calls is there, and a signed-in browser may call it.
+#[tokio::test]
+async fn the_browser_may_call_all_that_the_app_calls() {
+    let w = start(None).await;
+    let (cookie, _) = w.sign_in("laptop").await;
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    let hello = call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
+    let methods: Vec<&str> = hello["result"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let app = include_str!("../web/app.js");
+    // Names between quotes with one slash are methods. Paths of pages begin with one.
+    let used: std::collections::BTreeSet<&str> =
+        app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
+    for m in ["copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget"] {
+        assert!(used.contains(m), "the app has a screen that uses {m}");
+    }
+    // A placeholder and media types.
+    let missing: Vec<_> = used.iter().filter(|m| !methods.contains(m) && !["provider/model", "application/json", "text/html"].contains(m)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[tokio::test]
+async fn the_app_is_told_whether_a_model_is_set_up() {
+    for (default, says) in [(None, Value::Null), (Some("idle"), json!("idle/x")), (Some("gone"), Value::Null)] {
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+        let mut models = stewpot_core::provider::ProviderRegistry::new();
+        if let Some(d) = default {
+            models.add(Arc::new(common::Idle));
+            models.set_default(d, "x");
+        }
+        let engine = common::engine_with(dir.path(), models);
+        let server = WebServer::bind(engine, issuer.clone(), "127.0.0.1:0".parse().unwrap(), WebConfig::default()).await.unwrap();
+        let (addr, origin) = (server.local_addr(), server.url().to_string());
+        let host = origin.split_once("://").unwrap().1.to_string();
+        tokio::spawn(server.run());
+        let w = Web { _dir: dir, issuer, addr, host, origin };
+        let (cookie, _) = w.sign_in("laptop").await;
+        let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+        let hello = call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
+        assert_eq!(hello["result"]["default_model"], says, "{default:?}");
+    }
+}
+
+#[tokio::test]
+async fn work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser() {
+    let w = start(None).await;
+    let ws = w._dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("a"), "one\n").unwrap();
+    std::fs::write(ws.join("b"), "one\n").unwrap();
+    let (cookie, _) = w.sign_in("laptop").await;
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
+    let r = call(&mut s, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual", "own_copy": true, "config_sources": [{"kind": "user"}, {"kind": "project"}]})).await;
+    let copy = &r["result"]["copy"];
+    let (id, path) = (copy["copy_id"].as_str().unwrap_or_else(|| panic!("{r}")), std::path::PathBuf::from(copy["path"].as_str().unwrap()));
+    for f in ["a", "b", "c"] {
+        std::fs::write(path.join(f), "two\n").unwrap();
+    }
+    std::fs::write(ws.join("b"), "mine\n").unwrap();
+
+    let r = call(&mut s, "copy/diff", json!({"copy_id": id})).await;
+    let seen = r["result"]["changes"].as_array().unwrap();
+    assert_eq!(seen.iter().map(|c| (c["path"].as_str().unwrap(), c["conflict"].is_string())).collect::<Vec<_>>(), [("a", false), ("b", true), ("c", false)], "{r}");
+    assert!(seen[0]["diff"].as_str().unwrap().contains("\n-one\n+two\n"), "{r}");
+
+    // One file is left, and one is taken although it has a conflict.
+    let take = json!({"copy_id": id, "files": ["a", "b"], "overwrite": ["b"], "preview": true});
+    let r = call(&mut s, "copy/apply", take.clone()).await;
+    assert!(r["result"]["changes"].as_array().unwrap().iter().all(|c| c["conflict"].is_null()), "{r}");
+    assert_eq!(std::fs::read_to_string(ws.join("b")).unwrap(), "mine\n");
+    let mut take = take;
+    take["preview"] = json!(false);
+    take["idempotency_key"] = json!("web-1");
+    let r = call(&mut s, "copy/apply", take).await;
+    assert_eq!(r["result"]["files"], json!(["a", "b"]), "{r}");
+    assert_eq!((std::fs::read_to_string(ws.join("b")).unwrap().as_str(), ws.join("c").exists()), ("two\n", false));
+
+    let r = call(&mut s, "copy/discard", json!({"copy_id": id, "unmerged": false})).await;
+    assert_eq!(r["error"]["data"]["code"], "conflict", "{r}");
+    assert!(path.join("c").exists());
+    let r = call(&mut s, "copy/discard", json!({"copy_id": id, "unmerged": true})).await;
+    assert!(r["error"].is_null() && !path.exists(), "{r}");
+}
+
 // ------------------------------------------------------------------ Web Push
 
 /// Head and body of each request.

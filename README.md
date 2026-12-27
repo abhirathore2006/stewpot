@@ -250,9 +250,10 @@ stewpot web revoke tok_…                     # or --all; open pages stop withi
 ```
 
 See what your agents do and what they cost, create, pause and resume them, set their daily limits, answer their requests,
-follow and write to a session, and manage schedules, tasks, artifacts and memory, on a computer or a phone. Times are in the
-time zone of the browser, unless another is named. The app is part of the binary and loads nothing from
-elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
+follow and write to a session, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
+an [own copy](docs/copies.md) of the folder, [go back](docs/rewind.md) to before a change, or [run again](docs/replay.md) with another
+model. When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
+unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
 change them. A schedule goes on after the browser that made it is signed out.
 
 To use it from other devices, put it behind a proxy with HTTPS and name the address people open, such as
@@ -529,7 +530,7 @@ largest gaps in order. In short, not built yet:
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
-- **Other:** releases, which are [prepared but not published](docs/publishing.md), screens for [own copies](docs/copies.md) in the web page and the desktop app,
+- **Other:** releases, which are [prepared but not published](docs/publishing.md),
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

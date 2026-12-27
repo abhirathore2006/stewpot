@@ -226,6 +226,7 @@ impl Engine {
                 .collect(),
             client_id: client.client_id.clone(),
             keyed_methods: stewpot_protocol::KEYED.iter().map(|m| m.to_string()).collect(),
+            default_model: self.inner.cfg.providers.default_model().filter(|m| self.inner.cfg.providers.resolve(m).is_some()),
         })
     }
 
