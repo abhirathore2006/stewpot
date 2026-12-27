@@ -221,7 +221,7 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
 
         await self.pot([call("c1"), {"text": "paid"}, call("c2")])
         client = await self.connect()
-        session = await client.session.create(workspace=str(self.ws), allow=[{"id": "pay", "match": "tool", "tool": "app.pay"}])
+        session = await client.session.create(workspace=str(self.ws), allow=[{"id": "pay", "match": "tool", "tool": "app.pay", "after_untrusted": True}])
         paid = []
 
         async def pay(input, call):
