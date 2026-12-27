@@ -60,6 +60,10 @@ pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
     match cmd {
         TelemetryCmd::Show => println!("{}", OtlpSettings::load(&dir, &admin)?.map_or("Telemetry is off.".into(), |s| describe(&s))),
         TelemetryCmd::SendTo { endpoint, allow_internal, include_content, with_header } => {
+            // Before anything is asked for or looked up.
+            if admin.locked("telemetry") {
+                return Err(anyhow!("the administrator of this computer locked telemetry; nothing was changed"));
+            }
             let headers = with_header.into_iter().map(|n| value_of(&n).map(|v| (n, v))).collect::<Result<_>>()?;
             let s = OtlpSettings { endpoint: endpoint.trim().into(), allow_internal, include_content, headers };
             s.check().await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;

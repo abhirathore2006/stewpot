@@ -475,7 +475,7 @@ What each asks for: [requirements.md](requirements.md#settings).
 | CFG-4 | Built | `admin-file::there_is_one_place`. Only programs built for tests can use another; one built that way for release does not compile |
 | CFG-5 | Built | `admin-file::only_a_file_that_nobody_else_can_change_counts`, `admin-file::a_file_that_cannot_be_used_is_no_missing_file`, `admin-file::links_are_followed_only_through_protected_places`, `admin-file::an_access_list_that_lets_others_write_is_seen`, `admin::nothing_starts_without_the_limits_of_the_administrator`. On Windows only a place that others may write to was tried |
 | CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays` |
-| CFG-7 | Built | `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
+| CFG-7 | Built | `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
 | CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 

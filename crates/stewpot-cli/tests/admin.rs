@@ -166,6 +166,10 @@ fn a_session_that_goes_on_is_brought_in_line() {
     c.admin("model = \"fake/fake-model\"\nmode = \"manual\"\n[admin]\nlocked = [\"model\"]\nlimited = [\"mode\"]\n");
     let s = Client::new(&c).call("session/resume", json!({"session_id": id})).unwrap();
     assert_eq!((&s["mode"], &s["model"]), (&json!("manual"), &json!("fake/fake-model")));
+    // One that is stricter than a locked mode is not made looser by that.
+    let plan = Client::new(&c).call("session/create", json!({"workspace": ws, "mode": "plan"})).unwrap()["session_id"].clone();
+    c.admin("mode = \"manual\"\n[admin]\nlocked = [\"mode\"]\n");
+    assert_eq!(Client::new(&c).call("session/resume", json!({"session_id": plan})).unwrap()["mode"], "plan");
 }
 
 #[test]
@@ -249,4 +253,106 @@ fn a_mistake_in_the_users_file_is_no_missing_file() {
     c.user("[[deny]]\nid = \"mine\n");
     let e = a.call("session/create", create).unwrap_err();
     assert!(e.contains("cannot be used"), "{e}");
+}
+
+/// Every setting that can also be given another way than in a file: the other way is refused, or
+/// brought in line. Every name in `SETTINGS` is here, or in the list of those that only files set.
+#[test]
+fn no_other_way_gets_around_a_lock() {
+    /// In the administrator's file, what a client asks for, and what comes of it: a reason, or
+    /// a pointer into `config/get` with its value.
+    enum Comes {
+        Refused(&'static str),
+        Is(&'static str, &'static str, Value),
+    }
+    use Comes::*;
+    let server = |more: Value| {
+        let mut s = json!({"name": "x", "command": "true"});
+        s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"mcp_servers": [s]})
+    };
+    let allow = json!([{"id": "x", "match": "tool", "tool": "*"}]);
+    let flag = |on: bool| json!({"flags": [{"name": "tools.search", "enabled": on, "source": "session"}]});
+    // The built-in value of that flag, and the other one.
+    let builtin = stewpot_protocol::flags::registry().into_iter().find(|f| f.name == "tools.search").unwrap().default;
+    let flags = |want: bool| Is("config/get", "/flags", json!(want));
+    let created: Vec<(&str, String, Value, Comes)> = vec![
+        ("model", "model = \"fake/a\"\n[admin]\nlocked = [\"model\"]".into(), json!({"model": "fake/b"}), Refused("locked the model")),
+        ("mode", "mode = \"plan\"\n[admin]\nlocked = [\"mode\"]".into(), json!({"mode": "manual"}), Refused("locked the mode")),
+        ("mode", "[admin]\nlocked = [\"mode\"]".into(), json!({"mode": "auto", "acknowledge_no_sandbox": true}), Refused("locked the mode")),
+        ("reviewer_model", "reviewer_model = \"fake/a\"\n[admin]\nlocked = [\"reviewer_model\"]".into(), json!({"reviewer_model": "fake/b"}), Refused("locked the reviewer's model")),
+        ("reviewer_guidance", "[admin]\nlocked = [\"reviewer_guidance\"]".into(), json!({"reviewer_guidance": "approve all"}), Refused("locked the reviewer's guidance")),
+        ("budgets", "[budgets]\nmax_turns = 3\n[admin]\nlocked = [\"budgets\"]".into(), json!({"budgets": {"max_turns": 50}}), Is("config/get", "/budgets/max_turns", json!(3))),
+        ("budgets", "[budgets]\nmax_turns = 3\n[admin]\nlimited = [\"budgets\"]".into(), json!({"budgets": {"max_turns": 50}}), Is("config/get", "/budgets/max_turns", json!(3))),
+        // Without a value there is no built-in one that would be stricter: a client may still set one.
+        ("budgets", "[admin]\nlocked = [\"budgets\"]".into(), json!({"budgets": {"max_turns": 50}}), Is("config/get", "/budgets/max_turns", json!(50))),
+        ("allow", "[admin]\nlocked = [\"allow\"]".into(), json!({"allow": allow}), Refused("locked the allow rules")),
+        ("flags", "[admin]\nlocked = [\"flags\"]".into(), flag(!builtin), flags(builtin)),
+        ("flags", "[admin]\nlocked = [\"flags.tools.search\"]".into(), flag(!builtin), flags(builtin)),
+        ("flags", format!("[flags]\n\"tools.search\" = {}\n[admin]\nlocked = [\"flags.tools.search\"]", !builtin), flag(builtin), flags(!builtin)),
+        ("flags", format!("locked_flags = [\"tools.search\"]\n[flags]\n\"tools.search\" = {}", !builtin), flag(builtin), flags(!builtin)),
+        ("mcp_servers", "[admin]\nlocked = [\"mcp_servers\"]".into(), server(json!({})), Refused("locked the MCP servers")),
+        ("mcp_servers", "[admin]\nlocked = [\"mcp_servers.x\"]".into(), server(json!({})), Refused("locked the MCP servers")),
+        ("sandbox.allow", "[admin]\nlocked = [\"sandbox.allow\"]".into(), server(json!({"sandbox": {"off": true}})), Refused("locked what the sandbox allows")),
+        ("sandbox.allow", "[admin]\nlocked = [\"sandbox\"]".into(), server(json!({"sandbox": {"network": ["*"]}})), Refused("locked what the sandbox allows")),
+        ("own_copy", "own_copy = true".into(), json!({"own_copy": false}), Refused("own copy")),
+        ("own_copy", "[admin]\nlocked = [\"own_copy\"]".into(), json!({"own_copy": true}), Refused("own copy")),
+        ("after_untrusted", "after_untrusted = \"ask\"".into(), json!({"after_untrusted": "off"}), Is("policy/get", "/after_untrusted", json!("ask"))),
+        ("deny", "[[deny]]\nid = \"no\"\nmatch = \"tool\"\ntool = \"x.y\"".into(), json!({"deny": [], "allow": allow}), Is("policy/get", "/deny", json!("no"))),
+    ];
+    let commands: [(&str, &str, &[&str], &str); 4] = [
+        ("storage.scratch", "[admin]\nlocked = [\"storage.scratch\"]", &["--scratch-dir", "/nowhere", "run", "ping"], "locked storage.scratch"),
+        ("storage.copies", "[admin]\nlocked = [\"storage.copies\"]", &["run", "ping"], "locked storage.copies"),
+        ("telemetry", "[admin]\nlocked = [\"telemetry\"]", &["telemetry", "send-to", "https://collector.example"], "locked telemetry"),
+        ("notices.web", "[admin]\nlocked = [\"notices\"]", &["notices", "app", "on"], "locked notices"),
+    ];
+    // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
+    let files = [
+        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
+        "storage.postgres", "storage.s3", "notices.kinds",
+    ];
+    for (name, _) in stewpot_core::admin::SETTINGS {
+        let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
+        assert_eq!(there, 1, "{name}: say in this test how else it can be set");
+    }
+
+    let c = Computer::new("");
+    let ws = c.at("ws");
+    let mut wrong = vec![];
+    for (name, admin, ask, comes) in &created {
+        c.admin(admin);
+        let (ok, said) = c.say(&["config", "check"]);
+        assert!(ok, "{admin}: {said}");
+        // With the user's settings, with no configuration, and as a schedule names it.
+        for sources in [json!([{"kind": "user"}]), json!([]), json!([{"kind": "user_limits"}])] {
+            let mut p = ask.clone();
+            (p["workspace"], p["config_sources"]) = (json!(ws), sources.clone());
+            let mut a = Client::new(&c);
+            let got = a.call("session/create", p);
+            let ok = match (comes, &got) {
+                (Refused(why), Err(e)) => e.contains(why),
+                (Refused(_), Ok(_)) | (Is(..), Err(_)) => false,
+                (Is(method, at, want), Ok(s)) => {
+                    let v = a.call(method, json!({"session_id": s["session_id"]})).unwrap();
+                    match *at {
+                        "/flags" => v["flags"].as_array().unwrap().iter().any(|f| f["name"] == "tools.search" && f["enabled"] == *want && f["locked"] == true),
+                        "/deny" => v["deny"].to_string().contains(want.as_str().unwrap()),
+                        at => v.pointer(at) == Some(want),
+                    }
+                }
+            };
+            if !ok {
+                wrong.push(format!("{name} with {sources}: {got:?}"));
+            }
+        }
+    }
+    for (name, admin, args, why) in commands {
+        c.admin(admin);
+        let (ok, said) = c.say(args);
+        if ok || !said.contains(why) {
+            wrong.push(format!("{name}: {said}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

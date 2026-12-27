@@ -124,14 +124,20 @@ impl Admin {
     pub fn from_text(text: &str, path: &Path) -> Result<Admin, String> {
         let at = path.display();
         let cfg = parse_config(text, &at.to_string())?;
+        let flags = stewpot_protocol::flags::registry();
         let known = |key: &str| {
-            let below = |name: &str| within(key, name) && (key == name || ["flags", "mcp_servers", "agents", "tools", "budgets", "limits", "storage.postgres", "storage.s3"].contains(&name));
-            SETTINGS.iter().find(|(n, _)| below(n) || within(n, key))
+            let one_of = |group: &str, names: &[&str]| names.iter().any(|n| key == format!("{group}.{n}"));
+            SETTINGS.iter().any(|(n, _)| within(n, key))
+                // Users choose these names.
+                || ["mcp_servers", "agents", "tools"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
+                || flags.iter().any(|f| within(&format!("flags.{}", f.name), key))
+                || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns"])
+                || one_of("limits", &["memory", "cpu", "processes"])
         };
         let a = cfg.admin.clone().unwrap_or_default();
         // A name with a mistake in it would leave open what was meant to be closed.
         for key in a.locked.iter().chain(&a.limited) {
-            if known(key).is_none() {
+            if !known(key) {
                 return Err(format!("{at}: [admin] names {key:?}, which is not a setting"));
             }
         }
@@ -219,17 +225,44 @@ impl Admin {
         b.tighten(&most);
     }
 
-    /// Hooks, servers and rules can also come from plugins, imports and projects. Where the
-    /// administrator locked them, only the administrator's stay.
+    /// Flags that nobody may change.
+    pub(crate) fn locked_flags(&self) -> Vec<String> {
+        stewpot_protocol::flags::registry().into_iter().map(|f| f.name).filter(|f| self.locked(&format!("flags.{f}"))).collect()
+    }
+
+    /// Whether this server is one that the administrator set up, and not another with its name.
+    pub(crate) fn has_server(&self, s: &stewpot_protocol::McpServerSpec) -> bool {
+        self.cfg.mcp_servers.get(&s.name).is_some_and(|m| m.command == s.command && m.args == s.args && m.url == s.url && m.env == s.env && m.sandbox == s.sandbox)
+    }
+
+    /// Hooks, servers, tools and rules can also come from plugins, imports and projects. Where the
+    /// administrator locked them, only the administrator's stay. Subagents only come from files.
     pub(crate) fn hold_loaded(&self, out: &mut LoadedConfig) {
         let mut gone = vec![];
         if self.locked("hooks") {
             // Those of users and projects were left out of their files. A file's hook has no origin.
             out.hooks.retain(|h| h.extra.origin.is_empty() || { gone.push(("hook", h.name.clone(), h.extra.origin.clone())); false });
         }
-        if self.locked("mcp_servers") {
-            let mine = &self.cfg.mcp_servers;
-            out.mcp_servers.retain(|s| mine.contains_key(&s.spec.name) && s.from == crate::confine::Whose::User || { gone.push(("mcp_server", s.spec.name.clone(), "other".into())); false });
+        let lock = |key: &str| self.locked(key);
+        out.mcp_servers.retain(|s| !lock(&format!("mcp_servers.{}", s.spec.name)) || self.has_server(&s.spec) || { gone.push(("mcp_server", s.spec.name.clone(), "other".into())); false });
+        out.command_tools.retain(|t| {
+            // A plugin's are `plugin.NAME.KEY`, those of files `cmd.KEY`.
+            let key = t.name.strip_prefix("cmd.").unwrap_or(&t.name);
+            !lock(&format!("tools.{key}")) || t.name.starts_with("cmd.") && self.cfg.tools.get(key) == Some(&t.def) || { gone.push(("tool", t.name.clone(), t.origin.clone())); false }
+        });
+        // What a server or hook may use can stand in `sandbox.allow`, or with the server or hook.
+        if self.locked("sandbox.allow") {
+            for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
+                if !self.has_server(&s.spec) {
+                    s.spec.sandbox = None;
+                    gone.push(("sandbox", s.spec.name.clone(), "other".into()));
+                }
+            }
+            let ours = |h: &crate::config::HookDef| self.cfg.hooks.iter().any(|m| (&m.event, &m.command, &m.args, &m.sandbox) == (&h.event, &h.command, &h.args, &h.sandbox));
+            for h in out.hooks.iter_mut().filter(|h| h.sandbox.is_some() && !(h.extra.origin.is_empty() && ours(h))) {
+                h.sandbox = None;
+                gone.push(("sandbox", h.name.clone(), h.extra.origin.clone()));
+            }
         }
         if self.locked("allow") {
             out.allow.retain(|r| r.layer == stewpot_policy::Layer::System || { gone.push(("allow_rule", r.id.clone(), "other".into())); false });
@@ -257,6 +290,16 @@ impl Admin {
         }
     }
 
+    /// Whether a new session works in an own copy, given what was asked for.
+    pub fn own_copy(&self, asked: Option<bool>) -> Result<bool, String> {
+        let set = self.cfg.own_copy;
+        match asked {
+            Some(false) if set => Err("the administrator of this computer decided that sessions work in an own copy".into()),
+            Some(true) if !set && self.locked("own_copy") => Err("the administrator of this computer locked that sessions do not work in an own copy".into()),
+            _ => Ok(asked.unwrap_or(set)),
+        }
+    }
+
     /// Hold a session to what the administrator decided. What a client asked for itself is refused
     /// with the reason; a session that continues or that another one started is brought in line.
     pub(crate) fn hold_session(&self, m: &mut SessionMeta, asked: bool) -> Result<(), String> {
@@ -265,7 +308,11 @@ impl Admin {
             if asked && m.params.mode.is_some() {
                 return Err(e);
             }
-            m.mode = self.cfg.mode.unwrap_or(Mode::Manual);
+            // What another session started may be stricter, such as a subagent that only plans.
+            let set = self.cfg.mode.unwrap_or(Mode::Manual);
+            if asked || m.mode.strictness() < set.strictness() {
+                m.mode = set;
+            }
         }
         if self.locked("model") {
             if asked && m.params.model.is_some() {
@@ -293,11 +340,18 @@ impl Admin {
             }
             m.params.allow.clear();
         }
-        if self.locked("mcp_servers") && !m.params.mcp_servers.is_empty() {
+        let closed = |s: &stewpot_protocol::McpServerSpec| self.locked(&format!("mcp_servers.{}", s.name));
+        if m.params.mcp_servers.iter().any(closed) {
             if asked {
                 return Err(no("the MCP servers"));
             }
-            m.params.mcp_servers.clear();
+            m.params.mcp_servers.retain(|s| !closed(s));
+        }
+        if self.locked("sandbox.allow") && m.params.mcp_servers.iter().any(|s| s.sandbox.is_some()) {
+            if asked {
+                return Err(no("what the sandbox allows"));
+            }
+            m.params.mcp_servers.iter_mut().for_each(|s| s.sandbox = None);
         }
         // Lower budgets are no reason to refuse: what is asked for is only an upper bound.
         let b = &mut m.params.budgets;
@@ -495,14 +549,16 @@ fn acl_problem(p: &Path) -> Option<String> {
     }
     /// `ACL_TYPE_EXTENDED` of `sys/acl.h`.
     const EXTENDED: c_int = 0x100;
-    let path = CString::new(p.as_os_str().as_bytes()).ok()?;
+    let unknown = |why: String| Some(format!("the access list of {} cannot be looked at: {why}", p.display()));
+    let Ok(path) = CString::new(p.as_os_str().as_bytes()) else { return unknown("the path is not possible".into()) };
     // SAFETY: `path` is a C string that lives through the call. What the functions return is null or
     // stays valid until `acl_free`, which is called once for each.
     let text = unsafe {
         let acl = acl_get_link_np(path.as_ptr(), EXTENDED);
         if acl.is_null() {
-            // There is none.
-            return None;
+            // Only this says that there is none.
+            let e = std::io::Error::last_os_error();
+            return if e.kind() == std::io::ErrorKind::NotFound { None } else { unknown(e.to_string()) };
         }
         let t = acl_to_text(acl, std::ptr::null_mut());
         let text = (!t.is_null()).then(|| CStr::from_ptr(t).to_string_lossy().into_owned());
@@ -512,7 +568,8 @@ fn acl_problem(p: &Path) -> Option<String> {
         acl_free(acl);
         text
     };
-    acl_opens(text.as_deref()?).then(|| format!("{} has an access list that lets others change it (see ls -le; remove it with: chmod -N)", p.display()))
+    let Some(text) = text else { return unknown("it has no text".into()) };
+    acl_opens(&text).then(|| format!("{} has an access list that lets others change it (see ls -le; remove it with: chmod -N)", p.display()))
 }
 
 /// Whether the text of an access list lets somebody change the thing it is on.
@@ -723,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_mistake_in_what_is_locked_is_an_error() {
-        for bad in ["locked = [\"modle\"]", "locked = [\"storage.scratsh\"]", "limited = [\"allow\"]", "limited = [\"storage\"]", "locked = [\"model\"]", "lock = [\"mode\"]", "locked = [\"\"]"] {
+        for bad in ["locked = [\"modle\"]", "locked = [\"storage.scratsh\"]", "locked = [\"flags.tools.serach\"]", "locked = [\"budgets.max_token\"]", "limited = [\"allow\"]", "limited = [\"storage\"]", "locked = [\"model\"]", "lock = [\"mode\"]", "locked = [\"\"]"] {
             assert!(Admin::from_text(&format!("[admin]\n{bad}"), Path::new("f")).is_err(), "{bad}");
         }
         for good in ["locked = [\"mode\", \"flags.tools.search\", \"mcp_servers.x\"]", "limited = [\"budgets.max_tokens\", \"deny\"]"] {
@@ -856,6 +913,12 @@ mod tests {
             c.place().read().unwrap();
             chmod("everyone allow add_file", "etc/stewpot");
             c.refused("access list");
+            // One that cannot be looked at is not the same as none.
+            if c.place().owner != 0 {
+                c.mode("etc/stewpot", 0o600);
+                assert!(acl_problem(&c.at("etc/stewpot/config.toml")).unwrap().contains("cannot be looked at"));
+                c.mode("etc/stewpot", 0o755);
+            }
         }
 
         #[test]

@@ -764,6 +764,8 @@ impl Loader<'_> {
     fn load_admin(&self, out: &mut LoadedConfig) {
         if let Some(p) = &self.admin.path {
             self.load_settings(out, (*self.admin.cfg).clone(), p, policy::Layer::System, FlagSource::System, "system");
+            // Said in either way, and also without a value: then the built-in one counts.
+            out.locked_flags = self.admin.locked_flags();
         }
     }
 
@@ -891,9 +893,6 @@ impl Loader<'_> {
         for (name, enabled) in cfg.flags {
             out.flags.push(FlagSetting { name: name.clone(), enabled, source: fsrc });
             out.items.push(item("flag", &name, origin, Some(format!("{enabled}"))));
-        }
-        if layer == policy::Layer::System {
-            out.locked_flags.extend(cfg.locked_flags);
         }
         for r in &cfg.deny {
             out.deny.push(rule_from_spec(r, layer, self.env));
@@ -1185,30 +1184,71 @@ mod tests {
             assert_eq!(out.flags.iter().map(|f| (f.name.as_str(), f.enabled)).collect::<Vec<_>>(), [("tools.code_mode", false)]);
             assert_eq!(out.locked_flags, ["tools.code_mode"]);
         }
+        // The same said in the newer way.
+        std::fs::write(&system, toml.replace("locked_flags = [\"tools.code_mode\"]\n", "") + "[admin]\nlocked = [\"flags.tools.code_mode\"]\n").unwrap();
+        let admin = admin_in(&system);
+        let out = Loader { admin: &admin, ..l }.load(&[]);
+        assert_eq!((out.flags.len(), out.locked_flags.as_slice()), (1, &["tools.code_mode".to_string()][..]));
         assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
     }
 
+    /// What each file brings, and a plugin, which has no file that could be held.
     #[test]
     fn of_locked_lists_only_the_administrators_part_stays() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
-        let file = |of: &str| format!("[[allow]]\nid = \"{of}\"\nmatch = \"tool\"\ntool = \"x.y\"\n[[hooks]]\nname = \"{of}\"\nevent = \"post_tool\"\ncommand = \"true\"\n[mcp_servers.{of}]\ncommand = \"true\"\n");
+        let file = |of: &str| {
+            format!(
+                "[[allow]]\nid = \"{of}\"\nmatch = \"tool\"\ntool = \"x.y\"\n[[hooks]]\nname = \"{of}\"\nevent = \"post_tool\"\ncommand = \"true {of}\"\nsandbox = {{ off = true }}\n\
+                 [mcp_servers.{of}]\ncommand = \"true\"\nsandbox = {{ off = true }}\n[agents.{of}]\ndescription = \"d\"\n[tools.{of}]\ndescription = \"d\"\ncommand = [\"true\"]\n"
+            )
+        };
         std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
         std::fs::write(dir.path().join("config.toml"), file("user")).unwrap();
-        std::fs::write(ws.join(".stewpot/config.toml"), file("project")).unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), file("project").replace("sandbox = { off = true }\n", "")).unwrap();
         Trust::new(dir.path()).trust(&ws).unwrap();
         let e = env(&ws);
-        for (locked, want) in [("", &["admin", "user", "project"][..]), ("[admin]\nlocked = [\"allow\", \"hooks\", \"mcp_servers\"]", &["admin"])] {
-            let admin = Admin::from_text(&(file("admin") + locked), Path::new("system.toml")).unwrap();
+        let all = ["admin", "user", "project", "plugin"];
+        let ours = ["admin"];
+        for (locked, rest, grants) in [
+            ("", &all[..], &["admin", "user", "plugin"][..]),
+            ("\"allow\", \"hooks\", \"mcp_servers\", \"tools\", \"agents\"", &ours, &ours),
+            // One by one: the administrator has no such entry, so there is none.
+            ("\"mcp_servers.user\", \"mcp_servers.plugin\", \"tools.user\", \"agents.user\"", &["admin", "project"], &ours),
+            ("\"sandbox.allow\"", &all, &ours),
+            ("\"sandbox\"", &all, &ours),
+        ] {
+            let admin = Admin::from_text(&format!("{}[admin]\nlocked = [{locked}]\n", file("admin")), Path::new("system.toml")).unwrap();
             let mut out = Loader { data_dir: dir.path(), admin: &admin, env: &e }.load(&[ConfigSource::User, ConfigSource::Project]);
-            // As a plugin brings them, which has no file that could be held.
+            let grant = || Some(SandboxGrant { network: vec!["a.test".into()], ..Default::default() });
             let extra = crate::hooks::HookExtra { origin: "plugin:p".into(), from: Whose::Plugin("p".into()), ..Default::default() };
-            out.hooks.push(HookDef { name: "plugin".into(), event: "post_tool".into(), command: "true".into(), extra, ..Default::default() });
-            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), ..out.mcp_servers[0].clone() });
+            out.hooks.push(HookDef { name: "plugin".into(), event: "post_tool".into(), command: "true".into(), sandbox: grant(), extra, ..Default::default() });
+            let mut spec = McpServerSpec { sandbox: grant(), ..out.mcp_servers[0].spec.clone() };
+            spec.name = "plugin".into();
+            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), spec, own: vec![] });
+            let def = crate::declarative::CommandToolDef { name: "plugin.p.t".into(), origin: "plugin:p".into(), def: out.command_tools[0].def.clone() };
+            out.command_tools.push(def);
             admin.hold_loaded(&mut out);
-            let plugin = usize::from(locked.is_empty());
-            assert_eq!(out.allow.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), want);
-            assert_eq!((out.hooks.len(), out.mcp_servers.len()), (want.len() + plugin, want.len() + plugin), "{locked}");
+
+            let sorted = |mut v: Vec<String>| {
+                v.sort();
+                v
+            };
+            let want = |l: &[&str]| sorted(l.iter().map(|s| s.to_string()).collect());
+            let whole = locked.contains("\"hooks\"");
+            assert_eq!(sorted(out.mcp_servers.iter().map(|s| s.spec.name.clone()).collect()), want(rest), "servers, {locked}");
+            assert_eq!(sorted(out.hooks.iter().map(|h| h.name.clone()).collect()), want(if whole { &ours } else { &all }), "hooks, {locked}");
+            let files = |l: &[&str]| want(&l.iter().copied().filter(|n| *n != "plugin").collect::<Vec<_>>());
+            assert_eq!(sorted(out.agents.keys().cloned().collect()), files(rest), "agents, {locked}");
+            assert_eq!(sorted(out.allow.iter().map(|r| r.id.clone()).collect()), files(if whole { &ours } else { &all }), "allow, {locked}");
+            let tools = sorted(out.command_tools.iter().map(|t| t.name.trim_start_matches("cmd.").to_string()).collect());
+            let plugin = if whole { vec![] } else { vec!["plugin.p.t".to_string()] };
+            assert_eq!(tools, sorted(files(rest).into_iter().chain(plugin).collect()), "tools, {locked}");
+            let granted = out.mcp_servers.iter().filter(|s| s.spec.sandbox.is_some()).map(|s| s.spec.name.clone()).collect();
+            assert_eq!(sorted(granted), want(grants), "what servers may use, {locked}");
+            let hooks: Vec<_> = out.hooks.iter().filter(|h| h.sandbox.is_some()).map(|h| h.name.as_str()).collect();
+            let hook_grants = if whole || locked.contains("sandbox") { &ours[..] } else { &["admin", "user", "plugin"] };
+            assert_eq!(hooks, hook_grants, "what hooks may use, {locked}");
         }
     }
 
