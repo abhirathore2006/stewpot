@@ -23,6 +23,7 @@ fn profile(write_roots: Vec<PathBuf>, network: NetworkAccess) -> SandboxProfile 
         read_roots: vec![],
         write_roots,
         deny_paths: vec![],
+        denied: Default::default(),
         network,
         limits: ResourceLimits { wall: Duration::from_secs(30), ..Default::default() },
     }

@@ -33,6 +33,8 @@ pub struct ResourceLimits {
     pub memory_bytes: Option<u64>,
     /// Processes at once.
     pub processes: Option<u64>,
+    /// The scratchpad it may write to, with limits of its own.
+    pub scratch: Option<crate::scratch::Pad>,
     /// Wall-clock timeout.
     pub wall: Duration,
     /// Bytes of output kept.
@@ -45,6 +47,7 @@ impl Default for ResourceLimits {
             cpu_secs: None,
             memory_bytes: None,
             processes: None,
+            scratch: None,
             wall: Duration::from_secs(120),
             max_output: 256 * 1024,
         }
@@ -60,6 +63,8 @@ pub struct SandboxProfile {
     pub write_roots: Vec<PathBuf>,
     /// Paths neither readable nor writable, from the deny list (POL-5).
     pub deny_paths: Vec<PathBuf>,
+    /// Denied patterns of paths and hosts. Nothing else here opens what they close.
+    pub denied: crate::denied::Denied,
     /// Places inside `deny_paths` that are open after all, and whether for writing too. A denied
     /// path inside one of them stays denied.
     pub exceptions: Vec<(PathBuf, bool)>,
@@ -75,6 +80,14 @@ pub struct SandboxProfile {
     pub reached: Option<Reached>,
     /// Limits.
     pub limits: ResourceLimits,
+}
+
+impl SandboxProfile {
+    /// Whether the network is open without a proxy between. With a denied host it never is: only the
+    /// proxy can tell which host a command asks for.
+    pub fn open_network(&self) -> bool {
+        self.network == NetworkAccess::Any && self.denied.hosts.is_empty()
+    }
 }
 
 /// Hosts that the proxy refused to one program, and the proxy itself, which ends with it.
@@ -248,7 +261,7 @@ pub(crate) fn kill_tree(pid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     let _ = std::process::Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdout(Stdio::null())
@@ -365,6 +378,10 @@ pub(crate) async fn run_streams(
             });
         }
     }
+    let before = match limits.scratch.clone() {
+        Some(p) => tokio::task::spawn_blocking(move || p.before()).await.ok(),
+        None => None,
+    };
     let mut child = c.spawn()?;
     let pid = child.id().unwrap_or(0);
     // What the command started goes with it, however this ends (STB-11). An interrupted call is
@@ -407,7 +424,7 @@ pub(crate) async fn run_streams(
     let due = tokio::time::Instant::now() + limits.wall;
     let deadline = tokio::time::sleep_until(due);
     let over = std::sync::Arc::new(std::sync::OnceLock::new());
-    let watch = crate::limits::watch(pid, limits, over.clone());
+    let watch = crate::limits::watch(pid, limits, before, over.clone());
     tokio::pin!(deadline, watch);
     let mut streams_done = false;
     let mut exited = None;

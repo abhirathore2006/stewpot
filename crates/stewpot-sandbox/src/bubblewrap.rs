@@ -12,6 +12,10 @@
 //!   empty read-only `--tmpfs`; an existing file gets `--ro-bind /dev/null`. A deny path that
 //!   does not exist when the command starts has nothing to hide and is skipped. Writable parent
 //!   directories of a denied path are bound onto themselves so they cannot be renamed.
+//! - Denied patterns (POL-5): everything they match when the command starts is found and hidden in the
+//!   same way, or bound read-only for a rule about writing. A mount needs something to cover, so a
+//!   file that appears while the command runs is not covered until the next one. When not every
+//!   match can be found, the command does not run.
 //! - `--chdir` to the command's working directory.
 //!
 //! With `Hosts`, the whole `bwrap` command runs through `nsenter` inside a private network
@@ -29,7 +33,8 @@ use std::sync::Arc;
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
 use crate::paths::canonicalize_lossy;
-use crate::proxy::{HostFilterProxy, ProxyPool};
+use crate::proxy::ProxyPool;
+use crate::search::{find, Budget};
 
 /// System directories bound read-only when `read_roots` is non-empty.
 const SYSTEM_READ_PATHS: &[&str] =
@@ -152,11 +157,25 @@ impl BubblewrapSandbox {
             None => true,
         });
 
+        let matches = matches(profile, Budget::default())?;
+        // Nothing opens what a pattern closes, or what is in it.
+        let shut = |p: &Path| p.ancestors().any(|a| matches.get(a) == Some(&false));
+        denies.retain(|d| !shut(d));
+        open.retain(|e, _| !shut(e));
+        for (e, write) in open.iter_mut() {
+            *write &= !e.ancestors().any(|a| matches.contains_key(a));
+        }
+        // What is in a denied folder is hidden with it, unless an exception lies between.
+        let hidden = |p: &Path| p.ancestors().skip(1).find(|a| denies.contains(*a) || open.contains_key(*a)).is_some_and(|a| denies.contains(a));
+        let writable = |p: &Path| write_roots.iter().any(|w| p.starts_with(w)) || p.ancestors().any(|a| open.get(a) == Some(&true));
+        let patterns: Vec<(PathBuf, bool)> =
+            matches.iter().filter(|(p, only_writing)| !denies.contains(*p) && !open.contains_key(*p) && !hidden(p) && (!**only_writing || writable(p))).map(|(p, w)| (p.clone(), *w)).collect();
+
         // A mount point cannot be renamed, but its parent directories can, which would leave
         // the denied path under a new name for the next command. Pin each writable parent by
         // making it a mount point as well.
         let mut pins = BTreeSet::new();
-        for d in &denies {
+        for d in denies.iter().chain(patterns.iter().map(|p| &p.0)) {
             let parents = d.ancestors().skip(1);
             pins.extend(
                 parents
@@ -173,6 +192,7 @@ impl BubblewrapSandbox {
         // end, as its mount point has to be made in them first.
         let mut later = vec![];
         let mut mounts: Vec<(&PathBuf, Option<bool>)> = denies.iter().map(|d| (d, None)).chain(open.iter().map(|(e, w)| (e, Some(*w)))).collect();
+        mounts.extend(patterns.iter().map(|(p, only_writing)| (p, only_writing.then_some(false))));
         mounts.sort();
         for (d, how) in mounts {
             let s = path_string(d)?;
@@ -199,6 +219,29 @@ impl BubblewrapSandbox {
     }
 }
 
+/// The most matches of patterns that are hidden one by one.
+const MOST_MATCHES: usize = 2000;
+
+/// What denied patterns match now, and whether that is closed for writing only. An error when not all
+/// of it can be found or hidden: a command would then read what a rule closes.
+fn matches(profile: &SandboxProfile, budget: Budget) -> Result<BTreeMap<PathBuf, bool>, SandboxError> {
+    if profile.denied.paths.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let whole = [PathBuf::from("/")];
+    let shown = [profile.read_roots.as_slice(), profile.write_roots.as_slice()].concat();
+    let skip = [&["/dev", "/proc", "/sys"], SYSTEM_READ_PATHS].concat();
+    let found = find(&profile.denied, if profile.read_roots.is_empty() { &whole } else { &shown }, &skip, budget)?;
+    let advice = "Name a smaller place in the rule, such as `workspace/*.env`, or name the files without `*`";
+    if let Some(glob) = found.unfinished {
+        return Err(SandboxError(format!("the deny rule for {glob} cannot be enforced here, so nothing was run: there is too much to look through, or a folder that cannot be read. {advice}")));
+    }
+    if found.matches.len() > MOST_MATCHES {
+        return Err(SandboxError(format!("the deny rules match {} files, more than the {MOST_MATCHES} that can be hidden from a command, so nothing was run. {advice}", found.matches.len())));
+    }
+    Ok(found.matches)
+}
+
 impl Sandbox for BubblewrapSandbox {
     fn name(&self) -> &str {
         "bubblewrap"
@@ -219,7 +262,7 @@ impl Sandbox for BubblewrapSandbox {
         let mut args = self.build_args(&cmd, profile)?;
         let mut program = path_string(&self.bwrap)?;
         #[cfg(target_os = "linux")]
-        if profile.network != NetworkAccess::Any {
+        if !profile.open_network() {
             args.splice(0..0, ["--seccomp".to_string(), "3".to_string()]);
         }
         let mut env = cmd.env;
@@ -229,17 +272,8 @@ impl Sandbox for BubblewrapSandbox {
             let v = env.remove(&k).unwrap_or_default();
             args.splice(0..0, ["--setenv".to_string(), k, v]);
         }
-        let isolated = profile.network != NetworkAccess::Any;
-        let proxy = match (&profile.credentials, &profile.network) {
-            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, profile.reached.as_ref(), isolated)?),
-            (None, NetworkAccess::Hosts(h)) if profile.refused.is_some() || profile.reached.is_some() && !h.is_empty() => {
-                Some(HostFilterProxy::start_noting(h, profile, true)?)
-            }
-            (None, NetworkAccess::Hosts(h)) if h.is_empty() => None,
-            (None, NetworkAccess::Hosts(h)) => Some(self.proxies.get_isolated(h)?),
-            (None, NetworkAccess::None) => profile.refused.as_ref().map(|_| HostFilterProxy::start_noting(&[], profile, true)).transpose()?,
-            (None, NetworkAccess::Any) => None,
-        };
+        let isolated = !profile.open_network();
+        let proxy = self.proxies.for_command(profile, isolated)?;
         if let Some(proxy) = proxy {
             env.remove("NO_PROXY");
             env.remove("no_proxy");
@@ -257,7 +291,7 @@ impl Sandbox for BubblewrapSandbox {
             }
         }
         #[cfg(target_os = "linux")]
-        if profile.network != NetworkAccess::Any {
+        if !profile.open_network() {
             let filter =
                 crate::seccomp::filter_path().map_err(|e| SandboxError(format!("cannot create seccomp filter: {e}")))?;
             // `sh` only opens the filter as descriptor 3; everything else is passed through as is.
@@ -297,6 +331,7 @@ mod tests {
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],
+            denied: Default::default(),
             network,
             limits: ResourceLimits::default(),
         }

@@ -2221,7 +2221,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "unicode-width 0.2.3",

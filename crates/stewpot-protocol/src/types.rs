@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The same ID is used by every client, adapter, log and scratchpad (SID-2). It is
 /// an identifier, not a credential: knowing it grants nothing (SID-7).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct SessionId(pub String);
 
@@ -330,8 +330,6 @@ pub enum ParentKind {
     Fork,
     /// Started as a subagent.
     Subagent,
-    /// Runs the parent again with changes (TEL-7).
-    Replay,
 }
 
 #[cfg(test)]

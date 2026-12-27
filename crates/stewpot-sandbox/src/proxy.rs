@@ -6,6 +6,12 @@
 //! entry `*.domain`, when it is a subdomain of `domain` (the apex itself needs its own entry).
 //! Every other host gets `403 Forbidden`. Any port on an allowed host is allowed.
 //!
+//! A denied host (POL-5) gets `403` whatever allows it: the list, open network or a credential. It
+//! is judged by the name in the request, and by the addresses that the name leads to. The connection
+//! goes to those addresses, so a second look-up cannot lead elsewhere. (Only the hosts of credentials
+//! are looked up again, by `intercept`.) Each request is judged, so a
+//! redirect is as well.
+//!
 //! The proxy authenticates its clients (CSEC-3: no unauthenticated listener, even on
 //! loopback). Each proxy has a random token; clients send it as HTTP Basic
 //! `Proxy-Authorization`, which every common tool does when the credentials are in the proxy
@@ -19,14 +25,17 @@
 //!
 //! The proxy stops when its [`ProxyHandle`] is dropped.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use rand::Rng as _;
 use stewpot_core::credentials::CredentialAccess;
+use stewpot_core::denied::Denied;
+use stewpot_core::policy::HostPattern;
 use stewpot_core::sandbox::{NetworkAccess, Reached, Refused, SandboxError, SandboxProfile};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -106,8 +115,10 @@ impl HostAllowlist {
 
 struct State {
     allow: HostAllowlist,
-    /// Every host is allowed.
+    /// Every host is allowed that is not denied.
     any: bool,
+    /// Hosts that nothing opens: not the list, not `any`, and not a credential.
+    denied: Denied,
     /// Adds credentials, for the hosts they are for.
     credentials: Option<Arc<Interceptor>>,
     /// Where refused hosts are written down.
@@ -116,6 +127,46 @@ struct State {
     reached: Option<Reached>,
     /// The expected `Proxy-Authorization` header value.
     expected_auth: String,
+}
+
+impl State {
+    /// Take over what a profile says.
+    fn follow(&mut self, profile: &SandboxProfile) {
+        self.any = profile.network == NetworkAccess::Any;
+        self.denied = Denied { paths: vec![], ..profile.denied.clone() };
+        self.refused = profile.refused.clone();
+        self.reached = profile.reached.clone();
+    }
+
+    /// Why a host is closed whatever else is said about it, judged by the name asked for.
+    fn closed(&self, name: &str) -> Option<String> {
+        if self.denied.hosts.is_empty() {
+            return None;
+        }
+        // Some systems turn `ｅvil.example` into `evil.example` when they look it up.
+        if !name.is_ascii() {
+            return Some(format!("host has letters outside ASCII, which cannot be checked against the deny list; write it as xn--…: {name}"));
+        }
+        self.denied.host(name).then(|| format!("host is on the deny list: {name}"))
+    }
+
+    /// The same, by the addresses that the name led to. The connection goes to these and no others.
+    fn closed_at(&self, name: &str, to: &[SocketAddr]) -> Option<String> {
+        if let Some(a) = to.iter().find(|a| self.denied.address(a.ip())) {
+            return Some(format!("host is on the deny list: {name} is {}", a.ip()));
+        }
+        // Nobody chose this address by allowing it, and it may be that of a denied name.
+        let chosen = !self.any || self.allow.matches(name);
+        let elsewhere = to.iter().any(|a| !a.ip().is_loopback());
+        (is_number(name) && !chosen && elsewhere && self.denied.names())
+            .then(|| format!("host is an address, which cannot be checked against the names on the deny list; ask for it by name: {name}"))
+    }
+}
+
+/// Whether a host is written as an address. `127.1`, `0x7f000001` and `017700000001` are as well.
+fn is_number(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or(host).to_ascii_lowercase();
+    host.contains(':') || !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || last.strip_prefix("0x").is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
 /// A running proxy. Dropping it stops the proxy and closes its connections.
@@ -183,6 +234,14 @@ fn basic_auth(token: &str) -> String {
     format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{PROXY_USER}:{token}")))
 }
 
+/// The hosts a profile lists.
+fn hosts(profile: &SandboxProfile) -> &[String] {
+    match &profile.network {
+        NetworkAccess::Hosts(h) => h,
+        _ => &[],
+    }
+}
+
 /// The host-filtering forward proxy. See the module docs.
 pub struct HostFilterProxy;
 
@@ -214,49 +273,40 @@ impl HostFilterProxy {
         Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, |port| Self::prepare(hosts, port))
     }
 
-    /// Like [`start_on_thread`](Self::start_on_thread), listening on loopback inside a new
-    /// private network namespace that has no other way out.
-    #[cfg(target_os = "linux")]
-    fn start_isolated<I, S>(hosts: I) -> io::Result<(ProxyHandle, u16)>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let (ns, listener) = crate::netns::NetNs::create()?;
-        let (mut handle, port) = Self::serve_on_thread(listener, |port| Self::prepare(hosts, port))?;
-        handle.netns = Some(ns);
-        Ok((handle, port))
-    }
-
-    /// A proxy for one command, which adds the credentials it may use. It ends with the command.
-    pub(crate) fn start_for(network: &NetworkAccess, access: &CredentialAccess, reached: Option<&Reached>, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
-        let start = || -> io::Result<ProxyHandle> {
-            let hosts = match network {
-                NetworkAccess::Hosts(h) => h.clone(),
-                _ => vec![],
-            };
-            let (adds, files) = Interceptor::new(access.gate.clone())?;
-            let adds = Arc::new(adds);
-            access.keep(files);
-            let make = |port| {
-                let (mut handle, mut state) = Self::prepare(&hosts, port);
-                handle.env = adds.env().to_vec();
-                if let Some(s) = Arc::get_mut(&mut state) {
-                    s.any = *network == NetworkAccess::Any;
-                    s.credentials = Some(adds);
-                    s.reached = reached.cloned();
-                }
-                (handle, state)
-            };
+    /// Start one on its own thread. When `isolated`, it listens on loopback inside a new private network
+    /// namespace that has no other way out (Linux only).
+    fn start_with(make: impl FnOnce(u16) -> (ProxyHandle, Arc<State>), isolated: bool) -> io::Result<ProxyHandle> {
+        if isolated {
             #[cfg(target_os = "linux")]
-            if isolated {
+            {
                 let (ns, listener) = crate::netns::NetNs::create()?;
                 let (mut handle, _) = Self::serve_on_thread(listener, make)?;
                 handle.netns = Some(ns);
                 return Ok(handle);
             }
-            let _ = isolated;
-            Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
+            #[cfg(not(target_os = "linux"))]
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "network namespaces need Linux"));
+        }
+        Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
+    }
+
+    /// A proxy for one command, which adds the credentials it may use. It ends with the command.
+    fn start_for(profile: &SandboxProfile, access: &CredentialAccess, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+        let start = || -> io::Result<ProxyHandle> {
+            let (adds, files) = Interceptor::new(access.gate.clone())?;
+            let adds = Arc::new(adds);
+            access.keep(files);
+            let make = |port| {
+                let (mut handle, mut state) = Self::prepare(hosts(profile), port);
+                handle.env = adds.env().to_vec();
+                if let Some(s) = Arc::get_mut(&mut state) {
+                    s.follow(profile);
+                    s.credentials = Some(adds);
+                    s.refused = None;
+                }
+                (handle, state)
+            };
+            Self::start_with(make, isolated)
         };
         let handle = Arc::new(start().map_err(|e| SandboxError(format!("cannot start the proxy for credentials: {e}")))?);
         access.keep(handle.clone());
@@ -265,40 +315,19 @@ impl HostFilterProxy {
 
     /// A proxy for one program, which writes down the hosts it refuses and those it reaches. It ends
     /// with the program.
-    pub(crate) fn start_noting(hosts: &[String], profile: &SandboxProfile, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+    fn start_noting(profile: &SandboxProfile, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
         let make = |port| {
-            let (handle, mut state) = Self::prepare(hosts, port);
+            let (handle, mut state) = Self::prepare(hosts(profile), port);
             if let Some(s) = Arc::get_mut(&mut state) {
-                s.refused = profile.refused.clone();
-                s.reached = profile.reached.clone();
+                s.follow(profile);
             }
             (handle, state)
         };
-        let start = || -> io::Result<ProxyHandle> {
-            #[cfg(target_os = "linux")]
-            if isolated {
-                let (ns, listener) = crate::netns::NetNs::create()?;
-                let (mut handle, _) = Self::serve_on_thread(listener, make)?;
-                handle.netns = Some(ns);
-                return Ok(handle);
-            }
-            let _ = isolated;
-            Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
-        };
-        let handle = Arc::new(start().map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?);
+        let handle = Arc::new(Self::start_with(make, isolated).map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?);
         if let Some(r) = profile.refused.as_ref().or(profile.reached.as_ref()) {
             r.keep(handle.clone());
         }
         Ok(handle)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn start_isolated<I, S>(_hosts: I) -> io::Result<(ProxyHandle, u16)>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "network namespaces need Linux"))
     }
 
     fn serve_on_thread(std_listener: std::net::TcpListener, make: impl FnOnce(u16) -> (ProxyHandle, Arc<State>)) -> io::Result<(ProxyHandle, u16)> {
@@ -326,7 +355,7 @@ impl HostFilterProxy {
         let allow = HostAllowlist::new(hosts);
         let token: String =
             rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
-        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, refused: None, reached: None, expected_auth: basic_auth(&token) });
+        let state = Arc::new(State { allow: allow.clone(), any: false, denied: Denied::default(), credentials: None, refused: None, reached: None, expected_auth: basic_auth(&token) });
         let handle = ProxyHandle {
             port,
             token,
@@ -340,8 +369,9 @@ impl HostFilterProxy {
     }
 }
 
-/// Whether the proxy is isolated in its own network namespace, and its host set.
-type PoolKey = (bool, Vec<String>);
+/// What makes two shared proxies different: whether it is isolated in its own network namespace, its
+/// host set, whether every host is allowed, and the denied hosts.
+type PoolKey = (bool, Vec<String>, bool, Vec<HostPattern>);
 
 /// Proxies shared per distinct host set.
 ///
@@ -350,7 +380,7 @@ type PoolKey = (bool, Vec<String>);
 /// live as long as the pool.
 #[derive(Debug, Default)]
 pub struct ProxyPool {
-    proxies: Mutex<HashMap<PoolKey, Arc<ProxyHandle>>>,
+    proxies: Mutex<Vec<(PoolKey, Arc<ProxyHandle>)>>,
 }
 
 impl ProxyPool {
@@ -361,27 +391,47 @@ impl ProxyPool {
 
     /// The proxy for this host set, started on first use.
     pub fn get(&self, hosts: &[String]) -> Result<Arc<ProxyHandle>, SandboxError> {
-        self.get_or_start(hosts, false)
+        self.shared(hosts, false, &Denied::default(), false)
     }
 
-    /// Like [`get`](Self::get), but listening inside a private network namespace (Linux only).
-    pub(crate) fn get_isolated(&self, hosts: &[String]) -> Result<Arc<ProxyHandle>, SandboxError> {
-        self.get_or_start(hosts, true)
+    /// The proxy that a command with this profile goes through. `None`: it has no network, or all of it
+    /// and needs none.
+    pub(crate) fn for_command(&self, profile: &SandboxProfile, isolated: bool) -> Result<Option<Arc<ProxyHandle>>, SandboxError> {
+        if let Some(c) = &profile.credentials {
+            return HostFilterProxy::start_for(profile, c, isolated).map(Some);
+        }
+        let some = match &profile.network {
+            NetworkAccess::None => false,
+            NetworkAccess::Hosts(h) => !h.is_empty(),
+            NetworkAccess::Any => !profile.open_network(),
+        };
+        let any = profile.network == NetworkAccess::Any;
+        match (some, profile.refused.is_some(), profile.reached.is_some()) {
+            _ if profile.open_network() => Ok(None),
+            (true, true, _) | (true, _, true) | (false, true, _) => HostFilterProxy::start_noting(profile, isolated).map(Some),
+            (true, false, false) => self.shared(hosts(profile), any, &profile.denied, isolated).map(Some),
+            (false, false, _) => Ok(None),
+        }
     }
 
-    fn get_or_start(&self, hosts: &[String], isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+    fn shared(&self, hosts: &[String], any: bool, denied: &Denied, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
         let entries = HostAllowlist::new(hosts).entries();
-        let key = (isolated, entries.clone());
-        let mut map = self.proxies.lock().map_err(|_| SandboxError("proxy pool lock poisoned".into()))?;
-        if let Some(h) = map.get(&key) {
+        let key = (isolated, entries, any, denied.hosts.clone());
+        let mut all = self.proxies.lock().map_err(|_| SandboxError("proxy pool lock poisoned".into()))?;
+        if let Some((_, h)) = all.iter().find(|(k, _)| *k == key) {
             return Ok(h.clone());
         }
-        let started =
-            if isolated { HostFilterProxy::start_isolated(&entries) } else { HostFilterProxy::start_on_thread(&entries) };
-        let (handle, _port) = started
-            .map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?;
+        let make = |port| {
+            let (handle, mut state) = HostFilterProxy::prepare(&key.1, port);
+            if let Some(s) = Arc::get_mut(&mut state) {
+                s.any = any;
+                s.denied.hosts = key.3.clone();
+            }
+            (handle, state)
+        };
+        let handle = HostFilterProxy::start_with(make, isolated).map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?;
         let handle = Arc::new(handle);
-        map.insert(key, handle.clone());
+        all.push((key, handle.clone()));
         Ok(handle)
     }
 
@@ -589,8 +639,32 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         }
     };
 
+    let name = normalize_host(&host);
+    let deny = |why: String| {
+        if let Some(r) = &state.refused {
+            r.add(&name);
+        }
+        tracing::info!(host = %host, port, "egress proxy refused a denied host");
+        why + "\n"
+    };
+    if let Some(why) = state.closed(&name) {
+        return respond(&mut client, 403, "Forbidden", &deny(why)).await;
+    }
     let open = state.any || state.allow.matches(&host);
-    if let Some(adds) = state.credentials.as_ref().filter(|a| connect && a.takes(&normalize_host(&host), port)) {
+    let adds = state.credentials.as_ref().filter(|a| connect && a.takes(&name, port));
+    // Looked up once: what is checked here is what the connection goes to.
+    let mut to = vec![];
+    if open || adds.is_some() && !state.denied.hosts.is_empty() {
+        to = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(a)) => a.collect(),
+            Ok(Err(e)) => return respond(&mut client, 502, "Bad Gateway", &format!("cannot reach {host}:{port}: {e}\n")).await,
+            Err(_) => return respond(&mut client, 504, "Gateway Timeout", &format!("timed out reaching {host}:{port}\n")).await,
+        };
+        if let Some(why) = state.closed_at(&name, &to) {
+            return respond(&mut client, 403, "Forbidden", &deny(why)).await;
+        }
+    }
+    if let Some(adds) = adds {
         // It may let the request through even when no rule opens the host.
         if let Some(r) = &state.reached {
             r.reached(&normalize_host(&host));
@@ -612,7 +686,7 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
     if let Some(r) = &state.reached {
         r.reached(&normalize_host(&host));
     }
-    let mut upstream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
+    let mut upstream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&to[..])).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return respond(&mut client, 502, "Bad Gateway", &format!("cannot reach {host}:{port}: {e}\n")).await,
         Err(_) => return respond(&mut client, 504, "Gateway Timeout", &format!("timed out reaching {host}:{port}\n")).await,
@@ -702,6 +776,87 @@ mod tests {
         assert!(exchange(port, req).await.ends_with("hello"));
         let head = seen.recv().await.unwrap();
         assert!(head.contains(&format!("Host: localhost:{origin_port}\r\n")) && !head.contains("evil"), "{head}");
+    }
+
+    /// A proxy for a profile with this network and these denied hosts, and what it says to a request.
+    fn denying(network: NetworkAccess, hosts: &[&str]) -> Arc<ProxyHandle> {
+        let host = |h: &&str| match h.strip_prefix("*.") {
+            _ if *h == "*" => HostPattern::Any,
+            Some(d) => HostPattern::Domain(d.into()),
+            None => HostPattern::Exact(h.to_string()),
+        };
+        let profile = SandboxProfile {
+            read_roots: vec![],
+            write_roots: vec![],
+            deny_paths: vec![],
+            denied: Denied { paths: vec![], hosts: hosts.iter().map(host).collect() },
+            exceptions: vec![],
+            network,
+            credentials: None,
+            refused: Some(Refused::default()),
+            reached: None,
+            limits: Default::default(),
+        };
+        ProxyPool::new().for_command(&profile, false).unwrap().unwrap()
+    }
+
+    async fn connect(p: &ProxyHandle, to: &str) -> String {
+        exchange(p.port(), format!("CONNECT {to} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", p.proxy_authorization())).await
+    }
+
+    #[tokio::test]
+    async fn a_denied_host_is_closed_in_every_spelling() {
+        let (port, _seen) = origin().await;
+        let hosts = |h: &[&str]| NetworkAccess::Hosts(h.iter().map(|h| h.to_string()).collect());
+        // By name, whatever allows it.
+        for network in [NetworkAccess::Any, hosts(&["evil.test", "*.evil.test"])] {
+            let p = denying(network, &["*.evil.test"]);
+            for to in ["evil.test:1", "EVIL.test.:1", "a.b.evil.test:1", "evil.test..:1"] {
+                let a = connect(&p, to).await;
+                assert!(a.starts_with("HTTP/1.1 403") && a.contains("on the deny list"), "{to}: {a}");
+            }
+            let a = connect(&p, "ｅvil.test:1").await;
+            assert!(a.starts_with("HTTP/1.1 403"), "{a}");
+            assert!(!connect(&p, "notevil.test:1").await.contains("on the deny list"));
+        }
+        // An address, in every way to write it, and by a name that leads to it.
+        for network in [NetworkAccess::Any, hosts(&["127.0.0.1", "127.1", "0x7f000001", "2130706433", "localhost", "::ffff:127.0.0.1", "0"])] {
+            let p = denying(network, &["127.0.0.1"]);
+            for to in ["127.0.0.1", "127.1", "0x7f000001", "2130706433", "localhost", "[::ffff:127.0.0.1]", "0"] {
+                let a = connect(&p, &format!("{to}:{port}")).await;
+                assert!(a.starts_with("HTTP/1.1 403") && a.contains("on the deny list"), "{to}: {a}");
+            }
+        }
+        // A name also closes its address where it is known, and `localhost` stands for all of its own.
+        let p = denying(NetworkAccess::Any, &["localhost"]);
+        assert!(connect(&p, &format!("127.0.0.1:{port}")).await.starts_with("HTTP/1.1 403"));
+        let p = denying(NetworkAccess::Any, &["*"]);
+        assert!(connect(&p, &format!("localhost:{port}")).await.starts_with("HTTP/1.1 403"));
+    }
+
+    /// An address says nothing about the name it belongs to, so it could be that of a denied host.
+    #[tokio::test]
+    async fn an_address_is_no_way_around_a_denied_name() {
+        let (port, _seen) = origin().await;
+        let p = denying(NetworkAccess::Any, &["evil.test"]);
+        for to in ["192.0.2.1:1", "0xc0000201:1", "[2001:db8::1]:1", "[::ffff:192.0.2.1]:1"] {
+            let a = connect(&p, to).await;
+            assert!(a.starts_with("HTTP/1.1 403") && a.contains("ask for it by name"), "{to}: {a}");
+        }
+        // Servers on this computer are not what a public name leads to.
+        let through = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\nGET / HTTP/1.1\r\n\r\n", p.proxy_authorization());
+        assert!(exchange(p.port(), through).await.starts_with("HTTP/1.1 200"));
+        // Someone allowed this one by name of the address, and here only an address is denied.
+        let to = ["192.0.2.1:1".parse().unwrap()];
+        let state = |any: bool, denied: &str| {
+            let (_, mut s) = HostFilterProxy::prepare(["192.0.2.1"].iter().filter(|_| !any), 1);
+            let st = Arc::get_mut(&mut s).unwrap();
+            (st.any, st.denied.hosts) = (any, vec![HostPattern::Exact(denied.into())]);
+            s
+        };
+        assert!(state(true, "evil.test").closed_at("192.0.2.1", &to).is_some());
+        assert!(state(false, "evil.test").closed_at("192.0.2.1", &to).is_none());
+        assert!(state(true, "192.0.2.9").closed_at("192.0.2.1", &to).is_none());
     }
 
     #[test]

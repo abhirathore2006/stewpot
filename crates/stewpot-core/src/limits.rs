@@ -28,20 +28,44 @@ pub enum Over {
     Cpu(u64),
     /// Processes at once.
     Processes(u64),
+    /// Bytes in the session's scratchpad.
+    Scratch(u64),
+    /// Files in the session's scratchpad.
+    ScratchFiles(u64),
+    /// Bytes in all scratchpads.
+    Scratchpads(u64),
+}
+
+impl Over {
+    /// For a limit on scratchpads: what is full, what to do about it, and the setting.
+    pub fn scratch(&self) -> Option<String> {
+        let (what, tip, key) = match self {
+            Over::Scratch(b) => (format!("the scratchpad of this session holds more than {}", size(*b)), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max"),
+            Over::ScratchFiles(n) => (format!("the scratchpad of this session holds more than {n} files"), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max_files"),
+            Over::Scratchpads(b) => (format!("the scratchpads of all sessions together hold more than {}", size(*b)), "Remove what is no longer needed in this one. `stewpot storage show` lists the others for the user.", "scratch_total_max"),
+            _ => return None,
+        };
+        Some(format!("{what}, which is the limit. Nothing was deleted. {tip} The user can change {key} under [storage] in Stewpot's config.toml."))
+    }
 }
 
 impl std::fmt::Display for Over {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(s) = self.scratch() {
+            return write!(f, "Stopped by Stewpot: {s}");
+        }
         let (what, tip) = match self {
             Over::Memory(b) => (format!("used more than {} of memory", size(*b)), "Do less at once, such as with fewer parallel jobs."),
             Over::Cpu(s) => (format!("used more than {} of processor time", time(*s)), "Do less in one command."),
             Over::Processes(n) => (format!("had more than {n} processes at once"), "Start fewer at once."),
+            Over::Scratch(_) | Over::ScratchFiles(_) | Over::Scratchpads(_) => return Ok(()),
         };
         write!(f, "Stopped by Stewpot: the command and what it started {what}, the most one command may use here. {tip} The user can change this under [limits] in Stewpot's config.toml.")
     }
 }
 
-fn size(b: u64) -> String {
+/// Bytes for people.
+pub fn size(b: u64) -> String {
     match b {
         b if b >= GB => format!("{:.1} GB", b as f64 / GB as f64),
         b => format!("{} MB", b >> 20),
@@ -72,7 +96,7 @@ pub struct LimitsToml {
 }
 
 /// Stands for `"off"`.
-const OFF: u64 = u64::MAX;
+pub(crate) const OFF: u64 = u64::MAX;
 
 fn read<'de, D: serde::Deserializer<'de>>(d: D, parse: fn(&str) -> Option<u64>, hint: &str) -> Result<Option<u64>, D::Error> {
     #[derive(serde::Deserialize)]
@@ -90,7 +114,7 @@ fn read<'de, D: serde::Deserializer<'de>>(d: D, parse: fn(&str) -> Option<u64>, 
     if n == 0 { Err(bad()) } else { Ok(Some(n)) }
 }
 
-fn memory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+pub(crate) fn memory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     let parse = |t: &str| {
         let (n, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit())?);
         let by = match unit.trim().to_ascii_uppercase().as_str() {
@@ -107,8 +131,8 @@ fn cpu<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> 
     read(d, |t| crate::schedule::parse_duration(t).ok().map(|t| t.whole_seconds() as u64), "a time such as \"90m\" or \"4h\", or \"off\"")
 }
 
-fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    read(d, |t| t.parse().ok(), "a number of processes, or \"off\"")
+pub(crate) fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    read(d, |t| t.parse().ok(), "a number, or \"off\"")
 }
 
 impl LimitsToml {
@@ -153,8 +177,40 @@ fn memory_for(total: u64) -> u64 {
 ///
 /// `over` is set before that, because the caller may notice that the command is gone before this
 /// returns.
-pub(crate) async fn watch(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
-    watch_every(root, limits, over, Duration::from_millis(500)).await
+///
+/// `before` is what the scratchpad held before the command started.
+pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Option<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
+    tokio::select! {
+        _ = watch_every(root, limits, over.clone(), Duration::from_millis(500)) => {}
+        _ = watch_scratch(root, limits.scratch.clone(), before, over.clone()) => {}
+    }
+}
+
+/// No system limits the size of one folder for a user who is not root, so this looks at it again and
+/// again. What a command writes between two looks goes over the limit.
+async fn watch_scratch(root: u32, pad: Option<crate::scratch::Pad>, before: Option<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
+    let Some(pad) = pad.filter(|_| root > 1) else { return std::future::pending().await };
+    let mut pause = Duration::from_millis(200);
+    loop {
+        tokio::time::sleep(pause).await;
+        let (pad, told) = (pad.clone(), over.clone());
+        let looked = tokio::task::spawn_blocking(move || {
+            let start = std::time::Instant::now();
+            let full = pad.over(before);
+            if let Some(o) = full {
+                let _ = told.set(o);
+                sys::end(root, &sys::look(root, None).pids);
+                crate::sandbox::kill_tree(root);
+            }
+            (full.is_some(), start.elapsed())
+        });
+        let (ended, took) = looked.await.unwrap_or_default();
+        if ended {
+            return;
+        }
+        // At most a tenth of the time goes into looking.
+        pause = (took * 10).clamp(Duration::from_millis(200), Duration::from_secs(10));
+    }
 }
 
 /// As for a command, but for a program that runs for hours, such as an MCP server: it is looked at

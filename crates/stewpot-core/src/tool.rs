@@ -171,7 +171,7 @@ impl ToolContext {
         let s = to_policy_path(p);
         // A closed path that is open again for reading, as the project is for a session in a copy.
         let open = |d: &PathBuf| self.profile.exceptions.iter().any(|(e, w)| e == d && (*w || !write));
-        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s) && !open(d))
+        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s) && !open(d)) || self.profile.denied.path(&s, write)
     }
 
     /// Check that `p` was approved for reading and is not on the deny list.
@@ -207,6 +207,12 @@ impl ToolContext {
     /// Write a file the call was approved to write.
     pub async fn write_file(&self, p: &Path, data: &[u8]) -> Result<(), ToolError> {
         self.check_write(p)?;
+        if let Some(pad) = self.profile.limits.scratch.clone().filter(|s| s.holds(p)) {
+            let old = std::fs::symlink_metadata(p).ok().map(|m| m.len());
+            let more = (data.len() as u64).saturating_sub(old.unwrap_or(0));
+            let fits = tokio::task::spawn_blocking(move || pad.take(more, old.is_none())).await.map_err(|e| ToolError::Failed(e.to_string()))?;
+            fits.map_err(|o| ToolError::Failed(format!("Nothing was written: {}", o.scratch().unwrap_or_default())))?;
+        }
         if let Some(parent) = p.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| ToolError::Failed(e.to_string()))?;
         }
@@ -240,9 +246,17 @@ impl ToolContext {
         }
         let wrapped = self.sandbox.wrap(cmd, &self.profile).map_err(|e| ToolError::Failed(e.to_string()))?;
         let waited = || self.profile.credentials.as_ref().map_or(Duration::ZERO, |c| c.gate.waited());
-        run_command_waiting(&wrapped, &self.profile.limits, &self.cancel, self.output.clone(), &waited)
+        let mut out = run_command_waiting(&wrapped, &self.profile.limits, &self.cancel, self.output.clone(), &waited)
             .await
-            .map_err(|e| ToolError::Failed(format!("could not start process: {e}")))
+            .map_err(|e| ToolError::Failed(format!("could not start process: {e}")))?;
+        // It may have ended before anybody looked, or been over already.
+        if let Some(pad) = self.profile.limits.scratch.clone().filter(|_| out.over.is_none()) {
+            let full = tokio::task::spawn_blocking(move || pad.over(None)).await.ok().flatten();
+            if let Some(why) = full.and_then(|o| o.scratch()) {
+                out.output.push_str(&format!("\n[Stewpot: {why}]"));
+            }
+        }
+        Ok(out)
     }
 
     /// Timeout for this call.
@@ -277,7 +291,7 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         (home, r.to_string())
     } else {
         return if has_glob(scope) {
-            policy::PathPattern::Glob(scope.replace('\\', "/"))
+            glob(&scope.replace('\\', "/"))
         } else if std::path::Path::new(scope).is_absolute() {
             // Canonical form, like the paths tools report: `\\?\C:\x` becomes `C:/x`, and
             // `/var/x` becomes `/private/var/x` on macOS, so user rules match.
@@ -288,10 +302,21 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
     };
     let joined = format!("{}/{}", base.trim_end_matches('/'), rest);
     if has_glob(&joined) {
-        policy::PathPattern::Glob(joined)
+        glob(&joined)
     } else {
         policy::PathPattern::Under(joined.trim_end_matches('/').into())
     }
+}
+
+/// A pattern whose fixed folders are in the canonical form that tools report, as for plain paths.
+fn glob(s: &str) -> policy::PathPattern {
+    let wild = s.find(['*', '?']).unwrap_or(s.len());
+    let cut = s[..wild].rfind('/').unwrap_or(0);
+    let dir = Path::new(&s[..cut]);
+    policy::PathPattern::Glob(match dir.is_absolute() {
+        true => format!("{}{}", to_policy_path(&normalize(dir)).trim_end_matches('/'), &s[cut..]),
+        false => s.into(),
+    })
 }
 
 /// Expand one host scope.
@@ -299,10 +324,18 @@ pub fn expand_host_scope(scope: &str) -> policy::HostPattern {
     if scope == "*" {
         policy::HostPattern::Any
     } else if let Some(d) = scope.strip_prefix("*.") {
-        policy::HostPattern::Domain(d.into())
+        policy::HostPattern::Domain(ascii(d))
     } else {
-        policy::HostPattern::Exact(scope.into())
+        policy::HostPattern::Exact(ascii(scope))
     }
+}
+
+/// `bücher.example` as programs ask for it: `xn--bcher-kva.example`.
+fn ascii(host: &str) -> String {
+    if host.is_ascii() {
+        return host.into();
+    }
+    url::Host::parse(host).map_or_else(|_| host.into(), |h| h.to_string())
 }
 
 /// Turn a declaration into the capabilities the policy pipeline checks.

@@ -958,13 +958,6 @@ async fn compact(
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
     crate::agents::charge(rt, &session, &resp.usage);
-    // It counts toward the session's budgets like any other call.
-    let total = {
-        let mut live = lock(&s.live);
-        live.usage.add(&resp.usage);
-        live.usage
-    };
-    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, meta.clone());
     let mut summary = resp.message.text();
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
@@ -985,7 +978,8 @@ async fn compact(
     if !changed.is_empty() {
         summary.push_str(&format!("\nFiles changed so far: {}\n", changed.join(", ")));
     }
-    if let Ok(notes) = std::fs::read_to_string(s.env.scratch.join(crate::scratch::NOTES_FILE)) {
+    if let Ok(notes) = crate::scratch::notes(&s.env.scratch) {
+        let notes = String::from_utf8_lossy(&notes);
         summary.push_str(&format!("\nScratchpad notes (scratch:notes.md):\n{notes}\n"));
     }
     let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
@@ -1077,7 +1071,7 @@ async fn handle_call(
     let spec = tool.spec();
     let sig = signature(&spec.name, &input);
     lock(&s.live).loaded.insert(spec.name.clone());
-    let client_side = spec.kind == ToolKind::Client && s.replay.is_none();
+    let client_side = spec.kind == ToolKind::Client;
     if !client_side {
         s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
     }
@@ -1229,8 +1223,7 @@ async fn handle_call(
                 }
                 Decision::NeedsUser(p) => {
                     let allowed_as = crate::outside::approved_as(p.care().is_some(), &allowed_as);
-                    let in_record = s.replay.as_ref().is_some_and(|r| r.allowed(&spec.name, &signature(&spec.name, &input)));
-                    let approved_before = in_record || !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
+                    let approved_before = !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
                     let answer = if approved_before {
                         UserAnswer::Allow
                     } else {
@@ -1338,17 +1331,6 @@ async fn handle_call(
         return CallDone::unrun(sig, output);
     }
 
-    // A replay does not do again what reaches out of it (TEL-7).
-    if let Some(r) = s.replay.as_ref().filter(|r| !r.runs(&spec.name)) {
-        let (output, outcome, from) = r.answer(s, &spec, &signature(&spec.name, &input), effect == Effect::ReadOnly);
-        let output = finished(s, &meta.with_provenance(from), &spec.name, outcome, output, started);
-        let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
-        return CallDone { ok, kind: Some(spec.kind), ..CallDone::unrun(sig, output) };
-    }
-    if let Some(r) = &s.replay {
-        r.count_run(&spec.name);
-    }
-
     // Checkpoints and other sessions in the same folder (STB-3, STB-7).
     let guard = match crate::checkpoint::before(rt, s, &meta, &spec, &plan, effect).await {
         Ok(g) => g,
@@ -1425,10 +1407,6 @@ pub(crate) async fn ask_user(
     cancel: &CancellationToken,
     keep: bool,
 ) -> Result<Option<ApprovalDecision>, Postponed> {
-    if let Some(r) = &s.replay {
-        r.refuse();
-        return Ok(None);
-    }
     // Asked before a restart: the same request goes on, with what is left of its time.
     let timeout = rt.cfg.approval_timeout;
     let events = if keep { s.log.read_from(1).unwrap_or_default() } else { vec![] };
@@ -1676,10 +1654,7 @@ fn truncate_output(s: &Session, text: &str, cap: usize, call_id: &str) -> (Strin
     if text.len() <= cap {
         return (text.to_string(), None);
     }
-    let dir = s.env.scratch.join(".outputs");
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("{call_id}.txt"));
-    let stored = std::fs::write(&file, text).is_ok();
+    let stored = s.pad.store(".outputs", &format!("{call_id}.txt"), text.as_bytes());
     let mut cut = cap.min(text.len());
     while !text.is_char_boundary(cut) {
         cut -= 1;

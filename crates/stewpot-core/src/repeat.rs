@@ -45,7 +45,7 @@ fn kind(method: &str) -> Option<Kind> {
     Some(match method {
         "session/create" | "turn/send" => Kind::Own,
         "approval/respond" | "question/respond" | "tool/result" => Kind::Settles,
-        "turn/steer" | "message/send" | "session/fork" | "session/replay" | "session/rewind" | "schedule/run" | "board/add" | "memory/undo" => Kind::Once,
+        "turn/steer" | "message/send" | "session/fork" | "session/rewind" | "schedule/run" | "board/add" | "memory/undo" => Kind::Once,
         m if stewpot_protocol::KEYED.contains(&m) => Kind::Again,
         _ => return None,
     })

@@ -79,9 +79,6 @@ pub struct SessionMeta {
     /// The own copy of the workspace it works in, if it has one. `workspace` stays the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<InCopy>,
-    /// The recorded session it runs again (TEL-7).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay: Option<crate::replay::ReplayOf>,
     /// Where outside text in its context came from, for lists of sessions. The log decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untrusted: Vec<stewpot_protocol::OutsideSource>,
@@ -264,6 +261,8 @@ pub struct Session {
     pub secrets: Arc<dyn crate::secrets::SecretsBroker>,
     /// Planning environment.
     pub env: PlanEnv,
+    /// Its scratchpad, with the limits on that.
+    pub pad: crate::scratch::Pad,
     /// Persisted meta.
     pub meta: Mutex<SessionMeta>,
     /// Mutable state.
@@ -300,8 +299,6 @@ pub struct Session {
     pub(crate) recording: Mutex<()>,
     /// Keeps the copy it works in from being removed, until the session is closed.
     pub(crate) copy: Mutex<Option<std::fs::File>>,
-    /// The record it answers from, when it is a replay.
-    pub(crate) replay: Option<crate::replay::Replay>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -415,6 +412,7 @@ impl Session {
             if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
                 match p {
                     policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => deny_paths.push(PathBuf::from(d)),
+                    // In `denied`, with the hosts.
                     policy::PathPattern::Glob(_) => {}
                 }
             }
@@ -451,6 +449,7 @@ impl Session {
             read_roots: vec![],
             write_roots,
             deny_paths,
+            denied: crate::denied::Denied::new(&live.deny_rules),
             network,
             credentials: None,
             exceptions: vec![],
@@ -459,6 +458,7 @@ impl Session {
             limits: ResourceLimits {
                 wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
+                scratch: Some(self.pad.clone()),
                 ..self.cfg.command_limits()
             },
         };
@@ -566,7 +566,7 @@ impl Session {
 
     /// Keep a copy of the scratchpad's notes with the session, in case the scratchpad is lost.
     pub fn save_notes(&self) {
-        let Ok(notes) = std::fs::read(self.env.scratch.join(crate::scratch::NOTES_FILE)) else { return };
+        let Ok(notes) = crate::scratch::notes(&self.env.scratch) else { return };
         if notes.len() > MAX_SAVED_NOTES {
             return;
         }
@@ -712,9 +712,6 @@ pub async fn open_session(
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
-    if meta.replay.is_some() {
-        crate::replay::contain(&mut cfg);
-    }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
     let (mut env, mut entered) = (at_project.clone(), None);
@@ -795,7 +792,7 @@ pub async fn open_session(
     for spec in &meta.client_tools {
         custom.push(Arc::new(crate::agent::ClientTool::new(spec.clone())));
     }
-    if meta.replay.is_none() && stewpot_protocol::flags::is_on(&flags, "mcp.client") {
+    if stewpot_protocol::flags::is_on(&flags, "mcp.client") {
         if let Some(mcp) = &rt.cfg.mcp {
             let mut servers = cfg.mcp_servers.clone();
             servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![] }));
@@ -853,11 +850,7 @@ pub async fn open_session(
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
     }
-    let replay = meta.replay.as_ref().map(|of| crate::replay::Replay::load(rt, of, &env));
-    let tools = match &replay {
-        Some(r) => r.tool_set(builtins),
-        None => select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items),
-    };
+    let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();
     let mut prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
@@ -865,10 +858,6 @@ pub async fn open_session(
 
     prompt.push_str(&crate::credentials::notice(rt, &meta.params.credentials));
     prompt.push_str(&meta.copy.as_ref().map(crate::copies::notice).unwrap_or_default());
-
-    if let (Some(r), Some(of)) = (&replay, &meta.replay) {
-        prompt = r.system_prompt(of, prompt, meta.params.system_prompt.as_deref(), meta.copy.as_ref());
-    }
 
     let resumed = matches!(kind, OpenKind::Resume { .. });
     // What to say about the copy, and whether it replaces one that is gone.
@@ -879,6 +868,7 @@ pub async fn open_session(
         (EventKind::CopyCreated { copy_id: e.place.id.clone(), path: e.place.path.clone(), source, left_out }, e.new)
     });
     let session = Arc::new(Session {
+        pad: crate::scratch::Pad { root: env.scratch.clone(), quota: rt.scratch.clone() },
         id: meta.session_id.clone(),
         store: rt.store.clone(),
         telemetry: rt.cfg.telemetry.clone(),
@@ -916,7 +906,6 @@ pub async fn open_session(
         seen: Default::default(),
         around_tasks: Default::default(),
         recording: Default::default(),
-        replay,
         copy: Mutex::new(entered.map(|e| e.held)),
         meta: Mutex::new(meta.clone()),
         log,

@@ -21,11 +21,11 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 16 | 0 | 6 | 11 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 18 | 2 | 7 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 4 | 0 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 3 | 0 | 4 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
@@ -37,8 +37,8 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 371** | **230** | **15** | **91** | **35** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 1 | 4 |
+| **All 371** | **229** | **15** | **89** | **38** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,9 +55,10 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
+| 2 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
-After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
-in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
+After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), and denied
+files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
 
@@ -191,7 +192,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-2 | Built | `invariants::token_binds_to_its_action`; the compiler refuses to run a tool without one |
 | POL-3 | Built | `invariants::deny_always_rejects`, `engine::deny_list_holds_in_dangerous_mode` |
 | POL-4 | Built | `engine::shell_reads_of_denied_paths_are_blocked`, `invariants::rules_match_mcp_servers_and_tools`, `shellparse::nested_shells`, `pattern::hosts` |
-| POL-5 | Partial | Denied folders and files: `seatbelt::deny_path_inside_workspace_is_unreadable_and_unwritable`, and the same on Linux. Patterns with `*` and denied hosts are checked by the policy only |
+| POL-5 | Partial | `denied::a_pattern_closes_files_in_commands_and_no_trick_opens_them`, `denied::a_denied_host_is_out_of_reach_however_it_is_asked_for`, `proxy::a_denied_host_is_closed_in_every_spelling`, `scratch::deny_rules_with_patterns_and_hosts_reach_the_sandbox_and_file_tools`, `seatbelt::deny_path_inside_workspace_is_unreadable_and_unwritable`. Missing on Linux: a matching file that appears while a command runs is open to that command, though not to the next, `denied::files_that_come_later` |
 | POL-6 | Built | `config::the_administrators_limits_hold_for_every_session`, `config::project_cannot_loosen` |
 | POL-7 | Built | `invariants::imported_config_cannot_add_allow_rules`, `longrun::moved_state_folders_are_still_off_limits` |
 | POL-8 | Built | `allow-covers::every_command_needs_a_rule`, `invariants::auto_reviews_destructive` |
@@ -371,7 +372,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | SCR-6 | Built, not tested | It lies outside the workspace |
 | SCR-7 | Partial | A subagent has its own, but its parent is not told where it is |
 | SCR-8 | Missing |  |
-| SCR-9 | Partial | Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. No limit on size or number of files |
+| SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
 | SCR-10 | Built, not tested |  |
 | SCR-11 | Built | `longrun::a_scratchpad_follows_its_session` |
 
@@ -466,8 +467,8 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-4 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
 | TEL-5 | Partial | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log`. Installing a plugin and approving a hook are not |
 | TEL-6 | Partial | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. Not A2A |
-| TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
-| TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
+| TEL-7 | Missing | A recorded session can be read and forked, not run again with changes |
+| TEL-8 | Missing | `stewpot reviewer-test` measures the reviewer only |
 | TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets are taken out when the log is written; there is no step for it at export, and logs have no retention period |
 
 ## Stability
@@ -639,7 +640,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy, and only on the command line: nothing in the web page and the desktop app |
-| CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand, and there is nothing in the web page and the desktop app |
+| CLD-56 | Missing |  |
 | CLD-57 | Missing |  |
 | CLD-58 | Missing |  |
 | CLD-59 | Missing |  |
@@ -649,8 +650,6 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | Name | File |
 | --- | --- |
-| evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
-| replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
@@ -703,6 +702,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | mcp-questions | [crates/stewpot-mcp/src/questions.rs](../crates/stewpot-mcp/src/questions.rs) |
 | mcp-tools | [crates/stewpot-mcp/src/tools.rs](../crates/stewpot-mcp/src/tools.rs) |
 | bubblewrap | [crates/stewpot-sandbox/tests/bubblewrap_linux.rs](../crates/stewpot-sandbox/tests/bubblewrap_linux.rs) |
+| denied | [crates/stewpot-sandbox/tests/denied.rs](../crates/stewpot-sandbox/tests/denied.rs) |
+| proxy | [crates/stewpot-sandbox/src/proxy.rs](../crates/stewpot-sandbox/src/proxy.rs) |
+| scratch | [crates/stewpot-core/tests/scratch.rs](../crates/stewpot-core/tests/scratch.rs) |
 | seatbelt | [crates/stewpot-sandbox/tests/seatbelt_macos.rs](../crates/stewpot-sandbox/tests/seatbelt_macos.rs) |
 | intercept | [crates/stewpot-sandbox/src/intercept_attacks.rs](../crates/stewpot-sandbox/src/intercept_attacks.rs) |
 | presets | [crates/stewpot-auth/src/presets.rs](../crates/stewpot-auth/src/presets.rs) |
@@ -717,7 +719,6 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
-| cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |
 | cli-storage | [crates/stewpot-cli/tests/storage.rs](../crates/stewpot-cli/tests/storage.rs) |
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
 | real-service | [scripts/service-test.sh](../scripts/service-test.sh) |

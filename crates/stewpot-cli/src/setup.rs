@@ -126,17 +126,6 @@ pub fn engine(common: &Common) -> Result<Engine> {
     engine_ext(common, false, None)
 }
 
-/// The configuration with models, sandbox and reviewer, for work that reaches nothing else.
-pub fn config_for_evaluation(common: &Common) -> Result<EngineConfig> {
-    let mut cfg = engine_config(common)?;
-    cfg.providers = providers(common)?;
-    cfg.sandbox = stewpot_sandbox::detect();
-    let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
-    cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins, credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
-    cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
-    Ok(cfg)
-}
-
 /// [`engine`], optionally as the long-lived service that runs schedules and timers.
 pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::time::Duration>) -> Result<Engine> {
     let mut cfg = engine_config(common)?;

@@ -65,6 +65,7 @@ pub fn ctx() -> ToolContext {
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],
+            denied: Default::default(),
             network: NetworkAccess::None,
             limits: ResourceLimits::default(),
         },

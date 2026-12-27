@@ -23,6 +23,7 @@ mod intercept;
 mod netns;
 mod paths;
 mod proxy;
+mod search;
 mod seatbelt;
 #[cfg(target_os = "linux")]
 mod seccomp;
