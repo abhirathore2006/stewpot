@@ -37,6 +37,9 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
     cmd.arg("--data-dir").arg(p.join("data")).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
     cmd.args(args).current_dir(p.join("ws")).env("TERM", "xterm-256color").env_remove("NO_COLOR");
     cmd.stdin(side.try_clone().unwrap()).stdout(side.try_clone().unwrap()).stderr(side);
+    if p.join("home").is_dir() {
+        cmd.env("HOME", p.join("home")).env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         cmd.pre_exec(|| {
@@ -584,4 +587,47 @@ fn what_stewpot_started_cannot_answer_a_request() {
     let said = std::fs::read_to_string(p.join("said")).unwrap_or_default();
     assert!(said.contains("a command that Stewpot started cannot answer"), "{said}\n{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(s.request("")["request_id"], id.as_str());
+}
+
+/// What is asked about is all there on the screen, and a key in the message that is typed is not let through
+/// without a word (REV-6, REV-7).
+#[test]
+fn a_commit_shows_every_line_and_looks_at_the_message() {
+    let hides = "# \u{1b}]\nevil()\n# \u{7}\nfine()\n";
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let home = dir.path().join("home");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&ws).env("HOME", &home).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    git(&["init", "-q", "-b", "work"]);
+    git(&["config", "user.name", "Ada"]);
+    git(&["config", "user.email", "ada@example.org"]);
+    let make = json!({"steps": [{"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.py", "new_string": hides}}]}, {"text": "made"}]});
+    let mut t = start_in(dir, make, &["run", "--approve-all", "go"]);
+    assert_eq!(t.exit(), 0, "{}", t.text());
+
+    let mut t = start_in(t.dir, json!({"steps": []}), &["review", "commit", "last", "a.py"]);
+    let seen = t.wait("Message [");
+    for line in ["+# <1b>]", "+evil()", "+# <7>", "+fine()"] {
+        assert!(seen.contains(line), "no {line} on:\n{seen}");
+    }
+    t.press(&format!("use {}{}\r", "sk-ant-", "api03-Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg"));
+    let asked = t.wait("Commit it all the same?");
+    assert!(asked.contains("Warning: The message holds something that looks like a key"), "{asked}");
+    t.press("n\r");
+    assert_eq!(t.exit(), 0);
+    assert!(t.text().contains("Nothing was committed"));
+
+    let mut t = start_in(t.dir, json!({"steps": []}), &["review", "commit", "last", "a.py"]);
+    t.wait("Message [Add a.py]");
+    t.press("\r");
+    t.wait("Commit? [y/N]");
+    t.press("y\r");
+    assert_eq!(t.exit(), 0, "{}", t.text());
+    assert_eq!((git(&["log", "--format=%an %s"]).as_str(), git(&["show", "HEAD:a.py"]).as_str()), ("Ada Add a.py\n", hides));
 }

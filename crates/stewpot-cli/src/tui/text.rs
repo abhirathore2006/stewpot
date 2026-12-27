@@ -140,14 +140,19 @@ pub fn clean(s: &str) -> String {
             '\t' => out.push_str("    "),
             // A colour code or other terminal command, up to its last character.
             '\x1b' => match it.next() {
-                Some('[') => while it.next().is_some_and(|c| !('\x40'..='\x7e').contains(&c)) {},
+                // Never past the end of a line: a file could hide what follows it that way.
+                Some('[') => {
+                    while it.next_if(|c| ('\x20'..='\x3f').contains(c)).is_some() {}
+                    let _ = it.next_if(|c| ('\x40'..='\x7e').contains(c));
+                }
                 Some(']') => {
-                    while let Some(c) = it.next() {
+                    while let Some(c) = it.next_if(|c| *c != '\n') {
                         if c == '\x07' || (c == '\x1b' && it.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
                 }
+                Some('\n') => out.push('\n'),
                 _ => {}
             },
             // Zero-width joiners hold emoji together.
@@ -527,6 +532,7 @@ mod tests {
 
     #[test]
     fn outside_text_cannot_control_the_terminal() {
+        assert_eq!(clean("a\x1b]\nevil\n\x07b\x1b[\nc\x1b\nd\x1b[3\u{e9}"), "a\nevil\nb\nc\nd\u{e9}", "no line is lost");
         assert_eq!(clean("\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07ok\u{202e}x\x1b[2J"), "red\nokx");
         assert_eq!(reveal("rm -rf ~ \x1b[2K\rls\u{202e}"), "rm -rf ~ <1b>[2K<d>ls<202e>");
         let link = flat(&markdown("[bank.com](http://evil.test)", 60));

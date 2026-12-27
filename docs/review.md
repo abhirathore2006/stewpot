@@ -116,5 +116,8 @@ Stewpot does not push, open pull requests or read their checks. That takes your 
 keys and network, outside of what the sandbox is for, and Stewpot does not take, keep or pass on the sign-ins of other programs.
 
 After a commit it shows the commands instead, for you to copy into your own terminal: `git push -u origin <branch>`, and `gh pr create` when the server is GitHub. It
-runs neither. There are none for the branch that others start from, without a remote called `origin`, or for a branch with a name that Git could read as an option. In your terminal the
-hooks of the repository do run, such as `pre-push`, and the agent may have changed them: look at `.git/hooks` and `core.hooksPath` if it could write there.
+runs neither. There are none for the branch that others start from, without a remote called `origin`, or for a branch with a name that Git could read as an option. It says where the push goes.
+
+In your terminal Git does what the repository's settings say, and an agent that could write into `.git` may have changed them. So there are no commands, and the reason is shown, when
+the project's own settings would run a program for a push or send it elsewhere, such as `core.sshCommand`, `core.hooksPath` or `remote.origin.pushurl`. When there is a hook
+`pre-push`, you are told to look at it first.

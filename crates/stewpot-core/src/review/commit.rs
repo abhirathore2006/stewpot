@@ -84,6 +84,12 @@ pub struct CommitDone {
     /// Commands that share it, for the person to run. Stewpot runs none of them.
     #[serde(default)]
     pub commands: Vec<String>,
+    /// Where they send it, as the repository says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// What to look at before, or why there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub careful: Option<String>,
 }
 
 /// A file that goes into the commit.
@@ -292,7 +298,12 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
     if mask.holds(&p.message) {
         warnings.push("The message holds something that looks like a key or another value that masking hides.".into());
     }
-    let author = format!("{} <{}>", repo.author.0, repo.author.1);
+    let named = |p: &(String, String)| format!("{} <{}>", p.0, p.1);
+    // A commit names both for good, and the project's settings can set each.
+    let author = match repo.author == repo.committer {
+        true => named(&repo.author),
+        false => format!("{}, with {} as the committer", named(&repo.author), named(&repo.committer)),
+    };
     let branch = repo.branch.trim_start_matches("refs/heads/").to_string();
     // The message is not in it: the person writes it after looking.
     let exact: Vec<_> = picked.iter().map(|k| (&k.found.path, &k.found.before.state, &k.found.after.state)).collect();
@@ -346,6 +357,8 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
     if !shown.warnings.is_empty() && !p.confirmed {
         return Err(RpcError::conflict(format!("this needs a clear yes: {}", shown.warnings.join(" "))));
     }
+    // Before it is made: afterwards nothing is left to run that could be cut short.
+    let share = repo.by_hand(&shown.branch);
     // First the index, ours: nothing of the project is written before it is as it should be.
     let zero = "0".repeat(if repo.long { 64 } else { 40 });
     let put_in: Vec<u8> = picked.iter().flat_map(|k| format!("{} {}\t{}\0", k.mode, if k.bytes.is_some() { &k.id } else { &zero }, k.found.path).into_bytes()).collect();
@@ -379,7 +392,9 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
     }
     let said = repo.run(&args, Some(format!("{message}\n").into_bytes()), &[repo.common.join("objects")], &[])?;
     let commit = String::from_utf8_lossy(&said).trim().to_string();
-    if !repo.objects("commit", &[&commit])?.get(&commit).is_some_and(|c| c.starts_with(format!("{starts}author {}", repo.author.0).as_bytes())) {
+    let made = repo.objects("commit", &[&commit])?;
+    let by = |c: &Vec<u8>| c.windows(10).position(|w| w == b"\ncommitter").is_some_and(|i| c[i..].starts_with(format!("\ncommitter {} <{}> ", repo.committer.0, repo.committer.1).as_bytes()));
+    if !made.get(&commit).is_some_and(|c| c.starts_with(format!("{starts}author {} <{}> ", repo.author.0, repo.author.1).as_bytes()) && by(c)) {
         return Err(failed("Git made another commit than this"));
     }
     // As Git does it: the index is written down whole beside the old one, then the branch moves, and then
@@ -403,6 +418,5 @@ pub(crate) fn commit(rt: &Runtime, client: &ClientCtx, p: &CommitParams) -> Resu
         "The commit was made, but the index could not be brought up to date, so Git shows these files as staged the other way round. To put that right, run `git reset` with their names.".to_string()
     });
     tracing::info!(session = %p.session_id, commit, "the user made a commit");
-    let commands = repo::by_hand(&repo.settings, &shown.branch, repo.default_branch().as_deref());
-    Ok(CommitDone { commit, branch: shown.branch, problem, commands })
+    Ok(CommitDone { commit, branch: shown.branch, problem, commands: share.commands, to: share.to, careful: share.careful })
 }
