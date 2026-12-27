@@ -336,6 +336,152 @@ export interface AttachmentReadResult {
   data: string;
 }
 
+/** `attempt/diff` parameters. */
+export interface AttemptDiffParams {
+  /** ID of the attempts. */
+  attempts_id: string;
+  /** The session of the attempt to look at. */
+  session_id: SessionId;
+  /** The session of another attempt to compare it with. Absent: with how both started. */
+  against?: SessionId | null;
+  /** Files whose difference is wanted, at most 200. Empty: which files differ, without differences. */
+  files?: string[];
+}
+
+/** `attempt/diff` result: from the start, or from the attempt in `against`, to the attempt in `session_id`. */
+export interface AttemptDiffResult {
+  /** Files that differ, at most 1000. */
+  files: AttemptFile[];
+  /** How many more there are. */
+  more: number;
+  /** What is not covered. */
+  left_out?: LeftOut[];
+}
+
+/** A file that differs. */
+export interface AttemptFile {
+  /** The file, relative to the folder. */
+  path: string;
+  /** What happened to it. */
+  action: RewindAction;
+  /** Lines added. Absent for what is no text, and when there is too much to count. */
+  added?: number | null;
+  /** The difference as a unified diff, or what kind of change it is. Only for files that were asked for. */
+  diff?: string | null;
+  /** Lines removed, likewise. */
+  removed?: number | null;
+}
+
+/** `attempt/get` parameters. */
+export interface AttemptGetParams {
+  /** ID of the attempts. */
+  attempts_id: string;
+}
+
+/** One attempt. */
+export interface AttemptInfo {
+  /** Which one, from 1. */
+  nth: number;
+  /** Model or external agent it was started with. */
+  model: string;
+  /** Its session. */
+  session: SessionInfo;
+  /** Why it never began, when the others did. */
+  problem?: string | null;
+  /** What it did so far. Only in `attempt/get`. */
+  result?: AttemptResult | null;
+}
+
+/** `attempt/list` parameters. */
+export interface AttemptListParams {
+  /** Only tasks in this folder. */
+  workspace?: string | null;
+}
+
+/** `attempt/list` result. */
+export interface AttemptListResult {
+  /** Tasks with several attempts, newest first, at most 200. Without what the attempts did. */
+  tasks: AttemptsInfo[];
+}
+
+/** Which attempt at a task a session is. */
+export interface AttemptRef {
+  /** ID that all attempts at the task share. */
+  attempts_id: string;
+  /** Which one, from 1. */
+  nth: number;
+  /** How many were started. */
+  count: number;
+}
+
+/** What an attempt did so far. */
+export interface AttemptResult {
+  /** Time, tokens, calls and the last answer. The time of a turn that still runs counts too. */
+  figures: RunFigures;
+  /** Calls of models whose price is not known, so that the cost is more than it says. */
+  unpriced: number;
+  /** Files it changed since the start. */
+  changed: number;
+  /** Files of it that were brought back into the project. */
+  brought_back: number;
+  /** Files it changed that decide about the checks. */
+  check_definitions?: string[];
+  /** How the project's checks ended when it was last done, with the end of what they printed. */
+  checks?: CheckResult[];
+  /** It made commits. They stay in its copy. */
+  commits?: boolean;
+  /** How its last turn ended, such as `end_turn`, `budget` or `error`. Absent while it works. */
+  ended?: string | null;
+  /** The first 200 of them. */
+  files?: AttemptFile[];
+  /** Why nobody can tell what it changed, such as that its copy was thrown away. */
+  files_problem?: string | null;
+  /** Why nothing was checked, or what was left out. */
+  not_checked?: string | null;
+}
+
+/** Who makes one attempt. */
+export interface AttemptSpec {
+  /** Model as `provider/model`, or `external/NAME` for an external agent. */
+  model: string;
+  /**
+   * Limits of this attempt. What is left out comes from `session`, which holds for each and not for
+   * all together.
+   */
+  budgets?: Budgets;
+}
+
+/** `attempt/start` parameters. */
+export interface AttemptStartParams {
+  /**
+   * What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model
+   * or an idempotency key, and each attempt gets its own copy.
+   */
+  session: SessionCreateParams;
+  /** The task. */
+  text: string;
+  /** Two to six attempts. The same model can be there more than once. */
+  attempts: AttemptSpec[];
+  /** Pictures and PDFs that belong to it. */
+  attachments?: AttachmentInput[];
+}
+
+/** The attempts at one task. */
+export interface AttemptsInfo {
+  /** Their ID. */
+  attempts_id: string;
+  /** The project. */
+  workspace: string;
+  /** When they were started, RFC 3339. */
+  created_at: string;
+  /** How many were started. Those that are not listed were deleted, or this client may not see them. */
+  count: number;
+  /** The attempts, in the order they were asked for. */
+  attempts: AttemptInfo[];
+  /** The task: whole in `attempt/get`, its first line in `attempt/list`. */
+  task?: string | null;
+}
+
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
 export interface Budgets {
   /** Estimated cost in US dollars. */
@@ -3216,6 +3362,8 @@ export interface SessionInfo {
   active_at?: string | null;
   /** Agent this session belongs to, if any. */
   agent?: string | null;
+  /** Which attempt at a task it is, when several were started side by side. */
+  attempt?: AttemptRef | null;
   /** The own copy of the workspace it works in, if it has one. */
   copy?: CopyRef | null;
   /** The program that does the work of this session, when that is not a model but another agent (ADP-11). */
@@ -4028,6 +4176,10 @@ export interface Methods {
   "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
   "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
   "attachment/read": { params: AttachmentReadParams; result: AttachmentReadResult };
+  "attempt/diff": { params: AttemptDiffParams; result: AttemptDiffResult };
+  "attempt/get": { params: AttemptGetParams; result: AttemptsInfo };
+  "attempt/list": { params: AttemptListParams; result: AttemptListResult };
+  "attempt/start": { params: AttemptStartParams & IdempotencyKey; result: AttemptsInfo };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "context/get": { params: SessionRef; result: ContextGetResult };
@@ -4133,6 +4285,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "artifact/read": "read_events",
   "artifact/unpublish": "manage_config",
   "attachment/read": "read_events",
+  "attempt/diff": "read_events",
+  "attempt/get": "read_events",
+  "attempt/list": "read_events",
+  "attempt/start": "send_turns",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "context/get": "read_events",

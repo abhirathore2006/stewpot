@@ -108,6 +108,9 @@ pub struct SessionMeta {
     /// For a subagent: what of its use its parent was charged with. None before that was written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billed: Option<Usage>,
+    /// Which of several attempts at one task it is (ATM-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<crate::attempts::AttemptOf>,
 }
 
 /// Longest title of a session, in characters.
@@ -152,6 +155,7 @@ impl SessionMeta {
             external_agent: self.external_agent.clone(),
             title: self.title.clone(),
             active_at: self.active_at.clone(),
+            attempt: self.attempt.as_ref().map(|a| a.of.clone()),
         }
     }
 }

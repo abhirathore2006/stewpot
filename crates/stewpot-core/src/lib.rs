@@ -14,6 +14,7 @@ mod approvals;
 mod aside;
 pub mod artifacts;
 pub mod attachments;
+mod attempts;
 pub mod backup;
 pub mod shared_tasks;
 pub mod checkpoint;

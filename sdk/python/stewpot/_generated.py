@@ -464,6 +464,210 @@ class AttachmentReadResult(TypedDict):
     data: str
 
 
+class _AttemptDiffParamsOptional(TypedDict, total=False):
+    #: The session of another attempt to compare it with. Absent: with how both started.
+    against: Optional[SessionId]
+
+    #: Files whose difference is wanted, at most 200. Empty: which files differ, without differences.
+    files: List[str]
+
+
+class AttemptDiffParams(_AttemptDiffParamsOptional):
+    """`attempt/diff` parameters."""
+
+    #: ID of the attempts.
+    attempts_id: str
+
+    #: The session of the attempt to look at.
+    session_id: SessionId
+
+
+class _AttemptDiffResultOptional(TypedDict, total=False):
+    #: What is not covered.
+    left_out: List[LeftOut]
+
+
+class AttemptDiffResult(_AttemptDiffResultOptional):
+    """`attempt/diff` result: from the start, or from the attempt in `against`, to the attempt in `session_id`."""
+
+    #: Files that differ, at most 1000.
+    files: List[AttemptFile]
+
+    #: How many more there are.
+    more: int
+
+
+class _AttemptFileOptional(TypedDict, total=False):
+    #: Lines added. Absent for what is no text, and when there is too much to count.
+    added: Optional[int]
+
+    #: The difference as a unified diff, or what kind of change it is. Only for files that were asked for.
+    diff: Optional[str]
+
+    #: Lines removed, likewise.
+    removed: Optional[int]
+
+
+class AttemptFile(_AttemptFileOptional):
+    """A file that differs."""
+
+    #: The file, relative to the folder.
+    path: str
+
+    #: What happened to it.
+    action: RewindAction
+
+
+class AttemptGetParams(TypedDict):
+    """`attempt/get` parameters."""
+
+    #: ID of the attempts.
+    attempts_id: str
+
+
+class _AttemptInfoOptional(TypedDict, total=False):
+    #: Why it never began, when the others did.
+    problem: Optional[str]
+
+    #: What it did so far. Only in `attempt/get`.
+    result: Optional[AttemptResult]
+
+
+class AttemptInfo(_AttemptInfoOptional):
+    """One attempt."""
+
+    #: Which one, from 1.
+    nth: int
+
+    #: Model or external agent it was started with.
+    model: str
+
+    #: Its session.
+    session: SessionInfo
+
+
+class AttemptListParams(TypedDict, total=False):
+    """`attempt/list` parameters."""
+
+    #: Only tasks in this folder.
+    workspace: Optional[str]
+
+
+class AttemptListResult(TypedDict):
+    """`attempt/list` result."""
+
+    #: Tasks with several attempts, newest first, at most 200. Without what the attempts did.
+    tasks: List[AttemptsInfo]
+
+
+class AttemptRef(TypedDict):
+    """Which attempt at a task a session is."""
+
+    #: ID that all attempts at the task share.
+    attempts_id: str
+
+    #: Which one, from 1.
+    nth: int
+
+    #: How many were started.
+    count: int
+
+
+class _AttemptResultOptional(TypedDict, total=False):
+    #: Files it changed that decide about the checks.
+    check_definitions: List[str]
+
+    #: How the project's checks ended when it was last done, with the end of what they printed.
+    checks: List[CheckResult]
+
+    #: It made commits. They stay in its copy.
+    commits: bool
+
+    #: How its last turn ended, such as `end_turn`, `budget` or `error`. Absent while it works.
+    ended: Optional[str]
+
+    #: The first 200 of them.
+    files: List[AttemptFile]
+
+    #: Why nobody can tell what it changed, such as that its copy was thrown away.
+    files_problem: Optional[str]
+
+    #: Why nothing was checked, or what was left out.
+    not_checked: Optional[str]
+
+
+class AttemptResult(_AttemptResultOptional):
+    """What an attempt did so far."""
+
+    #: Time, tokens, calls and the last answer. The time of a turn that still runs counts too.
+    figures: RunFigures
+
+    #: Calls of models whose price is not known, so that the cost is more than it says.
+    unpriced: int
+
+    #: Files it changed since the start.
+    changed: int
+
+    #: Files of it that were brought back into the project.
+    brought_back: int
+
+
+class _AttemptSpecOptional(TypedDict, total=False):
+    #: Limits of this attempt. What is left out comes from `session`, which holds for each and not for
+    #: all together.
+    budgets: Budgets
+
+
+class AttemptSpec(_AttemptSpecOptional):
+    """Who makes one attempt."""
+
+    #: Model as `provider/model`, or `external/NAME` for an external agent.
+    model: str
+
+
+class _AttemptStartParamsOptional(TypedDict, total=False):
+    #: Pictures and PDFs that belong to it.
+    attachments: List[AttachmentInput]
+
+
+class AttemptStartParams(_AttemptStartParamsOptional):
+    """`attempt/start` parameters."""
+
+    #: What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model
+    #: or an idempotency key, and each attempt gets its own copy.
+    session: SessionCreateParams
+
+    #: The task.
+    text: str
+
+    #: Two to six attempts. The same model can be there more than once.
+    attempts: List[AttemptSpec]
+
+
+class _AttemptsInfoOptional(TypedDict, total=False):
+    #: The task: whole in `attempt/get`, its first line in `attempt/list`.
+    task: Optional[str]
+
+
+class AttemptsInfo(_AttemptsInfoOptional):
+    """The attempts at one task."""
+
+    #: Their ID.
+    attempts_id: str
+
+    #: The project.
+    workspace: str
+
+    #: When they were started, RFC 3339.
+    created_at: str
+
+    #: How many were started. Those that are not listed were deleted, or this client may not see them.
+    count: int
+
+    #: The attempts, in the order they were asked for.
+    attempts: List[AttemptInfo]
+
+
 class Budgets(TypedDict, total=False):
     """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
 
@@ -4295,6 +4499,9 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: Agent this session belongs to, if any.
     agent: Optional[str]
 
+    #: Which attempt at a task it is, when several were started side by side.
+    attempt: Optional[AttemptRef]
+
     #: The own copy of the workspace it works in, if it has one.
     copy: Optional[CopyRef]
 
@@ -5432,6 +5639,10 @@ METHODS: Dict[str, MethodSpec] = {
     "artifact/read": MethodSpec("ArtifactReadParams", "ArtifactReadResult", "read_events"),
     "artifact/unpublish": MethodSpec("ArtifactRef", "ArtifactInfo", "manage_config"),
     "attachment/read": MethodSpec("AttachmentReadParams", "AttachmentReadResult", "read_events"),
+    "attempt/diff": MethodSpec("AttemptDiffParams", "AttemptDiffResult", "read_events"),
+    "attempt/get": MethodSpec("AttemptGetParams", "AttemptsInfo", "read_events"),
+    "attempt/list": MethodSpec("AttemptListParams", "AttemptListResult", "read_events"),
+    "attempt/start": MethodSpec("AttemptStartParams", "AttemptsInfo", "send_turns"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
@@ -5623,6 +5834,26 @@ class TypedRequests:
     async def request(
         self, method: Literal["attachment/read"], params: AttachmentReadParams
     ) -> AttachmentReadResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/diff"], params: AttemptDiffParams
+    ) -> AttemptDiffResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/get"], params: AttemptGetParams
+    ) -> AttemptsInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/list"], params: Optional[AttemptListParams] = None
+    ) -> AttemptListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/start"], params: AttemptStartParams
+    ) -> AttemptsInfo: ...
 
     @overload
     async def request(
