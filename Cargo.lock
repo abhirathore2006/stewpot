@@ -2211,6 +2211,7 @@ dependencies = [
  "libc",
  "pulldown-cmark",
  "rcgen",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "stewpot-adapters",

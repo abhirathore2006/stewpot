@@ -3,6 +3,8 @@
 use pulldown_cmark::{CodeBlockKind, Event as Md, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::look::{nearest, palette, ColorVision};
+
 /// Colours by meaning. [`Theme`] turns them into terminal colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
@@ -74,28 +76,19 @@ pub struct Theme {
     pub color: bool,
     pub truecolor: bool,
     pub light: bool,
+    /// With more contrast.
+    pub high: bool,
+    pub vision: ColorVision,
 }
 
 impl Theme {
-    fn code(self, c: Color, bg: bool) -> String {
-        // Dark (rgb, 256), then light.
-        let (d, l): ((u32, u8), (u32, u8)) = match c {
-            Color::Ember => ((0xFF6B2C, 202), (0xC8440A, 166)),
-            Color::Herb => ((0x6FBF8B, 72), (0x1F7A45, 29)),
-            Color::Red => ((0xFF6B6B, 203), (0xC02626, 160)),
-            Color::Blue => ((0x7FB2FF, 111), (0x1D5FBF, 26)),
-            Color::Code => ((0xF2C078, 222), (0x8A4B08, 94)),
-            Color::Ink => ((0x17161A, 233), (0xFFFFFF, 231)),
-            Color::UserBg => ((0x35323A, 237), (0xEDE9E4, 255)),
-            Color::AddBg => ((0x16381F, 22), (0xDDF4E3, 194)),
-            Color::DelBg => ((0x4A1C1E, 52), (0xFBE0DF, 224)),
-        };
-        let (rgb, idx) = if self.light { l } else { d };
+    fn code(self, c: usize, bg: bool) -> String {
+        let rgb = palette(self.light, self.high, self.vision)[c];
         let base = if bg { 48 } else { 38 };
         if self.truecolor {
             format!("{base};2;{};{};{}", rgb >> 16, (rgb >> 8) & 255, rgb & 255)
         } else {
-            format!("{base};5;{idx}")
+            format!("{base};5;{}", nearest(rgb))
         }
     }
 
@@ -105,14 +98,17 @@ impl Theme {
         for s in line {
             let st = s.style;
             let mut codes: Vec<String> = vec![];
-            for (on, code) in [(st.bold, "1"), (st.dim, "2"), (st.italic, "3"), (st.underline, "4"), (st.strike, "9")] {
+            // Without colours, what went wrong stands out by its weight.
+            let heavy = st.fg == Some(Color::Red) && (self.vision == ColorVision::Monochrome || !self.color);
+            for (on, code) in [(st.bold || heavy, "1"), (st.dim, "2"), (st.italic, "3"), (st.underline, "4"), (st.strike, "9")] {
                 if on {
                     codes.push(code.into());
                 }
             }
             if self.color {
-                codes.extend(st.fg.map(|c| self.code(c, false)));
-                codes.extend(st.bg.map(|c| self.code(c, true)));
+                // The terminal's own colour of text may not fit a background of ours.
+                codes.extend(st.fg.map(|c| c as usize).or(st.bg.map(|_| 9)).map(|c| self.code(c, false)));
+                codes.extend(st.bg.map(|c| self.code(c as usize, true)));
             }
             if codes.is_empty() {
                 out.push_str(&s.text);
