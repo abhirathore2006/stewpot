@@ -18,6 +18,8 @@ pub const FLAG_ACP: &str = "adapters.acp";
 pub const FLAG_A2A: &str = "adapters.a2a";
 /// Flag gating the AG-UI adapter.
 pub const FLAG_AG_UI: &str = "adapters.ag_ui";
+/// Flag gating Stewpot as an MCP server.
+pub const FLAG_MCP: &str = "adapters.mcp";
 
 /// Settings for sessions an adapter creates. They come from the operator, never
 /// from the external client: a remote caller cannot pick the workspace, the mode

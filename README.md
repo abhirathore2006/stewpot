@@ -228,6 +228,14 @@ Codex, Gemini CLI, Goose, OpenCode, Claude Agent and other programs that speak t
 and team members, once you name them in `~/.stewpot/config.toml`. What they ask for goes through your rules; what they do by
 themselves is held by the sandbox, in their own copy of the project. [Outside agents](docs/outside-agents.md).
 
+It works the other way round too: Claude Code, Codex and others can give Stewpot work as an MCP server. You alone give permission.
+
+```sh
+claude mcp add --transport stdio stewpot -- stewpot mcp serve --folder "$PWD"
+```
+
+[Stewpot as an MCP server](docs/mcp-server.md) has the lines for the others.
+
 ## Artifacts
 
 Agents keep finished work, such as a page, report or image, as artifacts with versions (the `core.artifact` tool). Other

@@ -418,6 +418,9 @@ pub async fn run_turn(
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;
         s.save_meta();
+    } else if rt.cfg.answers_elsewhere {
+        lock(&s.meta).answerable = true;
+        s.save_meta();
     }
     {
         let mut live = lock(&s.live);
@@ -892,6 +895,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     {
         let mut m = lock(&s.meta);
         m.unfinished &= reason == "shutdown";
+        m.answerable = false;
         m.crashes = 0;
     }
     s.save_notes();
@@ -1522,7 +1526,7 @@ pub(crate) async fn ask_user(
     // The log holds the question, so it must be on disk before a wait that can take days.
     let _ = s.log.sync();
     let elsewhere = async {
-        match rt.cfg.service {
+        match rt.cfg.service || rt.cfg.answers_elsewhere {
             true => crate::approvals::left(rt, &s.id, &request_id).await,
             false => std::future::pending().await,
         }

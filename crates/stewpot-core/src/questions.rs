@@ -130,6 +130,9 @@ impl Drop for Closing<'_> {
 #[async_trait]
 impl AskUser for Asker {
     async fn ask(&self, mut q: Question) -> Answer {
+        if self.rt.cfg.answers_elsewhere {
+            return Answer::Nobody;
+        }
         // Like all that is logged, it holds no secret that Stewpot knows.
         let known = self.rt.cfg.secrets.known_values();
         let shown = q.fields.iter_mut().flat_map(|f| [&mut f.title, &mut f.description]).flatten().chain([&mut q.message]);

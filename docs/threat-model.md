@@ -28,6 +28,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Client-side tool results, hook output | **Untrusted data** (CSEC-13) | Labelled before the model sees them. |
 | Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
 | Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
+| Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
 | Outside agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
 | Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
 
@@ -140,6 +141,18 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Agents start each other without end | At most three deep, counted across programs through a variable. A program that drops it is still in the sandbox, where Stewpot's folder is closed. |
 | A second run, a measurement or a fork makes it act again | Those sessions have no outside agents, and one that is the work of an outside agent cannot be used for them. |
 
+### Programs that use Stewpot over MCP
+
+| Threat | Mitigation |
+|---|---|
+| A program allows what its own session asks for | No tool answers a request, and its client in the engine lacks the right, whatever its token says. It is told that the user must decide, and where. Over MCP nothing is asked back that the program could answer itself. CSEC-8 |
+| Its words pass for those of the user | Sessions it starts count as having read outside text from the start, so risky calls are strict. A message to another session or agent, and a task on the list, are marked as a program's. SEC-5 |
+| It reads or stops what is not its business | Only sessions, agents and tasks of the folders the user named, with links resolved. Only sessions that a program started can be stopped or gone on with. A session elsewhere looks as if there were none. |
+| It gets a looser mode, other settings or a costlier model | There are no such arguments; unknown ones are refused. The mode and model are the user's, `dangerous` is not possible, and an allow rule cannot be passed. |
+| Programs and agents start each other without end | The depth is passed on in a variable or a header and the fourth level refused. A program that drops it still meets the limit of sessions at work. |
+| It floods the server | Limits on the length of messages, requests at a time and sessions at work; over HTTP also the rate limit. A broken message ends only its own request, one without an end the connection. |
+| An answer to a request is forged through the shared store | Only an engine of the same user writes there, for a client with that right; sandboxed commands cannot reach the store. A program that runs as the user without a sandbox can do all the user can. That is not guarded against. |
+
 ### Tools and the OS
 
 | Threat | Mitigation |
@@ -193,7 +206,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A client deletes the history of a session it should not touch | `session/delete` needs `manage_config` and hides sessions of other owners or outside the token's sessions. It refuses while the session or a subagent of it works, while another process has it open, and for the session an agent lives in. Editors get it only with `stewpot acp --allow-delete`; without that it is neither advertised nor accepted. The audit record of a deleted session goes with it. |
 | An editor picks a mode or model the operator did not mean to offer | The ACP mode option has no dangerous mode, and the model option holds only the session's own model and those given with `--offer-model`. |
 | A remote A2A caller names an address for task updates, to reach inside the network or to learn what is there | Off unless the operator starts the service with `--a2a-push`. Only https addresses on the internet are used, judged by the address the connection really goes to; redirects are not followed; internal ones need `--a2a-push-internal`. A refusal does not say why. Credentials must be printable text, stay in memory, and are never shown again or logged. Tries, configurations per task and in all are limited. Updates and streams end within about a second when the token is revoked or expires. The caller learns nothing it could not read with its token. |
-| Adapter HTTP endpoints (A2A, AG-UI) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
+| Adapter HTTP endpoints (A2A, AG-UI, MCP) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
 
 ## Known holes and limits
 

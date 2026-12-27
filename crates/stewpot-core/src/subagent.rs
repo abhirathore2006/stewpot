@@ -33,7 +33,8 @@ pub struct AgentTool;
 
 /// How deep a session is in a subagent tree: 0 for a top-level session.
 pub fn depth(rt: &Runtime, meta: &SessionMeta) -> usize {
-    let mut d = rt.cfg.depth;
+    // What a session starts has its parameters, so this holds below it too.
+    let mut d = rt.cfg.depth.max(meta.params.depth as usize);
     let mut parent = meta.parent.clone();
     while let Some(p) = parent {
         if p.kind != ParentKind::Subagent || d > MAX_DEPTH + 1 {
@@ -164,6 +165,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         closed: false,
         scratch: None,
         unfinished: false,
+        answerable: false,
         crashes: 0,
         last_seq: 0,
         // Without an own one, it works where its parent does.

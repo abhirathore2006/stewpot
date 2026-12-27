@@ -11,7 +11,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | --- | --- | --- | --- |
 | Agent Client Protocol | v1 (schema 1.39.1) | Agent side and client side, on stdio | [ACP](#agent-client-protocol) |
 | Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
-| Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
+| Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 (client only) | Client side and server side, tools only | [MCP](#model-context-protocol) |
 | OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
 | AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
 | Standard Webhooks | 1.0.0 | Sending and receiving, `v1` signatures | [Others](#others) |
@@ -103,6 +103,20 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
 
 The large ones, in the order they would help most: Tasks (MCP-11 to 13), Skills (MCP-15, 16).
+
+### Stewpot as the server
+
+MCP-20: [mcp-server.md](mcp-server.md). The tests are in `stewpot-adapters`, file `mcp_server`, unless noted. Stewpot's own client gets
+along with it (`an_mcp_client_can_use_it`). No other published client has been tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| Revision 2026-07-28 on stdio and Streamable HTTP | Built for tools; results fit the published schema | `it_speaks_the_current_revision`, `requests_that_break_the_rules_get_the_right_errors` |
+| 2025-11-25, 2025-06-18, 2025-03-26 | Built, with `initialize`; over HTTP without sessions and streams | `older_programs_shake_hands_first` |
+| Tasks extension | Built: `tasks/get`, `tasks/cancel`; `tasks/update` is accepted and has nothing to answer. Not built: `subscriptions/listen`, so programs poll | `long_work_is_a_task` |
+| Work that waits for the user | A state in the result, or the task's message. No elicitation, as the program could answer that itself | `only_the_user_gives_permission`, `permission_comes_from_another_process` |
+| Sign-in over HTTP | Stewpot's own tokens. The authorization of the specification (OAuth) is optional and not built | `a_token_gives_no_more_than_its_scopes` |
+| Progress, logging, resources, prompts | Not built, and not declared | |
 
 How questions (MCP-5) differ from the specification, or narrow it:
 

@@ -1,4 +1,4 @@
-//! The HTTP server shared by the A2A and AG-UI adapters (ADP-9).
+//! The HTTP server shared by the A2A and AG-UI adapters and the MCP server (ADP-9, MCP-20).
 //!
 //! - Binds `127.0.0.1` by default and refuses a non-loopback address unless TLS
 //!   is configured (CSEC-3, CSEC-4).
@@ -27,7 +27,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
 use stewpot_auth::{check_host_with, check_origin, RateLimiter, TokenInfo, TokenIssuer};
 use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::Notification;
+use stewpot_protocol::{Notification, Scope};
 use stewpot_server::rustls::ServerConfig as TlsServerConfig;
 use stewpot_server::ServeError;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -38,6 +38,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::a2a::{self, A2aOptions};
 use crate::ag_ui::{self, AgUiOptions};
 use crate::common::{new_ctx, SessionDefaults};
+use crate::mcp_server::{self, McpServeOptions, McpServer};
 
 /// Default port of the adapter HTTP server.
 pub const DEFAULT_ADAPTER_PORT: u16 = 7342;
@@ -63,6 +64,8 @@ pub struct HttpAdapterConfig {
     pub a2a: Option<A2aOptions>,
     /// Mount the AG-UI adapter.
     pub ag_ui: Option<AgUiOptions>,
+    /// Mount Stewpot as an MCP server. It has its own settings for sessions.
+    pub mcp: Option<McpServeOptions>,
     /// Largest request body in bytes.
     pub max_body_bytes: usize,
     /// Concurrent connections; further ones are dropped.
@@ -86,6 +89,7 @@ impl Default for HttpAdapterConfig {
             session: SessionDefaults::default(),
             a2a: None,
             ag_ui: None,
+            mcp: None,
             max_body_bytes: 1024 * 1024,
             max_connections: 64,
             rate_burst: 60,
@@ -102,6 +106,7 @@ impl std::fmt::Debug for HttpAdapterConfig {
             .field("tls", &self.tls.is_some())
             .field("a2a", &self.a2a)
             .field("ag_ui", &self.ag_ui)
+            .field("mcp", &self.mcp)
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +124,7 @@ pub(crate) struct HttpState {
     limiter: RateLimiter,
     pub a2a: a2a::A2aState,
     pub ag_ui: ag_ui::AgUiState,
+    mcp: Option<McpServer>,
 }
 
 /// The token of a caller who goes on receiving after the request was checked.
@@ -185,6 +191,7 @@ impl AdapterHttpServer {
             limiter: RateLimiter::new(cfg.rate_burst.max(1), cfg.rate_per_sec),
             a2a: a2a::A2aState::default(),
             ag_ui: ag_ui::AgUiState::default(),
+            mcp: cfg.mcp.clone().map(McpServer::new),
             cfg,
             base_url,
             local_addr,
@@ -366,14 +373,19 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
         A2a,
         AgUiRun,
         AgUiApproval,
+        Mcp,
     }
     let a2a = state.cfg.a2a.as_ref();
     let agui = state.cfg.ag_ui.as_ref();
+    let mcp = state.mcp.as_ref();
     let target = match (&method, path.as_str()) {
         (&Method::GET, a2a::AGENT_CARD_PATH | a2a::LEGACY_AGENT_CARD_PATH) if a2a.is_some() => Target::Card,
         (&Method::POST, p) if a2a.is_some_and(|o| o.path == p) => Target::A2a,
         (&Method::POST, p) if agui.is_some_and(|o| o.path == p) => Target::AgUiRun,
         (&Method::POST, p) if agui.is_some_and(|o| format!("{}/approval", o.path) == p) => Target::AgUiApproval,
+        (&Method::POST, p) if mcp.is_some_and(|m| m.options().path == p) => Target::Mcp,
+        // Streams of older revisions, and their sessions, which this server does not have.
+        (_, p) if mcp.is_some_and(|m| m.options().path == p) => return error_response(405, "only POST is served here"),
         _ => return error_response(404, "not found"),
     };
 
@@ -400,6 +412,10 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
     }
     let Some(token) = token else { return unauthorized("missing bearer token") };
     let a2a_version = req.headers().get("a2a-version").and_then(|v| v.to_str().ok()).map(String::from);
+    let text = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
+    let mcp_headers = mcp_server::HttpHeaders { version: text("mcp-protocol-version"), method: text("mcp-method"), name: text("mcp-name") };
+    // What is not a number counts as deep.
+    let depth = req.headers().get(mcp_server::DEPTH_HEADER).map_or(0, |v| v.to_str().ok().and_then(|v| v.trim().parse().ok()).unwrap_or(usize::MAX / 2));
     let body = match Limited::new(req.into_body(), state.cfg.max_body_bytes).collect().await {
         Ok(b) => b.to_bytes(),
         Err(_) => return error_response(413, "request body too large or unreadable"),
@@ -408,6 +424,28 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
         Target::A2a => a2a::handle_rpc(state, &token, a2a_version.as_deref(), &body).await,
         Target::AgUiRun => ag_ui::handle_run(state, &token, &body).await,
         Target::AgUiApproval => ag_ui::handle_approval(state, &token, &body).await,
+        Target::Mcp => handle_mcp(state, &token, &mcp_headers, depth, &body).await,
         Target::Card => error_response(404, "not found"),
+    }
+}
+
+async fn handle_mcp(state: &HttpState, token: &TokenInfo, headers: &mcp_server::HttpHeaders, depth: usize, body: &[u8]) -> Resp {
+    let Some(server) = &state.mcp else { return error_response(404, "not found") };
+    let scopes = mcp_server::scopes_of(&token.scopes);
+    let mut cut = token.clone();
+    cut.scopes = scopes.clone();
+    // The operator chose the mode of new sessions; a token still needs the scope for a looser one.
+    if server.options().mode.is_some() && stewpot_protocol::grants(&token.scopes, Scope::ChangeMode) {
+        cut.scopes.push(Scope::ChangeMode);
+    }
+    let (ctx, _rx) = state.ctx(&cut);
+    let calls = mcp_server::EngineCalls(state.engine.clone(), ctx);
+    match server.answer_http(&mcp_server::Caller { calls: &calls, scopes: &scopes, depth }, headers, body).await {
+        Some(r) => json_response(r.status, &r.body),
+        None => {
+            let mut r = Response::new(Full::new(Bytes::new()).boxed_unsync());
+            *r.status_mut() = StatusCode::ACCEPTED;
+            r
+        }
     }
 }

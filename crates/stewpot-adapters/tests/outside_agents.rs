@@ -376,8 +376,8 @@ async fn it_gets_nothing_of_ours() {
 async fn stopping_and_starting_again() {
     let p = place(Setting::default());
     let sid = p.create(json!({})).await.unwrap();
-    p.send(&sid, &task(json!([{"say": "Began."}, {"wait": 0}]))).await;
-    p.until(&sid, "words", |l| !l.is_empty() && p.wire("sent").len() > 2).await;
+    p.send(&sid, &task(json!([{"say": "Began."}, {"update": {"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Look around"}}, {"wait": 0}]))).await;
+    p.until(&sid, "words", |l| !all(l, "model.message").is_empty()).await;
     p.call("turn/interrupt", json!({"session_id": sid})).await.unwrap();
     assert_eq!(p.ended(&sid, 1).await["reason"], "interrupted");
     // It crashes, and says why.
@@ -605,7 +605,9 @@ async fn the_sandbox_holds_what_it_does_by_itself() {
     ]);
     p.send(&sid, &task(steps.clone())).await;
     let end = p.ended(&sid, 1).await;
-    let did: Vec<bool> = said(&end).split('|').map(|s| s.trim().starts_with("ok")).collect();
+    let mut did: Vec<bool> = said(&end).split('|').map(|s| s.trim().starts_with("ok")).collect();
+    // On Linux it may write there, but into an empty folder that ends with it.
+    did[2] = home.join("evil.txt").exists();
     assert_eq!(did, [true, true, false, false, false, false, false, false], "{end} {}", errors(&p.log(&sid)));
     assert!(!home.join("own.txt").exists(), "it has a home of its own");
     let told = p.log(&sid).iter().find(|e| e["type"] == "config.changed").unwrap()["what"].as_str().unwrap().to_string();

@@ -19,7 +19,7 @@ code and its tests on 27 December 2026.
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
-| [MCP](#mcp) | 16 | 0 | 6 | 11 |
+| [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
@@ -41,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 394** | **235** | **15** | **92** | **52** |
+| **All 394** | **236** | **15** | **92** | **51** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -60,7 +60,7 @@ medium up to a week, large more.
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 | 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
-After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), and denied
+After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), Stewpot as an A2A client (ADP-5), and denied
 files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
@@ -73,6 +73,7 @@ differently.
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
 | Outside agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
+| Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
 | Incoming webhooks | The examples GitHub and Standard Webhooks publish | GitHub itself |
 | Notices | A receiver written for the tests | ntfy, Slack or another service |
@@ -311,7 +312,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-17 | Missing | Local skills are pinned; there are none from servers |
 | MCP-18 | Missing |  |
 | MCP-19 | Missing |  |
-| MCP-20 | Missing |  |
+| MCP-20 | Built | `mcp-server::it_speaks_the_current_revision`, `mcp-server::long_work_is_a_task`, `mcp-server::only_the_user_gives_permission`, `mcp-server::it_stays_in_its_folders_and_out_of_the_users_sessions`, `cli::a_program_gives_work_and_the_user_allows_it`. With test programs and Stewpot's own client only: no other program has used it |
 | MCP-21 | Built | `longrun::only_an_administrator_brings_mcp_servers_and_only_who_answers_brings_allow_rules`, `config::parses_full_file` |
 | MCP-22 | Built | `broker::two_sessions_share_one_instance_and_get_their_own_results`, `engine::mcp_sharing_flag_controls_instances` |
 | MCP-23 | Built | `broker::refcount_and_idle_shutdown`, `broker::crashed_server_is_marked_and_restarted` |
@@ -769,6 +770,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | outside-agents | [crates/stewpot-adapters/tests/outside_agents.rs](../crates/stewpot-adapters/tests/outside_agents.rs) |
+| mcp-server | [crates/stewpot-adapters/tests/mcp_server.rs](../crates/stewpot-adapters/tests/mcp_server.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |

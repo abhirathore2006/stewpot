@@ -46,6 +46,10 @@ use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 pub const PREFIX: &str = "outside/";
 /// How deep Stewpot is below other Stewpots that started it, for programs that start one again.
 pub const DEPTH_VAR: &str = "STEWPOT_DEPTH";
+/// Deepest that agents may start each other.
+pub use crate::subagent::MAX_DEPTH;
+/// The same as a header, for servers.
+pub const DEPTH_HEADER: &str = "stewpot-depth";
 /// The most text one turn may bring. A program that says more is stopped.
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 /// The most calls of its own that are written down for one turn. Each counts as a step.
@@ -1392,6 +1396,8 @@ mod tests {
         assert_eq!(a.len(), 1);
     }
 
+    // The paths are those of Unix.
+    #[cfg(unix)]
     #[test]
     fn entries_that_need_a_key_take_nothing_else() {
         let made = |name: &str, s: &str| OutsideAgent::new(name, toml::from_str(s).unwrap(), &home());
@@ -1412,6 +1418,8 @@ mod tests {
         assert!(!format!("{:?}", made("mine", "command = \"x\"\nenv = { K = \"secret\" }").unwrap()).contains("secret"));
     }
 
+    // The paths are those of Unix.
+    #[cfg(unix)]
     #[test]
     fn a_request_counts_as_what_it_could_do() {
         let env = PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: home() };

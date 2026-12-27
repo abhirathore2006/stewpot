@@ -11,7 +11,7 @@ use stewpot_core::confine::{self, Around};
 use stewpot_core::tool::PlanEnv;
 use stewpot_mcp::sign_in::{prepare, sign_out, PrepareError, SignInOptions};
 use stewpot_mcp::{ClientOptions, McpClient, SignIns};
-use stewpot_protocol::{ConfigSource, McpServerSpec};
+use stewpot_protocol::{ConfigSource, McpServerSpec, Mode, RpcError, Scope};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -36,6 +36,31 @@ pub enum McpCmd {
         #[arg(long, short = 'C')]
         workspace: Option<PathBuf>,
     },
+    /// Be an MCP server on stdio, so that another program can give Stewpot work and follow it.
+    ///
+    /// The program starts this command itself. It cannot answer requests for permission: you do, with
+    /// `stewpot approvals` or in the web app. Its work stops when the program ends this command.
+    Serve(ServeArgs),
+}
+
+#[derive(Args)]
+pub struct ServeArgs {
+    /// Project folder the program may have work done in. Can be repeated; the first is the usual
+    /// one (default: the current directory).
+    #[arg(long, value_name = "FOLDER")]
+    folder: Vec<PathBuf>,
+    /// Mode for new sessions (plan, manual or auto). The program can only ask for plan.
+    #[arg(long, value_parser = crate::run::parse_mode)]
+    mode: Option<Mode>,
+    /// Model for new sessions. `outside/NAME` is one of your other agents.
+    #[arg(long)]
+    model: Option<String>,
+    /// How long a request for permission waits for you before it is refused, such as 30m or 12h.
+    #[arg(long, default_value = "1h", value_parser = crate::wait_time)]
+    approval_wait: Duration,
+    /// Accept auto mode without a sandbox (SBX-7).
+    #[arg(long)]
+    acknowledge_no_sandbox: bool,
 }
 
 #[derive(Args)]
@@ -258,5 +283,71 @@ pub async fn main(common: &Common, cmd: McpCmd) -> Result<()> {
         McpCmd::List { workspace } => list(common, workspace),
         McpCmd::Login(a) => login(common, a).await,
         McpCmd::Logout { server, workspace } => logout(common, &server, workspace).await,
+        McpCmd::Serve(a) => serve(common, a).await,
     }
+}
+
+struct Through(setup::Backend);
+
+#[async_trait::async_trait]
+impl stewpot_adapters::mcp_server::Calls for Through {
+    async fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        self.0.call(method, params).await
+    }
+}
+
+async fn serve(common: &Common, a: ServeArgs) -> Result<()> {
+    if a.mode == Some(Mode::Dangerous) {
+        bail!("programs never get sessions in dangerous mode");
+    }
+    let depth = setup::depth();
+    let backend = match common.remote() {
+        Some(_) => setup::Backend::open(common, setup::Patience::Waiting).await?.0,
+        None => {
+            let engine = setup::engine_for_programs(common, a.approval_wait)?;
+            let mut scopes = vec![Scope::ReadEvents, Scope::SendTurns];
+            // You chose the mode here; no tool can.
+            scopes.extend(a.mode.map(|_| Scope::ChangeMode));
+            let client = setup::local_client(&engine, scopes).0;
+            setup::Backend::Local(engine, client)
+        }
+    };
+    let local = backend.remote().is_none();
+    let mut folders = vec![];
+    for f in &a.folder {
+        folders.push(PathBuf::from(backend.folder(Some(f))?));
+    }
+    if folders.is_empty() {
+        let here = PathBuf::from(backend.folder(None)?);
+        // Programs without a project start their servers there, and that would open everything.
+        if local && (here.parent().is_none() || dirs::home_dir().is_some_and(|h| h.starts_with(&here))) {
+            bail!("say which project folder the program may have work done in: stewpot mcp serve --folder /path/to/project");
+        }
+        folders.push(here);
+    }
+    if let Some(f) = folders.iter().find(|f| local && !f.is_dir()) {
+        bail!("{} is not a folder", f.display());
+    }
+    let opts = stewpot_adapters::McpServeOptions {
+        folders,
+        local,
+        mode: a.mode,
+        model: a.model,
+        acknowledge_no_sandbox: a.acknowledge_no_sandbox,
+        config_sources: serde_json::json!([{"kind": "user"}, {"kind": "project"}]),
+        ..Default::default()
+    };
+    let scopes = vec![Scope::ReadEvents, Scope::SendTurns];
+    let calls = std::sync::Arc::new(Through(backend.clone()));
+    let server = std::sync::Arc::new(stewpot_adapters::McpServer::new(opts));
+    let stopped = tokio::select! {
+        _ = stewpot_adapters::serve_mcp(server, calls, scopes, depth, tokio::io::stdin(), tokio::io::stdout()) => false,
+        _ = crate::stop_signal() => true,
+    };
+    backend.shutdown().await;
+    if stopped {
+        // Reading the input cannot be interrupted, and would hold up the end.
+        std::process::exit(0);
+    }
+    Ok(())
 }

@@ -343,7 +343,7 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
     match get("action") {
         "add" => {
             let after = input["after"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-            let p = BoardAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee };
+            let p = BoardAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee, from_program: false };
             let (t, start) = add(rt, owner, &who, p, s.has_outside())?;
             if start {
                 tell(rt, owner, &who, hops, &t).await;

@@ -359,6 +359,9 @@ class _BoardAddParamsOptional(TypedDict, total=False):
     #: What the agent needs to know.
     details: str
 
+    #: A program wrote it, not the user. Agents then treat it as text from outside.
+    from_program: bool
+
 
 class BoardAddParams(_BoardAddParamsOptional):
     """`board/add` parameters."""
@@ -3104,6 +3107,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
 
     #: Extra deny rules.
     deny: List[RuleSpec]
+
+    #: How many agents called each other before this session. Counts like nesting of subagents, so
+    #: that agents cannot start each other without an end.
+    depth: int
 
     #: Flag settings (SDK session option).
     flags: List[FlagSetting]

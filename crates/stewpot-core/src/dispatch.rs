@@ -384,14 +384,16 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         }
         "board/add" => {
             let mut r: BoardAddParams = params(p)?;
+            let from_program = r.from_program;
+            let by = if from_program { "a program" } else { "user" };
             // Agents look under the folder's real path.
             r.workspace = crate::paths::normalize(std::path::Path::new(&r.workspace)).display().to_string();
             if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
                 return Err(RpcError::not_found(format!("there is no agent {a}")));
             }
-            let (t, start) = crate::board::add(rt, &client.owner, "user", r, false)?;
+            let (t, start) = crate::board::add(rt, &client.owner, by, r, from_program)?;
             if start {
-                crate::board::tell(rt, &client.owner, "user", 0, &t).await;
+                crate::board::tell(rt, &client.owner, by, 0, &t).await;
             }
             ok(t)
         }
@@ -543,6 +545,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         closed: false,
         scratch: None,
         unfinished: false,
+        answerable: false,
         crashes: 0,
         last_seq: 0,
         copy,
@@ -634,6 +637,7 @@ async fn fork_from(
     meta.closed = false;
     meta.scratch = None;
     meta.unfinished = false;
+    meta.answerable = false;
     meta.crashes = 0;
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
@@ -734,6 +738,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         closed: false,
         scratch: None,
         unfinished: false,
+        answerable: false,
         crashes: 0,
         last_seq: 0,
         copy: None,

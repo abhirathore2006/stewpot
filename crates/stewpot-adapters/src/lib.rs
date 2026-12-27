@@ -25,7 +25,7 @@
 //! engine records as a rejection.
 //!
 //! Every adapter is behind its feature flag (`adapters.acp`, `adapters.a2a`,
-//! `adapters.ag_ui`). The flag is read from the resolved flags of the session the
+//! `adapters.ag_ui`, `adapters.mcp`). The flag is read from the resolved flags of the session the
 //! adapter opens (its `session.started` event): when it is off the adapter refuses,
 //! unless the operator enabled the adapter explicitly, which the adapter passes to
 //! the session as a CLI-level flag setting. A flag an administrator locked off is
@@ -41,14 +41,16 @@ pub mod acp_client;
 pub mod ag_ui;
 mod common;
 mod http;
+pub mod mcp_server;
 
 pub use a2a::A2aOptions;
 pub use a2a_push::PushOptions;
 pub use acp::{serve_acp, serve_acp_stdio, AcpConfig, AcpMapper};
 pub use acp_client::AcpDriver;
 pub use ag_ui::{AgUiMapper, AgUiOptions};
-pub use common::{adapter_allowed, SessionDefaults, FLAG_A2A, FLAG_ACP, FLAG_AG_UI};
+pub use common::{adapter_allowed, SessionDefaults, FLAG_A2A, FLAG_ACP, FLAG_AG_UI, FLAG_MCP};
 pub use http::{serve_a2a, serve_ag_ui, AdapterHttpServer, HttpAdapterConfig, DEFAULT_ADAPTER_PORT};
+pub use mcp_server::{serve_mcp, McpServeOptions, McpServer};
 pub use stewpot_server::ServeError;
 
 /// What every adapter declares (ADP-1, ADP-10).
@@ -109,7 +111,23 @@ impl ProtocolAdapter for AgUiAdapter {
     }
 }
 
+/// Stewpot as an MCP server.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct McpServerAdapter;
+
+impl ProtocolAdapter for McpServerAdapter {
+    fn name(&self) -> &'static str {
+        "mcp"
+    }
+    fn protocol_version(&self) -> &'static str {
+        mcp_server::MCP_REVISION
+    }
+    fn flag(&self) -> &'static str {
+        FLAG_MCP
+    }
+}
+
 /// Every adapter this build ships.
 pub fn adapters() -> Vec<Box<dyn ProtocolAdapter>> {
-    vec![Box::new(AcpAdapter), Box::new(A2aAdapter), Box::new(AgUiAdapter)]
+    vec![Box::new(AcpAdapter), Box::new(A2aAdapter), Box::new(AgUiAdapter), Box::new(McpServerAdapter)]
 }

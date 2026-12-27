@@ -139,6 +139,10 @@ pub fn config_for_evaluation(common: &Common) -> Result<EngineConfig> {
 
 /// [`engine`], optionally as the long-lived service that runs schedules and timers.
 pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::time::Duration>) -> Result<Engine> {
+    engine_with(common, service, approval_wait, false)
+}
+
+fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::Duration>, for_programs: bool) -> Result<Engine> {
     let mut cfg = engine_config(common)?;
     cfg.service = service;
     if let Some(t) = approval_wait {
@@ -170,8 +174,19 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
     cfg.outside = Some(Arc::new(stewpot_adapters::AcpDriver::default()));
     // An outside agent that starts Stewpot again passes this on, so that they cannot start each other
     // without an end. What is not a number counts as deep.
-    cfg.depth = std::env::var(stewpot_core::outside_agents::DEPTH_VAR).map_or(0, |d| d.trim().parse().unwrap_or(usize::MAX / 2));
+    cfg.depth = depth();
+    cfg.answers_elsewhere = for_programs;
     Engine::new(cfg)
+}
+
+/// How many agents called each other before this process.
+pub fn depth() -> usize {
+    std::env::var(stewpot_core::outside_agents::DEPTH_VAR).map_or(0, |d| d.trim().parse().unwrap_or(usize::MAX / 2))
+}
+
+/// An engine for a program that gives work: only the user answers its requests, from elsewhere.
+pub fn engine_for_programs(common: &Common, approval_wait: std::time::Duration) -> Result<Engine> {
+    engine_with(common, false, Some(approval_wait), true)
 }
 
 /// Where commands go: an engine in this process, or a Stewpot on another computer.

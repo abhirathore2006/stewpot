@@ -262,6 +262,8 @@ export interface BoardAddParams {
   assignee?: string | null;
   /** What the agent needs to know. */
   details?: string;
+  /** A program wrote it, not the user. Agents then treat it as text from outside. */
+  from_program?: boolean;
 }
 
 /** `board/list` parameters. */
@@ -2293,6 +2295,11 @@ export interface SessionCreateParams {
   credentials?: string[];
   /** Extra deny rules. */
   deny?: RuleSpec[];
+  /**
+   * How many agents called each other before this session. Counts like nesting of subagents, so
+   * that agents cannot start each other without an end.
+   */
+  depth?: number;
   /** Flag settings (SDK session option). */
   flags?: FlagSetting[];
   /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */

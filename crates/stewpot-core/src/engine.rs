@@ -93,6 +93,10 @@ pub struct EngineConfig {
     /// True for the long-lived service process: it runs the scheduler and resumes
     /// sessions with pending timers at start (AON-1, SCH-8, TMR-6).
     pub service: bool,
+    /// The one who starts work here cannot answer for the user, as when a program calls. Requests for
+    /// permission can then be answered from any other process of the user, and questions of servers
+    /// get no answer.
+    pub answers_elsewhere: bool,
 }
 
 /// Where scratchpads go by default: a place the system does not clean, so they are still there
@@ -144,6 +148,7 @@ impl EngineConfig {
             approval_timeout: std::time::Duration::from_secs(300),
             shutdown_grace: std::time::Duration::ZERO,
             service: false,
+            answers_elsewhere: false,
         }
     }
 }

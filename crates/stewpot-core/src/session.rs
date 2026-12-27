@@ -70,6 +70,10 @@ pub struct SessionMeta {
     /// stopped or crashed. The service continues it when it starts.
     #[serde(default)]
     pub unfinished: bool,
+    /// The process that runs its turn takes answers to requests from other processes, though it is
+    /// not the service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answerable: bool,
     /// Crashes in a row while this session's turn was running.
     #[serde(default)]
     pub crashes: u32,
@@ -834,6 +838,12 @@ pub async fn open_session(
                     s.spec.instance = "per_session".into();
                 }
                 crate::confine::for_session(&mut s.spec, &env.workspace);
+                // One that starts Stewpot again passes this on, so there is no circle without an end.
+                let depth = (crate::subagent::depth(rt, &meta) + 1).to_string();
+                match s.spec.command {
+                    Some(_) => s.spec.env.insert(crate::outside_agents::DEPTH_VAR.into(), depth),
+                    None => s.spec.headers.insert(crate::outside_agents::DEPTH_HEADER.into(), depth),
+                };
                 let run = match s.spec.command {
                     Some(_) => crate::confine::server(&around, &cfg.sandbox_allow, &s),
                     None => Default::default(),
