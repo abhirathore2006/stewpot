@@ -269,16 +269,21 @@ fn hash_of(folder: &Path) -> io::Result<String> {
     Ok(h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect())
 }
 
-/// Which files on the disk these are, whatever their names.
+/// Which file on the disk this is, whatever its name.
 #[cfg(unix)]
-pub(super) fn identities(folder: &Path) -> io::Result<HashSet<(u64, u64)>> {
+fn identity(m: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    Ok(walk(folder)?.values().filter(|m| m.is_file()).map(|m| (m.dev(), m.ino())).collect())
+    Some((m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-pub(super) fn identities(_: &Path) -> io::Result<HashSet<(u64, u64)>> {
-    Ok(HashSet::new())
+fn identity(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// All files of a folder.
+pub(super) fn identities(folder: &Path) -> io::Result<HashSet<(u64, u64)>> {
+    Ok(walk(folder)?.values().filter(|m| m.is_file()).filter_map(identity).collect())
 }
 
 #[cfg(unix)]
@@ -303,27 +308,70 @@ fn link(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::other("links are not copied on this system"))
 }
 
-/// Whether a link at `rel` leads to a place in the same folder, going by its text.
-fn leads_inside(rel: &Path, to: &Path) -> bool {
-    let mut depth = rel.components().count() as i64 - 1;
-    for c in to.components() {
-        match c {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => depth -= 1,
-            Component::CurDir => {}
-            _ => return false,
+/// What a path in a folder really is, below that folder. `None`: there is nothing, or a link on the
+/// way leaves the folder, even if it comes back: that depends on what the folder is called.
+fn leads_to(root: &Path, rel: &Path) -> Option<PathBuf> {
+    // The steps still to take, the next one last, and the way so far, which has no links in it.
+    let steps = |p: &Path| p.components().rev().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>();
+    let (mut todo, mut at, mut links) = (steps(rel), PathBuf::new(), 0);
+    while let Some(step) = todo.pop() {
+        if !std::fs::symlink_metadata(root.join(&at)).ok()?.is_dir() {
+            return None;
         }
-        if depth < 0 {
-            return false;
+        match Path::new(&step).components().next()? {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !at.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => {
+                let next = at.join(name);
+                if std::fs::symlink_metadata(root.join(&next)).ok()?.file_type().is_symlink() {
+                    links += 1;
+                    if links > 40 {
+                        return None;
+                    }
+                    todo.extend(steps(&std::fs::read_link(root.join(&next)).ok()?));
+                } else {
+                    at = next;
+                }
+            }
+            _ => return None,
         }
     }
-    true
+    Some(at)
 }
 
-/// Copy a folder over another one. Links that lead out, pipes and devices are left out, and so are
-/// files that are one of `not` under another name. Returns what was left out.
+/// Take away links that lead out of a folder or to nothing. Which ones it took.
+fn drop_links(root: &Path, links: Vec<PathBuf>, bad: impl Fn(&Path) -> bool) -> io::Result<Vec<PathBuf>> {
+    // First look at all, because one can lead over another.
+    let drop: Vec<_> = links.into_iter().filter(|l| leads_to(root, l).is_none_or(|to| bad(&to))).collect();
+    drop.iter().try_for_each(|l| std::fs::remove_file(root.join(l)))?;
+    Ok(drop)
+}
+
+/// Put the files of the checks over what an agent left in `work`. Links of the agent that would now
+/// lead to one of them, to a folder with one in it, or to nothing are taken away: they would mean
+/// something else than what the agent left. Returns those.
+pub(super) fn lay_over(checks: &Path, work: &Path) -> io::Result<Vec<String>> {
+    copy_tree(checks, work, &HashSet::new())?;
+    // By what they are on the disk, which knows better than their names what is the same.
+    let mut new = HashSet::new();
+    for rel in walk(checks)?.into_keys() {
+        for p in rel.ancestors() {
+            new.extend(std::fs::symlink_metadata(work.join(p)).ok().and_then(|m| identity(&m)));
+        }
+    }
+    let is_new = |rel: &Path| std::fs::symlink_metadata(work.join(rel)).ok().and_then(|m| identity(&m)).is_some_and(|i| new.contains(&i));
+    let theirs = walk(work)?.into_iter().filter(|(rel, m)| m.file_type().is_symlink() && !is_new(rel)).map(|(rel, _)| rel).collect();
+    Ok(drop_links(work, theirs, is_new)?.iter().map(|p| crate::paths::to_policy_path(p)).collect())
+}
+
+/// Copy a folder over another one. Links that lead out or to nothing, pipes and devices are left out,
+/// and so are files that are one of `not` under another name. Returns what was left out.
 pub fn copy_tree(from: &Path, to: &Path, not: &HashSet<(u64, u64)>) -> io::Result<Vec<String>> {
-    let mut left = vec![];
+    let (mut left, mut links) = (vec![], vec![]);
     std::fs::create_dir_all(to)?;
     for (rel, m) in walk(from)? {
         let (a, b) = (from.join(&rel), to.join(&rel));
@@ -342,12 +390,8 @@ pub fn copy_tree(from: &Path, to: &Path, not: &HashSet<(u64, u64)>) -> io::Resul
             Err(_) => {}
         }
         if m.file_type().is_symlink() {
-            let target = std::fs::read_link(&a)?;
-            if leads_inside(&rel, &target) {
-                link(&target, &b)?;
-            } else {
-                skip();
-            }
+            link(&std::fs::read_link(&a)?, &b)?;
+            links.push(rel);
         } else if m.is_file() {
             let mut f = match open(&a) {
                 Ok(f) => f,
@@ -357,13 +401,7 @@ pub fn copy_tree(from: &Path, to: &Path, not: &HashSet<(u64, u64)>) -> io::Resul
                 }
             };
             let now = f.metadata()?;
-            #[cfg(unix)]
-            let theirs = {
-                use std::os::unix::fs::MetadataExt;
-                not.contains(&(now.dev(), now.ino()))
-            };
-            #[cfg(not(unix))]
-            let theirs = !not.is_empty();
+            let theirs = identity(&now).is_some_and(|i| not.contains(&i));
             if theirs || !now.is_file() {
                 skip();
                 continue;
@@ -375,6 +413,9 @@ pub fn copy_tree(from: &Path, to: &Path, not: &HashSet<(u64, u64)>) -> io::Resul
             skip();
         }
     }
+    // Only now is everything there that they can lead to. In the copy, nobody changes it meanwhile.
+    left.extend(drop_links(to, links, |_| false)?.iter().map(|p| crate::paths::to_policy_path(p)));
+    left.sort();
     Ok(left)
 }
 
@@ -408,6 +449,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(b.join("own")).unwrap(), "own");
         assert!(std::fs::symlink_metadata(b.join("own")).unwrap().is_file() && b.join("in").exists() && b.join("sub/up").exists());
         assert_eq!(std::fs::read_to_string(dir.path().join("secret")).unwrap(), "expected");
+    }
+
+    /// `a/b/L` leads to the folder itself, which is fine. What goes on from there with `..` is outside,
+    /// although its text looks as if it was not.
+    #[test]
+    fn a_link_is_judged_by_where_it_really_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(a.join("a/b")).unwrap();
+        std::fs::write(a.join("own"), "own").unwrap();
+        std::fs::write(dir.path().join("x"), "secret").unwrap();
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, a.join(at)).unwrap();
+        link("../..", "a/b/L");
+        link("a/b/L/own", "fine");
+        link("a/b/L/../x", "M");
+        link("a/b/L/../a/own", "back");
+        link("M", "chain");
+        link("round", "round");
+        link("nothing", "dangling");
+        link("own/../own", "file");
+        assert_eq!(std::fs::read_to_string(a.join("M")).unwrap(), "secret");
+        let left = copy_tree(&a, &b, &HashSet::new()).unwrap();
+        // One that goes out and comes back depends on the name of the folder, which the copy does not have.
+        assert_eq!(left, ["M", "back", "chain", "dangling", "file", "round"]);
+        assert_eq!(std::fs::read_to_string(b.join("fine")).unwrap(), "own");
     }
 
     #[test]

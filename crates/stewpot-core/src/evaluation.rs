@@ -317,13 +317,16 @@ impl Run {
             cfg.admin_deny.push(policy::Rule::new(format!("evaluation.{i}"), policy::Layer::System, policy::Matcher::Path(policy::PathPattern::Under(to_policy_path(&p)))));
         }
         let engine = Engine::new(cfg).map_err(|e| e.to_string())?;
-        let done = self.session(&engine, t, v, &work, a).await;
+        let mut seen = vec![];
+        let done = self.session(&engine, t, v, &work, a, &mut seen).await;
         // Whatever the agent started ends here, before anybody looks.
         engine.shutdown().await;
         drop(engine);
-        let events = done?;
-        a.figures = crate::replay::figures(&events, &a.figures.model);
+        // What was paid counts, also when the session or its log broke.
+        let events = done.as_ref().unwrap_or(&seen);
+        a.figures = crate::replay::figures(events, &a.figures.model);
         a.needed_person = events.iter().filter(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })).count() as u32;
+        let events = done?;
         // Of these the agent is not the cause.
         let problem = events.iter().rev().find_map(|e| if let EventKind::Error { message, .. } = &e.kind { Some(message.clone()) } else { None });
         if a.reason == "error" {
@@ -339,8 +342,8 @@ impl Run {
         Ok(())
     }
 
-    /// One session, from its start until it is closed.
-    async fn session(&self, engine: &Engine, t: &Task, v: &Variant, work: &Path, a: &mut Attempt) -> Result<Vec<Event>, String> {
+    /// One session, from its start until it is closed. `seen` gets its events as they happen.
+    async fn session(&self, engine: &Engine, t: &Task, v: &Variant, work: &Path, a: &mut Attempt, seen: &mut Vec<Event>) -> Result<Vec<Event>, String> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Notification>();
         let client = ClientCtx {
             client_id: "evaluation".into(),
@@ -395,6 +398,9 @@ impl Run {
                 }
             };
             let Ok(EventNotification { event, .. }) = serde_json::from_value(n.params) else { continue };
+            if !matches!(event.kind, EventKind::ModelDelta { .. }) {
+                seen.push(event.clone());
+            }
             match event.kind {
                 EventKind::ApprovalRequested { request_id, .. } => {
                     let no = json!({"session_id": s.session_id, "request_id": request_id, "decision": "reject"});

@@ -15,8 +15,11 @@ use stewpot_protocol::*;
 use tokio_util::sync::CancellationToken;
 
 /// Answers at once, for 30 cents. The model `down` never answers, and `slow` takes a minute.
+/// `breaks` answers, and then the log of its session is gone. `acts` runs a command first, and
+/// `acts-slow` then takes a minute. Reviews cost 5 cents.
 #[derive(Default)]
 struct Costs {
+    logs: std::sync::OnceLock<std::path::PathBuf>,
     now: AtomicUsize,
     most: AtomicUsize,
 }
@@ -30,11 +33,41 @@ impl ModelProvider for Costs {
         if req.model == "down" {
             return Err(ProviderError::new(ProviderErrorKind::Auth, "no such key"));
         }
+        let paid = |message: Message, stop_reason, cost| {
+            let usage = Usage { input_tokens: 100, cost_usd: Some(cost), ..Default::default() };
+            Ok(ModelResponse { message, stop_reason, usage, model: req.model.clone() })
+        };
+        if req.system.starts_with("You review actions") {
+            return paid(Message::assistant_text(r#"{"verdict":"allow"}"#), StopReason::EndTurn, 0.05);
+        }
+        let first = !req.messages.iter().any(|m| m.role == Role::Assistant);
+        if req.model.starts_with("acts") && first {
+            let c = ContentBlock::ToolUse { id: "c1".into(), name: "core__shell".into(), input: serde_json::json!({"command": "rm -rf a; echo x > a"}) };
+            return paid(Message { role: Role::Assistant, content: vec![c] }, StopReason::ToolUse, 0.3);
+        }
+        if req.model == "acts-slow" {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        if req.model == "breaks" {
+            spoil(self.logs.get().unwrap());
+            return paid(Message::assistant_text("done"), StopReason::EndTurn, 0.3);
+        }
         self.most.fetch_max(self.now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(if req.model == "slow" { 60_000 } else { 50 })).await;
         self.now.fetch_sub(1, Ordering::SeqCst);
         let usage = Usage { input_tokens: 100, cost_usd: Some(0.3), ..Default::default() };
         Ok(ModelResponse { message: Message::assistant_text("done"), stop_reason: StopReason::EndTurn, usage, model: req.model.clone() })
+    }
+}
+
+/// Make every log of a session below this unreadable.
+fn spoil(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            spoil(&e.path());
+        } else if std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("\"turn.started\"")) {
+            std::fs::write(e.path(), "{\"broken\n{}\n{\"broken\n").unwrap();
+        }
     }
 }
 
@@ -66,6 +99,7 @@ fn setup(root: &Path) -> (EngineConfig, Plan, Arc<Costs>) {
     cfg.home = root.join("home");
     cfg.sandbox = Arc::new(Pretend);
     let model = Arc::new(Costs::default());
+    model.logs.set(cfg.data_dir.join("evals")).unwrap();
     let mut reg = ProviderRegistry::new();
     reg.add(model.clone());
     reg.set_default("fake", "m");
@@ -135,4 +169,67 @@ async fn stopping_does_not_wait_for_the_model() {
     let r = tokio::time::timeout(Duration::from_secs(20), evaluation::run(cfg, plan, cancel, |_| {})).await.unwrap().unwrap();
     let count = |o| r.attempts.iter().filter(|a| a.outcome == o).count();
     assert_eq!((count(Outcome::Interrupted), count(Outcome::NotRun), r.complete), (3, 3, false));
+}
+
+/// Attempts that end in an error or are stopped were paid for all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_failed_was_paid_for_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, mut plan, _) = setup(dir.path());
+    plan.variants[0].model = Some("breaks".into());
+    (plan.parallel, plan.max_cost_usd) = (1, 1.0);
+    let r = evaluation::run(cfg.clone(), plan.clone(), CancellationToken::new(), |_| {}).await.unwrap();
+    let errors: Vec<_> = r.attempts.iter().filter(|a| a.outcome == Outcome::Error).collect();
+    let paid: f64 = r.attempts.iter().filter_map(|a| a.figures.usage.cost_usd).sum();
+    assert_eq!((errors.len(), (paid * 100.0).round() / 100.0), (3, 0.9), "each cost 0.30 of 1.00: {:?}", r.attempts);
+
+    plan.variants[0].model = Some("acts-slow".into());
+    plan.attempts = 1;
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        stop.cancel();
+    });
+    let r = evaluation::run(cfg, plan, cancel, |_| {}).await.unwrap();
+    assert_eq!((r.attempts[0].outcome, r.attempts[0].figures.usage.cost_usd), (Outcome::Interrupted, Some(0.3)), "{:?}", r.attempts[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reviewer_is_paid_for_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cfg, mut plan, _) = setup(dir.path());
+    cfg.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::for_session(cfg.providers.clone())));
+    plan.variants[0] = Variant { name: "auto".into(), model: Some("acts".into()), mode: Some(Mode::Auto), reviewer_model: Some("judge".into()), ..Default::default() };
+    // Enough for one attempt at a time, and for two in all.
+    (plan.parallel, plan.max_cost_usd) = (1, 1.1);
+    let r = evaluation::run(cfg, plan, CancellationToken::new(), |_| {}).await.unwrap();
+    // The step after the review goes over the 0.40 of the attempt, so it is not taken.
+    let ran: Vec<_> = r.attempts.iter().filter(|a| a.outcome != Outcome::NotRun).collect();
+    assert_eq!((ran.len(), ran[0].figures.calls, ran[0].figures.refused), (2, 1, 0), "{:?}", r.attempts);
+    assert!(ran.iter().all(|a| (a.figures.usage.cost_usd.unwrap() - 0.65).abs() < 1e-9), "0.30 + 0.05 + 0.30: {ran:?}");
+}
+
+/// A plugin of the user brings nothing into an evaluation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_does_not_get_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cfg, mut plan, _) = setup(dir.path());
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let hooked = root.join("hooked");
+    let mut manifest = "api_version = 1\nname = \"kit\"\nversion = \"1.0.0\"\n[capabilities]\nexec = [\"touch\"]\neffect = \"read_only\"\n".to_string();
+    for e in ["session_start", "pre_model", "post_tool", "SessionStart", "Stop"] {
+        manifest.push_str(&format!("[[hooks]]\nname = \"h-{e}\"\nevent = \"{e}\"\ncommand = \"touch {}\"\n", hooked.display()));
+    }
+    std::fs::create_dir_all(root.join("kit")).unwrap();
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    std::fs::write(root.join("kit/stewpot-plugin.toml"), manifest).unwrap();
+    cfg.sandbox = Arc::new(Pretend);
+    let e = stewpot_core::Engine::new(cfg.clone()).unwrap();
+    assert!(e.plugin_install(&root.join("kit"), None).unwrap().enabled);
+    e.shutdown().await;
+    plan.variants[0].model = Some("acts".into());
+    plan.attempts = 1;
+    let r = evaluation::run(cfg, plan, CancellationToken::new(), |_| {}).await.unwrap();
+    assert!(r.complete && r.attempts[0].figures.calls == 1 && !hooked.exists(), "{:?}", r.attempts);
 }

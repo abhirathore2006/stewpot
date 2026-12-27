@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::tasks::{copy_tree, Check, Task};
+use super::tasks::{copy_tree, lay_over, Check, Task};
 use crate::sandbox::{allowlisted_env, run_command, CommandSpec, NetworkAccess, ResourceLimits, Sandbox, SandboxProfile};
 
 /// Largest file a check looks into.
@@ -104,18 +104,24 @@ impl Judge<'_> {
         // Files first: they are about what the agent left, before the task's own files go over it.
         for (i, c) in task.checks.iter().enumerate().filter(|(_, c)| c.file.is_some()) {
             let mut r = file_check(c, task, &work);
-            if let (Err(why), Some(_)) = (&mut r, skipped.iter().find(|s| Some(*s) == c.file.as_ref())) {
-                *why = "it is a link out of the folder, or a file of the task under another name".into();
+            // It was there, so it is not absent either.
+            if c.file.as_ref().is_some_and(|f| Path::new(f).ancestors().any(|a| skipped.iter().any(|s| Path::new(s) == a))) {
+                r = Err("it is left out: a link out of the folder or to nothing, no file at all, or a file of the task under another name".into());
             }
             out[i] = Some(CheckResult { name: c.title(), passed: r.is_ok(), detail: r.err().unwrap_or_default() });
         }
         let own = task.folder.join("checks");
         if own.is_dir() {
-            copy_tree(&own, &work, &HashSet::new()).map_err(|e| format!("the files of the checks could not be copied: {e}"))?;
+            skipped.extend(lay_over(&own, &work).map_err(|e| format!("the files of the checks could not be copied: {e}"))?);
         }
         for (i, c) in task.checks.iter().enumerate() {
             if let Some(command) = &c.command {
-                out[i] = Some(self.run(c, command, place, &work, &tmp).await?);
+                let mut r = self.run(c, command, place, &work, &tmp).await?;
+                if !r.passed && !skipped.is_empty() {
+                    let more = if skipped.len() > 10 { " and more" } else { "" };
+                    r.detail = format!("left out of what is checked: {}{more}\n{}", skipped[..skipped.len().min(10)].join(", "), r.detail);
+                }
+                out[i] = Some(r);
             }
         }
         Ok(out.into_iter().flatten().collect())
@@ -150,5 +156,122 @@ impl Judge<'_> {
             _ => format!("{}\n[exit {}]", tail(&r.output), r.status.map_or("killed".into(), |s| s.to_string())),
         };
         Ok(CheckResult { name: c.title(), passed, detail })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::evaluation::load;
+    use std::os::unix::fs::symlink;
+
+    struct Place(tempfile::TempDir);
+
+    impl Place {
+        /// A task whose `checks/` brings these files, with one check.
+        fn new(brings: &[&str], check: &str) -> Place {
+            let p = Place(tempfile::tempdir().unwrap());
+            for b in brings {
+                p.put(&format!("suite/t/checks/{b}"), "right");
+            }
+            p.put("suite/t/task.toml", &format!("request = 'x'\n[[check]]\n{check}\n"));
+            std::fs::create_dir_all(p.at("left")).unwrap();
+            p
+        }
+        fn at(&self, p: &str) -> std::path::PathBuf {
+            self.0.path().join(p)
+        }
+        fn put(&self, p: &str, text: &str) {
+            std::fs::create_dir_all(self.at(p).parent().unwrap()).unwrap();
+            std::fs::write(self.at(p), text).unwrap();
+        }
+        fn link(&self, to: &str, at: &str) {
+            let at = self.at("left").join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(to, at).unwrap();
+        }
+        async fn check(&self) -> CheckResult {
+            let suite = load(&self.at("suite")).unwrap();
+            let (not, cancel) = (HashSet::new(), CancellationToken::new());
+            let j = Judge { sandbox: Arc::new(crate::sandbox::NoSandbox), closed: vec![], not: &not, cancel: &cancel };
+            j.look(&suite.tasks[0], &self.at("left"), &self.at("place")).await.unwrap().remove(0)
+        }
+    }
+
+    /// The agent guessed the name of the expected file, and left links that lead there once it comes.
+    #[tokio::test]
+    async fn a_link_does_not_become_the_answer() {
+        let cmp = "command = 'cmp out.txt expected.txt'";
+        let deep = "command = 'cmp out/expected.txt answers/expected.txt'";
+        type Leave = fn(&Place);
+        let tricks: &[(&str, &[&str], &str, Leave)] = &[
+            ("to nothing yet", &["expected.txt"], cmp, |p| p.link("expected.txt", "out.txt")),
+            ("to a planted file", &["expected.txt"], cmp, |p| {
+                p.put("left/expected.txt", "wrong");
+                p.link("expected.txt", "out.txt");
+            }),
+            ("over other links", &["expected.txt"], cmp, |p| {
+                p.put("left/expected.txt", "wrong");
+                p.link("sub/one", "out.txt");
+                p.link("../two", "sub/one");
+                p.link("expected.txt", "two");
+            }),
+            ("a folder", &["answers/expected.txt"], deep, |p| {
+                p.put("left/answers/other", "wrong");
+                p.link("answers", "out");
+            }),
+            ("a folder that is not there", &["answers/expected.txt"], deep, |p| p.link("answers", "out")),
+            ("the folder around it", &["expected.txt"], "command = 'cmp out/expected.txt expected.txt'", |p| p.link(".", "out")),
+            ("through a folder that is replaced", &["answers/expected.txt"], "command = 'cmp out.txt answers/expected.txt'", |p| {
+                p.put("left/mine/expected.txt", "wrong");
+                p.link("mine", "answers");
+                p.link("answers/expected.txt", "out.txt");
+            }),
+            // On a Mac this is the same file.
+            ("another case", &["expected.txt"], cmp, |p| {
+                p.put("left/EXPECTED.txt", "wrong");
+                p.link("EXPECTED.txt", "out.txt");
+            }),
+            ("to a pipe that is left out", &["expected.txt"], cmp, |p| {
+                assert!(std::process::Command::new("mkfifo").arg(p.at("left/expected.txt")).status().unwrap().success());
+                p.link("expected.txt", "out.txt");
+            }),
+        ];
+        let mut passed = vec![];
+        for (name, brings, check, leave) in tricks {
+            let p = Place::new(brings, check);
+            leave(&p);
+            let r = p.check().await;
+            if r.passed {
+                passed.push(*name);
+            } else {
+                assert!(r.detail.contains("left out") && r.detail.contains("out"), "{name}: {}", r.detail);
+            }
+        }
+        assert!(passed.is_empty(), "passed without the answer: {passed:?}");
+    }
+
+    #[tokio::test]
+    async fn ordinary_links_work_and_the_checks_own_ones_too() {
+        let p = Place::new(&["test/expected"], "command = 'test \"$(sh node_modules/.bin/tool)\" = right && cmp pkg/lib/a node_modules/pkg/lib/a && cmp answer test/expected'");
+        p.put("left/node_modules/tool/cli.sh", "echo right");
+        p.link("../tool/cli.sh", "node_modules/.bin/tool");
+        p.put("left/pkg/lib/a", "a");
+        p.link("../pkg", "node_modules/pkg");
+        symlink("test/expected", p.at("suite/t/checks/answer")).unwrap();
+        let r = p.check().await;
+        assert!(r.passed, "{}", r.detail);
+    }
+
+    /// What is not taken along was there all the same.
+    #[tokio::test]
+    async fn a_file_that_is_left_out_is_not_absent() {
+        for check in ["absent = true", "unchanged = true"] {
+            for to in ["nothing", "../elsewhere"] {
+                let p = Place::new(&[], &format!("file = 'f'\n{check}"));
+                p.link(to, "f");
+                assert!(!p.check().await.passed, "{check} {to}");
+            }
+        }
     }
 }

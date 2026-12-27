@@ -80,6 +80,9 @@ are shown before the first model is called. An attempt only begins when what is 
 cut off, so each attempt can go over by one. **If Stewpot does not know the price of a model, limits in dollars do nothing for it**;
 those on tokens and minutes do. The results say "cost unknown" then.
 
+The model that reviews calls in auto mode and the one that shortens long conversations count too, and so do attempts that end in an
+error or are stopped. Not known is only what a call cost that was cut off in the middle.
+
 Every task gets its first attempt before any gets its second. Ctrl-C stops the agents and keeps the results so far.
 
 ## Reading the results
@@ -121,7 +124,9 @@ compare, the more often one of them looks worse by chance.
   folders of other attempts are closed to it, for its file tools and for commands in the sandbox. Without a working sandbox nothing
   runs.
 - **Change them.** Checks run after its session has ended, on a copy it never had access to. `checks/` goes over that copy, so files
-  it planted under these names are gone. Links out of its folder do not count as files.
+  it planted under these names are gone. A link is left out when it really leads out of the folder or to nothing, and also when it leads
+  to something that `checks/` brings, or to a folder with that in it. So no link turns into the answer once it is there. Other
+  links work. If a check fails, the result names what was left out.
 - **Reach anything.** Commands have no network, neither the agent's nor those of the checks.
 
 A folder with tasks runs commands on your computer and spends your money, so it has to be [trusted](threat-model.md) first.

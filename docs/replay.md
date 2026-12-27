@@ -23,7 +23,7 @@ replay is one try: the same model can do something else the next time. To know w
 | Everything else: MCP servers, messages, schedules, memory, subagents, skills, artifacts, tools of clients and plugins | From the record | From the record |
 
 What comes from the record never runs. There is no option to change that, so a replay sends no message twice, makes no second
-schedule and calls no server. Hooks do not run, and commands get no [credentials](credentials.md). If the sandbox does not work on
+schedule and calls no server. Hooks do not run, nor does anything of a plugin, and commands get no [credentials](credentials.md). If the sandbox does not work on
 the computer, only `--record-only` does.
 
 A call gets the recorded result when tool and input are the same. Equal calls get their results in the recorded order. When they
@@ -51,7 +51,7 @@ work on files, and little about work with servers.
 Before anything is sent, `stewpot replay` says what the recorded run took and where this one stops: at one US dollar and at a million
 tokens, or at three times the recorded tokens if that is more. `--max-cost` and `--max-tokens` change that. A call to a model that
 has begun is not cut off, so one call can go over. If Stewpot does not know the price of the model, only the limit on tokens holds.
-In auto mode the reviewer costs extra.
+What the reviewer of auto mode costs counts toward both.
 
 Ctrl-C stops the turn, and you still get the report on what was done.
 

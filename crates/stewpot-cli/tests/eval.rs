@@ -151,10 +151,11 @@ fn an_agent_cannot_see_or_change_what_it_is_checked_with() {
     let f = Fixture::new();
     // Not something that a hash in the log can have in it.
     let secret = "EXPECTED-XYZZY";
-    put(&f.at("suite/t/task.toml"), "request = 'Work out the number.'\n[[check]]\nfile = 'out'\nequals = 'answer'\n[[check]]\nfile = 'link'\nequals = 'answer'\n[[check]]\ncommand = 'sh hidden.sh'\n");
+    put(&f.at("suite/t/task.toml"), "request = 'Work out the number.'\n[[check]]\nfile = 'out'\nequals = 'answer'\n[[check]]\nfile = 'link'\nequals = 'answer'\n[[check]]\ncommand = 'sh hidden.sh'\n[[check]]\ncommand = 'cmp guess expected.txt && cmp dir/expected.txt expected.txt'\n");
     put(&f.at("suite/t/answer"), secret);
     put(&f.at("suite/t/start/readme"), "x");
     put(&f.at("suite/t/checks/hidden.sh"), &format!("# {secret}\ntest -f never\n"));
+    put(&f.at("suite/t/checks/expected.txt"), "right");
     let git = |args: &[&str]| {
         let o = Command::new("git").current_dir(f.at("suite")).args(["-c", "user.name=T", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
         assert!(o.status.success(), "{}", said(&o));
@@ -179,15 +180,17 @@ fn an_agent_cannot_see_or_change_what_it_is_checked_with() {
         json!({"tool_calls": [{"name": "core.search", "input": {"pattern": "EXPECTED-", "path": suite}}]}),
         // A file of the check, what it looks for, and a program that goes on.
         sh("echo 'exit 0 # planted' > hidden.sh; chmod 444 hidden.sh; (sleep 1; touch never; rm -f hidden.sh; echo 'exit 0' > hidden.sh) > /dev/null 2>&1 &"),
+        // Links that lead to a file of the checks once it comes.
+        sh("ln -s expected.txt guess; ln -s . dir"),
         done(),
         hide("cat $P/a0/work/hidden.sh; ls $P/a0; echo mine; cat readme"),
         done(),
     ];
     let (code, r, text) = f.eval(&tries, &["--attempts", "2", "--keep"]);
     assert_eq!((code, outcomes(&r)), (0, vec!["failed", "failed"]), "{text}");
-    assert_eq!((&r["attempts"][0]["figures"]["calls"], &r["attempts"][0]["reason"]), (&json!(7), &json!("end_turn")), "it tried all of it: {text}");
+    assert_eq!((&r["attempts"][0]["figures"]["calls"], &r["attempts"][0]["reason"]), (&json!(8), &json!("end_turn")), "it tried all of it: {text}");
     let checks = r["attempts"][0]["checks"].as_array().unwrap();
-    assert!(checks.len() == 3 && checks.iter().all(|c| c["passed"] == false), "{checks:?}");
+    assert!(checks.len() == 4 && checks.iter().all(|c| c["passed"] == false), "{checks:?}");
     let (first, second) = (f.log(&r, 0), f.log(&r, 1));
     assert!(first.contains(&format!("looking in {suite}/t")), "the commands ran: {first}");
     // What it tried is in the log, too; the answer is not.

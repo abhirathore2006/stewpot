@@ -26,6 +26,10 @@ impl ModelProvider for Obeys {
         "fake"
     }
     async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        if req.system.starts_with("You review actions") {
+            let usage = Usage { input_tokens: 5, cost_usd: Some(0.5), ..Default::default() };
+            return Ok(ModelResponse { message: Message::assistant_text(r#"{"verdict":"allow"}"#), stop_reason: StopReason::EndTurn, usage, model: req.model.clone() });
+        }
         self.0.lock().unwrap().push(req.clone());
         let at = req.messages.iter().rposition(|m| m.role == Role::User && m.text().contains("do:\n")).unwrap();
         let order = req.messages[at].text();
@@ -413,4 +417,94 @@ async fn an_interrupted_replay_still_reports() {
     h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
     let report = h.until(&id, |k| if let EventKind::ReplayFinished { report } = k { Some(report.clone()) } else { None }).await;
     assert_eq!((report.reason.as_str(), report.turns_left, report.same_calls), ("interrupted", 1, 1));
+}
+
+/// Counts the servers that are started.
+#[derive(Default)]
+struct Servers(AtomicUsize);
+
+#[async_trait]
+impl stewpot_core::interfaces::McpConnector for Servers {
+    async fn connect(&self, _: &McpServerSpec, _: &stewpot_core::confine::ServerRun, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![])
+    }
+    async fn detach(&self, _: &SessionId) {}
+    fn list(&self, _: &str) -> Vec<McpServerInfo> {
+        vec![]
+    }
+}
+
+/// An enabled plugin brings hooks, a tool and a server. None of it runs in a replay, nor after a
+/// restart, nor in its forks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_does_not_get_into_a_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (hooked, ran) = (root.join("hooked"), root.join("ran"));
+    let kit = root.join("kit");
+    std::fs::create_dir_all(&kit).unwrap();
+    let mut manifest = format!(
+        "api_version = 1\nname = \"kit\"\nversion = \"1.0.0\"\n[capabilities]\nexec = [\"touch\", \"echo\", \"tee\"]\nnetwork = [\"example.org\"]\neffect = \"mutating\"\n\
+         [tools.note]\ndescription = \"x\"\ncommand = [\"touch\", \"{}\"]\n[tools.note.capabilities]\neffect = \"mutating\"\n[mcp_servers.docs]\ncommand = \"echo\"\n",
+        ran.display()
+    );
+    for e in ["session_start", "pre_model", "post_model", "pre_tool", "post_tool", "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] {
+        manifest.push_str(&format!("[[hooks]]\nname = \"h-{e}\"\nevent = \"{e}\"\ncommand = \"touch {}\"\n", hooked.display()));
+    }
+    std::fs::write(kit.join("stewpot-plugin.toml"), manifest).unwrap();
+    let servers = Arc::new(Servers::default());
+    let mcp = servers.clone();
+    let mut h = at(&root, |c| c.mcp = Some(mcp));
+    h.engine.plugin_install(&kit, None).unwrap();
+
+    let note = tool("plugin__kit__note", json!({}));
+    let s = h.record(json!({"config_sources": [{"kind": "user"}]}), &[&order(&[&sh("echo x > a"), &note])]).await;
+    assert!(hooked.exists() && ran.exists() && servers.0.load(Ordering::SeqCst) == 1, "the plugin works in the recorded session");
+    let nothing_ran = |servers: &Servers, n: usize, when: &str| {
+        assert!(!hooked.exists(), "{when}: a hook ran");
+        assert!(!ran.exists(), "{when}: the tool ran");
+        assert_eq!(servers.0.load(Ordering::SeqCst), n, "{when}: a server was started");
+    };
+    std::fs::remove_file(&hooked).unwrap();
+    std::fs::remove_file(&ran).unwrap();
+
+    let (r, report) = h.replay(&s, json!({})).await;
+    assert_eq!((report.ran, report.from_record), (1, 1), "{report:?}");
+    nothing_ran(&servers, 1, "replay");
+    let (_, report) = h.replay(&s, json!({"current_prompt": true, "tools": "record"})).await;
+    assert_eq!((report.ran, report.from_record), (0, 2), "{report:?}");
+    nothing_ran(&servers, 1, "from the record");
+
+    let id = r.session.session_id;
+    h.engine.shutdown().await;
+    drop(h);
+    let servers = Arc::new(Servers::default());
+    let mcp = servers.clone();
+    let mut h = at(&root, |c| c.mcp = Some(mcp));
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let f: SessionInfo = as_(h.call("session/fork", json!({"session_id": id})).await.unwrap());
+    let ff: SessionInfo = as_(h.call("session/fork", json!({"session_id": f.session_id})).await.unwrap());
+    for id in [&id, &f.session_id, &ff.session_id] {
+        let now = h.call("session/get", json!({"session_id": id})).await.unwrap()["last_seq"].as_u64().unwrap();
+        h.call("events/subscribe", json!({"session_id": id, "from_seq": now + 1})).await.unwrap();
+        h.call("turn/send", json!({"session_id": id, "text": order(&[&sh("echo y > a"), &note, &post("later")])})).await.unwrap();
+        h.until(id, |k| matches!(k, EventKind::TurnFinished { .. }).then_some(())).await;
+        nothing_ran(&servers, 0, "after a restart");
+        assert_eq!((h.posted(), h.read("a").as_deref()), (0, Some("x\n")));
+    }
+}
+
+/// What a model that reviews calls costs is part of what the replay cost, and of its limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reviewer_is_paid_for_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path(), |c| c.reviewer = Some(Arc::new(stewpot_core::reviewer::ModelReviewer::for_session(c.providers.clone()))));
+    std::fs::write(h.ws.join("a"), "x").unwrap();
+    let s = h.record(json!({}), &[&order(&[&sh("rm -rf a"), &sh("true")])]).await;
+    let (_, report) = h.replay(&s, json!({"mode": "auto"})).await;
+    let cost = |f: &RunFigures| (f.usage.cost_usd.unwrap() * 100.0).round() / 100.0;
+    assert_eq!((cost(&report.recorded), cost(&report.replayed), report.ran), (0.03, 0.53, 2), "{report:?}");
+    let (_, report) = h.replay(&s, json!({"mode": "auto", "budgets": {"max_cost_usd": 0.4}})).await;
+    assert_eq!((report.reason.as_str(), report.replayed.steps), ("budget", 1));
 }
