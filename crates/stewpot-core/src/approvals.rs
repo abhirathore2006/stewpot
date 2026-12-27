@@ -198,7 +198,7 @@ pub(crate) async fn preview(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalPr
     look(&s, &r.request_id, |s, f| {
         let was = f.bytes.as_deref().map(String::from_utf8_lossy);
         let mut out = ApprovalPreviewResult {
-            path: s.clean(&f.path.display().to_string()),
+            path: s.clean(&crate::paths::to_policy_path(&f.path)),
             exists: f.bytes.is_some(),
             diff: String::new(),
             problem: None,

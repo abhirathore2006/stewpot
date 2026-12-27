@@ -1196,11 +1196,13 @@ async fn asked(h: &mut H) -> String {
 /// What a person is shown before they allow an edit is what the edit then writes.
 #[tokio::test]
 async fn an_edit_is_shown_as_it_will_be_written() {
+    // Windows has no such names.
+    const NEW: &str = if cfg!(windows) { "sub/img src=x.html" } else { "sub/<img src=x>.html" };
     let odd = "x = 1\rstill the same line\nif user != \"admin\u{202e}\u{2066}// check\u{2069}\":\n\u{200b}<b>&amp;\n";
     for (old, file, input, exists) in [
         ("hello stewpot\n", "README.md", json!({"path": "README.md", "old_string": "hello", "new_string": odd}), true),
         ("a\nb\na\n", "two.txt", json!({"path": "two.txt", "old_string": "a", "new_string": "c", "replace_all": true}), true),
-        ("", "sub/<img src=x>.html", json!({"path": "sub/<img src=x>.html", "new_string": odd}), false),
+        ("", NEW, json!({"path": NEW, "new_string": odd}), false),
     ] {
         let mut h = harness(Scripted::new(vec![call("c1", "core.edit", input)]));
         if exists {
