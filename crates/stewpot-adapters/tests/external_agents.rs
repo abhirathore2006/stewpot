@@ -1402,8 +1402,8 @@ async fn a_subagent_in_the_background_reports_when_it_is_waited_for() {
 
 #[tokio::test]
 async fn it_may_be_silent_while_a_call_runs() {
-    let model = vec![call("c1", "core.shell", json!({"command": "sleep 3"})), Message::assistant_text("Slept.")];
-    let driver = AcpDriver { silence: Duration::from_secs(1), ..Default::default() };
+    let model = vec![call("c1", "core.shell", json!({"command": "sleep 5"})), Message::assistant_text("Slept.")];
+    let driver = AcpDriver { silence: Duration::from_secs(3), ..Default::default() };
     let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
     let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
     p.send(&sid, &task(json!([{"tool": ["agent", {"agent": "dev", "task": "Sleep."}]}]))).await;
