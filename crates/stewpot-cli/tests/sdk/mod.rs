@@ -20,6 +20,7 @@ pub mod calls;
 pub const BINARY: &str = env!("CARGO_BIN_EXE_stewpot");
 
 /// What a call gave: its result as JSON, or a session to go on with.
+#[allow(clippy::large_enum_variant)] // A few at a time, in tests.
 pub enum Got {
     Value(Value),
     Session(Session),
