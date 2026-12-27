@@ -53,7 +53,7 @@ fn names(v: &Value) -> String {
 }
 
 /// Settings that every file adds to.
-const ADDED: [&str; 19] = ["checks", "setup", "lsp_servers", "masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "external_agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+const ADDED: [&str; 20] = ["attachments", "checks", "setup", "lsp_servers", "masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "external_agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
 
 /// Look at the files as a session in `env.workspace` would.
 pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
@@ -148,6 +148,11 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
                     let named = ["patterns", "use", "rule"].into_iter().filter_map(|k| t.get(k)).map(names).filter(|n| !n.is_empty());
                     kinds.chain(named).collect::<Vec<_>>().join(", ")
                 }
+                Some(Value::Table(t)) if key == "attachments" => t.iter().map(|(k, v)| match v {
+                    Value::Array(a) if a.is_empty() => format!("{k} = nothing"),
+                    Value::Table(t) => format!("{k} = {}", t.keys().cloned().collect::<Vec<_>>().join(" and ")),
+                    v => format!("{k} = {}", names(v)),
+                }).collect::<Vec<_>>().join(", "),
                 Some(Value::Table(t)) => t.keys().cloned().collect::<Vec<_>>().join(", "),
                 Some(v) => names(v),
                 None => continue,

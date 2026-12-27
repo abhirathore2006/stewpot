@@ -631,3 +631,38 @@ fn a_commit_shows_every_line_and_looks_at_the_message() {
     assert_eq!(t.exit(), 0, "{}", t.text());
     assert_eq!((git(&["log", "--format=%an %s"]).as_str(), git(&["show", "HEAD:a.py"]).as_str()), ("Ada Add a.py\n", hides));
 }
+
+/// One pixel.
+fn png() -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg==").unwrap()
+}
+
+/// What a terminal sends for a dropped file becomes a file. A path among other words stays text.
+/// Nothing here presses ctrl+v: that would read the clipboard of whoever runs the tests.
+#[test]
+fn a_dropped_file_is_attached() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[attachments.models]\n\"fake/*\" = [\"image\"]\n").unwrap();
+    let shot = dir.path().join("my shot.png");
+    std::fs::write(&shot, png()).unwrap();
+    let path = shot.display().to_string().replace(' ', "\\ ");
+    let mut t = start_in(dir, json!({"steps": [{"text": "a dot"}]}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press(&format!("\x1b[200~{path}\x1b[201~"));
+    t.wait("[Image #1]");
+    t.press("\x7f\x7f");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!t.text().contains("[Image"), "it goes as a whole:\n{}", t.text());
+    t.press("what is this? ");
+    t.press(&format!("\x1b[200~{path}\x1b[201~"));
+    t.wait("what is this? [Image #1]");
+    t.press("\r");
+    let end = t.wait("a dot");
+    assert!(end.contains("❯ what is this? [Image #1]"), "{end}");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    let log = std::fs::read_dir(t.dir.path().join("data/sessions")).unwrap().next().unwrap().unwrap().path().join("events.jsonl");
+    assert!(std::fs::read_to_string(log).unwrap().contains("\"name\":\"my shot.png\""));
+}

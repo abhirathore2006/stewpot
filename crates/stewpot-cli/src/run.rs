@@ -10,9 +10,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use serde_json::{json, Value};
 use stewpot_core::questions::{label, typed};
-use stewpot_protocol::{AfterUntrusted, ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
+use stewpot_protocol::{AfterUntrusted, AttachmentInput, ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
 use tokio::sync::mpsc;
 
+use crate::attach::{Message, Reader};
 use crate::remote::LINK;
 use crate::setup::{Backend, Patience};
 use crate::tui::form::{host_of, in_words, option_name, Reply, NO_SECRETS};
@@ -45,6 +46,9 @@ pub struct TurnOpts {
     /// Print plain lines instead of the full interface, for screen readers and simple terminals.
     #[arg(long)]
     pub plain: bool,
+    /// Send a picture or a PDF along: PNG, JPEG, GIF, WebP or PDF. May be repeated.
+    #[arg(long = "file", short = 'f', visible_alias = "image", visible_short_alias = 'i', value_name = "PATH")]
+    pub files: Vec<PathBuf>,
 }
 
 impl TurnOpts {
@@ -56,6 +60,13 @@ impl TurnOpts {
 
     fn patience(&self) -> Patience {
         if self.full() { Patience::Watching } else { Patience::Waiting }
+    }
+
+    /// Read the files, before anything is started. `folder`: the project, if it is on this computer.
+    fn read_files(&self, common: &Common, folder: Option<&str>) -> Result<(Reader, Vec<AttachmentInput>)> {
+        let reader = Reader::new(common, folder)?;
+        let files = reader.read_all(&self.files)?;
+        Ok((reader, files))
     }
 
     fn schema(&self) -> Result<Option<Value>> {
@@ -324,8 +335,9 @@ impl Client {
     }
 
     /// Send one turn and render it. Returns how it ended.
-    async fn turn(&mut self, text: &str, opts: &TurnOpts) -> Result<String> {
-        let mut p = json!({"session_id": self.session, "text": text});
+    async fn turn(&mut self, m: Message, opts: &TurnOpts) -> Result<String> {
+        let mut p = json!({"session_id": self.session});
+        m.into_params(&mut p);
         if let Some(schema) = opts.schema()? {
             p["output_schema"] = schema;
         }
@@ -677,11 +689,14 @@ impl Client {
                 *at_line_start = text.ends_with('\n');
                 streamed.push_str(text);
             }
-            EventKind::TurnStarted { .. } => {
+            EventKind::TurnStarted { attachments, .. } => {
                 // A restart cut an answer short, and it is written anew.
                 if !std::mem::take(streamed).is_empty() {
                     println!();
                     *at_line_start = true;
+                }
+                for a in attachments {
+                    a.notes.iter().for_each(|n| eprintln!("{}", t.dim(&clean(&format!("{}: {n}", a.name)))));
                 }
             }
             EventKind::ModelMessage { message, .. } => {
@@ -761,14 +776,18 @@ impl Client {
         }
     }
 
-    /// The interactive loop.
-    async fn repl(&mut self, opts: &TurnOpts) -> Result<ExitCode> {
+    /// The interactive loop. `files` go with the first message.
+    async fn repl(&mut self, opts: &TurnOpts, reader: &Reader, mut files: Vec<AttachmentInput>) -> Result<ExitCode> {
         eprintln!(
             "{} {}",
             self.term.ember("stewpot"),
-            self.term.dim(&format!("session {} · /mode <m> · /exit", self.session))
+            self.term.dim(&format!("session {} · /mode <m> · /attach <file> · /exit", self.session))
         );
         loop {
+            if !files.is_empty() {
+                let names: Vec<String> = files.iter().map(|f| clean(f.name.as_deref().unwrap_or("a file"))).collect();
+                eprintln!("{}", self.term.dim(&format!("goes with your next message: {} (/attach none takes them out)", names.join(", "))));
+            }
             eprint!("{} ", self.term.ember("›"));
             let _ = std::io::stderr().flush();
             let Some(line) = self.input().recv().await else { return Ok(ExitCode::SUCCESS) };
@@ -789,7 +808,17 @@ impl Client {
                 }
                 continue;
             }
-            if let Err(e) = self.turn(&line, opts).await {
+            if let Some(path) = line.strip_prefix("/attach ").map(str::trim) {
+                let there = crate::attach::dropped(path, dirs::home_dir().as_deref()).unwrap_or_else(|| vec![path.into()]);
+                match reader.read_all(&there) {
+                    _ if path == "none" => files.clear(),
+                    Ok(f) => files.extend(f),
+                    Err(e) => eprintln!("{}", self.term.red(&e.to_string())),
+                }
+                continue;
+            }
+            let m = Message { text: line, files: std::mem::take(&mut files) };
+            if let Err(e) = self.turn(m, opts).await {
                 eprintln!("{}", self.term.red(&e.to_string()));
             }
         }
@@ -804,7 +833,7 @@ fn exit_for(reason: &str) -> ExitCode {
     }
 }
 
-async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, opts: TurnOpts, (reader, files): (Reader, Vec<AttachmentInput>)) -> Result<ExitCode> {
     if let Some(turn) = running {
         let reason = c.follow(&turn, &opts).await?;
         if !std::io::stdin().is_terminal() {
@@ -812,21 +841,21 @@ async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, o
         }
     }
     let code = match prompt {
-        Some(p) => {
-            let reason = c.turn(&p, &opts).await?;
+        Some(text) => {
+            let reason = c.turn(Message { text, files }, &opts).await?;
             exit_for(&reason)
         }
         None => {
             if !std::io::stdin().is_terminal() {
                 let mut text = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && files.is_empty() {
                     bail!("no prompt given");
                 }
-                let reason = c.turn(text.trim(), &opts).await?;
+                let reason = c.turn(Message { text: text.trim().into(), files }, &opts).await?;
                 exit_for(&reason)
             } else {
-                c.repl(&opts).await?
+                c.repl(&opts, &reader, files).await?
             }
         }
     };
@@ -890,6 +919,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     }
     let (backend, rx) = Backend::open(common, a.opts.patience()).await?;
     let workspace = backend.folder(a.workspace.as_deref())?;
+    let files = a.opts.read_files(common, backend.remote().is_none().then_some(workspace.as_str()))?;
     let mut sources: Vec<Value> = if a.no_config { vec![] } else { vec![json!({"kind": "user"}), json!({"kind": "project"})] };
     for eco in &a.imports {
         sources.push(json!({"kind": "import", "ecosystem": eco}));
@@ -948,7 +978,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
     let copy = Told::new(&info);
     if a.opts.full() {
-        return copy.after(full(backend, rx, info, prompt, a.opts, false).await);
+        return copy.after(full(backend, rx, info, prompt, a.opts, false, files).await);
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     let mut c = Client { backend, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
@@ -957,14 +987,14 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     if !a.opts.json {
         drain_startup(&mut c).await;
     }
-    copy.after(drive(c, prompt, None, a.opts).await)
+    copy.after(drive(c, prompt, None, a.opts, files).await)
 }
 
 /// The full interface: for one turn when there is a prompt, else until the user leaves.
-async fn full(backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
+async fn full(backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool, (reader, files): (Reader, Vec<AttachmentInput>)) -> Result<ExitCode> {
     let session = serde_json::from_value(info)?;
     let output_schema = opts.schema()?;
-    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed }).await
+    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, files, reader, approve_all: opts.approve_all, output_schema, resumed }).await
 }
 
 async fn drain_startup(c: &mut Client) {
@@ -1036,9 +1066,10 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
             if e.to_string().contains("event log corrupt") { anyhow!("{e}\nContinue from the part before the damage with: stewpot resume {id} --salvage") } else { e }
         })?
     };
+    let files = opts.read_files(common, backend.remote().is_none().then(|| info["workspace"].as_str()).flatten())?;
     let copy = Told::new(&info);
     if opts.full() {
-        return copy.after(full(backend, rx, info, prompt, opts, true).await);
+        return copy.after(full(backend, rx, info, prompt, opts, true, files).await);
     }
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
     let log = call("events/read", json!({"session_id": id})).await?;
@@ -1056,11 +1087,15 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
     let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
-    copy.after(drive(c, prompt, running.map(|r| r.0), opts).await)
+    copy.after(drive(c, prompt, running.map(|r| r.0), opts, files).await)
 }
 
 /// `stewpot review send`: give a session the comments that wait, and show the turn that reads them.
 pub async fn send_review(common: &Common, session: String, text: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+    if !opts.files.is_empty() {
+        bail!("files cannot go with a review; send them with a message, such as: stewpot resume {session} --file shot.png \"...\"");
+    }
+    let files = opts.read_files(common, None)?;
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let id = find(&backend, session).await?;
     let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
@@ -1073,7 +1108,7 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
         eprintln!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len));
     }
     if opts.full() {
-        return Told::new(&info).after(full(c.backend, c.rx, info, None, opts, true).await);
+        return Told::new(&info).after(full(c.backend, c.rx, info, None, opts, true, files).await);
     }
     c.call("events/subscribe", json!({"session_id": id, "from_seq": events.last().map_or(0, |e| e.seq) + 1})).await?;
     let turn = match running {

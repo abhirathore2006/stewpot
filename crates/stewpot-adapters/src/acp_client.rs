@@ -576,6 +576,9 @@ struct Talk {
     /// Ends the task that writes to it, and with that its standard input.
     hang_up: CancellationToken,
     driver: AcpDriver,
+    /// It said that it takes pictures, and those that go with what it is told next.
+    sees: std::sync::atomic::AtomicBool,
+    pictures: Mutex<Vec<(String, String)>>,
 }
 
 impl Drop for Talk {
@@ -614,7 +617,10 @@ impl ExternalTalk for Talk {
         let _guard = TurnGuard(p);
         p.messages.store(0, Ordering::SeqCst);
         *lock(&p.heard) = Instant::now();
-        let mut answer = p.ask(method::SESSION_PROMPT, json!({field::SESSION_ID: session, "prompt": [{"type": "text", "text": text}]}));
+        let pictures = std::mem::take(&mut *lock(&self.pictures));
+        let pictures = pictures.into_iter().map(|(kind, data)| json!({"type": "image", "mimeType": kind, "data": data}));
+        let prompt: Vec<Value> = std::iter::once(json!({"type": "text", "text": text})).chain(pictures).collect();
+        let mut answer = p.ask(method::SESSION_PROMPT, json!({field::SESSION_ID: session, "prompt": prompt}));
         let mut look = tokio::time::interval(Duration::from_millis(250));
         let mut stopped: Option<Instant> = None;
         let answer = loop {
@@ -653,6 +659,14 @@ impl ExternalTalk for Talk {
             Some(stop::REFUSAL) => ExternalEnd::Declined,
             _ => return Err("it ended its turn without a reason that ACP knows".into()),
         })
+    }
+
+    fn takes_pictures(&self) -> bool {
+        self.sees.load(Ordering::SeqCst)
+    }
+
+    fn attach(&self, pictures: Vec<(String, String)>) {
+        *lock(&self.pictures) = pictures;
     }
 
     fn is_open(&self) -> bool {
@@ -737,7 +751,7 @@ impl ExternalDriver for AcpDriver {
             heard: Mutex::new(Instant::now()),
             closed: watch::Sender::new(None),
         });
-        let talk = Talk { peer: peer.clone(), child: tokio::sync::Mutex::new(Some(child)), pid, hang_up: hang_up.clone(), driver: *self };
+        let talk = Talk { peer: peer.clone(), child: tokio::sync::Mutex::new(Some(child)), pid, hang_up: hang_up.clone(), driver: *self, sees: Default::default(), pictures: Mutex::default() };
 
         tokio::spawn(async move {
             let write = async {
@@ -813,6 +827,7 @@ impl ExternalDriver for AcpDriver {
             if r["protocolVersion"] != ACP_PROTOCOL_VERSION {
                 return Err(format!("it speaks ACP version {}, and Stewpot version {ACP_PROTOCOL_VERSION}", cut(&r["protocolVersion"].to_string(), 40)));
             }
+            talk.sees.store(r["agentCapabilities"]["promptCapabilities"]["image"] == true, Ordering::SeqCst);
             let r = peer.call(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}), self.opening).await?;
             if !peer.ours(&r) {
                 return Err("it opened a session without an ID".into());

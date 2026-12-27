@@ -26,6 +26,7 @@ from .client import (
     Stewpot,
     ToolCall,
     TurnResult,
+    attachment,
     clean_env,
     tool,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "TransportError",
     "TurnResult",
     "WebSocketTransport",
+    "attachment",
     "clean_env",
     "fold_messages",
     "testing",

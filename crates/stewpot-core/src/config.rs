@@ -581,6 +581,9 @@ pub struct ConfigFile {
     /// Which providers, models and MCP servers may be used. Counts in the administrator's file only.
     #[serde(default)]
     pub approved: crate::reach::ApprovedToml,
+    /// Pictures and PDFs that go with a message.
+    #[serde(default)]
+    pub attachments: crate::attachments::AttachmentsToml,
     /// What users may not change. Counts in the administrator's file only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin: Option<crate::admin::AdminToml>,
@@ -688,6 +691,8 @@ pub struct LoadedConfig {
     pub masking: Rules,
     /// Checks of what goes in and out.
     pub guardrails: Guards,
+    /// What may be attached to a message.
+    pub attachments: crate::attachments::Rules,
     /// The project's own checks.
     pub checks: crate::checks::Checks,
     /// Commands that prepare a new copy of the project.
@@ -882,6 +887,7 @@ impl Loader<'_> {
             }
             // They only make things stricter, so all that were read count.
             out.guardrails = rest.guardrails;
+            out.attachments = rest.attachments;
             // Checks run programs, so only those come along that the administrator insists on.
             rest.checks.only(|name| self.admin.locked(&format!("checks.{name}")));
             out.checks = rest.checks;
@@ -1026,6 +1032,12 @@ impl Loader<'_> {
                 }
                 Err(why) if weak => out.skipped.push(item("guardrails", "guardrails", origin, Some(why))),
                 Err(why) => _ = out.unsafe_config.get_or_insert(format!("{}: {why}", path.display())),
+            }
+        }
+        if cfg.attachments != Default::default() {
+            match out.attachments.add(&cfg.attachments, weak) {
+                Some(why) => out.skipped.push(item("attachments", "models", origin, Some(why.into()))),
+                None => out.items.push(item("attachments", "attachments", origin, None)),
             }
         }
         if cfg.masking != MaskingSpec::default() {

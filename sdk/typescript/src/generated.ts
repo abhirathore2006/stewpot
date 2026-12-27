@@ -288,6 +288,54 @@ export interface ArtifactVersion {
   agent?: string | null;
 }
 
+/** A file that went with a message. The content is kept with the session; `attachment/read` has it. */
+export interface Attachment {
+  /** SHA-256 of the content that is kept, in hex. */
+  id: string;
+  /** Its name. */
+  name: string;
+  /** What the content is: `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `application/pdf`. */
+  media_type: string;
+  /** Bytes. */
+  size: number;
+  /** Height of a picture, in pixels. */
+  height?: number | null;
+  /** What the user should know, such as that a part of the text could not be read. */
+  notes?: string[];
+  /** Pages of a PDF. */
+  pages?: number | null;
+  /** SHA-256 of the text of a PDF, which is kept next to it. It is `id` itself when only the masked text is kept. */
+  text?: string | null;
+  /** Bytes of that text. */
+  text_size?: number | null;
+  /** Width of a picture, in pixels. */
+  width?: number | null;
+}
+
+/** A file that a client sends with a message. What it is, the server finds out from its content. */
+export interface AttachmentInput {
+  /** The content: PNG, JPEG, GIF, WebP or PDF, in base64. */
+  data: string;
+  /** A name to show, such as `shot.png`. Not a path. */
+  name?: string | null;
+}
+
+/** `attachment/read` parameters. */
+export interface AttachmentReadParams {
+  /** Session. */
+  session_id: SessionId;
+  /** `id` of the attachment. */
+  id: string;
+}
+
+/** `attachment/read` result. */
+export interface AttachmentReadResult {
+  /** The file, as in the event of its message. */
+  info: Attachment;
+  /** Its content, in base64. */
+  data: string;
+}
+
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
 export interface Budgets {
   /** Estimated cost in US dollars. */
@@ -514,13 +562,36 @@ export interface ContentBlockImage {
   data: string;
 }
 
+/** A PDF, base64-encoded. */
+export interface ContentBlockDocument {
+  type: "document";
+  /** Its name. */
+  name: string;
+  /** Base64 data. */
+  data: string;
+}
+
+/**
+ * A file that is kept with the session. It is filled in for the model that is asked, so a
+ * provider never sees one.
+ */
+export interface ContentBlockAttached {
+  type: "attached";
+  /** Which. */
+  attachment: Attachment;
+  /** Its number in the message, as in `[Image #1]`. */
+  number: number;
+}
+
 /** One block of a message. */
 export type ContentBlock =
   | ContentBlockText
   | ContentBlockToolUse
   | ContentBlockToolResult
   | ContentBlockThinking
-  | ContentBlockImage;
+  | ContentBlockImage
+  | ContentBlockDocument
+  | ContentBlockAttached;
 
 /** `copy/apply` parameters. */
 export interface CopyApplyParams {
@@ -791,6 +862,8 @@ export interface EventTurnStarted extends EventBase {
   type: "turn.started";
   /** The message text. */
   text: string;
+  /** Pictures and PDFs that go with it (ATT-1). */
+  attachments?: Attachment[];
   /**
    * The key the client sent the turn with, so that it is recognised if it is sent again,
    * also after a restart (PROTO-12).
@@ -808,6 +881,8 @@ export interface EventInputAdded extends EventBase {
   type: "input.added";
   /** The text, as shown to the model. */
   text: string;
+  /** Pictures and PDFs that go with it (ATT-1). */
+  attachments?: Attachment[];
 }
 
 /** A turn ended. */
@@ -3409,6 +3484,8 @@ export interface TurnSendParams {
   session_id: SessionId;
   /** User message. */
   text: string;
+  /** Pictures and PDFs that go with it (ATT-1). */
+  attachments?: AttachmentInput[];
   /** Idempotency key (PROTO-12). */
   idempotency_key?: string | null;
   /** JSON Schema the final answer must match (SDK-7). */
@@ -3430,6 +3507,8 @@ export interface TurnSteerParams {
    * running, it starts the next turn.
    */
   text: string;
+  /** Pictures and PDFs that go with it (ATT-1). */
+  attachments?: AttachmentInput[];
 }
 
 /** `untrusted/forget` parameters. */
@@ -3454,7 +3533,8 @@ export type UntrustedKind =
   | "file" // A file changed by a session that had read untrusted content.
   | "session" // Another session that had read untrusted content.
   | "schedule" // A schedule that was set up by a session that had read untrusted content.
-  | "agent"; // All that an external agent says and reports.
+  | "agent" // All that an external agent says and reports.
+  | "attachment"; // A PDF, or with a setting a picture, that the user attached to a message.
 
 /** `untrusted/list` parameters. */
 export interface UntrustedListParams {
@@ -3595,6 +3675,7 @@ export interface Methods {
   "artifact/publish": { params: ArtifactPublishParams & IdempotencyKey; result: ArtifactInfo };
   "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
   "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
+  "attachment/read": { params: AttachmentReadParams; result: AttachmentReadResult };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "copy/apply": { params: CopyApplyParams & IdempotencyKey; result: CopyApplyResult };
@@ -3688,6 +3769,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "artifact/publish": "manage_config",
   "artifact/read": "read_events",
   "artifact/unpublish": "manage_config",
+  "attachment/read": "read_events",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "copy/apply": "answer_approvals",

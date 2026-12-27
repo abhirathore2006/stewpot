@@ -1,0 +1,12 @@
+[package]
+name = "stewpot-media"
+description = "Stewpot's reader for pictures and PDFs that people attach: type, size, hidden data, text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

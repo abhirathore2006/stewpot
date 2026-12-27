@@ -88,6 +88,7 @@ give it a rule with `after_untrusted = true`.
 | A command that reached a host. With open network (`"*"`) or without a sandbox nobody can tell, so every command counts that is not known to stay on this computer | Commands without network |
 | Results of tools that the connected program runs, and of plugin tools that may use the network | Results of Stewpot's own tools, and of hooks |
 | Events that arrive by [webhook](webhooks.md) | What you told Stewpot to do with them |
+| A PDF that you [attach](attachments.md#is-it-trusted): it can hold text that you do not see | A picture that you attach, unless `untrusted = "all"` is set under `[attachments]` |
 | Runs of a [schedule](notifications.md) that an agent proposed after it had read untrusted content | Schedules you made yourself, and those of an agent that had read none |
 | Messages that a program sends without being a session, and everything said by a caller over A2A | What you type, and tasks you put on the list |
 | Skills of plugins and imported ones | Skills in your own folders |

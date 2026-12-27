@@ -184,7 +184,7 @@ async fn events_are_routed_buffered_and_unknown_types_skipped() {
         assert_eq!(e.turn_id.as_deref(), Some("t1"));
         let mut s2 = client.subscribe(&sid, 1).await.unwrap();
         let e = s2.recv().await.unwrap();
-        assert!(matches!(e.kind, EventKind::InputAdded { ref text } if text == "other"));
+        assert!(matches!(e.kind, EventKind::InputAdded { ref text, .. } if text == "other"));
     };
     tokio::join!(server, client_side);
 }
@@ -199,6 +199,7 @@ async fn run_folds_deltas_and_waits_for_turn_finished() {
         core.reply(&req, json!({"subscription": "s"})).await;
         let req = core.expect("turn/send").await;
         assert_eq!(req["params"]["text"], "hello");
+        assert_eq!(req["params"]["attachments"], json!([{"name": "a.png", "data": "AQL/"}]));
         assert_eq!(req["params"]["output_schema"]["type"], "object");
         core.reply(&req, json!({"turn_id": "t1"})).await;
         // An event of an older turn is ignored.
@@ -226,7 +227,7 @@ async fn run_folds_deltas_and_waits_for_turn_finished() {
             .await
             .unwrap();
         assert_eq!(session.id().0, SID);
-        session.run("hello", Some(json!({"type": "object"}))).await.unwrap()
+        session.run_with("hello", vec![stewpot::attachment("a.png", &[1, 2, 255])], Some(json!({"type": "object"}))).await.unwrap()
     };
     let ((), out) = tokio::join!(server, client_side);
     assert_eq!(out.turn_id, "t1");

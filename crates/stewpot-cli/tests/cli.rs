@@ -1347,3 +1347,39 @@ fn the_real_rust_analyzer() {
     assert!(said.contains("error[E0308]") && said.contains("error[E0425]") && !said.contains("does not work"), "{said}");
     assert!(!f.ws().join("Cargo.lock").exists());
 }
+
+/// One pixel.
+fn png() -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg==").unwrap()
+}
+
+/// `--file` reads here, under the rules here, and says why something does not go.
+#[test]
+fn files_go_with_a_run() {
+    let f = Fixture::new(json!({"steps": [{"text": "one"}, {"text": "two"}]}));
+    let data = f.dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = "[[deny]]\nid = \"drafts\"\nmatch = \"read\"\npath = \"**/draft.png\"\n";
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    for n in ["shot.png", "draft.png"] {
+        std::fs::write(f.ws().join(n), png()).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let o = f.cmd().args(["run", "--json"]).args(args).arg("look").current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (ok, _, err) = run(&["--file", "README.md"]);
+    assert!(!ok && err.contains("README.md is ") && err.contains("Stewpot takes PNG"), "{err}");
+    let (ok, _, err) = run(&["-i", "draft.png"]);
+    assert!(!ok && err.contains("the rule drafts closes it to reading"), "{err}");
+    let (ok, _, err) = run(&["--image", "shot.png"]);
+    assert!(!ok && err.contains("fake/fake-model takes no pictures, and shot.png is one"), "{err}");
+
+    std::fs::write(data.join("config.toml"), format!("{config}[attachments.models]\n\"fake/*\" = [\"image\"]\n")).unwrap();
+    let (ok, out, err) = run(&["-f", "shot.png", "--image", "shot.png"]);
+    assert!(ok, "{err}");
+    let events: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let files = events.iter().find(|e| e["type"] == "turn.started").unwrap()["attachments"].as_array().unwrap().clone();
+    assert_eq!(files.iter().map(|a| a["name"].as_str().unwrap()).collect::<Vec<_>>(), ["shot.png", "shot.png"]);
+}

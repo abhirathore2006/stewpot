@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import logging
@@ -26,6 +27,7 @@ from typing import (
 from ._generated import (
     PROTOCOL_VERSION,
     ApprovalDecision,
+    AttachmentInput,
     CapabilityDecl,
     Event,
     EventApprovalRequested,
@@ -215,6 +217,11 @@ async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+def attachment(name: str, content: bytes) -> AttachmentInput:
+    """A picture or a PDF for a message, from its content (ATT-1). The core finds out what it is."""
+    return {"name": name, "data": base64.b64encode(content).decode("ascii")}
+
+
 class Session:
     """A live session: send turns, stream events, answer approvals and tool calls."""
 
@@ -236,14 +243,20 @@ class Session:
         self._ended = False
 
     async def send(
-        self, text: str, *, output_schema: Any = None, idempotency_key: Optional[str] = None
+        self, text: str, *, output_schema: Any = None, idempotency_key: Optional[str] = None,
+        attachments: Optional[Sequence[AttachmentInput]] = None,
     ) -> TurnSendResult:
-        """Start a turn; follow it with :meth:`events`. ``output_schema`` is checked by the core (SDK-7)."""
+        """Start a turn; follow it with :meth:`events`. ``output_schema`` is checked by the core (SDK-7).
+
+        ``attachments`` are pictures and PDFs, made with :func:`attachment` (ATT-1).
+        """
         params: Dict[str, Any] = {"session_id": self.id, "text": text}
         if output_schema is not None:
             params["output_schema"] = output_schema
         if idempotency_key:
             params["idempotency_key"] = idempotency_key
+        if attachments:
+            params["attachments"] = list(attachments)
         return cast(TurnSendResult, await self._client.request("turn/send", params))
 
     def events(self, from_seq: Optional[int] = None) -> EventStream:
@@ -277,12 +290,15 @@ class Session:
         self._spawn(subscribe())
         return stream
 
-    async def run(self, text: str, *, output_schema: Any = None, on_event: Optional[Callable[[Event], Any]] = None) -> TurnResult:
+    async def run(
+        self, text: str, *, output_schema: Any = None, on_event: Optional[Callable[[Event], Any]] = None,
+        attachments: Optional[Sequence[AttachmentInput]] = None,
+    ) -> TurnResult:
         """Send a message and wait for the turn to finish, folding deltas into messages."""
         await self._ensure_live()
         stream = self._attach()
         try:
-            sent = await self.send(text, output_schema=output_schema)
+            sent = await self.send(text, output_schema=output_schema, attachments=attachments)
             turn_id = sent["turn_id"]
             folder = MessageFolder()
             events: List[Event] = []
@@ -355,12 +371,15 @@ class Session:
         """Stop the running turn (PROTO-6)."""
         await self._client.request("turn/interrupt", {"session_id": self.id})
 
-    async def steer(self, text: str) -> None:
+    async def steer(self, text: str, *, attachments: Optional[Sequence[AttachmentInput]] = None) -> None:
         """Queue a message for the next step boundary of the running turn (PROTO-6).
 
         If the turn ends before it is read, it starts the next turn.
         """
-        await self._client.request("turn/steer", {"session_id": self.id, "text": text})
+        params: Dict[str, Any] = {"session_id": self.id, "text": text}
+        if attachments:
+            params["attachments"] = list(attachments)
+        await self._client.request("turn/steer", params)
 
     async def set_mode(self, mode: Mode) -> SessionInfo:
         """Change the permission mode. Loosening needs the change_mode scope (CSEC-9)."""

@@ -269,10 +269,11 @@ impl Replay {
             match &e.kind {
                 // It only went on with calls that had waited.
                 EventKind::TurnStarted { .. } if e.cause.as_deref() == Some(crate::context::WAITED) => {}
-                EventKind::TurnStarted { text, .. } => out.push(Said { text: self.now(text), from: e.provenance, seq: e.seq }),
-                EventKind::InputAdded { text } if !matches!(e.provenance, Provenance::System | Provenance::Hook) => {
+                EventKind::TurnStarted { text, attachments, .. } => out.push(Said { text: self.now(text), files: attachments.clone(), from: e.provenance, seq: e.seq }),
+                EventKind::InputAdded { text, attachments } if !matches!(e.provenance, Provenance::System | Provenance::Hook) => {
                     let Some(last) = out.last_mut() else { continue };
                     last.text = format!("{}\n\n{}", last.text, self.now(text)).trim().to_string();
+                    last.files.extend(attachments.iter().cloned());
                     last.seq = e.seq;
                     if e.provenance.is_untrusted() {
                         last.from = e.provenance;
@@ -281,7 +282,7 @@ impl Replay {
                 _ => {}
             }
         }
-        out.retain(|s| !s.text.trim().is_empty());
+        out.retain(|s| !s.text.trim().is_empty() || !s.files.is_empty());
         out
     }
 }
@@ -289,6 +290,7 @@ impl Replay {
 /// What the model was told in one turn, with what was added while it ran.
 struct Said {
     text: String,
+    files: Vec<stewpot_protocol::Attachment>,
     from: Provenance,
     seq: u64,
 }
@@ -478,7 +480,7 @@ pub(crate) async fn drive(rt: Arc<Runtime>, s: Arc<Session>, client: Option<Stri
             break;
         }
         r.mark(&s, t.seq);
-        let origin = TurnOrigin { provenance: t.from, client: client.clone(), cause: None, key: None, queued: false };
+        let origin = TurnOrigin { provenance: t.from, client: client.clone(), cause: None, key: None, queued: false, attachments: t.files };
         run_turn(rt.clone(), s.clone(), turn_id.clone(), t.text, None, origin, cancel).await;
         sent += 1;
         let end = s.log.read_from(1).unwrap_or_default().into_iter().rev().find_map(|e| match e.kind {

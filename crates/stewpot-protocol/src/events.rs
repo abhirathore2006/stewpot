@@ -237,6 +237,9 @@ pub enum EventKind {
         /// also after a restart (PROTO-12).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idempotency_key: Option<String>,
+        /// Pictures and PDFs that go with it (ATT-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::Attachment>,
     },
     /// Input added to a running turn at a step boundary: a steer message, a
     /// delivered message, a task completion or a fired timer.
@@ -244,6 +247,9 @@ pub enum EventKind {
     InputAdded {
         /// The text, as shown to the model.
         text: String,
+        /// Pictures and PDFs that go with it (ATT-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::Attachment>,
     },
     /// A turn ended.
     #[serde(rename = "turn.finished")]
@@ -968,7 +974,7 @@ mod tests {
             span_id: None,
             ephemeral: false,
             hash: None,
-            kind: EventKind::TurnStarted { text: "hi".into(), output_schema: None, idempotency_key: None },
+            kind: EventKind::TurnStarted { text: "hi".into(), output_schema: None, idempotency_key: None, attachments: vec![] },
         };
         let mut v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "turn.started");

@@ -159,11 +159,11 @@ pub(crate) fn settle(rt: &Arc<Runtime>, s: &Arc<Session>, next: Option<(String, 
     }
     let (user, message, any) = {
         let inbox = lock(&s.inbox);
-        let user = inbox.iter().find(|i| i.from == Provenance::User).map(|i| (i.text.clone(), i.client.clone()));
+        let user = inbox.iter().find(|i| i.from == Provenance::User).map(|i| (i.text.clone(), i.client.clone(), i.attachments.clone()));
         (user, inbox.iter().any(|i| i.from == Provenance::OtherSession), inbox.iter().any(|i| i.lasting()))
     };
-    if let Some((text, client)) = user {
-        begin(rt, s, text, TurnOrigin { provenance: Provenance::User, client, cause: None, key: None, queued: true });
+    if let Some((text, client, attachments)) = user {
+        begin(rt, s, text, TurnOrigin { provenance: Provenance::User, client, cause: None, key: None, queued: true, attachments });
     } else if any {
         let (cause, why) = next.unwrap_or_else(|| match message {
             true => ("message:kept".into(), MESSAGES_KEPT.into()),

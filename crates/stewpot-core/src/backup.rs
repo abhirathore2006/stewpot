@@ -512,6 +512,7 @@ pub fn find_session(store: &Arc<dyn Store>, session: &str) -> Result<crate::sess
 
 /// A session as Markdown to read: what was said and which tools ran, without their output.
 pub fn transcript(title: &str, events: &[Event]) -> String {
+    use crate::attachments::{of_event, told};
     let mut out = format!("# {title}\n");
     let mut say = |who: &str, text: &str| {
         if !text.trim().is_empty() {
@@ -522,9 +523,9 @@ pub fn transcript(title: &str, events: &[Event]) -> String {
     for e in events {
         match &e.kind {
             EventKind::SessionStarted { workspace, model, resumed: false, .. } => say("Session", &format!("In {workspace}, with {model}, from {}", e.ts)),
-            EventKind::TurnStarted { text, .. } if e.cause.is_none() => say("You", text),
+            EventKind::TurnStarted { text, .. } if e.cause.is_none() => say("You", &told(text, of_event(e))),
             EventKind::TurnStarted { text, .. } => say("Stewpot", text),
-            EventKind::InputAdded { text } => say(if e.provenance == stewpot_protocol::Provenance::User { "You" } else { "Added" }, text),
+            EventKind::InputAdded { text, .. } => say(if e.provenance == stewpot_protocol::Provenance::User { "You" } else { "Added" }, &told(text, of_event(e))),
             EventKind::ModelMessage { message, .. } => {
                 let text: Vec<&str> = message.content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect();
                 say("Agent", &text.join("\n"));
@@ -593,7 +594,7 @@ mod tests {
         store.put(&format!("sessions/{}/checkpoints/c1/blob", id.0), &[0, 159, 146]).unwrap();
         let log = EventLog::open(store, id.clone()).unwrap();
         for n in 0..events {
-            let kind = EventKind::TurnStarted { text: format!("message {n}"), output_schema: None, idempotency_key: None };
+            let kind = EventKind::TurnStarted { text: format!("message {n}"), output_schema: None, idempotency_key: None, attachments: vec![] };
             log.append(kind, EventMeta::default()).unwrap();
         }
         id.0
@@ -757,7 +758,7 @@ mod tests {
                 let mut n = 0;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     n += 1;
-                    log.append(EventKind::TurnStarted { text: "x".repeat(5000), output_schema: None, idempotency_key: None }, EventMeta::default()).unwrap();
+                    log.append(EventKind::TurnStarted { text: "x".repeat(5000), output_schema: None, idempotency_key: None, attachments: vec![] }, EventMeta::default()).unwrap();
                     store.put("agents.json", format!("[{n}]").as_bytes()).unwrap();
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }

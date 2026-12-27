@@ -592,24 +592,29 @@ const sessions = {
     const start = async () => {
       let made = null;
       const external = await externalAgents();
+      const first = el('textarea', { name: 'text', rows: 4 }), files = Attach.tray().use(first);
       const f = await ask({
         title: 'Start a session', action: 'Start session',
         fields: [
           folderField(workspaces),
-          el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
+          el('label', null, 'What should it do?', first),
+          el('div', null, files.node, files.button, files.input),
           external.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), external.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.protocol === 'a2a' ? ' (on another computer)' : a.sandboxed ? '' : ' (without a sandbox)'}`)))),
           external.length > 0 && el('p', { class: 'small quiet' }, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
           el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'own' }), el('span', null, 'Work in its own copy of the folder', el('span', { class: 'small quiet' }, 'The folder stays as it is until you bring the changes back.'))),
           el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
         ],
         work: async (v) => {
+          const attachments = await files.files();
+          if (!v.text.trim() && !attachments.length) throw new Error('Write what it should do.');
           // Not ticked leaves it to the user's settings, which can ask for a copy every time.
           made = await call('session/create', { workspace: v.workspace, mode: 'manual', model: v.by ? EXTERNAL_MODEL + v.by : undefined, own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
+          // A file that is refused must not leave an empty session behind, nor take the words with it.
+          try { await call('turn/send', { session_id: made.session_id, text: v.text, attachments }); } catch (e) { await call('session/delete', { session_id: made.session_id }).catch(() => {}); throw e; }
         },
       });
-      if (!f) return;
-      location.hash = `#/session/${made.session_id}`;
-      await call('turn/send', { session_id: made.session_id, text: f.text });
+      files.clear();
+      if (f) location.hash = `#/session/${made.session_id}`;
     };
     const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.external_agent && `by the external agent ${s.external_agent.name}`, s.copy && 'in its own copy'].filter(Boolean).join(', ');
     const main = all.filter((s) => !(s.parent && s.parent.kind === 'subagent'));
@@ -662,6 +667,7 @@ function sessionScreen(id) {
   const facts = el('p', { class: 'small wrap', hidden: true });
   const need = el('p', { class: 'problem', hidden: true }, 'No model is set up, so nothing answers here. ', el('a', { href: '#/sessions' }, 'How to set one up'));
   const box = el('textarea', { rows: 1, 'aria-label': 'Message', placeholder: 'Write a message' });
+  const files = Attach.tray().use(box);
   const stop = button('Stop', () => call('turn/interrupt', { session_id: id }));
   const title = el('h1', { class: 'wrap' }, 'Session');
   const steps = new Map(), pending = new Map();
@@ -670,6 +676,7 @@ function sessionScreen(id) {
   const atEnd = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
   const toEnd = () => window.scrollTo(0, document.documentElement.scrollHeight);
   const say = (...nodes) => log.append(...nodes);
+  const mine = (e) => say(el('div', { class: 'you' }, e.text && el('div', { class: 'text' }, e.text), Attach.shown(id, e.attachments)));
   const note = (text, bad) => say(el('p', { class: bad ? 'note bad text' : 'note text' }, text));
 
   function drawStatus() {
@@ -706,11 +713,10 @@ function sessionScreen(id) {
       failed = false;
       // The message itself was shown when it arrived.
       if (e.cause?.startsWith('message:')) return;
-      const mine = e.provenance === 'user' && !e.cause;
-      if (mine) say(el('div', { class: 'you text' }, e.text)); else note(e.text);
+      if (e.provenance === 'user' && !e.cause) mine(e); else note(e.text);
     },
     'input.added': (e) => {
-      if (e.provenance === 'user') say(el('div', { class: 'you text' }, e.text)); else if (e.provenance !== 'other_session') note(e.text);
+      if (e.provenance === 'user') mine(e); else if (e.provenance !== 'other_session') note(e.text);
     },
     'turn.finished': (e) => {
       busy = false;
@@ -843,18 +849,19 @@ function sessionScreen(id) {
   }
 
   async function send() {
-    const text = box.value.trim();
-    if (!text) return;
+    const text = box.value.trim(), attachments = await files.files();
+    if (!text && !attachments.length) return;
     if (info?.state === 'closed') { info = await call('session/resume', { session_id: id }); }
     await listen(id);
     try {
-      await call(busy ? 'turn/steer' : 'turn/send', { session_id: id, text });
+      await call(busy ? 'turn/steer' : 'turn/send', { session_id: id, text, attachments });
     } catch (e) {
       if (busy || !/already running/.test(e.message)) throw e;
-      await call('turn/steer', { session_id: id, text });
+      await call('turn/steer', { session_id: id, text, attachments });
     }
     if (busy) toast('It will read this at its next step');
     box.value = '';
+    files.clear();
     box.style.height = '';
     toEnd();
   }
@@ -865,7 +872,7 @@ function sessionScreen(id) {
     submit.disabled = true;
     try { await send(); } catch (err) { toast(err.message); }
     submit.disabled = false;
-  } } }, box, submit);
+  } } }, files.button, files.input, box, submit);
   box.addEventListener('input', () => { box.style.height = 'auto'; box.style.height = `${box.scrollHeight + 3}px`; });
   box.addEventListener('keydown', (e) => {
     // On a phone, Enter makes a new line.
@@ -877,7 +884,7 @@ function sessionScreen(id) {
   $('screen').replaceChildren(el('div', { class: 'session' },
     el('div', { class: 'head' }, el('div', null, title, status, facts), el('div', { class: 'row' }, stop, el('a', { class: 'button', href: `#/review/${id}` }, 'Review'), button('Options', () => sessionOptions(info), '', 'options'))),
     el('div', { class: 'stack' }, log, open, need),
-    el('div', { class: 'write' }, form)));
+    el('div', { class: 'write' }, files.node, form)));
   return poll;
 }
 
@@ -1964,6 +1971,7 @@ function go() {
   round++;
   shown = '';
   view = null;
+  Attach.forget();
   if (name === 'session' && id) screen = sessionScreen(decodeURIComponent(id));
   else {
     screen = Object.hasOwn(ONE, name || '') && id ? ONE[name](decodeURIComponent(id)) : SCREENS[name] || team;

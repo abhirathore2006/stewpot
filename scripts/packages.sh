@@ -37,6 +37,6 @@ cp dist/*.whl dist/*.tar.gz "$out"
 echo "== crates.io"
 cd "$tmp/src"
 # The Rust SDK and what it stands on. Each is built from its own package, not from the repository.
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$tmp/rs} cargo package --quiet --locked --allow-dirty -p stewpot-policy -p stewpot-protocol -p stewpot-core -p stewpot
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$tmp/rs} cargo package --quiet --locked --allow-dirty -p stewpot-media -p stewpot-policy -p stewpot-protocol -p stewpot-core -p stewpot
 cp "${CARGO_TARGET_DIR:-$tmp/rs}"/package/stewpot*.crate "$out"
 ls -l "$out"

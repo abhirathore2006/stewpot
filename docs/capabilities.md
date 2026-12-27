@@ -21,13 +21,14 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 20 | 2 | 5 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 12 | 0 | 2 | 0 |
 | [Settings](#settings) | 13 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
+| [Pictures and PDFs in a request](#pictures-and-pdfs-in-a-request) | 12 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
@@ -46,7 +47,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 442** | **306** | **15** | **88** | **33** |
+| **All 454** | **319** | **15** | **87** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -356,7 +357,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| MDL-1 | Partial | `anthropic::streams_text_and_reports_usage_and_cost`, `openai::tool_call_deltas_across_chunks`. Images are passed on, but no client can attach one |
+| MDL-1 | Built | `anthropic::streams_text_and_reports_usage_and_cost`, `openai::tool_call_deltas_across_chunks`, `openai-body::body_shape`, `attachments::a_picture_reaches_the_model_and_its_hidden_data_nobody` |
 | MDL-2 | Built | `engine::review_all_with_a_chosen_reviewer`, `longrun::a_subagent_can_be_described_in_the_configuration`. The one for summaries is not tested |
 | MDL-3 | Built | `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers` |
 | MDL-4 | Built | `openai::streams_text_with_usage` |
@@ -513,6 +514,26 @@ What each asks for: [requirements.md](requirements.md#guardrails).
 | GRD-4 | Built | `config::nobody_takes_a_guardrail_of_the_administrator_away` `guardrails::nobody_loosens_what_another_layer_set` |
 | GRD-5 | Built | `guardrails::the_log_has_every_decision_and_holds_up` `guardrails::guardrails_can_be_tried_on_a_text_and_on_a_session` `cli::guardrails_are_shown_tried_and_turned_on` |
 
+## Pictures and PDFs in a request
+
+What each asks for: [requirements.md](requirements.md#pictures-and-pdfs-in-a-request). How it works: [attachments.md](attachments.md).
+No test asks a real model.
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| ATT-1 | Built | `cli::files_go_with_a_run` `tui::a_dropped_file_is_attached` `tui-words::files_go_with_the_message_and_come_back_when_it_was_not_sent` `tui-words::what_went_with_a_message_is_shown` `tui-input::files_stand_in_the_text_and_go_with_it` `client-files::the_clipboard_and_paths_give_files` (with a made-up clipboard; the programs that read the real one are not tested) `web-files::files are added in order, shown, taken out again and sent` `web-files::paste and drop` `acp::pictures_of_an_editor_are_attached` `rust-framing::run_folds_deltas_and_waits_for_turn_finished`. The SDKs for TypeScript and Python have tests of their own. Not built: the clipboard on Windows |
+| ATT-2 | Built | `attachments::the_content_says_what_a_file_is_and_how_large_it_can_be` `web-files::the content says what a file is` `web-files::a picture that is too large is made smaller, and the user is told` |
+| ATT-3 | Built | `picture::what_is_hidden_is_gone_and_the_size_is_known` `picture::a_photo_stays_upright` `attachments::a_picture_reaches_the_model_and_its_hidden_data_nobody`. Data hidden in a PDF stays |
+| ATT-4 | Built | `pdf::bombs_end` `pdf::damaged_files_do_no_harm` `pdf::many_pages_are_refused` `pdf::a_page_that_is_named_again_counts_again` `pdf::a_scan_has_no_text_and_a_locked_file_is_refused`, and the fuzz target `media` |
+| ATT-5 | Built | `attachments::a_path_that_is_closed_to_reading_is_not_attached` `client-files::only_a_paste_that_is_all_paths_is_a_drop` `tui-words::a_file_is_only_added_where_a_message_is_written` |
+| ATT-6 | Built | `attachments::a_model_that_takes_no_pictures_is_not_sent_one` `attachments::a_pdf_goes_as_it_is_or_as_text` `attachments::a_fallback_that_does_not_take_them_is_not_asked` `attachments::a_change_to_a_model_that_does_not_take_them_is_told_to_both` `anthropic-body::a_pdf_is_a_document` `openai-body::only_known_models_at_openai_take_files` |
+| ATT-7 | Built | `attachments::forks_backups_and_deletion_have_the_files` `attachments::a_session_goes_on_after_a_restart_and_is_replayed_with_its_files` `attachments::only_who_sees_the_session_reads_its_files` `attachments::a_message_that_does_not_run_leaves_nothing` `attachments::a_log_from_before_reads_as_ever` `web-files::a sent file is drawn as a picture or saved, never opened`. Not tried with Postgres and S3 |
+| ATT-8 | Built | `external-agents::pictures_go_to_agents_that_take_them`. Agents on other computers get none |
+| ATT-9 | Built | `attachments::a_pdf_is_untrusted_and_a_picture_only_if_the_user_wants` `attachments::a_message_to_a_running_turn_brings_its_files` |
+| ATT-10 | Built | `attachments::masking_sees_the_text_of_a_pdf_and_says_that_it_does_not_see_pictures` `attachments::guardrails_see_what_is_attached` `attachments::a_hook_is_told_of_the_files` |
+| ATT-11 | Built | `admin::the_administrator_forbids_attachments` `attachments::attachments_can_be_forbidden` |
+| ATT-12 | Built | `attachments::files_count_as_context` `attachments::a_summary_names_the_files_that_are_gone` `attachments::the_oldest_pictures_leave_first` |
+
 ## Project checks
 
 What each asks for: [requirements.md](requirements.md#project-checks). How it works: [checks.md](checks.md).
@@ -657,7 +678,7 @@ What each asks for: [requirements.md](requirements.md#verification-strategy).
 | VER-1 | Built | `invariants::deny_always_rejects`, `invariants::plan_mode_is_read_only` |
 | VER-2 | Built, not tested | The compiler forbids unsafe code there; the crate has no dependencies |
 | VER-3 | Built | `invariants::token_binds_to_its_action` |
-| VER-4 | Built | `invariants::deny_always_rejects`, `shellparse::never_panics`, `limits::never_panics`, `shell-differential::mangled_commands_list_every_program`, and seven fuzz targets |
+| VER-4 | Built | `invariants::deny_always_rejects`, `shellparse::never_panics`, `limits::never_panics`, `shell-differential::mangled_commands_list_every_program`, and eight fuzz targets |
 | VER-5 | Missing |  |
 | VER-6 | Built, not tested |  |
 
@@ -804,6 +825,10 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| attachments | [crates/stewpot-core/tests/attachments.rs](../crates/stewpot-core/tests/attachments.rs) |
+| picture | [crates/stewpot-media/src/picture.rs](../crates/stewpot-media/src/picture.rs) |
+| pdf | [crates/stewpot-media/src/pdf/tests.rs](../crates/stewpot-media/src/pdf/tests.rs) |
+| client-files | [crates/stewpot-cli/src/attach.rs](../crates/stewpot-cli/src/attach.rs) |
 | guardrails | [crates/stewpot-core/tests/guardrails.rs](../crates/stewpot-core/tests/guardrails.rs) |
 | masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
 | masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
@@ -865,6 +890,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | anthropic | [crates/stewpot-providers/tests/anthropic.rs](../crates/stewpot-providers/tests/anthropic.rs) |
 | anthropic-body | [crates/stewpot-providers/src/anthropic.rs](../crates/stewpot-providers/src/anthropic.rs) |
 | openai | [crates/stewpot-providers/tests/openai.rs](../crates/stewpot-providers/tests/openai.rs) |
+| openai-body | [crates/stewpot-providers/src/openai.rs](../crates/stewpot-providers/src/openai.rs) |
 | broker | [crates/stewpot-mcp/tests/broker.rs](../crates/stewpot-mcp/tests/broker.rs) |
 | confined | [crates/stewpot-mcp/tests/confined.rs](../crates/stewpot-mcp/tests/confined.rs) |
 | broker-keys | [crates/stewpot-mcp/src/broker.rs](../crates/stewpot-mcp/src/broker.rs) |
@@ -885,6 +911,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | incoming | [crates/stewpot-server/tests/incoming.rs](../crates/stewpot-server/tests/incoming.rs) |
 | web | [crates/stewpot-server/tests/web.rs](../crates/stewpot-server/tests/web.rs) |
 | web-code | [crates/stewpot-server/tests/code.test.mjs](../crates/stewpot-server/tests/code.test.mjs) |
+| web-files | [crates/stewpot-server/tests/attach.test.mjs](../crates/stewpot-server/tests/attach.test.mjs) |
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
 | protobuf | [crates/stewpot-server/src/protobuf.rs](../crates/stewpot-server/src/protobuf.rs) |
@@ -906,6 +933,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | real-service | [scripts/service-test.sh](../scripts/service-test.sh) |
 | remote | [crates/stewpot-cli/tests/remote.rs](../crates/stewpot-cli/tests/remote.rs) |
 | tui-words | [crates/stewpot-cli/src/tui/tests.rs](../crates/stewpot-cli/src/tui/tests.rs) |
+| tui-input | [crates/stewpot-cli/src/tui/input.rs](../crates/stewpot-cli/src/tui/input.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |
 | real-storage | [crates/stewpot-storage/tests/real.rs](../crates/stewpot-storage/tests/real.rs) |
 | rust-framing | [crates/stewpot/tests/framing.rs](../crates/stewpot/tests/framing.rs) |

@@ -725,6 +725,142 @@
       ],
       "type": "object"
     },
+    "Attachment": {
+      "description": "A file that went with a message. The content is kept with the session; `attachment/read` has it.",
+      "properties": {
+        "height": {
+          "description": "Height of a picture, in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "SHA-256 of the content that is kept, in hex.",
+          "type": "string"
+        },
+        "media_type": {
+          "description": "What the content is: `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `application/pdf`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "What the user should know, such as that a part of the text could not be read.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pages": {
+          "description": "Pages of a PDF.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "SHA-256 of the text of a PDF, which is kept next to it. It is `id` itself when only the masked text is kept.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text_size": {
+          "description": "Bytes of that text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Width of a picture, in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "media_type",
+        "size"
+      ],
+      "type": "object"
+    },
+    "AttachmentInput": {
+      "description": "A file that a client sends with a message. What it is, the server finds out from its content.",
+      "properties": {
+        "data": {
+          "description": "The content: PNG, JPEG, GIF, WebP or PDF, in base64.",
+          "type": "string"
+        },
+        "name": {
+          "description": "A name to show, such as `shot.png`. Not a path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "AttachmentReadParams": {
+      "description": "`attachment/read` parameters.",
+      "properties": {
+        "id": {
+          "description": "`id` of the attachment.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "id"
+      ],
+      "type": "object"
+    },
+    "AttachmentReadResult": {
+      "description": "`attachment/read` result.",
+      "properties": {
+        "data": {
+          "description": "Its content, in base64.",
+          "type": "string"
+        },
+        "info": {
+          "$ref": "#/$defs/Attachment",
+          "description": "The file, as in the event of its message."
+        }
+      },
+      "required": [
+        "info",
+        "data"
+      ],
+      "type": "object"
+    },
     "Budgets": {
       "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
       "properties": {
@@ -1311,6 +1447,54 @@
             "type",
             "media_type",
             "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A PDF, base64-encoded.",
+          "properties": {
+            "data": {
+              "description": "Base64 data.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "document",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file that is kept with the session. It is filled in for the model that is asked, so a\nprovider never sees one.",
+          "properties": {
+            "attachment": {
+              "$ref": "#/$defs/Attachment",
+              "description": "Which."
+            },
+            "number": {
+              "description": "Its number in the message, as in `[Image #1]`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "attached",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attachment",
+            "number"
           ],
           "type": "object"
         }
@@ -1963,6 +2147,13 @@
         {
           "description": "A turn started with a user message.",
           "properties": {
+            "attachments": {
+              "description": "Pictures and PDFs that go with it (ATT-1).",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              },
+              "type": "array"
+            },
             "idempotency_key": {
               "description": "The key the client sent the turn with, so that it is recognised if it is sent again,\nalso after a restart (PROTO-12).",
               "type": [
@@ -1991,6 +2182,13 @@
         {
           "description": "Input added to a running turn at a step boundary: a steer message, a\ndelivered message, a task completion or a fired timer.",
           "properties": {
+            "attachments": {
+              "description": "Pictures and PDFs that go with it (ATT-1).",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              },
+              "type": "array"
+            },
             "text": {
               "description": "The text, as shown to the model.",
               "type": "string"
@@ -8898,6 +9096,13 @@
     "TurnSendParams": {
       "description": "`turn/send` parameters.",
       "properties": {
+        "attachments": {
+          "description": "Pictures and PDFs that go with it (ATT-1).",
+          "items": {
+            "$ref": "#/$defs/AttachmentInput"
+          },
+          "type": "array"
+        },
         "idempotency_key": {
           "description": "Idempotency key (PROTO-12).",
           "type": [
@@ -8939,6 +9144,13 @@
     "TurnSteerParams": {
       "description": "`turn/steer` parameters (PROTO-6).",
       "properties": {
+        "attachments": {
+          "description": "Pictures and PDFs that go with it (ATT-1).",
+          "items": {
+            "$ref": "#/$defs/AttachmentInput"
+          },
+          "type": "array"
+        },
         "session_id": {
           "$ref": "#/$defs/SessionId",
           "description": "Session."
@@ -9040,6 +9252,11 @@
         {
           "const": "agent",
           "description": "All that an external agent says and reports.",
+          "type": "string"
+        },
+        {
+          "const": "attachment",
+          "description": "A PDF, or with a setting a picture, that the user attached to a message.",
           "type": "string"
         }
       ]
@@ -9613,6 +9830,16 @@
         "$ref": "#/$defs/ArtifactInfo"
       },
       "scope": "manage_config"
+    },
+    "attachment/read": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AttachmentReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttachmentReadResult"
+      },
+      "scope": "read_events"
     },
     "config/explain": {
       "keyed": false,

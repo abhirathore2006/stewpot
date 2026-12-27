@@ -33,6 +33,9 @@ impl ModelProvider for Scripted {
     fn id(&self) -> &str {
         "fake"
     }
+    fn takes(&self, model: &str) -> stewpot_core::provider::Takes {
+        stewpot_core::provider::Takes { pictures: model != "blind", pdfs: false }
+    }
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let msg = self.steps.lock().unwrap().pop_front().unwrap_or_else(|| Message::assistant_text("done"));
         let text = msg.text();

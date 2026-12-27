@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, StreamDelta};
+use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, StreamDelta, Takes};
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 
 /// Text returned once the script has no steps left.
@@ -107,6 +107,7 @@ struct State {
 #[derive(Debug, Default)]
 pub struct FakeProvider {
     state: Mutex<State>,
+    takes: Takes,
 }
 
 impl FakeProvider {
@@ -121,7 +122,13 @@ impl FakeProvider {
     }
 
     fn from_entries(entries: impl Iterator<Item = Entry>) -> Self {
-        FakeProvider { state: Mutex::new(State { queue: entries.collect(), requests: Vec::new(), next_call: 1 }) }
+        FakeProvider { state: Mutex::new(State { queue: entries.collect(), requests: Vec::new(), next_call: 1 }), takes: Takes::default() }
+    }
+
+    /// A fake that takes files.
+    pub fn taking(mut self, takes: Takes) -> Self {
+        self.takes = takes;
+        self
     }
 
     /// Parse a JSON script.
@@ -166,7 +173,8 @@ fn block_chars(b: &ContentBlock) -> usize {
         ContentBlock::ToolUse { name, input, .. } => name.chars().count() + input.to_string().chars().count(),
         ContentBlock::ToolResult { content, .. } => content.chars().count(),
         ContentBlock::Thinking { thinking, .. } => thinking.chars().count(),
-        ContentBlock::Image { .. } => 0,
+        // A number that shows that something was there.
+        ContentBlock::Image { .. } | ContentBlock::Document { .. } | ContentBlock::Attached { .. } => 6000,
     }
 }
 
@@ -204,6 +212,10 @@ fn emit(deltas: &DeltaSink, content: &[ContentBlock]) {
 
 #[async_trait]
 impl ModelProvider for FakeProvider {
+    fn takes(&self, _: &str) -> Takes {
+        self.takes
+    }
+
     fn id(&self) -> &str {
         "fake"
     }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{
-    DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
+    DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta, Takes,
 };
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 
@@ -163,6 +163,11 @@ fn to_wire_messages(req: &ModelRequest) -> Vec<Value> {
                             has_image = true;
                             parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{media_type};base64,{data}")}}));
                         }
+                        ContentBlock::Document { name, data } => {
+                            has_image = true;
+                            parts.push(json!({"type": "file", "file": {"filename": name, "file_data": format!("data:application/pdf;base64,{data}")}}));
+                        }
+                        ContentBlock::Attached { attachment, .. } => parts.push(json!({"type": "text", "text": format!("[{} is not shown]", attachment.name)})),
                         _ => {}
                     }
                 }
@@ -303,6 +308,14 @@ impl ChatStreamState {
 
 #[async_trait]
 impl ModelProvider for OpenAiProvider {
+    fn takes(&self, model: &str) -> Takes {
+        // The same protocol leads to any model elsewhere, and what that takes is not known.
+        let known = ["gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4-mini"].iter().any(|m| model.starts_with(m));
+        let not = ["o1-mini", "o1-preview", "o3-mini", "gpt-4o-audio", "gpt-4o-realtime", "gpt-4o-transcribe", "gpt-4o-mini-audio", "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-4o-search", "gpt-4o-mini-search"].iter().any(|m| model.starts_with(m));
+        let yes = known && !not && self.base_url.starts_with("https://api.openai.com/");
+        Takes { pictures: yes, pdfs: yes }
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -380,6 +393,21 @@ mod tests {
 
         let p = OpenAiProvider::new("openai", DEFAULT_OPENAI_BASE_URL, Some("k".into()));
         assert_eq!(p.build_body(&req)["max_completion_tokens"], json!(100));
+    }
+
+    #[test]
+    fn only_known_models_at_openai_take_files() {
+        let at = |url: &str, m: &str| OpenAiProvider::new("openai", url, None).takes(m);
+        let all = Takes { pictures: true, pdfs: true };
+        assert_eq!((at(DEFAULT_OPENAI_BASE_URL, "gpt-4o"), at(DEFAULT_OPENAI_BASE_URL, "gpt-5-mini")), (all, all));
+        for (url, m) in [(DEFAULT_OPENAI_BASE_URL, "o3-mini"), (DEFAULT_OPENAI_BASE_URL, "gpt-3.5-turbo"), ("http://localhost:11434/v1", "gpt-4o"), ("https://api.openai.com.evil.example/v1", "gpt-4o")] {
+            assert_eq!(at(url, m), Takes::default(), "{url} {m}");
+        }
+        let doc = ContentBlock::Document { name: "a.pdf".into(), data: "AA".into() };
+        let req = ModelRequest { model: "gpt-4o".into(), messages: vec![Message { role: Role::User, content: vec![doc] }], system: String::new(), tools: vec![], max_tokens: 1, temperature: None, thinking_budget: None };
+        let b = OpenAiProvider::new("openai", DEFAULT_OPENAI_BASE_URL, None).build_body(&req);
+        let sent = b["messages"].as_array().unwrap().last().unwrap()["content"][0].clone();
+        assert_eq!(sent, json!({"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,AA"}}));
     }
 
     #[test]

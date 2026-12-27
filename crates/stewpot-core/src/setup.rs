@@ -243,7 +243,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMet
                 // Unless its log says that it knows, as when it is opened again or a fork.
                 if !broken.is_empty() {
                     let words = words(&broken);
-                    let knows = |e: &stewpot_protocol::Event| matches!(&e.kind, EventKind::InputAdded { text } if *text == words && e.provenance == Provenance::System);
+                    let knows = |e: &stewpot_protocol::Event| matches!(&e.kind, EventKind::InputAdded { text, .. } if *text == words && e.provenance == Provenance::System);
                     if !s.log.read_from(1).unwrap_or_default().iter().any(knows) {
                         untrusted.iter().for_each(|o| s.mark(o.kind, &o.name));
                         tell(s, &broken);

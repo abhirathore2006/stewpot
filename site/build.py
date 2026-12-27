@@ -60,6 +60,7 @@ PAGES = [
         ("untrusted-content.md", "Untrusted content", "docs/untrusted-content.md"),
         ("checks.md", "Project checks", "docs/checks.md"),
         ("language-servers.md", "Language servers", "docs/language-servers.md"),
+        ("attachments.md", "Pictures and PDFs", "docs/attachments.md"),
         ("guardrails.md", "Guardrails", "docs/guardrails.md"),
         ("masking.md", "Hiding sensitive information", "docs/masking.md"),
         ("replay.md", "Replay with changes", "docs/replay.md"),

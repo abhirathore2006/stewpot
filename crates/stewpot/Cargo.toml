@@ -10,6 +10,7 @@ readme = "README.md"
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 stewpot-core.workspace = true
 stewpot-protocol.workspace = true
 futures.workspace = true

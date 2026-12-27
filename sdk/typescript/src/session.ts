@@ -3,6 +3,7 @@ import { StewpotError, TransportError } from "./errors.js";
 import { MessageFolder, type FoldedMessage } from "./fold.js";
 import type {
   ApprovalDecision,
+  AttachmentInput,
   CapabilityDecl,
   Event,
   EventApprovalRequested,
@@ -19,6 +20,16 @@ export interface SendOptions {
   outputSchema?: unknown;
   /** Idempotency key (PROTO-12). */
   idempotencyKey?: string;
+  /** Pictures and PDFs, made with {@link attachment} (ATT-1). */
+  attachments?: AttachmentInput[];
+}
+
+/** A picture or a PDF for a message, from its content. The core finds out what it is. */
+export function attachment(name: string, content: Uint8Array): AttachmentInput {
+  let s = "";
+  // In parts: a call takes only so many arguments.
+  for (let i = 0; i < content.length; i += 0x8000) s += String.fromCharCode(...content.subarray(i, i + 0x8000));
+  return { name, data: btoa(s) };
 }
 
 /** Options for {@link Session.run}. */
@@ -103,6 +114,7 @@ export class Session {
       text,
       ...(opts.outputSchema !== undefined ? { output_schema: opts.outputSchema } : {}),
       ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+      ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
     });
   }
 
@@ -208,8 +220,12 @@ export class Session {
    * Queue a message for the next step boundary of the running turn (PROTO-6). If the turn ends
    * before it is read, it starts the next turn.
    */
-  async steer(text: string): Promise<void> {
-    await this.client.request("turn/steer", { session_id: this.id, text });
+  async steer(text: string, opts: Pick<SendOptions, "attachments"> = {}): Promise<void> {
+    await this.client.request("turn/steer", {
+      session_id: this.id,
+      text,
+      ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
+    });
   }
 
   /** Change the permission mode. Loosening needs the change_mode scope (CSEC-9). */

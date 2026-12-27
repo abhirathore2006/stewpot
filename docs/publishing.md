@@ -11,7 +11,7 @@ write to the repository or a registry. It makes these artifacts of the run, whic
 | Artifact | Contents |
 | --- | --- |
 | `release` | Archives for macOS and Linux, each for arm64 and x86_64; a bill of materials (CycloneDX) for each; `SHA256SUMS`; `install.sh`; the Homebrew formula `stewpot.rb` |
-| `packages` | The npm package, the Python wheel and source, and the crates `stewpot`, `stewpot-core`, `stewpot-policy`, `stewpot-protocol` |
+| `packages` | The npm package, the Python wheel and source, and the crates `stewpot`, `stewpot-core`, `stewpot-media`, `stewpot-policy`, `stewpot-protocol` |
 | `image-amd64`, `image-arm64` | The container image as an OCI file, with its bill of materials and build record inside |
 
 Before it succeeds it has installed the archives on clean machines with the script and with Homebrew, run the service with the real
@@ -33,7 +33,7 @@ with Apple's below.
 | 5. Image: push it to ghcr.io and make the package public | A token with `write:packages` | Yes, but copies may exist |
 | 6. npm: `@stewpot/sdk` | A free account with two-factor sign-in, and the free organisation `stewpot`, if the name is free | After 72 hours hardly |
 | 7. PyPI: `stewpot` | A free account with two-factor sign-in, if the name is free | A version can never be used again |
-| 8. crates.io: four crates | A free account through GitHub, with a confirmed email address, if the names are free | No, only marked as not to be used |
+| 8. crates.io: five crates | A free account through GitHub, with a confirmed email address, if the names are free | No, only marked as not to be used |
 | 9. macOS: sign with a Developer ID and have Apple check it | Apple's Developer Program, 99 US dollars a year | The certificate can be revoked |
 
 Steps 2 and 3 are enough for `install.sh`. Step 9 is needed only for downloads with a browser and for the desktop app. It is not
@@ -53,7 +53,7 @@ npm publish stewpot-sdk-0.1.0.tgz
 uvx twine upload stewpot-0.1.0-py3-none-any.whl stewpot-0.1.0.tar.gz
 
 # 8. After taking `publish = false` out of Cargo.toml, which is there so that this cannot happen by accident
-cargo publish -p stewpot-policy -p stewpot-protocol -p stewpot-core -p stewpot
+cargo publish -p stewpot-media -p stewpot-policy -p stewpot-protocol -p stewpot-core -p stewpot
 ```
 
 A release marked `--prerelease` is not the "latest" one, which is where `install.sh` looks. Until there is a full release, people

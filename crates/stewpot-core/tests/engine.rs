@@ -517,7 +517,7 @@ async fn repeated_identical_calls_are_stuck() {
     assert_eq!(turn_result(&events).0, "stuck");
     // It was told first.
     assert_eq!(finished_outputs(&events).len(), 5);
-    let told = |e: &Event| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("same call gave the same result 3 times"));
+    let told = |e: &Event| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("same call gave the same result 3 times"));
     assert_eq!(events.iter().filter(|e| told(e)).count(), 1);
 }
 

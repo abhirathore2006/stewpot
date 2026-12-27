@@ -128,6 +128,15 @@ impl ProviderError {
     }
 }
 
+/// Which files a model takes besides text (ATT-6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Takes {
+    /// Pictures.
+    pub pictures: bool,
+    /// PDFs as they are. Any model gets the text of one.
+    pub pdfs: bool,
+}
+
 /// A model API.
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
@@ -137,6 +146,11 @@ pub trait ModelProvider: Send + Sync {
     /// The keys it holds, so that they can be hidden wherever they turn up.
     fn secrets(&self) -> Vec<String> {
         vec![]
+    }
+
+    /// Which files a model of its takes. Nothing, when that is not known.
+    fn takes(&self, _model: &str) -> Takes {
+        Takes::default()
     }
 
     /// Run one request, streaming fragments to `deltas`, and return the full reply.
@@ -214,6 +228,8 @@ pub struct RetryingProvider {
     chain: Vec<(Arc<dyn ModelProvider>, String)>,
     max_retries: u32,
     base_delay: Duration,
+    /// Puts attached files into a request, as the model that is asked takes them.
+    files: Option<Arc<crate::attachments::Files>>,
     /// Position in the chain of the one asked last.
     asked: std::sync::atomic::AtomicUsize,
 }
@@ -221,7 +237,7 @@ pub struct RetryingProvider {
 impl RetryingProvider {
     /// A chain: the primary first, then fallbacks.
     pub fn new(chain: Vec<(Arc<dyn ModelProvider>, String)>) -> Self {
-        RetryingProvider { chain, max_retries: 3, base_delay: Duration::from_millis(500), asked: Default::default() }
+        RetryingProvider { chain, max_retries: 3, base_delay: Duration::from_millis(500), files: None, asked: Default::default() }
     }
 
     /// Set retry count and base delay.
@@ -229,6 +245,17 @@ impl RetryingProvider {
         self.max_retries = max_retries;
         self.base_delay = base_delay;
         self
+    }
+
+    /// Requests can refer to files of a session.
+    pub(crate) fn with_files(mut self, files: crate::attachments::Files) -> Self {
+        self.files = Some(Arc::new(files));
+        self
+    }
+
+    /// Whether the first model takes PDFs as they are, for an estimate.
+    pub(crate) fn takes_pdfs(&self) -> bool {
+        self.files.as_ref().zip(self.chain.first()).is_some_and(|(f, (p, m))| f.takes(&**p, m).pdfs)
     }
 
     /// Provider and model asked last.
@@ -253,6 +280,21 @@ impl RetryingProvider {
             }
             let mut r = req.clone();
             r.model = model.clone();
+            if let Some(files) = self.files.clone() {
+                let (p, m) = (provider.clone(), model.clone());
+                let filled = tokio::task::spawn_blocking(move || files.fill(&mut r, &*p, &m, i > 0).map(|()| r)).await;
+                r = match filled.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(r) => r,
+                    Err(why) => {
+                        // Why the first one failed says more.
+                        tracing::warn!(provider = provider.id(), "not asked: {why}");
+                        if i == 0 {
+                            last = ProviderError::new(ProviderErrorKind::InvalidRequest, why);
+                        }
+                        continue;
+                    }
+                };
+            }
             for attempt in 0..=self.max_retries {
                 let result = tokio::select! {
                     res = provider.complete(&r, deltas) => res,

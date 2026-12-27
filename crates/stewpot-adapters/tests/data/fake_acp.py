@@ -192,7 +192,7 @@ def do(step):
 def prompt(m):
     global cancelled
     cancelled = False
-    text = "".join(b["text"] for b in m["params"]["prompt"])
+    text = "".join(b.get("text", "") for b in m["params"]["prompt"])
     text = text.split("(End of the conversation so far.)")[-1]
     steps, answer = [], {}
     for line in text.splitlines():
@@ -219,12 +219,12 @@ while True:
     if HOW == "hangs":
         time.sleep(600)
     if m.get("method") == "initialize":
-        reply(m, {"protocolVersion": 9 if HOW == "newer" else 1, "agentCapabilities": {}, "authMethods": []})
+        reply(m, {"protocolVersion": 9 if HOW == "newer" else 1, "agentCapabilities": {"promptCapabilities": {"image": HOW == "sees"}}, "authMethods": []})
     elif m.get("method") == "session/new":
         if HOW == "signed-out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Authentication required"}})
         else:
-            mode = HOW if HOW and HOW != "switches" else "external-sandbox"
+            mode = HOW if HOW and HOW not in ("switches", "sees") else "external-sandbox"
             offers = [mode]
             if HOW.startswith("claude"):
                 mode, offers = "auto", ["default", "plan", "auto"]

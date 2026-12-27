@@ -21,7 +21,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta};
+use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta, Takes};
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -546,6 +546,8 @@ fn to_input(messages: &[Message]) -> Vec<Value> {
                 ContentBlock::Image { media_type, data } => {
                     content.push(json!({"type": "input_image", "image_url": format!("data:{media_type};base64,{data}")}));
                 }
+                ContentBlock::Document { name, data } => content.push(json!({"type": "input_file", "filename": name, "file_data": format!("data:application/pdf;base64,{data}")})),
+                ContentBlock::Attached { attachment, .. } => content.push(json!({"type": kind, "text": format!("[{} is not shown]", attachment.name)})),
                 ContentBlock::Thinking { signature, .. } => {
                     // Reasoning is only accepted together with what it led to.
                     let item = signature.as_deref().and_then(|s| s.strip_prefix(REASONING_PREFIX)).and_then(|s| serde_json::from_str(s).ok());
@@ -682,6 +684,11 @@ fn api_error(status: Option<u16>, err: &Value, secret: &str) -> ProviderError {
 
 #[async_trait]
 impl ModelProvider for ChatGptProvider {
+    fn takes(&self, _: &str) -> Takes {
+        // Its models all see pictures. Whether this route takes a PDF is not written down, so it gets the text.
+        Takes { pictures: true, pdfs: false }
+    }
+
     fn id(&self) -> &str {
         "chatgpt"
     }

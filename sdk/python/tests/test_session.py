@@ -5,7 +5,7 @@ import unittest
 import _support  # noqa: F401
 from _support import SID, ev, session_info, until
 
-from stewpot import PROTOCOL_VERSION, Stewpot, StewpotError, fold_messages, tool
+from stewpot import PROTOCOL_VERSION, Stewpot, StewpotError, attachment, fold_messages, tool
 from stewpot.testing import FakeCore, FakeRpcError, collect, replay_core
 
 
@@ -188,11 +188,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             s = await client.session.create()
             await s.interrupt()
             await s.steer("focus on tests")
+            await s.steer("see", attachments=[attachment("a.png", b"\x01\x02\xff")])
             info = await s.set_mode("plan")
             self.assertEqual((info["mode"], s.info["mode"]), ("plan", "plan"))
             await s.close()
             self.assertEqual(c.calls("turn/interrupt"), [{"session_id": SID}])
-            self.assertEqual(c.calls("turn/steer"), [{"session_id": SID, "text": "focus on tests"}])
+            self.assertEqual(c.calls("turn/steer"), [
+                {"session_id": SID, "text": "focus on tests"},
+                {"session_id": SID, "text": "see", "attachments": [{"name": "a.png", "data": "AQL/"}]},
+            ])
             self.assertEqual(c.calls("session/close"), [{"session_id": SID}])
 
     async def test_errors_surface_typed(self):

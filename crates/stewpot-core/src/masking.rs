@@ -391,7 +391,7 @@ impl Masker {
                     }
                 }
             }
-            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text } | EventKind::ToolFinished { output: text, .. } | EventKind::ContextCompacted { summary: text, .. } => self.count(text, into),
+            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } | EventKind::ToolFinished { output: text, .. } | EventKind::ContextCompacted { summary: text, .. } => self.count(text, into),
             _ => {}
         }
     }
@@ -449,7 +449,7 @@ impl Masker {
         let mut values: Vec<&mut Value> = vec![];
         match kind {
             ModelMessage { message, .. } => return self.at(place).message(message),
-            SessionStarted { system_prompt: text, .. } | TurnStarted { text, .. } | InputAdded { text } => texts.push(text),
+            SessionStarted { system_prompt: text, .. } | TurnStarted { text, .. } | InputAdded { text, .. } => texts.push(text),
             ToolRequested { input, .. } => values.push(input),
             ApprovalRequested { summary, input, reason, .. } => {
                 texts.extend([summary, reason]);
@@ -730,7 +730,9 @@ impl At<'_> {
                         *signature = None;
                     }
                 }
-                ContentBlock::Image { .. } => {}
+                // Nothing can be found in these. What is known of them is looked at in `attachments`.
+                ContentBlock::Image { .. } | ContentBlock::Document { .. } => {}
+                ContentBlock::Attached { attachment, .. } => self.text_in(&mut attachment.name),
             }
         }
     }
@@ -867,7 +869,7 @@ mod tests {
         ]})).unwrap();
         mask.event(&mut e, MaskPlace::Telemetry);
         assert!(!serde_json::to_string(&e).unwrap().contains("heron"), "{e:?}");
-        let mut old = EventKind::TurnStarted { text: "use blue-heron-77".into(), output_schema: None, idempotency_key: None };
+        let mut old = EventKind::TurnStarted { text: "use blue-heron-77".into(), output_schema: None, idempotency_key: None, attachments: vec![] };
         mask.event(&mut old, MaskPlace::Stored);
         assert!(matches!(old, EventKind::TurnStarted { text, .. } if text == "use [REDACTED]"));
     }

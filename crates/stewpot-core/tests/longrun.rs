@@ -395,7 +395,7 @@ async fn background_shell_task_reports_at_next_turn() {
     assert_eq!(done.kind, TaskKind::Shell);
     assert!(done.result_ref.as_deref().unwrap().starts_with("scratch:.tasks/"));
     // The completion arrived as labelled input at a step boundary.
-    assert!(rest.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("hi-from-task")) && e.provenance == Provenance::Tool));
+    assert!(rest.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("hi-from-task")) && e.provenance == Provenance::Tool));
     let list: TaskListResult = serde_json::from_value(h.call("task/list", json!({"session_id": id})).await.unwrap()).unwrap();
     assert_eq!(list.tasks.len(), 1);
 }
@@ -470,7 +470,7 @@ async fn message_wakes_the_recipient() {
     assert_eq!(received, Some((a.clone(), 1, "ping".to_string())));
     assert_eq!(turn_result(&bev).as_deref(), Some("got the ping"));
     // The message reached the model labelled as untrusted data.
-    assert!(bev.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("ping")) && e.provenance == Provenance::OtherSession));
+    assert!(bev.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("ping")) && e.provenance == Provenance::OtherSession));
 }
 
 #[tokio::test]
@@ -1529,7 +1529,7 @@ fn free() -> Value {
 }
 
 fn read(needle: &'static str) -> impl Fn(&Event) -> bool {
-    move |e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains(needle))
+    move |e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains(needle))
 }
 
 #[tokio::test]
@@ -2017,7 +2017,7 @@ fn lingering(dir: &std::path::Path, model: Arc<Model>) -> (H, EngineConfig) {
 /// How often the session was given this text, and the results of its turns.
 #[cfg(unix)]
 fn heard(events: &[Event], needle: &str) -> (usize, Vec<String>) {
-    let given = |e: &&Event| matches!(&e.kind, EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text } if text.contains(needle));
+    let given = |e: &&Event| matches!(&e.kind, EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } if text.contains(needle));
     let results = events.iter().filter_map(|e| if let EventKind::TurnFinished { result, .. } = &e.kind { result.clone() } else { None });
     (events.iter().filter(given).count(), results.collect())
 }

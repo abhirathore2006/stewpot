@@ -365,7 +365,7 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "compaction_model", "review_all", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "attachments", "compaction_model", "review_all", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
         "storage.postgres", "storage.s3", "notifications.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
@@ -773,5 +773,18 @@ fn a_locked_language_server_cannot_be_replaced_or_turned_off() {
             let (_, said) = c.say(&["run", "--approve-all", "go"]);
             assert_eq!(said.contains("no-such-program-of-the-administrator"), holds, "{admin} {user}: {said}");
         }
+    }
+}
+
+/// Nobody below the administrator allows files again, also not an SDK that reads no other config.
+#[test]
+fn the_administrator_forbids_attachments() {
+    let c = Computer::new("[attachments]\nallow = [\"pdf\"]\n");
+    c.user("[attachments]\nallow = [\"image\", \"pdf\"]\n[attachments.models]\n\"fake/*\" = [\"image\", \"pdf\"]\n");
+    let mut cl = Client::new(&c);
+    for sources in [json!([]), json!([{"kind": "user"}])] {
+        let id = cl.call("session/create", json!({"workspace": c.at("ws"), "config_sources": sources, "acknowledge_no_sandbox": true})).unwrap()["session_id"].clone();
+        let e = cl.call("turn/send", json!({"session_id": id, "text": "look", "attachments": [{"name": "a.png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg=="}]})).unwrap_err();
+        assert!(e.contains("pictures cannot be attached here"), "{e}");
     }
 }

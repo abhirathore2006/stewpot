@@ -39,7 +39,7 @@ mod session;
 pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
 pub use fold::DeltaFolder;
-pub use session::{ClientTool, Session, ToolHandler, TurnOutcome};
+pub use session::{attachment, ClientTool, Session, ToolHandler, TurnOutcome};
 
 /// The protocol types this SDK speaks, re-exported so callers need no second dependency.
 pub use stewpot_protocol as protocol;

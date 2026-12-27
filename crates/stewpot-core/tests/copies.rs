@@ -324,7 +324,7 @@ async fn work_in_a_copy_comes_back_on_purpose() {
     assert_eq!(text(path.join("a")), "agent\nmore\n");
     assert!(again.copy.is_some());
     let log = h.events(&s).await;
-    assert!(log.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text } if text.contains("new copy"))));
+    assert!(log.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("new copy"))));
     assert!(log.iter().any(|e| matches!(&e.kind, EventKind::CopyDiscarded { unmerged: false, .. })));
     assert_eq!(log.iter().filter(|e| matches!(&e.kind, EventKind::CopyApplied { .. })).count(), 4);
 }
