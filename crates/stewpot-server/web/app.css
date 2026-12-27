@@ -112,8 +112,6 @@ a.tag:hover { border-color: var(--quiet); }
 .tickets { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
 .page > .tickets { max-width: 46rem; }
 .ticket pre { max-height: 16rem; overflow: auto; }
-.ticket .main { background: var(--ember); border-color: var(--ember); color: var(--on-ember); }
-.ticket .main:hover { background: var(--ember-hover); }
 .ticket .row button { min-height: 2.5rem; }
 /* All of an address has to be seen. */
 .ticket pre.address { max-height: none; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -216,9 +214,7 @@ a.tag:hover { border-color: var(--quiet); }
 .hint { font-size: .8125rem; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: .25rem; }
 .go { min-height: 2rem; padding: 0 .75rem 0 .5rem; flex: none; margin-left: .25rem; }
 .go .icon { width: 1.05rem; height: 1.05rem; }
-.go[data-is=true] { background: var(--ember); border-color: var(--ember); color: var(--on-ember); }
-.go[data-is=true]:hover { background: var(--ember-hover); }
-.mic[aria-pressed=true] { background: var(--ember); color: var(--on-ember); }
+.mic[aria-pressed=true], .mic[aria-pressed=true]:hover { background: var(--strong); color: var(--on-strong); }
 .heard { padding: .25rem .375rem .5rem; color: var(--quiet); overflow-wrap: anywhere; }
 .heard strong { color: var(--waiting); }
 .ring-box { display: inline-flex; padding: .25rem; }
