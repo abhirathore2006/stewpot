@@ -1164,7 +1164,7 @@ const copy = (id) => {
         const inside = el('div');
         // Drawn when somebody looks: there can be thousands.
         const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(Code.diff({ path: x.path, text: x.diff })); };
-        return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
+        return el('li', { class: box && 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
           el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), inside));
       };
       const held = d.changes.filter((x) => x.conflict).length;
@@ -1205,7 +1205,7 @@ const review = (id) => {
         el('ul', { class: 'list' }, would.files.map((x) => {
           const inside = el('div');
           const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(Code.diff({ path: x.path, text: x.diff })); };
-          return el('li', { class: 'change' }, el('details', { on: { toggle: show } }, el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.note && el('span', { class: 'small bad wrap' }, ` Not only this session: ${x.note}`)), inside));
+          return el('li', null, el('details', { open: would.files.length < 4, on: { toggle: show } }, el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.note && el('span', { class: 'small bad wrap' }, ` Not only this session: ${x.note}`)), inside));
         })),
         left,
         would.warnings.length > 0 && el('ul', { class: 'lost' }, would.warnings.map((w) => el('li', { class: 'wrap' }, w))),
@@ -1266,7 +1266,7 @@ const review = (id) => {
         // Drawn when somebody looks: there can be thousands.
         const show = (e) => {
           if (!e.currentTarget.open || inside.childNodes.length) return;
-          inside.append(el('div', { class: 'row' }, button('Comment', () => write(x), '', `c${x.path}`)), Code.diff({ path: x.path, text: x.diff, talk }));
+          inside.append(el('div', { class: 'row' }, button('Comment', () => write(x), 'plain', `c${x.path}`)), Code.diff({ path: x.path, text: x.diff, talk }));
         };
         return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
           el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), mine.length > 0 && el('span', { class: 'small' }, ` ${plural(mine.length, 'comment')}`),
@@ -1284,7 +1284,7 @@ const review = (id) => {
           : el('p', { class: 'wrap' }, `What the session changed in ${short(d.folder)}, from before its first change until now.`),
         d.files.length > 0 && el('p', { class: 'small quiet' }, 'Press a line number to comment on that line. Comments are kept until you send or remove them.'),
         el('br'),
-        d.comments.length > 0 && el('section', { class: 'group' }, el('h2', null, 'Comments not sent yet'), el('ul', { class: 'list' }, d.comments.map(said))),
+        d.comments.length > 0 && el('section', { class: 'group' }, el('h2', null, 'Comments not sent yet'), el('ul', { class: 'list' }, d.comments.map(said)), el('br')),
         d.files.length ? [el('ul', { class: 'list' }, d.files.slice(0, most).map(row)),
           d.files.length > most && [el('br'), button(`Show all ${d.files.length} files`, () => { most = Infinity; shown = ''; return refresh(); }, '', 'all')]]
           : el('div', { class: 'empty' }, el('h2', null, 'No changes'), el('p', null, d.left_out.length ? 'Nothing that can be shown is changed. See below for what is not covered.' : 'No file differs from how it was before this session.')),
