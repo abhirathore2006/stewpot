@@ -65,6 +65,9 @@ minutes.
   not new. Where that was not possible, as for a file that a command changed and nobody had opened, all are told, with the words
   that some may have been there before. The same is said when a server does not name the version of the file that it means, as its
   errors can then be about the text before the change.
+- **What is missing.** A server that says that something does not work, as rust-analyzer does when `cargo check` fails, finds less than
+  there is. You and the agent are told that once, with its words. It happens after a new dependency, until a build has brought
+  `Cargo.lock` up to date: the server cannot write that file.
 - **Each once.** rust-analyzer and the compiler behind it often report the same mistake in other words. Two errors on one line with the
   same code count as one when one comes from each. Two from the same source both stay.
 - **One tool,** `core.lsp`, with the operations `definition`, `references`, `hover`, `document_symbol`, `workspace_symbol` and
@@ -84,7 +87,7 @@ A language server is not a reader that does nothing: it runs build scripts, macr
   project can add servers. It cannot replace yours, turn on one that you turned off, or open the sandbox for its own.
 - **The sandbox.** A server reads the project, the system and its own program, and the compilers and packages of Rust. It cannot change
   the project. It writes into a folder of its own for each project, below `servers` in Stewpot's folder; for Rust what it builds is there
-  too, which can take gigabytes. The folder goes when nobody used it for as long as
+  too, with the `Cargo.lock` of a project that has none, as cargo would check nothing without. It can take gigabytes. The folder goes when nobody used it for as long as
   [`scratch_retention_days`](settings.md) says, 14 days without a setting, or a day after the project is gone. It cannot read Stewpot's keys and records, or what a deny rule
   closes. What a project's own configuration names in `args` or `env` opens nothing; if its server needs more, name it in
   yours. A deny rule for its command keeps it from starting. The limits on memory and processes hold; one that needs more is ended, and

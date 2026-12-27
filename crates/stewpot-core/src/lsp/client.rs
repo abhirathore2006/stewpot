@@ -203,6 +203,8 @@ struct State {
     worked: bool,
     /// Some say when they have read the project.
     quiescent: Option<bool>,
+    /// What it says that does not work, such as the compiler that it runs.
+    unwell: Option<String>,
     /// Questions for the findings of a file that have no answer yet, and whether to ask again then.
     pulling: usize,
     stale: bool,
@@ -303,6 +305,7 @@ impl Client {
                 busy: BTreeSet::new(),
                 worked: false,
                 quiescent: None,
+                unwell: None,
                 pulling: 0,
                 stale: false,
                 loaded: false,
@@ -491,6 +494,11 @@ impl Client {
             Phase::Up(can) if can.pull => s.docs.get(p)?.pulled.as_ref().map(|x| x.1.clone()),
             _ => s.pushed.get(p).map(|x| x.findings.clone()),
         }
+    }
+
+    /// What it says that does not work. Then it can find less than there is.
+    pub fn unwell(&self) -> Option<String> {
+        lock(&self.state).unwell.clone()
     }
 
     /// What it counts columns in, once it is up.
@@ -861,6 +869,8 @@ impl Client {
                 }
             }
             "experimental/serverStatus" => {
+                let words = params["message"].as_str().map(str::trim).filter(|m| !m.is_empty() && matches!(params["health"].as_str(), Some("warning" | "error")));
+                lock(&self.state).unwell = words.map(|w| short(w, MAX_WORDS));
                 if let Some(q) = params["quiescent"].as_bool() {
                     let changed = {
                         let mut s = lock(&self.state);

@@ -154,7 +154,10 @@ async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: 
             let v = c.ask("workspace/symbol", json!({"query": query}), ANSWER).await.map_err(|e| failed(Some(&c), &e.to_string()))?;
             symbols_found(&v, ctx, s).await
         }
-        ("diagnostics", Some(p), Some(text)) => diagnostics(s, &c, &can, p, &text).await,
+        ("diagnostics", Some(p), Some(text)) => {
+            let out = diagnostics(s, &c, &can, p, &text).await;
+            slot.unwell(s).map_or(out.clone(), |w| format!("{out}\n[The language server says that something does not work, so there may be more: {w}]"))
+        }
         ("document_symbol", Some(p), Some(_)) => {
             let v = c.ask("textDocument/documentSymbol", json!({"textDocument": {"uri": text::uri(p)}}), ANSWER).await.map_err(|e| failed(Some(&c), &e.to_string()))?;
             let mut lines = vec![];

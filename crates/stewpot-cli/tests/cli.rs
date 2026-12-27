@@ -1225,3 +1225,37 @@ fn a_language_server_cannot_leave_the_sandbox() {
     let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("calls itself toy can home source."), "{said}");
 }
+
+/// The real one, in the real sandbox, on a small project without a lock file. It is run by hand, with
+/// rust-analyzer on the `PATH`, as after `rustup component add rust-analyzer`:
+/// `cargo test -p stewpot-cli --test cli the_real_rust_analyzer -- --ignored --nocapture`
+#[cfg(unix)]
+#[test]
+#[ignore = "needs rust-analyzer"]
+fn the_real_rust_analyzer() {
+    let there = Command::new("rust-analyzer").arg("--version").output().is_ok_and(|o| o.status.success());
+    assert!(there, "rust-analyzer is not on the PATH, or is not installed for this toolchain");
+    let good = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let bad = format!("{good}pub fn len(s: &str) -> i32 {{ s.len() }}\npub fn miss() {{ nothere(); }}\n");
+    let call = |name: &str, input: Value| json!({"text": "", "tool_calls": [{"name": name, "input": input}]});
+    let read = || call("core.read", json!({"path": "src/lib.rs"}));
+    let wait = || call("core.shell", json!({"command": "sleep 20"}));
+    let f = Fixture::new(json!({"steps": [read(), wait(), call("core.edit", json!({"path": "src/lib.rs", "old_string": good, "new_string": bad})), wait(), read(), {"text": "ok"}]}));
+    std::fs::create_dir_all(f.ws().join("src")).unwrap();
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.ws().join("Cargo.toml"), "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(f.ws().join("src/lib.rs"), good).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[lsp_servers.rust]\ncommand = \"rust-analyzer\"\nextensions = [\".rs\"]\n").unwrap();
+    assert!(f.cmd().current_dir(f.ws()).arg("trust").output().unwrap().status.success());
+    let events = events_of(&f.cmd().current_dir(f.ws()).args(["run", "--approve-all", "--json", "go"]).stdin(Stdio::null()).output().unwrap());
+    let told: Vec<&Value> = events.iter().filter(|e| e["type"] == "lsp.diagnostics").collect();
+    println!("{told:#?}");
+    let codes = |code: &str| told.iter().flat_map(|e| e["errors"].as_array().unwrap()).filter(|x| x["code"] == code).count();
+    // The first is known to both, the second only to the compiler.
+    assert_eq!((codes("E0308"), codes("E0425")), (1, 1), "{told:#?}");
+    let out = f.cmd().current_dir(f.ws()).args(["lsp", "test", "rust", "src/lib.rs"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    println!("{said}");
+    assert!(said.contains("error[E0308]") && said.contains("error[E0425]") && !said.contains("does not work"), "{said}");
+    assert!(!f.ws().join("Cargo.lock").exists());
+}
