@@ -114,7 +114,7 @@ fn info(rt: &Arc<Runtime>, r: &Record) -> AgentInfo {
     let live = rt.live(&r.session_id);
     let usage = match &live {
         Some(s) => lock(&s.live).usage,
-        None => last_usage(rt, r),
+        None => usage_of(rt, &r.session_id),
     };
     AgentInfo {
         spec: r.spec.clone(),
@@ -127,8 +127,12 @@ fn info(rt: &Arc<Runtime>, r: &Record) -> AgentInfo {
     }
 }
 
-fn last_usage(rt: &Runtime, r: &Record) -> Usage {
-    rt.events(&r.session_id)
+/// What a session used in all.
+pub(crate) fn usage_of(rt: &Runtime, id: &stewpot_protocol::SessionId) -> Usage {
+    if let Some(s) = rt.live(id) {
+        return lock(&s.live).usage;
+    }
+    rt.events(id)
         .unwrap_or_default()
         .into_iter()
         .rev()

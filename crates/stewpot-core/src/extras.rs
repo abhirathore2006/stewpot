@@ -63,6 +63,8 @@ pub struct LongRun {
     pub(crate) sent: Mutex<HashMap<SessionId, u32>>,
     /// Subagents started per session (SUB-4 fan-out).
     pub(crate) subagents: Mutex<HashMap<SessionId, u32>>,
+    /// Subagents that work on something their parent gave them.
+    pub(crate) working: Mutex<HashMap<SessionId, Arc<crate::subagent::Work>>>,
     /// Sessions waiting for an answer from another one.
     pub(crate) asking: Mutex<HashMap<SessionId, SessionId>>,
     /// Scheduler state.
@@ -80,6 +82,7 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
     if on("subagents") {
         tools.push(Arc::new(crate::subagent::AgentTool));
         tools.push(Arc::new(crate::patterns::TeamTool));
+        tools.push(Arc::new(crate::leads::AnswerTool));
     }
     if on("messaging") {
         tools.push(Arc::new(crate::messaging::MessageTool));
@@ -142,7 +145,7 @@ fn begin(rt: &Arc<Runtime>, s: &Arc<Session>, text: String, from: TurnOrigin) {
         }
         // What a stopping server leaves in an inbox is kept with the session and read after the
         // restart. A paused agent is woken when it is resumed.
-        if meta.closed || rt.stopping.is_cancelled() || crate::agents::held(rt, &meta) {
+        if lock(&s.meta).closed || rt.stopping.is_cancelled() || crate::agents::held(rt, &meta) {
             return;
         }
         *t = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
@@ -153,10 +156,9 @@ fn begin(rt: &Arc<Runtime>, s: &Arc<Session>, text: String, from: TurnOrigin) {
 /// Start a turn for input that no turn has read, if there is any. `next` says what woke the
 /// session while the last turn ran.
 pub(crate) fn settle(rt: &Arc<Runtime>, s: &Arc<Session>, next: Option<(String, String)>) {
-    // A subagent has one turn; what comes later has nobody to answer to.
-    if lock(&s.meta).parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent) {
-        return;
-    }
+    // What the user writes gets an answer. Anything else that comes too late for a subagent has nobody
+    // to answer to, or is read by the work it does for its parent.
+    let subagent = lock(&s.meta).parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent);
     let (user, message, any) = {
         let inbox = lock(&s.inbox);
         let user = inbox.iter().find(|i| i.from == Provenance::User).map(|i| (i.text.clone(), i.client.clone(), i.attachments.clone()));
@@ -164,7 +166,7 @@ pub(crate) fn settle(rt: &Arc<Runtime>, s: &Arc<Session>, next: Option<(String, 
     };
     if let Some((text, client, attachments)) = user {
         begin(rt, s, text, TurnOrigin { provenance: Provenance::User, client, cause: None, key: None, queued: true, attachments });
-    } else if any {
+    } else if any && !subagent {
         let (cause, why) = next.unwrap_or_else(|| match message {
             true => ("message:kept".into(), MESSAGES_KEPT.into()),
             false => ("late".into(), "[Stewpot: something finished after your last turn and is shown below.]".into()),
@@ -286,7 +288,10 @@ pub async fn schedule_run_now(rt: &Arc<Runtime>, c: &ClientCtx, name: &str) -> R
 
 /// Called when a session has been opened (created or resumed): restores its timers (TMR-6).
 pub fn on_open(rt: &Arc<Runtime>, s: &Arc<Session>) {
-    crate::timers::restore(rt, s);
+    // Timers of a subagent belonged to work that is over.
+    if !crate::hooks::is_subagent(s) {
+        crate::timers::restore(rt, s);
+    }
     crate::messaging::collect(rt, s);
 }
 

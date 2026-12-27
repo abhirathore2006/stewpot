@@ -1256,7 +1256,8 @@ impl Request {
         let Some(q) = to_user(from, tidy(input["question"].as_str().unwrap_or_default(), 4000), &choices) else {
             return Ok(ToolResult::error("The user was not asked: passwords, keys and codes are not asked for here, and choices have to differ."));
         };
-        Ok(match by.ask(q).await {
+        Ok(match by.ask_lead_too(q).await {
+            Answer::Lead(name, a) => ToolResult::ok(crate::leads::from_lead(&name, a.get("answer").and_then(Value::as_str).unwrap_or_default())),
             Answer::Accept(a) => {
                 let text = a.get("answer").and_then(Value::as_str).unwrap_or_default().to_string();
                 lock(&self.slots).insert(ctx.call_id.clone(), Slot { text, trace: None });
@@ -1269,11 +1270,11 @@ impl Request {
     }
 }
 
-const CLOSED: &str = "The user does not want to answer. Do not ask again.";
+pub(crate) const CLOSED: &str = "The user does not want to answer. Do not ask again.";
 
-/// A question of an external agent, with a field for words or with choices. `None` when it must not be
+/// A question of an agent, with a field for words or with choices. `None` when it must not be
 /// asked: passwords and keys do not go through here.
-fn to_user(from: String, message: String, choices: &[&str]) -> Option<Question> {
+pub(crate) fn to_user(from: String, message: String, choices: &[&str]) -> Option<Question> {
     let mut answer = json!({"type": "string", "title": "Your answer", "maxLength": 8000});
     if !choices.is_empty() {
         let all: BTreeSet<&&str> = choices.iter().collect();
@@ -1793,7 +1794,8 @@ impl ExternalHost for Host {
                 }
             },
             Answer::Decline | Answer::Cancel => ExternalAnswer::No,
-            Answer::Nobody => ExternalAnswer::Nobody,
+            // Only the user is asked here.
+            Answer::Nobody | Answer::Lead(..) => ExternalAnswer::Nobody,
             Answer::Stopped => ExternalAnswer::Stopped,
         }
     }

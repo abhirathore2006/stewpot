@@ -453,7 +453,8 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// The user is asked a question. Only they may answer it.
+    /// The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+    /// with the same ID and without `lead` when the lead agent leaves it to the user.
     #[serde(rename = "question.requested")]
     QuestionRequested {
         /// Request ID to answer with question/respond.
@@ -462,8 +463,8 @@ pub enum EventKind {
         question: String,
         /// Timeout.
         timeout_ms: u64,
-        /// The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-        /// words, and untrusted.
+        /// The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+        /// name. The question, `fields` and `url` are its own words, and untrusted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// What to fill in. When this and `url` are absent, it is a yes or no.
@@ -472,6 +473,9 @@ pub enum EventKind {
         /// A page the user is asked to open. Show all of it, and open it only when they say so.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        /// The lead agent that was asked too, and may answer first. The user can answer all the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<String>,
     },
     /// A question was answered or timed out.
     #[serde(rename = "question.resolved")]
@@ -482,6 +486,9 @@ pub enum EventKind {
         /// is not recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<String>,
+        /// Name of the lead agent that answered. Absent when the user did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A stored credential was added to a command's request, which the command itself never saw.
     #[serde(rename = "credential.used")]

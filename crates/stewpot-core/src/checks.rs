@@ -562,8 +562,11 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
 }
 
 /// Whether a session runs no checks of its own, because the one that started it works in the same
-/// folder and looks at everything when it is done.
+/// folder and looks at everything when it is done. When it works for the user, nobody else looks.
 fn left_to_parent(rt: &Runtime, s: &Session) -> bool {
+    if crate::subagent::working(rt, &s.id).is_none() {
+        return false;
+    }
     let meta = lock(&s.meta).clone();
     let parent = meta.parent.filter(|_| crate::hooks::is_subagent(s));
     parent.and_then(|p| rt.meta(&p.session_id)).is_some_and(|p| p.copy == meta.copy)

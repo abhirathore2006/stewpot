@@ -47,6 +47,7 @@ fn started_by(cause: Option<&str>, sender: &str) -> Option<String> {
         "agent" => "going on after a pause",
         "timer" => "a timer it set",
         "task" => "the result of a background task",
+        "question" => "a question of a subagent",
         _ => return None,
     };
     Some(what.into())
@@ -80,7 +81,10 @@ fn now(events: Vec<Event>) -> Now {
                 asked.retain(|a| a.0 != request_id);
                 asked.push((request_id, short(&summary), lead.map_or("you".into(), |l| format!("you or {l}")), e.ts));
             }
-            EventKind::QuestionRequested { request_id, question, .. } => asked.push((request_id, short(&question), "you".into(), e.ts)),
+            EventKind::QuestionRequested { request_id, question, lead, .. } => {
+                asked.retain(|a| a.0 != request_id);
+                asked.push((request_id, short(&question), lead.map_or("you".into(), |l| format!("you or {l}")), e.ts));
+            }
             EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => asked.retain(|a| a.0 != request_id),
             EventKind::SubagentStarted { subagent, name, task } => n.subagents.push((subagent, name, short(&task))),
             EventKind::SubagentFinished { subagent, .. } => n.subagents.retain(|w| w.0 != subagent),
@@ -199,7 +203,7 @@ mod tests {
         };
         assert_eq!(turn(Some("message:msg_1")), "a message from ann");
         assert_eq!(turn(Some("message:kept")), "messages that came in earlier");
-        for cause in ["restart", crate::context::WAITED, "agent:resumed", "timer:t1", "task:t1"] {
+        for cause in ["restart", crate::context::WAITED, "agent:resumed", "timer:t1", "task:t1", "question:req_1"] {
             assert!(!turn(Some(cause)).contains("Stewpot"), "{cause}");
         }
         // What a person or a schedule asked is shown as it is.

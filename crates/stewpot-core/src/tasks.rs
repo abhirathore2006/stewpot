@@ -23,13 +23,12 @@ pub const BACKGROUND_MAX: Duration = Duration::from_secs(4 * 3600);
 /// Output kept in the completion notice.
 const NOTICE_TAIL: usize = 4000;
 
-/// Record a new working task and return its ID and cancellation token.
-pub(crate) fn register(rt: &Arc<Runtime>, s: &Arc<Session>, kind: TaskKind, title: String) -> (String, CancellationToken) {
+/// Record a new working task, which `token` cancels, and return its ID.
+pub(crate) fn register(rt: &Arc<Runtime>, s: &Arc<Session>, kind: TaskKind, title: String, token: CancellationToken) -> String {
     let task_id = new_id("task");
-    let token = CancellationToken::new();
-    lock(&rt.longrun.tasks).insert(task_id.clone(), (s.id.clone(), token.clone()));
+    lock(&rt.longrun.tasks).insert(task_id.clone(), (s.id.clone(), token));
     update(s, TaskInfo { task_id: task_id.clone(), kind, state: TaskState::Working, title, progress: None, result_ref: None, summary: None });
-    (task_id, token)
+    task_id
 }
 
 /// Store a task's new state and emit `task.updated`.
@@ -71,7 +70,8 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
     };
     let (rt, s) = (h.rt.clone(), h.session.clone());
     let short: String = s.mask.at(stewpot_protocol::MaskPlace::Stored).text(command).chars().take(80).collect();
-    let (task_id, token) = register(&rt, &s, TaskKind::Shell, format!("$ {short}"));
+    let token = CancellationToken::new();
+    let task_id = register(&rt, &s, TaskKind::Shell, format!("$ {short}"), token.clone());
     // The task outlives the call: it gets its own cancellation (task/cancel), no
     // streamed output, and the background time limit.
     ctx.output = None;

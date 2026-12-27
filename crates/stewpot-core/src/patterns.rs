@@ -111,8 +111,8 @@ impl Tool for TeamTool {
             if look_only {
                 i["mode"] = "plan".into();
             }
-            let (h, shared, cancel) = (h.clone(), shared.clone(), ctx.cancel.child_token());
-            async move { run_to_end(&h, &i, shared, cancel).await }
+            let (h, shared) = (h.clone(), shared.clone());
+            async move { run_to_end(&h, &i, shared).await }
         };
         let agent = text(&input, "agent");
         let tasks = tasks(&input);

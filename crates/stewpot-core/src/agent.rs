@@ -141,7 +141,7 @@ pub fn recover(s: &Session, cut: Cut) {
     drop(live);
     // The call that asked is gone, so nobody can use an answer any more.
     for (request_id, meta) in asked {
-        s.emit(EventKind::QuestionResolved { request_id, answer: None }, meta);
+        s.emit(EventKind::QuestionResolved { request_id, answer: None, by: None }, meta);
     }
     s.restore_inbox(&events, unread);
     for (call, tool, turn) in open {
@@ -1070,6 +1070,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     }
     s.save_notes();
     lock(&s.live).state = SessionState::Idle;
+    crate::subagent::turn_over(rt, s);
     let ended = lock(&s.turn).take();
     let _ = s.log.sync();
     s.save_meta();
