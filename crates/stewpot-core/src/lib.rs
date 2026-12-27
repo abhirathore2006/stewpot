@@ -56,6 +56,7 @@ mod outside;
 pub use notices::retry_wait;
 pub mod questions;
 mod repeat;
+pub mod replay;
 mod runtime;
 mod schedule;
 pub use schedule::parse_duration;

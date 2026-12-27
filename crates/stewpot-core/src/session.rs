@@ -79,6 +79,9 @@ pub struct SessionMeta {
     /// The own copy of the workspace it works in, if it has one. `workspace` stays the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<InCopy>,
+    /// The recorded session it runs again (TEL-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<crate::replay::ReplayOf>,
     /// Where outside text in its context came from, for lists of sessions. The log decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untrusted: Vec<stewpot_protocol::OutsideSource>,
@@ -297,6 +300,8 @@ pub struct Session {
     pub(crate) recording: Mutex<()>,
     /// Keeps the copy it works in from being removed, until the session is closed.
     pub(crate) copy: Mutex<Option<std::fs::File>>,
+    /// The record it answers from, when it is a replay.
+    pub(crate) replay: Option<crate::replay::Replay>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -707,6 +712,9 @@ pub async fn open_session(
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
+    if meta.replay.is_some() {
+        crate::replay::contain(&mut cfg);
+    }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
     let (mut env, mut entered) = (at_project.clone(), None);
@@ -787,7 +795,7 @@ pub async fn open_session(
     for spec in &meta.client_tools {
         custom.push(Arc::new(crate::agent::ClientTool::new(spec.clone())));
     }
-    if stewpot_protocol::flags::is_on(&flags, "mcp.client") {
+    if meta.replay.is_none() && stewpot_protocol::flags::is_on(&flags, "mcp.client") {
         if let Some(mcp) = &rt.cfg.mcp {
             let mut servers = cfg.mcp_servers.clone();
             servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![] }));
@@ -845,7 +853,11 @@ pub async fn open_session(
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
     }
-    let tools = select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items);
+    let replay = meta.replay.as_ref().map(|of| crate::replay::Replay::load(rt, of, &env));
+    let tools = match &replay {
+        Some(r) => r.tool_set(builtins),
+        None => select_tools(builtins, custom, meta.params.tools.as_deref(), &mut cfg.items),
+    };
 
     let sandbox_name = rt.cfg.sandbox.name().to_string();
     let mut prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
@@ -853,6 +865,10 @@ pub async fn open_session(
 
     prompt.push_str(&crate::credentials::notice(rt, &meta.params.credentials));
     prompt.push_str(&meta.copy.as_ref().map(crate::copies::notice).unwrap_or_default());
+
+    if let (Some(r), Some(of)) = (&replay, &meta.replay) {
+        prompt = r.system_prompt(of, prompt, meta.params.system_prompt.as_deref(), meta.copy.as_ref());
+    }
 
     let resumed = matches!(kind, OpenKind::Resume { .. });
     // What to say about the copy, and whether it replaces one that is gone.
@@ -900,6 +916,7 @@ pub async fn open_session(
         seen: Default::default(),
         around_tasks: Default::default(),
         recording: Default::default(),
+        replay,
         copy: Mutex::new(entered.map(|e| e.held)),
         meta: Mutex::new(meta.clone()),
         log,
