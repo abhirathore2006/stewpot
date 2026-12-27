@@ -570,12 +570,13 @@ impl Session {
             timeout_ms: hook.timeout.map(|t| t.as_millis() as u64),
         };
         let (client, session_id, name) = (self.client.clone(), self.id().clone(), hook.name.clone());
-        self.client.call::<HookRegister>(params).await?;
+        let mine = self.client.call::<HookRegister>(params).await?.registration;
         let task = tokio::spawn(async move {
             let mut seen = HashSet::new();
             while let Some(ev) = stream.recv().await {
-                let EventKind::HookRequested { request_id, hook: name, at, session, tool, input, outcome, output, .. } = ev.kind else { continue };
-                if name != hook.name || !seen.insert(request_id.clone()) {
+                let EventKind::HookRequested { request_id, registration, at, session, tool, input, outcome, output, .. } = ev.kind else { continue };
+                // Another program may have registered one of the same name since.
+                if registration != mine || !seen.insert(request_id.clone()) {
                     continue;
                 }
                 let call = HookCall { session, tool, input, outcome, output };

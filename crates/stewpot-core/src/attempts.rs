@@ -16,7 +16,7 @@ use stewpot_protocol::{
     Event, EventKind, MaskPlace, RewindAction, RpcError, SessionId, SessionState, TurnSendParams, MAX_ATTEMPTS,
 };
 
-use crate::copies::start::{look_at, places, same, Attempt};
+use crate::copies::start::{look_at, same, Attempt, Places};
 use crate::copies::{MAX_ALL_TEXT, MAX_TEXT};
 use crate::dispatch::{approved, check_visible, info, session_create, session_delete, start_turn};
 use crate::engine::ClientCtx;
@@ -234,15 +234,18 @@ pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: AttemptGetPara
 
 /// Where the contents of the start can still be: also with the attempts this client may not see, as a
 /// content counts only with the hash that its own attempt started with.
-fn known_places(rt: &Runtime, metas: &[SessionMeta]) -> Vec<PathBuf> {
+fn known_places(rt: &Runtime, metas: &[SessionMeta]) -> Places {
     let id = |m: &SessionMeta| m.attempt.as_ref().map(|a| a.of.attempts_id.clone());
-    let Some(these) = metas.first().and_then(id) else { return vec![] };
-    let all: BTreeSet<PathBuf> = rt.all_meta().iter().filter(|m| id(m).as_ref() == Some(&these)).filter_map(|m| m.copy.as_ref()).flat_map(|c| places(rt, c)).collect();
-    all.into_iter().collect()
+    let Some(these) = metas.first().and_then(id) else { return Places::default() };
+    let mut out = Places::default();
+    for c in rt.all_meta().iter().filter(|m| id(m).as_ref() == Some(&these)).filter_map(|m| m.copy.as_ref()) {
+        out.add(rt, c);
+    }
+    out
 }
 
 /// What an attempt did: the task it was given, and the result.
-fn result(rt: &Runtime, id: &SessionId, state: SessionState, places: &[PathBuf]) -> Result<(Option<String>, AttemptResult), RpcError> {
+fn result(rt: &Runtime, id: &SessionId, state: SessionState, places: &Places) -> Result<(Option<String>, AttemptResult), RpcError> {
     let gone = || RpcError::not_found("no such session");
     let m = rt.meta(id).ok_or_else(gone)?;
     let events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
@@ -285,8 +288,11 @@ fn told(events: &[Event], model: &str, works: bool) -> AttemptResult {
             _ => {}
         }
     }
-    if let Some(b) = began.filter(|_| works) {
-        r.figures.duration_ms += (time::OffsetDateTime::now_utc() - b).whole_milliseconds().max(0) as u64;
+    match began {
+        Some(b) if works => r.figures.duration_ms += (time::OffsetDateTime::now_utc() - b).whole_milliseconds().max(0) as u64,
+        // Its process died, and nobody opened it since. That would write the end of the turn down.
+        Some(_) => r.ended = Some("shutdown".into()),
+        None => {}
     }
     for c in &mut r.checks {
         let long = c.output.chars().count().saturating_sub(OUTPUT);
@@ -318,18 +324,22 @@ fn version(a: &Attempt, p: &str) -> Version {
 struct Starts<'a> {
     of: &'a Attempt,
     roots: Vec<Root>,
+    kept: &'a BTreeSet<PathBuf>,
 }
 
 impl<'a> Starts<'a> {
-    fn new(of: &'a Attempt, places: &[PathBuf]) -> Self {
-        Starts { of, roots: places.iter().filter_map(|p| Root::open(p).ok()).collect() }
+    fn new(of: &'a Attempt, places: &'a Places) -> Self {
+        Starts { of, roots: places.folders.iter().filter_map(|p| Root::open(p).ok()).collect(), kept: &places.kept }
     }
 
     fn version(&self, p: &str) -> Version {
         let was = self.of.started(p);
         let content = match &was {
             State::File { hash, size, .. } if *size <= MAX_TEXT => {
-                self.roots.iter().find_map(|r| r.read(p, MAX_TEXT).ok().flatten().map(|(b, _)| b).filter(|b| sha256_hex(b) == *hash))
+                let held = |r: &Root| r.read(p, MAX_TEXT).ok().flatten().map(|(b, _)| b).filter(|b| sha256_hex(b) == *hash);
+                // There is one of these for each file that was brought back, so never all open at once.
+                let kept = || self.kept.iter().filter(|k| std::fs::symlink_metadata(k.join(p)).is_ok()).find_map(|k| held(&Root::open(k).ok()?));
+                self.roots.iter().find_map(held).or_else(kept)
             }
             _ => None,
         };
@@ -376,7 +386,7 @@ pub(crate) async fn diff(rt: &Arc<Runtime>, client: &ClientCtx, p: AttemptDiffPa
     aside(move || compare(&rt, &mine, other.as_ref(), &p.files, &places)).await?.map_err(|e| RpcError::conflict(e.to_string()))
 }
 
-fn compare(rt: &Runtime, mine: &SessionMeta, other: Option<&SessionMeta>, files: &[String], places: &[PathBuf]) -> std::io::Result<AttemptDiffResult> {
+fn compare(rt: &Runtime, mine: &SessionMeta, other: Option<&SessionMeta>, files: &[String], places: &Places) -> std::io::Result<AttemptDiffResult> {
     let a = opened(rt, mine)?;
     let b = other.map(|m| opened(rt, m)).transpose()?;
     let paths: BTreeSet<&String> = match &b {

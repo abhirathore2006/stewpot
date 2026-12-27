@@ -946,7 +946,12 @@ fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output
     let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key, attachments }, meta.clone().with_provenance(from));
     if let Some(stewpot_protocol::Event { kind: EventKind::TurnStarted { text, .. }, .. }) = &logged {
         // As the log has it, so without what masking hides.
-        lock(&s.meta).began(text);
+        let mut m = lock(&s.meta);
+        m.began(text);
+        // An attempt that could not begin has now.
+        if let Some(a) = &mut m.attempt {
+            a.problem = None;
+        }
     }
     let logged = logged.is_some();
     let mut data = None;

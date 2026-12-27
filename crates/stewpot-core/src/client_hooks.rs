@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use stewpot_policy::HookOutcome;
-use stewpot_protocol::{EventKind, HookDecision, HookMoment, HookRegisterParams, HookResultParams, MaskPlace, Origin, ParentKind, RpcError, ToolOutcome};
+use stewpot_protocol::{EventKind, HookDecision, HookMoment, HookRegisterParams, HookRegisterResult, HookResultParams, MaskPlace, Origin, ParentKind, RpcError, ToolOutcome};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::eventlog::EventMeta;
 use crate::hooks::HookRun;
 use crate::runtime::Runtime;
-use crate::session::{lock, Session};
+use crate::session::{lock, Session, SessionMeta};
 
 /// How long an answer may take, when the client does not say.
 const USUAL: u64 = 60_000;
@@ -38,6 +38,9 @@ pub struct ClientHook {
     #[serde(default)]
     tools: Vec<String>,
     timeout_ms: u64,
+    /// Another one each time a program registers it, so that the program before does not answer for it.
+    #[serde(default)]
+    registration: String,
 }
 
 impl ClientHook {
@@ -46,7 +49,7 @@ impl ClientHook {
     }
 }
 
-pub(crate) fn register(s: &Session, r: HookRegisterParams, client: &str) -> Result<(), RpcError> {
+pub(crate) fn register(s: &Session, r: HookRegisterParams, client: &str) -> Result<HookRegisterResult, RpcError> {
     let bad = |why: &str| Err(RpcError::invalid_params(why));
     if r.name.is_empty() || r.name.len() > MAX_NAME || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return bad("the name of a hook has 1 to 64 letters, digits, `-`, `_` and `.`");
@@ -61,21 +64,31 @@ pub(crate) fn register(s: &Session, r: HookRegisterParams, client: &str) -> Resu
     if !(1..=LONGEST).contains(&timeout_ms) {
         return bad("`timeout_ms` is from 1 to 600000");
     }
-    let hook = ClientHook { name: r.name, at: r.at, tools: r.tools, timeout_ms };
-    {
+    let hook = ClientHook { name: r.name, at: r.at, tools: r.tools, timeout_ms, registration: crate::ids::new_id("reg") };
+    let same = |h: &ClientHook| h.name == hook.name;
+    let mine = |h: &ClientHook| h.registration == hook.registration;
+    let before = {
         let mut m = lock(&s.meta);
-        let full = m.client_hooks.len() >= MAX_HOOKS;
-        match m.client_hooks.iter_mut().find(|h| h.name == hook.name) {
-            // Registered again, as after a new connection.
-            Some(h) if *h == hook => return Ok(()),
-            Some(h) => *h = hook.clone(),
-            None if full => return bad("a session has at most 32 hooks of clients"),
-            None => m.client_hooks.push(hook.clone()),
+        // A fork can have more than one of a name: its own and that of the session above.
+        let before: Vec<_> = m.client_hooks.iter().filter(|h| same(h)).cloned().collect();
+        if before.is_empty() && m.client_hooks.len() >= MAX_HOOKS {
+            return bad("a session has at most 32 hooks of clients");
         }
+        m.client_hooks.retain(|h| !same(h));
+        m.client_hooks.push(hook.clone());
+        before
+    };
+    // Whoever registers it counts on it, also after the service died.
+    if let Err(e) = s.try_save_meta() {
+        let mut m = lock(&s.meta);
+        if m.client_hooks.iter().any(mine) {
+            m.client_hooks.retain(|h| !mine(h));
+            m.client_hooks.extend(before);
+        }
+        return Err(RpcError::internal(format!("the hook could not be saved: {e}")));
     }
-    s.save_meta();
     said(s, client, format!("client hook {} registered", hook.name));
-    Ok(())
+    Ok(HookRegisterResult { registration: hook.registration })
 }
 
 pub(crate) fn unregister(s: &Session, name: &str, client: &str) -> Result<(), RpcError> {
@@ -86,6 +99,7 @@ pub(crate) fn unregister(s: &Session, name: &str, client: &str) -> Result<(), Rp
         m.client_hooks.len() < before
     };
     if gone {
+        // If that fails it is back after a restart, and refuses.
         s.save_meta();
         said(s, client, format!("client hook {name} removed"));
     }
@@ -105,18 +119,51 @@ pub(crate) fn answer(s: &Session, r: HookResultParams) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// The hooks for a call: those of the session, and of the sessions it is a subagent of. A session that is not
-/// open has nobody to ask.
-fn hooks_for(rt: &Runtime, s: &Arc<Session>, at: HookMoment, tool: &str) -> Vec<(Option<Arc<Session>>, ClientHook)> {
+const CLOSED: &str = "the session with this hook is closed";
+const UNKNOWN: &str = "the record of the session above cannot be read, so nobody knows its hooks";
+
+/// The session a subagent belongs to. `None` when there is none, or none any more; an error when its record
+/// is there and cannot be read.
+fn above(rt: &Runtime, m: &SessionMeta) -> std::io::Result<Option<SessionMeta>> {
+    let Some(p) = m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent) else { return Ok(None) };
+    match rt.live(&p.session_id) {
+        Some(s) => Ok(Some(lock(&s.meta).clone())),
+        None => SessionMeta::read(&*rt.store, &p.session_id),
+    }
+}
+
+/// The hooks a fork of this session gets. It has no session above it any more, so theirs come along.
+pub(crate) fn for_fork(rt: &Runtime, m: &SessionMeta) -> Result<Vec<ClientHook>, RpcError> {
+    let mut out = m.client_hooks.clone();
+    let mut m = m.clone();
+    for _ in 0..crate::subagent::MAX_DEPTH {
+        let Some(up) = above(rt, &m).map_err(|e| RpcError::internal(format!("{UNKNOWN}: {e}")))? else { break };
+        out.extend(up.client_hooks.iter().cloned());
+        m = up;
+    }
+    Ok(out)
+}
+
+/// The hooks for a call: those of the session, and of the sessions it is a subagent of. An error is why nobody
+/// can be asked.
+fn hooks_for(rt: &Runtime, s: &Arc<Session>, at: HookMoment, tool: &str) -> Vec<(Result<Arc<Session>, &'static str>, ClientHook)> {
     let mut out = vec![];
     let mut meta = lock(&s.meta).clone();
-    let mut of = Some(s.clone());
+    let mut of = Ok(s.clone());
     for _ in 0..=crate::subagent::MAX_DEPTH {
         out.extend(meta.client_hooks.iter().filter(|h| h.wants(at, tool)).map(|h| (of.clone(), h.clone())));
-        let Some(p) = meta.parent.filter(|p| p.kind == ParentKind::Subagent) else { break };
-        let Some(m) = rt.meta(&p.session_id) else { break };
-        of = rt.live(&p.session_id);
-        meta = of.as_ref().map_or(m, |s| lock(&s.meta).clone());
+        match above(rt, &meta) {
+            Ok(Some(m)) => {
+                of = rt.live(&m.session_id).ok_or(CLOSED);
+                meta = m;
+            }
+            Ok(None) => break,
+            Err(e) => {
+                tracing::error!(session = %s.id, "{UNKNOWN}: {e}");
+                out.push((Err(UNKNOWN), ClientHook { name: "unknown".into(), at: vec![at], tools: vec![], timeout_ms: 0, registration: String::new() }));
+                break;
+            }
+        }
     }
     out
 }
@@ -127,8 +174,8 @@ pub(crate) async fn before(rt: &Runtime, s: &Arc<Session>, meta: &EventMeta, too
     for (of, hook) in hooks_for(rt, s, HookMoment::PreTool, tool) {
         let started = Instant::now();
         let run = match &of {
-            Some(of) => ask(of, &hook, s, meta, tool, input, cancel).await,
-            None => HookRun::failed("the session with this hook is closed"),
+            Ok(of) => ask(of, &hook, s, meta, tool, input, cancel).await,
+            Err(why) => HookRun::failed(*why),
         };
         let run = HookRun { name: hook.name, own_input: true, duration_ms: started.elapsed().as_millis() as u64, ..run };
         s.emit(run.event("pre_tool"), meta.clone());
@@ -177,7 +224,7 @@ async fn ask(of: &Arc<Session>, hook: &ClientHook, s: &Session, meta: &EventMeta
 /// Tell what became of a call. Nobody waits.
 pub(crate) fn after(rt: &Runtime, s: &Arc<Session>, meta: &EventMeta, tool: &str, input: &Value, outcome: ToolOutcome, output: &str) {
     for (of, hook) in hooks_for(rt, s, HookMoment::PostTool, tool) {
-        let Some(of) = of else { continue };
+        let Ok(of) = of else { continue };
         let mut e = requested(&crate::ids::new_id("hook"), &hook, HookMoment::PostTool, s, tool, input);
         if let EventKind::HookRequested { outcome: o, output: out, timeout_ms, .. } = &mut e {
             (*o, *out, *timeout_ms) = (Some(outcome), Some(output.into()), None);
@@ -190,6 +237,7 @@ fn requested(request_id: &str, hook: &ClientHook, at: HookMoment, s: &Session, t
     let mut e = EventKind::HookRequested {
         request_id: request_id.into(),
         hook: hook.name.clone(),
+        registration: hook.registration.clone(),
         at,
         session: s.id.clone(),
         tool: tool.into(),

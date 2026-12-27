@@ -3458,6 +3458,10 @@
                 "null"
               ]
             },
+            "registration": {
+              "description": "Which registration of it is asked, from `hook/register`. Only that program answers.",
+              "type": "string"
+            },
             "request_id": {
               "description": "ID to answer to.",
               "type": "string"
@@ -3488,6 +3492,7 @@
             "type",
             "request_id",
             "hook",
+            "registration",
             "at",
             "session",
             "tool",
@@ -5636,6 +5641,19 @@
         "session_id",
         "name",
         "at"
+      ],
+      "type": "object"
+    },
+    "HookRegisterResult": {
+      "description": "`hook/register` result.",
+      "properties": {
+        "registration": {
+          "description": "ID of this registration, another one each time. Questions with another ID are for a hook of the same\nname that another program registered: leave them alone.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration"
       ],
       "type": "object"
     },
@@ -11427,7 +11445,7 @@
       "scope": "read_events"
     },
     "attempt/diff": {
-      "about": null,
+      "about": "What an attempt changed since the start, or how it differs from another one.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptDiffParams"
@@ -11438,7 +11456,7 @@
       "scope": "read_events"
     },
     "attempt/get": {
-      "about": null,
+      "about": "What each attempt at a task did: state, time, use, checks and files.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptGetParams"
@@ -11449,7 +11467,7 @@
       "scope": "read_events"
     },
     "attempt/list": {
-      "about": null,
+      "about": "The tasks that got several attempts, newest first.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptListParams"
@@ -11460,7 +11478,7 @@
       "scope": "read_events"
     },
     "attempt/start": {
-      "about": null,
+      "about": "Give one task to two to six attempts, each a session with a model and a copy of its own.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AttemptStartParams"
@@ -11642,7 +11660,7 @@
         "$ref": "#/$defs/HookRegisterParams"
       },
       "result": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/HookRegisterResult"
       },
       "scope": "manage_config"
     },

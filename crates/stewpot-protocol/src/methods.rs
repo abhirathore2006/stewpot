@@ -1120,6 +1120,14 @@ pub struct HookRegisterParams {
     pub timeout_ms: Option<u64>,
 }
 
+/// `hook/register` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookRegisterResult {
+    /// ID of this registration, another one each time. Questions with another ID are for a hook of the same
+    /// name that another program registered: leave them alone.
+    pub registration: String,
+}
+
 /// `hook/unregister` parameters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HookUnregisterParams {
@@ -2793,7 +2801,7 @@ methods! {
     ToolRegister = "tool/register", Some(Scope::ManageConfig), ToolRegisterParams => Empty;
     ToolList = "tool/list", Some(Scope::ReadEvents), SessionRef => ToolListResult;
     ToolResult = "tool/result", Some(Scope::SendTurns), ToolResultParams => Empty;
-    HookRegister = "hook/register", Some(Scope::ManageConfig), HookRegisterParams => Empty;
+    HookRegister = "hook/register", Some(Scope::ManageConfig), HookRegisterParams => HookRegisterResult;
     HookUnregister = "hook/unregister", Some(Scope::ManageConfig), HookUnregisterParams => Empty;
     HookResult = "hook/result", Some(Scope::ManageConfig), HookResultParams => Empty;
     ModeSet = "mode/set", Some(Scope::SendTurns), ModeSetParams => SessionInfo;

@@ -144,6 +144,11 @@ impl SessionMeta {
         store::get_json(store, &record_key(id, "meta.json"))
     }
 
+    /// The same, but one that is there and cannot be read is an error.
+    pub(crate) fn read(store: &dyn Store, id: &SessionId) -> std::io::Result<Option<SessionMeta>> {
+        store::json_if_there(store, &record_key(id, "meta.json"))
+    }
+
     /// Write atomically.
     pub fn save(&self, store: &dyn Store) -> std::io::Result<()> {
         store::put_json(store, &record_key(&self.session_id, "meta.json"), self)
@@ -651,16 +656,21 @@ impl Session {
         }
     }
 
-    /// Persist meta.
+    /// Persist meta. What must not be lost asks [`Session::try_save_meta`].
     pub fn save_meta(&self) {
+        if let Err(e) = self.try_save_meta() {
+            tracing::error!(session = %self.id, "could not save session meta: {e}");
+        }
+    }
+
+    /// Persist meta, or say why not.
+    pub fn try_save_meta(&self) -> std::io::Result<()> {
         let mut m = lock(&self.meta);
         m.mode = lock(&self.live).policy.mode().into_protocol();
         m.session_approved = lock(&self.live).session_approved.iter().cloned().collect();
         m.untrusted = lock(&self.live).untrusted.clone();
         m.last_seq = self.log.last_seq();
-        if let Err(e) = m.save(&*self.store) {
-            tracing::error!(session = %self.id, "could not save session meta: {e}");
-        }
+        m.save(&*self.store)
     }
 
     /// Change mode, recording the change with its origin (PROTO-10, POL-18).

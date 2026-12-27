@@ -298,22 +298,34 @@ export class SessionAttachments {
 export class Attempts {
   constructor(protected readonly client: Caller) {}
 
-  /** `attempt/diff`, needs the `read_events` scope. */
+  /**
+   * What an attempt changed since the start, or how it differs from another one.
+   * `attempt/diff`, needs the `read_events` scope.
+   */
   async diff(params: Methods["attempt/diff"]["params"]): Promise<AttemptDiffResult> {
     return this.client.request("attempt/diff", params);
   }
 
-  /** `attempt/get`, needs the `read_events` scope. */
+  /**
+   * What each attempt at a task did: state, time, use, checks and files.
+   * `attempt/get`, needs the `read_events` scope.
+   */
   async get(params: Methods["attempt/get"]["params"] | string): Promise<AttemptsInfo> {
     return this.client.request("attempt/get", (typeof params === "string" ? { attempts_id: params } : params) as Methods["attempt/get"]["params"]);
   }
 
-  /** `attempt/list`, needs the `read_events` scope. */
+  /**
+   * The tasks that got several attempts, newest first.
+   * `attempt/list`, needs the `read_events` scope.
+   */
   async list(params: Methods["attempt/list"]["params"] = {}): Promise<AttemptListResult> {
     return this.client.request("attempt/list", params);
   }
 
-  /** `attempt/start`, needs the `send_turns` scope. */
+  /**
+   * Give one task to two to six attempts, each a session with a model and a copy of its own.
+   * `attempt/start`, needs the `send_turns` scope.
+   */
   async start(params: Methods["attempt/start"]["params"]): Promise<AttemptsInfo> {
     return this.client.request("attempt/start", params);
   }
@@ -326,7 +338,10 @@ export class SessionAttempts {
     private readonly id: string,
   ) {}
 
-  /** `attempt/diff`, needs the `read_events` scope. */
+  /**
+   * What an attempt changed since the start, or how it differs from another one.
+   * `attempt/diff`, needs the `read_events` scope.
+   */
   async diff(params: Omit<Methods["attempt/diff"]["params"], "session_id"> | string): Promise<AttemptDiffResult> {
     return this.client.request("attempt/diff", { ...(typeof params === "string" ? { attempts_id: params } : params), session_id: this.id } as Methods["attempt/diff"]["params"]);
   }

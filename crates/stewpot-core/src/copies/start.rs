@@ -6,6 +6,11 @@
 
 use super::*;
 
+/// A file that changed this shortly before it was read is read again the next time.
+const FRESH: i64 = 1_000_000_000;
+/// Copies whose files are remembered.
+const MOST_READ: usize = 60;
+
 /// What was at a path when the copy was made, or when its setup was over.
 pub(super) fn of(base: &Files, p: &str) -> State {
     base.get(p).map_or(State::Absent, |k| k.start.clone().unwrap_or_else(|| k.state.clone()))
@@ -58,8 +63,17 @@ pub(crate) fn look_at(rt: &Runtime, id: &str, made: &str) -> io::Result<Attempt>
     let (source, folder) = (r.source().to_path_buf(), PathBuf::from(&r.place.path));
     let closed = Closed::new(&rules_of(rt, &r)?);
     let base = rt.copies.base(id)?;
+    let before = crate::shared::now_ns();
     let mine = Root::open(&folder).map_err(|e| say(format!("its folder is gone: {e}")))?;
-    let (now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&folder, p)) || closed.reading(&shown(&source, p)))?;
+    let (now, skipped) = {
+        // Somebody may look every few seconds, and a large file takes longer than that to read. Whoever comes
+        // meanwhile waits, and finds what the first one read.
+        let read = rt.copies.read_before(id);
+        let mut read = crate::session::lock(&read);
+        let (now, skipped) = look(&mine, &[&base, &read], &|p| closed.reading(&shown(&folder, p)) || closed.reading(&shown(&source, p)))?;
+        *read = now.iter().filter(|(p, k)| matches!(k.state, State::File { .. }) && k.sig.1.max(k.sig.2) < before - FRESH && base.get(*p).is_none_or(|b| b.sig != k.sig)).map(|(p, k)| (p.clone(), k.clone())).collect();
+        (now, skipped)
+    };
     let commits = !git::commits(&mine).is_subset(&r.commits);
     let mut out = Attempt { folder, source, base, now, skipped, closed, commits, changed: BTreeSet::new() };
     out.changed = out.base.keys().chain(out.now.keys()).filter(|p| out.covers(p) && out.started(p) != out.has(p)).cloned().collect();
@@ -89,12 +103,31 @@ pub(crate) async fn same(rt: &Arc<Runtime>, ids: Vec<String>) -> Result<Vec<Stri
 }
 
 /// Folders that may still have the content a file had when a copy was made.
-pub(crate) fn places(rt: &Runtime, copy: &InCopy) -> Vec<PathBuf> {
-    let kept = std::fs::read_dir(rt.copies.file(&copy.id, "replaced")).into_iter().flatten().flatten().map(|e| e.path());
-    copy.of.first().into_iter().chain([&copy.path]).map(PathBuf::from).chain(kept).collect()
+#[derive(Default)]
+pub(crate) struct Places {
+    /// The project and the copies.
+    pub folders: BTreeSet<PathBuf>,
+    /// What was kept when work was brought back: a folder for each file.
+    pub kept: BTreeSet<PathBuf>,
+}
+
+impl Places {
+    pub fn add(&mut self, rt: &Runtime, copy: &InCopy) {
+        self.folders.extend(copy.of.first().into_iter().chain([&copy.path]).map(PathBuf::from));
+        self.kept.extend(std::fs::read_dir(rt.copies.file(&copy.id, "replaced")).into_iter().flatten().flatten().map(|e| e.path()));
+    }
 }
 
 impl Copies {
+    /// Files of a copy that were read since it was made, and that have not changed for a while.
+    fn read_before(&self, id: &str) -> Arc<Mutex<Files>> {
+        let mut all = crate::session::lock(&self.read);
+        if all.len() >= MOST_READ && !all.contains_key(id) {
+            all.clear();
+        }
+        all.entry(id.into()).or_default().clone()
+    }
+
     fn follow(&self, first: &Record, r: &Record) -> io::Result<()> {
         let (want, mut base) = (self.base(&first.place.id)?, self.base(&r.place.id)?);
         let differs = |p: &&String| want.get(*p).map(|k| &k.state) != base.get(*p).map(|k| &k.state);
@@ -172,7 +205,7 @@ mod tests {
         assert_eq!(has(&b, "later/new"), None);
         // And nothing of it counts as work.
         let base = c.base(&two).unwrap();
-        let (now, _) = look(&Root::open(Path::new(&b.place.path)).unwrap(), &base, &|_| false).unwrap();
+        let (now, _) = look(&Root::open(Path::new(&b.place.path)).unwrap(), &[&base], &|_| false).unwrap();
         assert!(now.iter().all(|(p, k)| base[p].state == k.state) && now.len() == base.len(), "{now:?}");
     }
 }

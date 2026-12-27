@@ -75,7 +75,7 @@ class Hooks(Pot):
         def read(id):
             return {"tool_calls": [{"id": id, "name": "core.read", "input": {"path": "a.txt"}}]}
 
-        await self.pot([read("c1"), {"text": "one"}, read("c2"), {"text": "two"}])
+        await self.pot([read("c1"), {"text": "one"}, read("c2"), {"text": "two"}, read("c3"), {"text": "three"}])
         session = await self.session()
         await session.add_hook("guard", timeout_ms=500, before=lambda call: "yes")
         with self.assertRaises(StewpotError) as bad:
@@ -90,3 +90,17 @@ class Hooks(Pot):
         r = await again.run("go")
         self.assertEqual([e["outcome"] for e in r.events if e["type"] == "tool.finished"], ["rejected"])
         self.assertTrue(any(e["type"] == "hook.ran" and e["outcome"] == "failed" and "no answer" in e["message"] for e in r.events))
+        # Two programs with a hook of the same name: only the later one is asked.
+        asked = []
+        await again.add_hook("guard", before=lambda call: asked.append(call))
+        self.addAsyncCleanup(self.client.close)
+        theirs = await (await self.connect()).sessions.resume(session.id)
+
+        async def slow(call):
+            await asyncio.sleep(0.2)
+            return {"decision": "reject", "reason": "the later one"}
+
+        await theirs.add_hook("guard", before=slow)
+        r = await again.run("go")
+        self.assertIn("the later one", next(e["output"] for e in r.events if e["type"] == "tool.finished"))
+        self.assertEqual(asked, [])

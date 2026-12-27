@@ -146,6 +146,7 @@ HookHandler = Callable[..., Any]
 
 @dataclass
 class _Hook:
+    name: str
     before: Optional[HookHandler]
     after: Optional[HookHandler]
 
@@ -261,7 +262,9 @@ class Session(SessionApi):
         self._live: Optional["asyncio.Future[None]"] = None
         self._listeners: Set[EventStream] = set()
         self._handlers: Dict[str, ClientTool] = {}
+        # By registration: another program can have a hook of the same name.
         self._hooks: Dict[str, _Hook] = {}
+        self._registering = asyncio.Lock()
         self._approval: Optional[ApprovalHandler] = None
         self._subscription: Optional[str] = None
         # Approvals and tool calls taken on, with the answer once there is one.
@@ -464,22 +467,19 @@ class Session(SessionApi):
             params["tools"] = list(tools)
         if timeout_ms is not None:
             params["timeout_ms"] = timeout_ms
-        old = self._hooks.get(name)
-        # Before the call, so that a question that comes right after it finds the function.
-        self._hooks[name] = _Hook(before, after)
-        try:
-            await self._client.request("hook/register", cast(Any, params))
-        except BaseException:
-            if old is not None:
-                self._hooks[name] = old
-            else:
-                self._hooks.pop(name, None)
-            raise
+        # A question can come before the answer to this, and waits for it.
+        async with self._registering:
+            made = await self._client.request("hook/register", cast(Any, params))
+            self._forget_hook(name)
+            self._hooks[made["registration"]] = _Hook(name, before, after)
+
+    def _forget_hook(self, name: str) -> None:
+        self._hooks = {i: h for i, h in self._hooks.items() if h.name != name}
 
     async def remove_hook(self, name: str) -> None:
         """Take a hook away."""
         await self._client.request("hook/unregister", {"session_id": self.id, "name": name})
-        self._hooks.pop(name, None)
+        self._forget_hook(name)
 
     async def close(self) -> None:
         """Close the session. Event streams end."""
@@ -600,7 +600,10 @@ class Session(SessionApi):
         return {"decision": "reject"}
 
     async def _answer_hook(self, e: EventHookRequested) -> None:
-        hook = self._hooks.get(e["hook"])
+        if e["registration"] not in self._hooks:
+            async with self._registering:
+                pass
+        hook = self._hooks.get(e["registration"])
         if hook is None or ("hook:" + e["request_id"]) in self._answered:
             return
         self._answered.add("hook:" + e["request_id"])

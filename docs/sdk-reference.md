@@ -313,7 +313,7 @@ for a in client.attempts().get(&attempts_id).await?.attempts {
 }
 ```
 
-**`client.attempts.diff`, `session.attempts.diff`**:  Needs `read_events`.
+**`client.attempts.diff`, `session.attempts.diff`**: What an attempt changed since the start, or how it differs from another one. Needs `read_events`.
 
 - `attempts_id`, text: ID of the attempts.
 - `session_id`, `SessionId`: The session of the attempt to look at. A session fills it in.
@@ -322,19 +322,19 @@ for a in client.attempts().get(&attempts_id).await?.attempts {
 
 Returns `AttemptDiffResult`: `files`, `more`, `left_out`.
 
-**`client.attempts.get`**:  Needs `read_events`.
+**`client.attempts.get`**: What each attempt at a task did: state, time, use, checks and files. Needs `read_events`.
 
 - `attempts_id`, text: ID of the attempts.
 
 Returns `AttemptsInfo`: `attempts_id`, `workspace`, `created_at`, `count`, `attempts`, `task`.
 
-**`client.attempts.list`**:  Needs `read_events`.
+**`client.attempts.list`**: The tasks that got several attempts, newest first. Needs `read_events`.
 
 - `workspace`, text, may be left out: Only tasks in this folder.
 
 Returns `AttemptListResult`: `tasks`.
 
-**`client.attempts.start`**:  Needs `send_turns`.
+**`client.attempts.start`**: Give one task to two to six attempts, each a session with a model and a copy of its own. Needs `send_turns`.
 
 - `session`, `SessionCreateParams`: What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model or an idempotency key, and each attempt gets its own copy.
 - `text`, text: The task.

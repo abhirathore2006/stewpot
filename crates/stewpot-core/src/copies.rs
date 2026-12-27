@@ -395,12 +395,12 @@ fn list(root: &Root, closed: &dyn Fn(&str) -> bool) -> io::Result<Listing> {
     Ok(out)
 }
 
-/// How the files of a copy are now. Only those are read that do not look as they did in `base`.
-fn look(mine: &Root, base: &Files, closed: &dyn Fn(&str) -> bool) -> io::Result<(Files, Skipped)> {
+/// How the files of a copy are now. Only those are read that do not look as they did in one of `before`.
+fn look(mine: &Root, before: &[&Files], closed: &dyn Fn(&str) -> bool) -> io::Result<(Files, Skipped)> {
     let all = list(mine, closed)?;
     let (mut now, mut skipped) = (Files::new(), all.skipped);
     for (p, m) in all.files {
-        let before = base.get(&p).filter(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
+        let before = before.iter().filter_map(|b| b.get(&p)).find(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
         let state = match before {
             Some(k) => k.state.clone(),
             None => match known(mine, &p, &m) {
@@ -503,6 +503,8 @@ pub(crate) struct Copies {
     records: PathBuf,
     /// One copy is made at a time: it is the disk that takes the time.
     making: Mutex<()>,
+    /// Hashes of files that attempts changed, by copy.
+    read: Mutex<std::collections::HashMap<String, Arc<Mutex<Files>>>>,
 }
 
 /// A copy that a session has entered.
@@ -550,7 +552,7 @@ fn left_out(root: &Path, skipped: &Skipped) -> Vec<LeftOut> {
 
 impl Copies {
     pub fn new(cfg: &crate::EngineConfig) -> Self {
-        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()) }
+        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()), read: Default::default() }
     }
 
     /// Where a new copy of `source` would be. `above` is the copy that `source` is, if it is one.
@@ -752,7 +754,7 @@ impl Copies {
         let theirs = Root::open(&source).map_err(|e| say(format!("the folder it is a copy of is gone: {e}")))?;
         let mut out = Compared { items: vec![], unseen: BTreeSet::new(), same: vec![], left_out: vec![], hidden: false, commits: false, now: Files::new() };
         let skipped;
-        (out.now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        (out.now, skipped) = look(&mine, &[&base], &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
         out.unseen = skipped.iter().filter(|(p, why)| !r.skipped.contains_key(*p) && (*why != BY_TOOLS || had_files(&base, p))).map(|(p, _)| p.clone()).collect();
         out.hidden = !out.unseen.is_empty();
         let paths: BTreeSet<&String> = base.keys().chain(out.now.keys()).collect();
@@ -832,7 +834,7 @@ impl Copies {
         let closed = Closed::new(rules);
         let mut base = self.base(&r.place.id)?;
         let mine = Root::open(&path)?;
-        let (mut now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        let (mut now, skipped) = look(&mine, &[&base], &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
         let (others, hidden, commits) = match &r.setup {
             Setup::Running { others, hidden, commits } => (others.clone(), hidden.clone(), commits.clone()),
             _ => Default::default(),

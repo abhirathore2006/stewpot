@@ -327,15 +327,21 @@ class Attempts:
         against: Optional[SessionId] = None,
         files: Optional[List[str]] = None,
     ) -> AttemptDiffResult:
-        """`attempt/diff`, needs the `read_events` scope."""
+        """What an attempt changed since the start, or how it differs from another one.
+        `attempt/diff`, needs the `read_events` scope.
+        """
         return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"attempts_id": attempts_id, "session_id": session_id, **_given({"against": against, "files": files})}))
 
     async def get(self, attempts_id: str) -> AttemptsInfo:
-        """`attempt/get`, needs the `read_events` scope."""
+        """What each attempt at a task did: state, time, use, checks and files.
+        `attempt/get`, needs the `read_events` scope.
+        """
         return cast(AttemptsInfo, await self._client.request("attempt/get", {"attempts_id": attempts_id}))
 
     async def list(self, *, workspace: Optional[str] = None) -> AttemptListResult:
-        """`attempt/list`, needs the `read_events` scope."""
+        """The tasks that got several attempts, newest first.
+        `attempt/list`, needs the `read_events` scope.
+        """
         return cast(AttemptListResult, await self._client.request("attempt/list", _given({"workspace": workspace})))
 
     async def start(
@@ -347,7 +353,9 @@ class Attempts:
         attachments: Optional[List[AttachmentInput]] = None,
         idempotency_key: Optional[str] = None,
     ) -> AttemptsInfo:
-        """`attempt/start`, needs the `send_turns` scope."""
+        """Give one task to two to six attempts, each a session with a model and a copy of its own.
+        `attempt/start`, needs the `send_turns` scope.
+        """
         return cast(AttemptsInfo, await self._client.request("attempt/start", {"session": session, "text": text, "attempts": attempts, **_given({"attachments": attachments, "idempotency_key": idempotency_key})}))
 
 
@@ -359,7 +367,9 @@ class SessionAttempts:
         self._id = session_id
 
     async def diff(self, attempts_id: str, *, against: Optional[SessionId] = None, files: Optional[List[str]] = None) -> AttemptDiffResult:
-        """`attempt/diff`, needs the `read_events` scope."""
+        """What an attempt changed since the start, or how it differs from another one.
+        `attempt/diff`, needs the `read_events` scope.
+        """
         return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"session_id": self._id, "attempts_id": attempts_id, **_given({"against": against, "files": files})}))
 
 

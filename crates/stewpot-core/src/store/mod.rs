@@ -196,6 +196,11 @@ pub fn get_json<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) ->
     })
 }
 
+/// Read a JSON record. One that is there and cannot be read is an error.
+pub(crate) fn json_if_there<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) -> io::Result<Option<T>> {
+    read(store, key)?.map(|b| serde_json::from_slice(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{key}: {e}")))).transpose()
+}
+
 /// Read a JSON record in order to change it; the default when there is none. One that cannot be read
 /// is an error: taking it for an empty one would write over what it holds.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(store: &dyn Store, key: &str) -> io::Result<T> {

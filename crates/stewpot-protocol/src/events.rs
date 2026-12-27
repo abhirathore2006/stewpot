@@ -563,6 +563,8 @@ pub enum EventKind {
         request_id: String,
         /// Name of the hook.
         hook: String,
+        /// Which registration of it is asked, from `hook/register`. Only that program answers.
+        registration: String,
         /// Before or after.
         at: crate::HookMoment,
         /// The session of the call: this one, or that of a subagent.

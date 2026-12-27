@@ -212,21 +212,25 @@ pub struct Attempts<'a> {
 }
 
 impl Attempts<'_> {
+    /// What an attempt changed since the start, or how it differs from another one.
     /// `attempt/diff`, needs the `read_events` scope.
     pub async fn diff(&self, params: p::AttemptDiffParams) -> Result<p::AttemptDiffResult, Error> {
         self.client.ask("attempt/diff", serde_json::to_value(params)?).await
     }
 
+    /// What each attempt at a task did: state, time, use, checks and files.
     /// `attempt/get`, needs the `read_events` scope.
     pub async fn get(&self, attempts_id: impl Into<String>) -> Result<p::AttemptsInfo, Error> {
         self.client.ask("attempt/get", json!({"attempts_id": Into::<String>::into(attempts_id)})).await
     }
 
+    /// The tasks that got several attempts, newest first.
     /// `attempt/list`, needs the `read_events` scope.
     pub async fn list(&self, params: p::AttemptListParams) -> Result<p::AttemptListResult, Error> {
         self.client.ask("attempt/list", serde_json::to_value(params)?).await
     }
 
+    /// Give one task to two to six attempts, each a session with a model and a copy of its own.
     /// `attempt/start`, needs the `send_turns` scope.
     pub async fn start(&self, params: p::AttemptStartParams) -> Result<p::AttemptsInfo, Error> {
         self.client.ask("attempt/start", serde_json::to_value(params)?).await
@@ -241,6 +245,7 @@ pub struct SessionAttempts<'a> {
 }
 
 impl SessionAttempts<'_> {
+    /// What an attempt changed since the start, or how it differs from another one.
     /// `attempt/diff`, needs the `read_events` scope.
     pub async fn diff(&self, params: args::AttemptsDiff) -> Result<p::AttemptDiffResult, Error> {
         self.client.ask("attempt/diff", with_session(self.id, &params)?).await

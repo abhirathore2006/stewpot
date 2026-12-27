@@ -1854,6 +1854,9 @@ class EventHookRequested(EventBase, _EventHookRequestedOptional):
     #: Name of the hook.
     hook: str
 
+    #: Which registration of it is asked, from `hook/register`. Only that program answers.
+    registration: str
+
     #: Before or after.
     at: HookMoment
 
@@ -2970,6 +2973,14 @@ class HookRegisterParams(_HookRegisterParamsOptional):
 
     #: When it wants to be told.
     at: List[HookMoment]
+
+
+class HookRegisterResult(TypedDict):
+    """`hook/register` result."""
+
+    #: ID of this registration, another one each time. Questions with another ID are for a hook of the same
+    #: name that another program registered: leave them alone.
+    registration: str
 
 
 class _HookResultParamsOptional(TypedDict, total=False):
@@ -5777,7 +5788,7 @@ METHODS: Dict[str, MethodSpec] = {
     "file/read": MethodSpec("FileRef", "FileReadResult", "send_turns"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "guardrails/try": MethodSpec("GuardrailsTryParams", "GuardrailsTryResult", "read_events"),
-    "hook/register": MethodSpec("HookRegisterParams", "Empty", "manage_config"),
+    "hook/register": MethodSpec("HookRegisterParams", "HookRegisterResult", "manage_config"),
     "hook/result": MethodSpec("HookResultParams", "Empty", "manage_config"),
     "hook/unregister": MethodSpec("HookUnregisterParams", "Empty", "manage_config"),
     "inbox/list": MethodSpec("Empty", "InboxListResult", "read_events"),
@@ -6056,7 +6067,7 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["hook/register"], params: HookRegisterParams
-    ) -> Empty: ...
+    ) -> HookRegisterResult: ...
 
     @overload
     async def request(

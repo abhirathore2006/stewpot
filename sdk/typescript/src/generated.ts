@@ -1357,6 +1357,8 @@ export interface EventHookRequested extends EventBase {
   request_id: string;
   /** Name of the hook. */
   hook: string;
+  /** Which registration of it is asked, from `hook/register`. Only that program answers. */
+  registration: string;
   /** Before or after. */
   at: HookMoment;
   /** The session of the call: this one, or that of a subagent. */
@@ -2197,6 +2199,15 @@ export interface HookRegisterParams {
   timeout_ms?: number | null;
   /** Which tools, as names with `*`. All when empty. */
   tools?: string[];
+}
+
+/** `hook/register` result. */
+export interface HookRegisterResult {
+  /**
+   * ID of this registration, another one each time. Questions with another ID are for a hook of the same
+   * name that another program registered: leave them alone.
+   */
+  registration: string;
 }
 
 /** `hook/result` parameters: the answer to a `hook.requested` event from before a call. */
@@ -4286,7 +4297,7 @@ export interface Methods {
   "file/read": { params: FileRef; result: FileReadResult };
   "flags/list": { params: Empty; result: FlagsListResult };
   "guardrails/try": { params: GuardrailsTryParams; result: GuardrailsTryResult };
-  "hook/register": { params: HookRegisterParams; result: Empty };
+  "hook/register": { params: HookRegisterParams; result: HookRegisterResult };
   "hook/result": { params: HookResultParams; result: Empty };
   "hook/unregister": { params: HookUnregisterParams; result: Empty };
   "inbox/list": { params: Empty; result: InboxListResult };

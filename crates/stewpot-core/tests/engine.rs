@@ -1526,15 +1526,32 @@ async fn a_client_hook_that_does_not_answer_refuses() {
 /// The hooks of a session see the calls of its subagents: a task given on is no way around them.
 #[tokio::test]
 async fn a_client_hook_holds_for_subagents() {
-    let model = Scripted::new(vec![call("c1", "core.agent", json!({"task": "read it"})), read("c2", "README.md"), Message::assistant_text("read"), Message::assistant_text("ok")]);
+    let model = Scripted::new(vec![call("c1", "core.agent", json!({"task": "read it"})), read("c2", "README.md"), Message::assistant_text("read"), Message::assistant_text("ok"),
+        read("c3", "README.md"), Message::assistant_text("ok"), read("c4", "README.md"), Message::assistant_text("ok")]);
     let mut h = harness(model);
     let id = h.create(json!({"mode": "dangerous"})).await;
-    h.hook(&id, json!({"tools": ["core.read"]})).await;
+    h.hook(&id, json!({"tools": ["core.read"], "timeout_ms": 2000})).await;
     let events = h.hooked(&id, vec![Some(json!({"decision": "reject", "reason": "nobody reads"}))]).await;
     let sub = events.iter().find_map(|e| match &e.kind { EventKind::HookRequested { session, .. } => Some(session.clone()), _ => None }).unwrap();
     assert_ne!(sub.0, id);
     let r = h.call("events/read", json!({"session_id": sub, "from_seq": 1})).await.unwrap().to_string();
     assert!(r.contains("nobody reads"), "{r}");
+
+    // A fork of the subagent has no session above it, and is no way around them either.
+    let fork = h.call("session/fork", json!({"session_id": sub})).await.unwrap();
+    let follow = |s: Value, from: u64| h.call("events/subscribe", json!({"session_id": s, "from_seq": from}));
+    follow(fork["session_id"].clone(), fork["last_seq"].as_u64().unwrap() + 1).await.unwrap();
+    let outs = finished_outputs(&h.hooked(fork["session_id"].as_str().unwrap(), vec![None]).await);
+    assert_eq!(outs[0].0, ToolOutcome::Rejected, "{outs:?}");
+
+    // Nobody knows the hooks of a session whose record cannot be read.
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    std::fs::write(h._dir.path().join("data/sessions").join(&id).join("meta.json"), "{").unwrap();
+    let info = h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.call("events/subscribe", json!({"session_id": sub, "from_seq": info["last_seq"].as_u64().unwrap() + 1})).await.unwrap();
+    let events = h.hooked(&sub.0, vec![]).await;
+    assert_eq!(finished_outputs(&events)[0].0, ToolOutcome::Rejected, "{events:?}");
+    assert!(serde_json::to_string(&events).unwrap().contains("nobody knows its hooks"));
 }
 
 /// What the log hides is hidden from hooks too, and then they cannot change the input.
@@ -1596,6 +1613,13 @@ async fn client_hooks_have_limits() {
         }
     }
     assert!(kept);
-    // One that is there is changed, not added.
-    h.call("hook/register", p(json!({"name": "h0", "timeout_ms": 5}))).await.unwrap();
+    // One that is there is changed, not added. Whoever had it before can tell that a question is not for it.
+    let one = h.call("hook/register", p(json!({"name": "h0", "timeout_ms": 5}))).await.unwrap();
+    let two = h.call("hook/register", p(json!({"name": "h0", "timeout_ms": 5}))).await.unwrap();
+    assert!(one["registration"].is_string() && one != two, "{one} {two}");
+    // One that cannot be saved is none.
+    let meta = h._dir.path().join("data/sessions").join(&id).join("meta.json");
+    std::fs::remove_file(&meta).unwrap();
+    std::fs::create_dir_all(meta.join("in the way")).unwrap();
+    assert_eq!(h.call("hook/register", p(json!({"name": "h1"}))).await.unwrap_err().kind(), ErrorCode::Internal);
 }

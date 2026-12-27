@@ -121,7 +121,9 @@ export class Session extends SessionApi {
   private live?: Promise<void>;
   private readonly listeners = new Set<AsyncQueue<Event>>();
   private readonly handlers = new Map<string, ClientToolDefinition>();
+  /** By registration: another program can have a hook of the same name. */
   private readonly hooks = new Map<string, HookDefinition>();
+  private registering: Promise<unknown> = Promise.resolve();
   private approval?: ApprovalHandler;
   private subscription?: string;
   /** Approvals and tool calls taken on, with the answer once there is one. */
@@ -311,28 +313,31 @@ export class Session extends SessionApi {
   async addHook(hook: HookDefinition): Promise<void> {
     const at: HookMoment[] = [...(hook.before ? ["pre_tool" as const] : []), ...(hook.after ? ["post_tool" as const] : [])];
     await this.ensureLive();
-    const old = this.hooks.get(hook.name);
-    // Before the call, so that a question that comes right after it finds the function.
-    this.hooks.set(hook.name, hook);
-    try {
-      await this.stewpot.request("hook/register", {
+    const one = this.stewpot
+      .request("hook/register", {
         session_id: this.id,
         name: hook.name,
         at,
         ...(hook.tools ? { tools: hook.tools } : {}),
         ...(hook.timeoutMs !== undefined ? { timeout_ms: hook.timeoutMs } : {}),
+      })
+      .then(({ registration }) => {
+        this.forgetHook(hook.name);
+        this.hooks.set(registration, hook);
       });
-    } catch (e) {
-      if (old) this.hooks.set(hook.name, old);
-      else this.hooks.delete(hook.name);
-      throw e;
-    }
+    // A question can come before the answer to this.
+    this.registering = Promise.allSettled([this.registering, one]);
+    await one;
+  }
+
+  private forgetHook(name: string): void {
+    for (const [id, h] of this.hooks) if (h.name === name) this.hooks.delete(id);
   }
 
   /** Take a hook away. */
   async removeHook(name: string): Promise<void> {
     await this.stewpot.request("hook/unregister", { session_id: this.id, name });
-    this.hooks.delete(name);
+    this.forgetHook(name);
   }
 
   /** Close the session. Event streams end. */
@@ -451,7 +456,8 @@ export class Session extends SessionApi {
   }
 
   private async answerHook(e: EventHookRequested): Promise<void> {
-    const hook = this.hooks.get(e.hook);
+    if (!this.hooks.has(e.registration)) await this.registering;
+    const hook = this.hooks.get(e.registration);
     if (!hook || this.answers.has(`hook:${e.request_id}`)) return;
     this.answers.set(`hook:${e.request_id}`, Promise.resolve());
     let given: Pick<HookResultParams, "decision" | "reason" | "input">;

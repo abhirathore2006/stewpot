@@ -56,7 +56,12 @@ const attemptsAll = {
 const attemptsOf = (id) => {
   let every = 0, one = null, against = 'start', asked = 0, drawn = '';
   const inside = el('div', { class: 'attempt-files' });
-  const load = seldom(() => call('attempt/get', { attempts_id: id }), () => every);
+  const load = seldom(async () => {
+    const all = await call('attempt/get', { attempts_id: id });
+    // The page is not drawn again when only the text of a file is another one.
+    for (const d of inside.querySelectorAll('details.file[open]')) d.again();
+    return all;
+  }, () => every);
 
   /** The files that differ, and each difference when somebody opens it. */
   async function drawDiff(all) {
@@ -71,20 +76,27 @@ const attemptsOf = (id) => {
     let d;
     try { d = await call('attempt/diff', p); } catch (e) { drawn = ''; if (mine === asked) inside.replaceChildren(el('p', { class: 'problem wrap' }, e.message)); return; }
     if (mine !== asked) return;
-    const row = (x) => {
+    const rowOf = (x) => {
       const body = el('div');
-      const show = async (e) => {
-        if (!e.currentTarget.open || body.childNodes.length) return;
-        body.append(el('p', { class: 'small quiet about' }, 'Loading…'));
+      let was = null, on = false;
+      // Again at each look: a file can change and keep its number of lines.
+      const show = async () => {
+        if (!row.open || on) return;
+        on = true;
+        if (was === null) body.replaceChildren(el('p', { class: 'small quiet about' }, 'Loading…'));
         try {
           const text = (await call('attempt/diff', { ...p, files: [x.path] })).files[0].diff;
+          if (text === was) return;
+          was = text;
           body.replaceChildren(/^@@/m.test(text) ? Code.diff({ path: x.path, text }) : el('p', { class: 'small quiet about wrap' }, text.trim() || 'Nothing to show.'));
-        } catch (err) { body.replaceChildren(el('p', { class: 'problem about wrap' }, err.message)); }
+        } catch (err) { was = null; body.replaceChildren(el('p', { class: 'problem about wrap' }, err.message)); } finally { on = false; }
       };
-      return el('details', { class: 'file', 'data-path': x.path, open: open.has(x.path), on: { toggle: show } }, el('summary', null, icon('next', 'turns'), el('span', { class: 'file-name', title: x.path }, el('b', null, x.path)), el('span', { class: 'small quiet' }, Logic.fileDid(x, !!b)), plusMinus(x.added || 0, x.removed || 0)), body);
+      const row = el('details', { class: 'file', 'data-path': x.path, open: open.has(x.path), on: { toggle: show } }, el('summary', null, icon('next', 'turns'), el('span', { class: 'file-name', title: x.path }, el('b', null, x.path)), el('span', { class: 'small quiet' }, Logic.fileDid(x, !!b)), plusMinus(x.added || 0, x.removed || 0)), body);
+      row.again = show;
+      return row;
     };
     inside.replaceChildren(...[
-      d.files.length ? el('div', { class: 'files-all' }, d.files.map(row)) : el('p', { class: 'quiet about' }, b ? 'Both have the same files.' : 'It changed no files.'),
+      d.files.length ? el('div', { class: 'files-all' }, d.files.map(rowOf)) : el('p', { class: 'quiet about' }, b ? 'Both have the same files.' : 'It changed no files.'),
       d.more > 0 && el('p', { class: 'small quiet about' }, `${plural(d.more, 'more file')} ${d.more === 1 ? 'differs' : 'differ'} and cannot be listed here.`),
       d.left_out?.length > 0 && el('div', { class: 'about' }, notCovered(d.left_out)),
     ].filter(Boolean));
@@ -134,7 +146,7 @@ const attemptsOf = (id) => {
   const throwAway = (all) => async () => {
     const there = all.attempts.filter((a) => a.session.copy && !a.result.files_problem);
     const look = (a) => call('copy/diff', { copy_id: a.session.copy.copy_id });
-    const seen = await Promise.all(there.map(look)), same = (d) => JSON.stringify([d.changes, d.copy.commits]);
+    const seen = await Promise.all(there.map(look)), same = (d) => JSON.stringify([d.changes, d.copy.commits, d.left_out]);
     let gone = 0;
     const f = await ask({
       title: 'Throw copies away', action: 'Throw away', danger: true, wide: there.length > 2,
@@ -142,8 +154,9 @@ const attemptsOf = (id) => {
       fields: [
         el('ul', { class: 'attempt-loss' }, there.map((a, i) => {
           const d = seen[i], back = a.result.brought_back > 0;
-          return el('li', null, el('label', { class: 'check' }, el('input', { type: 'checkbox', name: `a${i}` }), el('span', null, el('strong', null, `${a.nth}, ${whoOf(a.model)}`), el('span', { class: 'small quiet' }, [back && 'You brought files of it back.', d.changes.length ? `${plural(d.changes.length, 'file')} ${d.changes.length === 1 ? 'differs' : 'differ'} from the project${d.copy.commits ? ', and it has commits' : ''}.` : d.copy.commits ? 'It has commits.' : 'Nothing in it is missing in the project.'].filter(Boolean).join(' ')))),
-            d.changes.length > 0 && pathList(d.changes.map((x) => `${x.path} (${COPY_DOES[x.action]})`), `What is lost with attempt ${a.nth}`));
+          return el('li', null, el('label', { class: 'check' }, el('input', { type: 'checkbox', name: `a${i}` }), el('span', null, el('strong', null, `${a.nth}, ${whoOf(a.model)}`), el('span', { class: 'small quiet' }, [back && 'You brought files of it back.', d.changes.length ? `${plural(d.changes.length, 'file')} ${d.changes.length === 1 ? 'differs' : 'differ'} from the project${d.copy.commits ? ', and it has commits' : ''}.` : d.copy.commits ? 'It has commits.' : d.copy.unmerged ? 'Parts of it cannot be compared with the project.' : d.left_out.length ? 'Nothing that can be compared is missing in the project.' : 'Nothing in it is missing in the project.'].filter(Boolean).join(' ')))),
+            d.changes.length > 0 && pathList(d.changes.map((x) => `${x.path} (${COPY_DOES[x.action]})`), `What is lost with attempt ${a.nth}`),
+            notCovered(d.left_out));
         })),
         el('label', { class: 'check' }, el('input', { type: 'checkbox', required: true }), el('span', null, 'Throw this work away')),
       ],
@@ -153,7 +166,7 @@ const attemptsOf = (id) => {
         const now = await Promise.all(which.map(([a]) => look(a)));
         const other = which.filter(([, was], i) => same(now[i]) !== same(was));
         if (other.length) throw new Error(`Attempt ${other.map(([a]) => a.nth).join(', ')} changed since this was shown. Close this and look again.`);
-        for (const [a] of which) { await call('copy/discard', { copy_id: a.session.copy.copy_id, unmerged: true, idempotency_key: onceKey() }); gone++; }
+        for (const [a, was] of which) { await call('copy/discard', { copy_id: a.session.copy.copy_id, unmerged: !!was.copy.unmerged, idempotency_key: onceKey() }); gone++; }
       },
     });
     if (gone) refresh(true);

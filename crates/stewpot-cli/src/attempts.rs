@@ -283,6 +283,7 @@ async fn discard(b: &Backend, all: &AttemptsInfo, which: Vec<u32>, yes: bool) ->
         if d.changes.len() > 20 {
             println!("     and {} more", d.changes.len() - 20);
         }
+        left_out(&d.left_out);
         going.push((n, copy, d));
     }
     if going.is_empty() {
@@ -296,10 +297,10 @@ async fn discard(b: &Backend, all: &AttemptsInfo, which: Vec<u32>, yes: bool) ->
     for (n, copy, seen) in going {
         // Somebody may have gone on with it while the question was open.
         let now = look(copy.clone()).await?;
-        if now.changes != seen.changes || now.copy.commits != seen.copy.commits {
+        if now.changes != seen.changes || now.copy.commits != seen.copy.commits || now.left_out != seen.left_out {
             bail!("attempt {n} changed meanwhile, so its copy was kept");
         }
-        call::<Value>(b, "copy/discard", json!({"copy_id": copy, "unmerged": true})).await?;
+        call::<Value>(b, "copy/discard", json!({"copy_id": copy, "unmerged": seen.copy.unmerged})).await?;
         println!("threw away the copy of attempt {n}");
     }
     Ok(())

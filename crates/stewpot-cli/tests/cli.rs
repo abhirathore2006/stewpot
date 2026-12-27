@@ -1493,7 +1493,13 @@ fn attempts_are_made_compared_kept_and_thrown_away() {
     assert!(!ok && out.contains("there is no attempt 3; there are 1, 2"), "{out}");
     assert!(say(&["attempts", "stop", "last"]).1.contains("attempt 1 does not work now"));
 
-    // Nothing is kept or lost without a yes.
+    // Nothing is kept or lost without a yes. What nobody can compare is said.
+    for d in std::fs::read_dir(f.dir.path().join("copies")).unwrap().flatten() {
+        std::fs::create_dir(d.path().join("ws/cached")).unwrap();
+        std::fs::write(d.path().join("ws/cached/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+    }
+    let (_, out) = say(&["attempts", "discard", "last", "1"]);
+    assert!(out.contains("Not covered:\n") && out.contains("/ws/cached (made by tools)"), "{out}");
     for args in [["attempts", "keep", "last", "2"].as_slice(), &["attempts", "discard", "last", "--but", "2"]] {
         let (ok, out) = say(args);
         assert!(!ok && out.contains("new1.txt") && out.contains("nothing was changed"), "{out}");

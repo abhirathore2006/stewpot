@@ -388,6 +388,16 @@ async fn one_that_cannot_begin_does_not_stop_the_others() {
     let a = h.over(&a.attempts_id).await;
     let r = |i: usize| a.attempts[i].result.as_ref().unwrap();
     assert_eq!((a.attempts[0].problem.as_ref(), r(0).figures.answer.as_str(), r(1).figures.turns, r(1).changed), (None, "m1 is done", 0, 0));
+    // Once it has begun after all, nothing says that it did not.
+    h.call("turn/send", json!({"session_id": a.attempts[1].session.session_id, "text": "all: true"})).await.unwrap();
+    for _ in 0..200 {
+        if h.get(&a.attempts_id).await.attempts[1].result.as_ref().unwrap().ended.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let now = h.get(&a.attempts_id).await;
+    assert_eq!((now.attempts[1].problem.as_ref(), now.attempts[1].result.as_ref().unwrap().ended.as_deref()), (None, Some("end_turn")));
     // Deleted sessions are gone from the comparison, and it says how many there were.
     h.call("session/delete", json!({"session_id": a.attempts[0].session.session_id})).await.unwrap();
     let now = h.get(&a.attempts_id).await;
@@ -412,6 +422,42 @@ async fn they_outlive_a_restart_and_a_fork_is_none_of_them() {
     let f: SessionInfo = as_(h.call("session/fork", json!({"session_id": a.attempts[0].session.session_id})).await.unwrap());
     assert_eq!(f.attempt, None);
     assert_eq!(h.get(&a.attempts_id).await.attempts.len(), 2);
+}
+
+/// A process that died in the middle of a turn wrote no end of it down.
+#[tokio::test]
+async fn one_whose_process_died_did_begin() {
+    let h = harness("");
+    let a = h.start(&["m1", "m2"], "m1: wait\nm2: true").await;
+    let id = json!({"attempts_id": a.attempts_id});
+    let ended = |v: Value| as_::<AttemptsInfo>(v).attempts[0].result.as_ref().unwrap().ended.clone();
+    assert_eq!(ended(h.call("attempt/get", id.clone()).await.unwrap()), None, "it works");
+    let other = engine(h.dir.path(), &h.crew);
+    assert_eq!(ended(other.handle(&h.client, "attempt/get", id).await.unwrap()).as_deref(), Some("shutdown"));
+    h.crew.gate.add_permits(1);
+    h.over(&a.attempts_id).await;
+}
+
+/// A large file is read once, and again when it changed.
+#[tokio::test]
+async fn files_are_not_read_at_each_look() {
+    let h = harness("");
+    let a = h.start(&["m1", "m2"], "m1: echo 1 > new.txt\nm2: true").await;
+    let a = h.over(&a.attempts_id).await;
+    let folder = PathBuf::from(copy(&a, 0).path);
+    std::fs::File::create(folder.join("large.bin")).unwrap().set_len(64 << 20).unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let mut took = vec![];
+    for _ in 0..2 {
+        let began = std::time::Instant::now();
+        assert_eq!(h.get(&a.attempts_id).await.attempts[0].result.as_ref().unwrap().changed, 2);
+        took.push(began.elapsed());
+    }
+    assert!(took[1] * 3 < took[0], "{took:?}");
+    let d = h.diff(&a, 0, None, &["new.txt"]).await.unwrap();
+    std::fs::write(folder.join("new.txt"), "2\n").unwrap();
+    let e = h.diff(&a, 0, None, &["new.txt"]).await.unwrap();
+    assert!(d.files[0].diff.as_ref().unwrap().contains("+1\n") && e.files[0].diff.as_ref().unwrap().contains("+2\n"), "{d:?} {e:?}");
 }
 
 /// Names and answers come from models. They are cut, and what is closed or hidden stays so.

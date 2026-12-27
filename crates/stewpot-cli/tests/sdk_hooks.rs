@@ -99,7 +99,7 @@ async fn functions_of_a_program_decide_before_calls_and_are_told_after_them() {
 #[tokio::test]
 async fn a_hook_without_its_program_refuses_the_call_and_another_takes_its_place() {
     let read = |id: &str| json!({"tool_calls": [{"id": id, "name": "core.read", "input": {"path": "a.txt"}}]});
-    let pot = Pot::start(&json!([read("c1"), {"text": "one"}, read("c2"), {"text": "two"}]), &[]).await;
+    let pot = Pot::start(&json!([read("c1"), {"text": "one"}, read("c2"), {"text": "two"}, read("c3"), {"text": "three"}]), &[]).await;
     let client = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
     let s = session(&pot, &client).await;
     assert_eq!(s.add_hook(ClientHook::new("guard")).await.unwrap_err().code(), Some(ErrorCode::InvalidParams));
@@ -121,4 +121,22 @@ async fn a_hook_without_its_program_refuses_the_call_and_another_takes_its_place
     let r = again.run("go", None).await.unwrap();
     assert_eq!(ended(&r.events)[0].0, ToolOutcome::Rejected);
     assert!(r.events.iter().any(|e| matches!(&e.kind, EventKind::HookRan { outcome, message: Some(m), .. } if outcome == "failed" && m.contains("no answer"))));
+    // Two programs with a hook of the same name: only the later one is asked.
+    let asked = Arc::new(Mutex::new(0));
+    let n = asked.clone();
+    let yes = ClientHook::new("guard").before(move |_| {
+        *n.lock().unwrap() += 1;
+        std::future::ready(HookAnswer::Continue)
+    });
+    again.add_hook(yes).await.unwrap();
+    let second = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
+    let theirs = second.sessions().resume(SessionResumeParams { session_id: Some(s.id().clone()), ..Default::default() }).await.unwrap();
+    let slow = ClientHook::new("guard").before(|_| async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        HookAnswer::Reject("the later one".into())
+    });
+    theirs.add_hook(slow).await.unwrap();
+    let outs = ended(&again.run("go", None).await.unwrap().events);
+    assert!(outs[0].0 == ToolOutcome::Rejected && outs[0].1.contains("the later one"), "{outs:?}");
+    assert_eq!(*asked.lock().unwrap(), 0);
 }

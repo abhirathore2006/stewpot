@@ -28,6 +28,12 @@ const ANSWER: Duration = Duration::from_secs(20);
 const PING_EVERY: Duration = Duration::from_secs(10);
 /// Without a sign of life for this long, the connection is dead even if nothing said so.
 const SILENCE: Duration = Duration::from_secs(30);
+
+/// Send, but not for ever: nothing is read meanwhile, so nobody would notice that the other side is gone.
+async fn sent(socket: &mut Socket, m: Message) -> bool {
+    matches!(tokio::time::timeout(SILENCE, socket.send(m)).await, Ok(Ok(())))
+}
+
 const SLOWEST_RETRY: Duration = Duration::from_secs(10);
 /// How long after a new connection a session may still be on its way back into a restarted service.
 const REOPENING: Duration = Duration::from_secs(15);
@@ -434,7 +440,7 @@ impl Link {
             tokio::select! {
                 line = rx.recv() => {
                     let Some(line) = line else { return };
-                    if socket.send(Message::Text(line)).await.is_err() {
+                    if !sent(socket, Message::Text(line)).await {
                         return;
                     }
                 }
@@ -447,7 +453,7 @@ impl Link {
                     }
                 }
                 _ = ping.tick() => {
-                    if heard.elapsed() > SILENCE || socket.send(Message::Ping(vec![])).await.is_err() {
+                    if heard.elapsed() > SILENCE || !sent(socket, Message::Ping(vec![])).await {
                         return;
                     }
                 }

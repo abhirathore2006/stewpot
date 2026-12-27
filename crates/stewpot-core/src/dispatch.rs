@@ -203,8 +203,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "hook/register" => {
             let r: HookRegisterParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            crate::client_hooks::register(&s, r, &client.client_id)?;
-            ok(Empty {})
+            ok(crate::client_hooks::register(&s, r, &client.client_id)?)
         }
         "hook/unregister" => {
             let r: HookUnregisterParams = params(p)?;
@@ -754,6 +753,7 @@ async fn fork_from(
     let mut meta = parent.clone();
     meta.session_id = id.clone();
     meta.name = None;
+    meta.client_hooks = crate::client_hooks::for_fork(rt, parent)?;
     meta.params.idempotency_key = None;
     // The user gave them to that session, and answered for that one.
     meta.params.credentials = vec![];

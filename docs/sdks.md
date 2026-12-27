@@ -134,6 +134,8 @@ What `before` can say:
 because yours ended or another one resumed the session, the calls it wants to see are refused. Add it again after `resume` and
 `fork`, or take it away with `removeHook`.
 
+When a second program adds a hook of the same name, only that one is asked from then on.
+
 What to know:
 
 - What is [hidden in the log](masking.md) is hidden from hooks. A call with a hidden part cannot get another input.
