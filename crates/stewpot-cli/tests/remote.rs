@@ -506,11 +506,12 @@ fn attempts_go_on_there() {
     let mut out = String::new();
     for _ in 0..100 {
         out = say(&["show", "last"]);
-        if out.matches("one of them is done").count() == 2 {
+        // The answer is there a moment before the turn is over.
+        if out.contains("1  fake/a  is done") && out.contains("2  fake/b  is done") {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(out.contains("1  fake/a  is done") && out.contains("2  fake/b  is done"), "{out}");
+    assert!(out.contains("1  fake/a  is done") && out.contains("2  fake/b  is done") && out.matches("one of them is done").count() == 2, "{out}");
     assert!(say(&["stop", "last", "2"]).contains("attempt 2 does not work now"));
 }
