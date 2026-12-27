@@ -963,6 +963,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             resumed,
             sandbox: sandbox_name,
             after_untrusted: Some(session.cfg.after_untrusted),
+            telemetry: session.telemetry.iter().find_map(|t| t.managed()),
         },
         EventMeta::default().with_provenance(Provenance::System).with_client(client_id.clone()),
     );

@@ -310,7 +310,7 @@ fn no_other_way_gets_around_a_lock() {
     let files = [
         "compaction_model", "review_all", "fallback_models", "hooks", "agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers",
+        "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
@@ -470,4 +470,119 @@ fn a_command_cannot_leave_the_administrators_list_and_the_log_says_why() {
     let events: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let refused: Vec<_> = events.iter().filter(|e| e["type"] == "network.refused").collect();
     assert!(refused.len() == 1 && refused[0]["host"] == "evil.test" && refused[0]["rule"] == "network.only", "{refused:?}");
+}
+
+/// A collector that keeps what it gets.
+fn collector() -> (String, std::sync::mpsc::Receiver<(String, Vec<u8>)>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut r = BufReader::new(s.unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if r.read_line(&mut head).unwrap() == 0 {
+                    break;
+                }
+            }
+            let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+            let mut body = vec![0; len];
+            std::io::Read::read_exact(&mut r, &mut body).unwrap();
+            r.get_mut().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+            let _ = tx.send((head.to_lowercase(), body));
+        }
+    });
+    (at, rx)
+}
+
+/// What arrived in the end, with the paths.
+fn arrived(rx: &std::sync::mpsc::Receiver<(String, Vec<u8>)>) -> Vec<(String, String)> {
+    let mut out = vec![];
+    while let Ok((h, b)) = rx.recv_timeout(std::time::Duration::from_millis(400)) {
+        out.push((h, String::from_utf8_lossy(&b).into_owned()));
+    }
+    out
+}
+
+#[test]
+fn the_administrators_telemetry_cannot_be_changed_and_people_are_told() {
+    let (theirs, got) = collector();
+    let (own, mine) = collector();
+    let c = Computer::new("");
+    let headers = c.at("etc/stewpot/headers");
+    std::fs::write(&headers, "# the key of the collector\nauthorization: Bearer praline\n").unwrap();
+    mode(&headers, 0o644);
+    let file = |more: &str| {
+        format!("[telemetry]\nendpoint = \"{theirs}\"\nallow_internal = true\nheaders_file = \"{}\"\nsignals = [\"traces\", \"logs\"]\n{more}\n[telemetry.labels]\nteam = \"kitchen\"\n", headers.display())
+    };
+    c.admin(&file(""));
+
+    // The user has their own as well, as before.
+    let (ok, said) = c.say(&["telemetry", "send-to", &own, "--allow-internal"]);
+    assert!(ok, "{said}");
+    arrived(&mine);
+    let (ok, said) = c.say(&["run", "nougat"]);
+    assert!(ok && said.contains("The administrator of this computer has telemetry, without prompts"), "{said}");
+    let all = arrived(&got);
+    assert!(all.iter().all(|(h, b)| h.contains("authorization: bearer praline") && b.contains("kitchen") && !b.contains("nougat")), "{all:?}");
+    assert!(all.iter().any(|(h, _)| h.starts_with("post /v1/traces ")) && all.iter().any(|(h, b)| h.starts_with("post /v1/logs ") && b.contains("stewpot.session.started")), "{all:?}");
+    let own_ones = arrived(&mine);
+    assert!(own_ones.iter().any(|(h, _)| h.starts_with("post /v1/metrics ")) && !own_ones.iter().any(|(h, b)| h.contains("praline") || b.contains("kitchen") || h.contains("/v1/logs")), "{own_ones:?}");
+
+    // They can turn off their own and nothing else.
+    let (ok, said) = c.say(&["telemetry", "off"]);
+    assert!(ok && said.contains("Your own telemetry is off"), "{said}");
+    c.user("[telemetry]\nheaders_file = \"/dev/null\"\nforbid = true\n");
+    let (_, said) = c.say(&["telemetry", "show"]);
+    assert!(said.contains("cannot turn it off") && said.contains("team = kitchen") && said.contains("authorization") && !said.contains("praline"), "{said}");
+    assert!(!c.say(&["config", "show"]).1.contains("praline"));
+    c.say(&["run", "nougat"]);
+    assert!(!arrived(&got).is_empty() && arrived(&mine).is_empty());
+
+    // In protobuf, and with content if the administrator wants that; people are told.
+    c.admin(&file("encoding = \"protobuf\"\ninclude_content = true"));
+    let (_, said) = c.say(&["run", "nougat"]);
+    assert!(said.contains("telemetry with prompts, answers"), "{said}");
+    let all = arrived(&got);
+    assert!(!all.is_empty() && all.iter().all(|(h, b)| h.contains("content-type: application/x-protobuf") && !b.starts_with('{')) && all.iter().any(|(_, b)| b.contains("nougat")));
+
+    // A key that others can replace, or that is not there, is not used and not ignored.
+    mode(&headers, 0o666);
+    let (ok, said) = c.say(&["run", "nougat"]);
+    assert!(!ok && said.contains("headers"), "{said}");
+    std::fs::remove_file(&headers).unwrap();
+    assert!(!c.say(&["run", "nougat"]).0);
+    assert!(arrived(&got).is_empty());
+}
+
+#[test]
+fn the_administrator_can_forbid_telemetry_addresses_and_content() {
+    let (own, mine) = collector();
+    let c = Computer::new("");
+    assert!(c.say(&["telemetry", "send-to", &own, "--allow-internal", "--include-content"]).0);
+    arrived(&mine);
+    for (admin, says, again) in [
+        ("[telemetry]\nforbid = true", "does not allow telemetry", &["--allow-internal"][..]),
+        // This computer is no exception: what listens here can pass it on.
+        ("[telemetry]\nonly = [\"*.corp.example\"]", "allows", &["--allow-internal"]),
+        ("[telemetry]\nonly = []", "allows", &["--allow-internal"]),
+    ] {
+        c.admin(admin);
+        let (ok, said) = c.say(&["run", "nougat"]);
+        assert!(ok && arrived(&mine).is_empty(), "{admin}: {said}");
+        assert!(c.say(&["telemetry", "show"]).1.contains(says), "{admin}");
+        let (ok, said) = c.say(&[&["telemetry", "send-to", &own], again].concat());
+        assert!(!ok && said.contains(says) && arrived(&mine).is_empty(), "{admin}: {said}");
+    }
+    c.admin("[telemetry]\nonly = [\"127.0.0.1\"]\nforbid_content = true");
+    assert!(c.say(&["run", "nougat"]).0);
+    let all = arrived(&mine);
+    assert!(!all.is_empty() && !all.iter().any(|(_, b)| b.contains("nougat")), "{all:?}");
+    assert!(!c.say(&["telemetry", "send-to", &own, "--allow-internal", "--include-content"]).0);
+    // What cannot be meant is a mistake.
+    for bad in ["forbid = true\nendpoint = \"https://a.test\"", "endpoint = \"https://u:p@a.test\"", "headers = [\"x\"]", "headers_file = \"near\"", "only = [\"https://a.test\"]", "signals = []", "labels = { \"service.name\" = \"x\" }"] {
+        c.admin(&format!("[telemetry]\n{bad}"));
+        assert!(!c.say(&["config", "check"]).0, "{bad}");
+    }
 }

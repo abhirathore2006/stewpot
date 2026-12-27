@@ -188,6 +188,17 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// Whether a host is on a list by what is written alone: no lookup, and no exception for this computer.
+pub fn on_list(host: &str, list: &[String]) -> Result<bool, String> {
+    let list = list.iter().map(|h| Host::parse(h)).collect::<Result<Vec<_>, _>>()?;
+    let host = bare(host.trim());
+    Ok(match (host.parse::<IpAddr>(), plain_name(host)) {
+        (Ok(ip), _) => list.iter().any(|h| h.fits_address(plain(ip))),
+        (_, Some(name)) => list.iter().any(|h| h.fits_name(&name)),
+        _ => false,
+    })
+}
+
 /// Which hosts may be reached. The default is every one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Network {

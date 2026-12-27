@@ -1006,6 +1006,9 @@ class _EventSessionStartedOptional(TypedDict, total=False):
     #: True when this event records a resume rather than a creation.
     resumed: bool
 
+    #: The administrator has telemetry of this session sent (TEL-10).
+    telemetry: Optional[ManagedTelemetry]
+
 
 class EventSessionStarted(EventBase, _EventSessionStartedOptional):
     """The session was created or resumed."""
@@ -2062,6 +2065,16 @@ class LeftOut(TypedDict):
 
     #: Why.
     why: str
+
+
+class ManagedTelemetry(TypedDict):
+    """Telemetry that the administrator set and the user cannot turn off."""
+
+    #: Where it goes.
+    host: str
+
+    #: Prompts, answers, and what tools read and write are sent as well.
+    content: bool
 
 
 class McpListResult(TypedDict):

@@ -248,6 +248,8 @@ impl Runtime {
     pub fn state_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = [self.store.local_paths(), self.store.private_files()].concat();
         dirs.extend(self.cfg.memory_dir.clone());
+        // The key of the administrator's collector.
+        dirs.extend(self.cfg.admin.read().ok().and_then(|a| a.cfg.telemetry.headers_file));
         dirs.iter().map(|d| crate::paths::normalize(d)).filter(|d| !d.starts_with(&self.cfg.data_dir)).collect()
     }
 

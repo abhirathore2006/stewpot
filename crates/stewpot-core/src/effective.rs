@@ -53,7 +53,7 @@ fn names(v: &Value) -> String {
 }
 
 /// Settings that every file adds to.
-const ADDED: [&str; 11] = ["deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+const ADDED: [&str; 13] = ["network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
 
 /// Look at the files as a session in `env.workspace` would.
 pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
@@ -145,7 +145,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             };
             let mine = *who == "administrator" || !admin.locked(key);
             // A project has no say in these.
-            let counts = *who != "project" || !key.starts_with("sandbox");
+            let counts = *who != "project" || !key.starts_with("sandbox") && !key.starts_with("network");
             if !list.is_empty() && mine && counts {
                 push(key, Some(list), who);
             }
@@ -172,7 +172,8 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
     // The rest have one value from the user, or else from the administrator.
     for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
-        let (user, set) = (at(&files[1].1, key).filter(|_| !admin.locked(key)), at(&files[2].1, key));
+        let only_theirs = key.starts_with("approved.") || key.starts_with("telemetry.");
+        let (user, set) = (at(&files[1].1, key).filter(|_| !admin.locked(key) && !only_theirs), at(&files[2].1, key));
         let empty = |v: &&Value| !matches!(v, Value::Table(t) if t.is_empty());
         match (user.filter(empty), set.filter(empty)) {
             (Some(v), _) => push(key, Some(text(v)), "user"),

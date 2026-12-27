@@ -765,6 +765,8 @@ export interface EventSessionStarted extends EventBase {
   parent?: ParentRef | null;
   /** True when this event records a resume rather than a creation. */
   resumed?: boolean;
+  /** The administrator has telemetry of this session sent (TEL-10). */
+  telemetry?: ManagedTelemetry | null;
 }
 
 /** A turn started with a user message. */
@@ -1519,6 +1521,14 @@ export interface LeftOut {
   path: string;
   /** Why. */
   why: string;
+}
+
+/** Telemetry that the administrator set and the user cannot turn off. */
+export interface ManagedTelemetry {
+  /** Where it goes. */
+  host: string;
+  /** Prompts, answers, and what tools read and write are sent as well. */
+  content: boolean;
 }
 
 /** `mcp/list` result. */

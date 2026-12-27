@@ -1912,6 +1912,17 @@
               "description": "System prompt for the main model.",
               "type": "string"
             },
+            "telemetry": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ManagedTelemetry"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The administrator has telemetry of this session sent (TEL-10)."
+            },
             "tools": {
               "description": "Tools available to the model.",
               "items": {
@@ -3840,6 +3851,24 @@
       "required": [
         "path",
         "why"
+      ],
+      "type": "object"
+    },
+    "ManagedTelemetry": {
+      "description": "Telemetry that the administrator set and the user cannot turn off.",
+      "properties": {
+        "content": {
+          "description": "Prompts, answers, and what tools read and write are sent as well.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Where it goes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "content"
       ],
       "type": "object"
     },

@@ -440,7 +440,10 @@ impl App {
         }
         let call = e.call_id.as_deref();
         match &e.kind {
-            EventKind::SessionStarted { sandbox, model, mode, .. } => {
+            EventKind::SessionStarted { sandbox, model, mode, telemetry, .. } => {
+                if let Some(t) = telemetry.as_ref().filter(|_| live) {
+                    self.note(&crate::run::managed(t));
+                }
                 self.info.sandbox = sandbox.clone();
                 self.info.model = model.clone();
                 self.mode = *mode;

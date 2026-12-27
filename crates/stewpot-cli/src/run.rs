@@ -805,6 +805,12 @@ impl Told {
     }
 }
 
+/// What people are told about telemetry they did not set themselves.
+pub fn managed(t: &stewpot_protocol::ManagedTelemetry) -> String {
+    let what = if t.content { "telemetry with prompts, answers and what tools read and write" } else { "telemetry, without prompts or answers," };
+    format!("The administrator of this computer has {what} sent to {}. See: stewpot telemetry show", crate::tui::clean(&t.host))
+}
+
 /// A host that a command asked for and did not get.
 pub fn not_reached(host: &str, rule: &str) -> String {
     format!("A command could not reach {}: closed by {}.", crate::tui::clean(host), crate::tui::clean(rule))
@@ -905,8 +911,13 @@ async fn drain_startup(c: &mut Client) {
         wait = Duration::from_millis(50);
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { continue };
         match ev.event.kind {
-            EventKind::SessionStarted { sandbox, .. } if sandbox == "none" => {
-                eprintln!("{}", c.term.ember("warning: no sandbox; commands run with your full user permissions"));
+            EventKind::SessionStarted { sandbox, telemetry, .. } => {
+                if sandbox == "none" {
+                    eprintln!("{}", c.term.ember("warning: no sandbox; commands run with your full user permissions"));
+                }
+                if let Some(t) = telemetry {
+                    eprintln!("{}", c.term.dim(&managed(&t)));
+                }
             }
             EventKind::ConfigLoaded { skipped, .. } => {
                 for s in skipped {

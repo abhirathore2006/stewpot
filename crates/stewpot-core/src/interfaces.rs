@@ -70,6 +70,10 @@ pub trait TelemetrySink: Send + Sync {
     fn traceparent(&self, _session: &SessionId, _call_id: &str) -> Option<String> {
         None
     }
+    /// Set when the administrator has this sent, so that people are told.
+    fn managed(&self) -> Option<stewpot_protocol::ManagedTelemetry> {
+        None
+    }
     /// Send what is waiting, before the process ends. Must give up soon when nobody takes it.
     async fn flush(&self) {}
 }
