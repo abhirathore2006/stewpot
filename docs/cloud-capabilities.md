@@ -70,7 +70,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-38 | **Ready-made patterns** | Mostly built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or author and reviewer; a lead agent and the agents it leads use named agents and the task list | Starting a pattern from the SDKs without a model |
 | CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team`. The web app shows it live | |
 | CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
-| CLD-50 | **A lead agent that takes decisions** | Built. `agent/set_lead`: a lead agent answers the approval requests of the agents it leads, within the limits below | Answer their questions; work across processes; assign work through the shared task list (CLD-37) |
+| CLD-50 | **A lead agent that takes decisions** | Built. `agent/set_lead`: a lead agent answers the approval requests of the agents it leads, within the limits below | Answer their questions, as it does for its own subagents; work across processes; assign work through the shared task list (CLD-37) |
 
 **What a lead agent may do.** Plan, assign and reorder work, start and stop agents, answer their questions, accept or
 return results, and approve their actions inside the authority the user gave it.

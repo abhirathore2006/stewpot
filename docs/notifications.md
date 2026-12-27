@@ -24,7 +24,7 @@ stewpot notifications off                          # forget the address and the 
 | Happens when | `notification_type` | Webhook `type` | Name from |
 |---|---|---|---|
 | An approval request has waited 6 seconds, or 2 minutes when another agent was asked to decide first | `permission_prompt` | `notification.permission_prompt` | Claude Code |
-| A question of an [MCP server](mcp.md#questions-from-servers) or an [external agent](external-agents.md#stewpots-tools) has waited 6 seconds | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
+| A question of an [MCP server](mcp.md#questions-from-servers) or an [external agent](external-agents.md#stewpots-tools) has waited 6 seconds, or one of a [subagent](../README.md#subagents) that its lead agent was asked too, two minutes | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
 | A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |

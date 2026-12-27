@@ -119,6 +119,44 @@ fn chat_approve_and_leave() {
     assert!(end.contains("stewpot resume") && !end.contains("╭"), "{end}");
 }
 
+/// SUB-7, SUB-8: open a subagent while it works, write to it, read it when it has ended, go on with it, and go back.
+#[test]
+fn a_subagent_is_opened_followed_and_gone_on_with() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look at the plums"}}]},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "while [ ! -e go ]; do sleep 0.1; done; echo went"}}]},
+        {"text": "The red ones are ripe."},
+        {"text": "The lead has it all."},
+        {"text": "Because of the sun."}
+    ]});
+    let mut t = start(script, &["run", "--mode", "dangerous", "--acknowledge-no-sandbox"]);
+    t.wait("What should Stewpot do?");
+    t.press("go\r");
+    t.wait("1 step, now: Run while");
+    t.press("/sessions\r");
+    assert!(t.wait("└ subagent").contains("working"));
+    t.press("\r");
+    let there = t.wait("What you write goes to it");
+    assert!(there.contains("subagent") && there.contains("look at the plums"), "{there}");
+    t.press("the red ones\r");
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(t.dir.path().join("ws/go"), "").unwrap();
+    let ended = t.wait("This session was closed");
+    assert!(ended.contains("❯ the red ones") && ended.contains("The red ones are ripe."), "{ended}");
+    t.press("why?\r");
+    t.wait("Because of the sun.");
+    t.press("/sessions\r");
+    t.wait("Switch to a session");
+    t.press("\r");
+    let back = t.wait("The lead has it all.");
+    assert!(!back[back.rfind("❯ go").unwrap()..].contains("Because of the sun."), "{back}");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    let list = Command::new(env!("CARGO_BIN_EXE_stewpot")).arg("--data-dir").arg(t.dir.path().join("data")).arg("--fake-model").arg(t.dir.path().join("script.json")).arg("sessions").output().unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert!(list.lines().count() == 2 && !list.lines().next().unwrap().contains('└') && list.lines().nth(1).unwrap().contains("└ subagent"), "{list}");
+}
+
 #[test]
 fn one_prompt_runs_and_leaves() {
     let mut t = start(json!({"steps": [{"text": "forty-two"}]}), &["run", "what is it?"]);

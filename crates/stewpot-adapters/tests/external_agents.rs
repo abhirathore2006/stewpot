@@ -1362,6 +1362,33 @@ async fn it_leads_agents_with_other_models_in_their_own_copies() {
     assert!(!given.contains("core.history") && denied.matches("core.history").count() > 0, "{given}");
 }
 
+/// SUB-9, ADP-17: an external agent never answers in the user's place, so it is not asked what a subagent asks.
+/// It can be a subagent itself: then its own questions go to the agent that leads it too.
+#[tokio::test]
+async fn it_is_not_asked_by_subagents_but_asks_the_agent_that_leads_it() {
+    let asks = async |p: &Place, sid: &str, n: usize| {
+        let log = p.until(sid, "subagent", |l| !all(l, "subagent.started").is_empty()).await;
+        let sub = all(&log, "subagent.started")[0]["subagent"].as_str().unwrap().to_string();
+        let log = p.until(&sub, "question", |l| all(l, "question.requested").len() == n).await;
+        let q = all(&log, "question.requested");
+        p.call("question/respond", json!({"session_id": sub, "request_id": q[0]["request_id"], "action": "accept", "content": {"answer": "9443"}})).await.unwrap();
+        q.iter().map(|q| q["lead"].clone()).collect::<Vec<_>>()
+    };
+    let model = vec![call("c1", "core.ask", json!({"question": "Which port?"})), Message::assistant_text("Written.")];
+    let p = place(Setting { model, toml: DEV.replace("tools = [", "tools = [\"core.ask\", "), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"tool_to_the_end": ["agent", {"agent": "dev", "task": "Write it."}]}]))).await;
+    assert_eq!(asks(&p, &sid, 1).await, [Value::Null]);
+    p.ended(&sid, 1).await;
+
+    let work = "DO [{\"tool\": [\"ask_user\", {\"question\": \"Which port?\"}]}]";
+    let model = vec![call("c1", "core.agent", json!({"agent": "helper", "task": work})), Message::assistant_text("Ask the user."), Message::assistant_text("Thanks.")];
+    let p = place(Setting { model, ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true, "model": "fake/m1", "name": "boss"})).await.unwrap();
+    p.send(&sid, "go").await;
+    assert_eq!(asks(&p, &sid, 2).await, [json!("boss"), Value::Null]);
+}
+
 /// It is not told what ends in the background, so it gets an ID at once and waits for that.
 #[tokio::test]
 async fn a_subagent_in_the_background_reports_when_it_is_waited_for() {

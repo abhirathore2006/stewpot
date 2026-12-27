@@ -21,7 +21,7 @@ easy to see as anything wider.
 | **Changes** | All files the session changed, in one column or side by side. Press the number of a line to comment on it, send the comments together, and commit the files you tick: [review](review.md) |
 | **Files** | The folder the session works in, or its own copy: folders, text files, and a search by name. What a deny rule closes is not named, and values that [masking](masking.md) hides stay hidden |
 | **Calls** | Every turn, model call, tool call, hook and policy decision, as a list or on a timeline, with time, tokens and cost |
-| **Agents** | Subagents, background work and timers |
+| **Agents** | Subagents, with what each does and how it ended. Open one to follow it, and write to it: [subagents](../README.md#subagents) |
 | **Details** | Model, mode, limits and use, and [Go back](rewind.md), Go on in a second session, [Run it again](replay.md), Close and Delete |
 
 The address names the session, the tab and the file, so a link opens the same view. On a phone the columns are pages.

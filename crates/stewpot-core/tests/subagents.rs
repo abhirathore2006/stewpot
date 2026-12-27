@@ -1,4 +1,4 @@
-//! Subagents that are followed up and that ask (SUB-7 to SUB-10), with scripted models: one script for
+//! Subagents that are followed up and that ask (SUB-8, SUB-9), with scripted models: one script for
 //! the lead agent, one for its subagents.
 
 use std::collections::VecDeque;

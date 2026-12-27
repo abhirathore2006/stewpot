@@ -461,6 +461,9 @@ Subagents, background work and messages between sessions share two mechanisms: a
 |SUB-4 |Nesting depth and fan-out MUST be limited by configuration. |
 |SUB-5 |Parallel subagents that edit the same repository SHOULD each work in a separate git worktree. |
 |SUB-6 |Events of a subagent MUST link to the parent turn so a client can follow the whole tree. |
+|SUB-7 |Clients MUST show subagents with the session they belong to, and let the user follow one while it works and read it after it has ended. |
+|SUB-8 |The user and the parent MUST be able to write to a subagent that works, which it reads at its next step, and to go on with one that has ended, with its context. Only who asked gets the answer. What it may do is worked out anew from its parent each time. |
+|SUB-9 |A lead agent MAY answer a question of its subagent or leave it to the user. The user’s answer MUST count first, and an answer of a model MUST NOT be taken for the user’s words. |
 
 ### Background tasks
 |ID |Requirement |
