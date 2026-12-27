@@ -604,6 +604,12 @@ impl App {
                     self.note(&format!("Guardrail, {told}."));
                 }
             }
+            k @ EventKind::LspDiagnostics { .. } => {
+                if let Some((told, bad)) = stewpot_protocol::lsp_shown(k) {
+                    let told = clean(&told);
+                    if bad { self.say(vec![colored(told, Color::Ember)]) } else { self.note(&told) }
+                }
+            }
             k @ EventKind::ChecksFinished { .. } => {
                 self.checking = false;
                 if let Some((told, bad)) = stewpot_protocol::checks_shown(k) {
@@ -788,6 +794,11 @@ impl App {
                 let at = if text_of(input, "path").is_empty() { String::new() } else { format!(" in {}", path()) };
                 ("Search", format!("/{}/{at}", clean(text_of(input, "pattern"))))
             }
+            "core.lsp" => {
+                let about = [text_of(input, "query"), text_of(input, "symbol")].iter().filter(|t| !t.is_empty()).map(|t| clean(t)).collect::<String>();
+                let at = if text_of(input, "path").is_empty() { String::new() } else { path() };
+                ("Look up", [clean(&text_of(input, "operation").replace('_', " ")), about, at].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
+            }
             "core.agent" => ("Agent", format!("{} {}", clean(text_of(input, "agent")), clean(text_of(input, "task"))).trim().to_string()),
             "core.skill" => ("Skill", clean(text_of(input, "name"))),
             "core.message" => ("Message", format!("{}: {}", clean(text_of(input, "to")), clean(text_of(input, "text")))),
@@ -869,7 +880,7 @@ impl App {
         if !s.diffs.is_empty() && s.outcome != Some(ToolOutcome::Error) {
             return out;
         }
-        let quiet = matches!(s.tool.as_str(), "core.read" | "core.search" | "core.skill" | "core.memory_read");
+        let quiet = matches!(s.tool.as_str(), "core.read" | "core.search" | "core.lsp" | "core.skill" | "core.memory_read");
         if quiet && s.outcome == Some(ToolOutcome::Ok) {
             return out;
         }

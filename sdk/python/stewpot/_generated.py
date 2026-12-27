@@ -1699,6 +1699,29 @@ class EventGuardrailChecked(EventBase, _EventGuardrailCheckedOptional):
     results: List[GuardResult]
 
 
+class _EventLspDiagnosticsOptional(TypedDict, total=False):
+    #: The errors that the agent was told.
+    errors: List[LspDiagnostic]
+
+    #: How many there are besides those.
+    more: int
+
+    #: Why nothing is known, such as that the server was not ready.
+    note: Optional[str]
+
+    #: Some of them may have been there before the change.
+    unsure: bool
+
+
+class EventLspDiagnostics(EventBase, _EventLspDiagnosticsOptional):
+    """A language server reports errors in files that the agent changed, or could not say anything (LSP-1)."""
+
+    type: Literal["lsp.diagnostics"]
+
+    #: Its name in the configuration.
+    server: str
+
+
 class EventChecksStarted(EventBase):
     """Checks of the project start to run (CHK-4)."""
 
@@ -1945,6 +1968,7 @@ Event = Union[
     "EventNetworkRefused",
     "EventSensitiveFound",
     "EventGuardrailChecked",
+    "EventLspDiagnostics",
     "EventChecksStarted",
     "EventChecksFinished",
     "EventCopyCreated",
@@ -2477,6 +2501,27 @@ class LeftOut(TypedDict):
 
     #: Why.
     why: str
+
+
+class _LspDiagnosticOptional(TypedDict, total=False):
+    #: The server's name for this kind of error.
+    code: Optional[str]
+
+
+class LspDiagnostic(_LspDiagnosticOptional):
+    """An error a language server reports."""
+
+    #: The file, by its path in the project.
+    path: str
+
+    #: Line, from 1.
+    line: int
+
+    #: Column in characters, from 1.
+    column: int
+
+    #: What the server says.
+    message: str
 
 
 class ManagedTelemetry(TypedDict):
@@ -4476,6 +4521,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "lsp.diagnostics",
     "checks.started",
     "checks.finished",
     "copy.created",
@@ -4527,6 +4573,7 @@ EventType = Literal[
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "lsp.diagnostics",
     "checks.started",
     "checks.finished",
     "copy.created",

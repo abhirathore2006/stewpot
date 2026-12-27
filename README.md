@@ -37,6 +37,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot masking [show\|try\|set]` | Keys that agents come across are hidden before they are stored, shown or sent. See, try and change the rules, also for personal data. See [docs/masking.md](docs/masking.md). |
 | `stewpot guardrails [show\|sets\|try\|use\|drop]` | Checks of requests, calls, results and answers that refuse, ask, hide or report. See [docs/guardrails.md](docs/guardrails.md). |
 | `stewpot checks [run]` | The project's own checks, such as its tests, which run before an agent is done. Lists and suggests them, or runs them now. See [docs/checks.md](docs/checks.md). |
+| `stewpot lsp [test]` | Language servers, which tell an agent about new errors after each change and answer its questions about the code. Lists, suggests and tries them. See [docs/language-servers.md](docs/language-servers.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |

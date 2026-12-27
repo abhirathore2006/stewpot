@@ -96,7 +96,7 @@ limited = ["mode", "storage.scratch_max"]
 ```
 
 - **A default** counts until a user, an option or a client chooses otherwise.
-- **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `checks`, `tools`,
+- **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `checks`, `lsp_servers`, `tools`,
   `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
   `sandbox.allow` it covers what a server or hook says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
@@ -110,7 +110,7 @@ limited = ["mode", "storage.scratch_max"]
   works in an own copy; one that began before stays where it is.
 
 - **[Checks](checks.md)** of this file run besides those of users, who may replace or turn off one of the same name unless you
-  lock it. A locked one runs in every session.
+  lock it. A locked one runs in every session. The same goes for [language servers](language-servers.md).
 
 There is no built-in budget. So if you lock `budgets` without setting one, users' files cannot set any either, and what one session
 asks for still counts, because it can only stop that session earlier. A locked mode is the same for every new session; a subagent

@@ -77,6 +77,8 @@ pub mod custom {
     pub const QUESTION_REQUESTED: &str = "stewpot.question_requested";
     /// A file changed; value carries `path` and a unified `diff`.
     pub const FILE_CHANGED: &str = "stewpot.file_changed";
+    /// A language server reports errors in files that changed; value has the fields of `lsp.diagnostics` and a `text`.
+    pub const LSP_DIAGNOSTICS: &str = "stewpot.lsp_diagnostics";
     /// The project's checks ended; value has the fields of `checks.finished` and a `text`.
     pub const CHECKS_FINISHED: &str = "stewpot.checks_finished";
     /// Model reasoning text.
@@ -287,6 +289,11 @@ impl AgUiMapper {
             EventKind::ModeChanged { to, .. } => {
                 self.mode = Some(*to);
                 out.push(self.state_snapshot());
+            }
+            EventKind::LspDiagnostics { .. } => {
+                let mut value = serde_json::to_value(&ev.kind).unwrap_or_default();
+                value["text"] = json!(stewpot_protocol::lsp_shown(&ev.kind).map(|s| s.0));
+                out.push(Self::custom(custom::LSP_DIAGNOSTICS, value));
             }
             EventKind::ChecksFinished { .. } => {
                 let mut value = serde_json::to_value(&ev.kind).unwrap_or_default();

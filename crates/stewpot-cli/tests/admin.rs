@@ -364,7 +364,7 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "external_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
         "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
@@ -725,6 +725,30 @@ fn a_locked_check_cannot_be_replaced_or_turned_off() {
             c.user(user);
             let (_, said) = c.say(&["run", "--approve-all", "go"]);
             assert_eq!(said.contains("ours failed"), holds, "{admin} {user}: {said}");
+        }
+    }
+}
+
+/// A language server of the administrator that is locked stays as it is, and only then counts in a
+/// session that names no configuration (LSP-3).
+#[test]
+fn a_locked_language_server_cannot_be_replaced_or_turned_off() {
+    let ours = "[lsp_servers.ours]\ncommand = \"no-such-program-of-the-administrator\"\nextensions = [\".toy\"]\n";
+    let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.toy", "new_string": "x"}}]});
+    for (admin, holds) in [("[admin]\nlocked = [\"lsp_servers.ours\"]", true), ("[admin]\nlocked = [\"lsp_servers\"]", true), ("", false)] {
+        let c = Computer::new(&format!("{ours}{admin}"));
+        std::fs::write(c.at("script.json"), json!({"steps": [made, {"text": "done"}]}).to_string()).unwrap();
+        c.say(&["trust", c.at("ws").to_str().unwrap()]);
+        let mut client = Client::new(&c);
+        let s = client.call("session/create", json!({"workspace": c.at("ws"), "mode": "dangerous", "acknowledge_no_sandbox": true, "confirm_dangerous": true})).unwrap()["session_id"].clone();
+        let log = client.call("events/read", json!({"session_id": s})).unwrap().to_string();
+        assert_eq!(log.contains("core.lsp"), holds, "{admin}: {log}");
+        drop(client);
+        for user in ["[lsp_servers.ours]\ncommand = \"true\"\nextensions = [\".toy\"]\n", "[lsp_servers.ours]\nenabled = false\n", "[flags]\nlsp = false\n"] {
+            let _ = std::fs::remove_file(c.at("ws/a.toy"));
+            c.user(user);
+            let (_, said) = c.say(&["run", "--approve-all", "go"]);
+            assert_eq!(said.contains("no-such-program-of-the-administrator"), holds, "{admin} {user}: {said}");
         }
     }
 }

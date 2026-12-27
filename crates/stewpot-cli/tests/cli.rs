@@ -1054,3 +1054,66 @@ fn checks_are_listed_suggested_and_run() {
     let (ok, said) = run(&["checks", "run", "other"]);
     assert!(!ok && said.contains("there is no check other here"), "{said}");
 }
+
+fn toy_server(args: &[String]) -> String {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let python = std::env::split_paths(&path).map(|d| d.join("python3")).chain(["/usr/bin/python3".into()]).find(|p| p.is_file()).expect("python3");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../stewpot-core/tests/fake/lsp_server.py");
+    let args: Vec<String> = [script.to_string()].into_iter().chain(args.iter().cloned()).collect();
+    format!("[lsp_servers.toy]\ncommand = {:?}\nargs = {args:?}\nextensions = [\".toy\"]\ndiagnostics_timeout = 30\n", python.display().to_string())
+}
+
+/// Listed and suggested without starting anything; started when asked to, in a folder that is trusted
+/// (LSP-6). The errors of a run are a line of it (LSP-5).
+#[cfg(unix)]
+#[test]
+fn language_servers_are_listed_suggested_and_tried() {
+    let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "b.toy", "new_string": "BAD"}}]});
+    let f = Fixture::new(json!({"steps": [made, {"text": "ok"}]}));
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    std::fs::write(f.ws().join("Cargo.toml"), "").unwrap();
+    let (ok, said) = run(&["lsp"]);
+    assert!(ok && said.contains("[lsp_servers.rust]\ncommand = \"rust-analyzer\"") && said.contains("stewpot trust"), "{said}");
+    assert!(!f.dir.path().join("data/config.toml").exists());
+    std::fs::write(f.ws().join("a.toy"), "BAD").unwrap();
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), toy_server(&[])).unwrap();
+    let (ok, said) = run(&["lsp", "test", "toy"]);
+    assert!(!ok && said.contains("not trusted"), "{said}");
+    assert!(run(&["trust"]).0);
+    let (_, said) = run(&["language-servers"]);
+    assert!(said.contains("for .toy; from the user configuration\n") && said.contains("rust-analyzer"), "{said}");
+    let (ok, said) = run(&["lsp", "test", "toy", "a.toy"]);
+    assert!(ok && said.contains("calls itself toy 1") && said.contains("utf-8") && said.contains("1:1: error[E1]: do not write BAD"), "{said}");
+    let (ok, said) = run(&["lsp", "test", "other"]);
+    assert!(!ok && said.contains("there is no language server other here"), "{said}");
+    let (_, said) = run(&["run", "--approve-all", "go"]);
+    assert!(said.contains("Language server toy: 1 new error: b.toy:1 do not write BAD"), "{said}");
+}
+
+/// With the sandbox of this computer: it reads the project and writes in its own folder only. No key of
+/// Stewpot's, no host (LSP-4).
+#[cfg(unix)]
+#[test]
+fn a_language_server_cannot_leave_the_sandbox() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let f = Fixture::new(json!({"steps": []}));
+    let (root, data) = (std::fs::canonicalize(f.dir.path()).unwrap(), f.dir.path().join("data"));
+    std::fs::create_dir_all(data.join("auth")).unwrap();
+    std::fs::create_dir_all(root.join("outside")).unwrap();
+    std::fs::write(data.join("auth/key"), "STEWPOT-KEY").unwrap();
+    std::fs::write(f.ws().join("a.toy"), "x").unwrap();
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = format!("--probe={},{},{}", root.join("outside").display(), root.join("data/auth/key").display(), web.local_addr().unwrap().port());
+    std::fs::write(data.join("config.toml"), toy_server(&[probe])).unwrap();
+    assert!(f.cmd().current_dir(f.ws()).arg("trust").output().unwrap().status.success());
+    let out = f.cmd().current_dir(f.ws()).args(["lsp", "test", "toy"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("calls itself toy can home source."), "{said}");
+}

@@ -1,9 +1,9 @@
 """A language server for tests. In its language, a line with BAD is an error, one with ODD a warning,
 and `def x` defines x. Arguments say in which way it behaves badly. It writes down what it hears."""
-import json, os, sys, threading, time, urllib.parse
+import json, os, socket, sys, threading, time, urllib.parse
 
 args = sys.argv[1:]
-log_path = os.environ["FAKE_LOG"]
+log_path = os.environ.get("FAKE_LOG", os.devnull)
 lock = threading.Lock()
 docs = {}
 utf8 = "--utf16" not in args
@@ -32,6 +32,32 @@ def value(name, default):
 
 def width(s):
     return len(s.encode()) if utf8 else len(s.encode("utf-16-le")) // 2
+
+
+def probe(where):
+    """What a sandbox leaves open: writing in the project, elsewhere and at home, reading a key, a host."""
+    outside, key, port = where.split(",")
+
+    def write(d):
+        with open(os.path.join(d, "made"), "w") as f:
+            f.write("x")
+
+    tries = {
+        "project": lambda: write(root),
+        "elsewhere": lambda: write(outside),
+        "home": lambda: write(os.environ["HOME"]),
+        "key": lambda: open(key).read(),
+        "host": lambda: socket.create_connection(("127.0.0.1", int(port)), 3),
+        "source": lambda: open(os.path.join(root, "a.toy")).read(),
+    }
+    out = []
+    for name, f in tries.items():
+        try:
+            f()
+            out.append(name)
+        except OSError:
+            pass
+    return "can " + " ".join(out)
 
 
 def path(uri):
@@ -136,7 +162,7 @@ def answer(m):
             can["positionEncoding"] = "utf-8"
         if "--pull" in args:
             can["diagnosticProvider"] = {}
-        return {"capabilities": can, "serverInfo": {"name": "toy", "version": "1"}}
+        return {"capabilities": can, "serverInfo": {"name": "toy", "version": probe(value("--probe", "")) if value("--probe", "") else "1"}}
     if method == "textDocument/diagnostic":
         time.sleep(float(value("--late", 0)))
         return {"kind": "full", "items": found(docs[p["textDocument"]["uri"]])}

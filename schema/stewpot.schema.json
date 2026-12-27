@@ -3131,6 +3131,50 @@
           "type": "object"
         },
         {
+          "description": "A language server reports errors in files that the agent changed, or could not say anything (LSP-1).",
+          "properties": {
+            "errors": {
+              "default": [],
+              "description": "The errors that the agent was told.",
+              "items": {
+                "$ref": "#/$defs/LspDiagnostic"
+              },
+              "type": "array"
+            },
+            "more": {
+              "default": 0,
+              "description": "How many there are besides those.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "note": {
+              "description": "Why nothing is known, such as that the server was not ready.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "server": {
+              "description": "Its name in the configuration.",
+              "type": "string"
+            },
+            "type": {
+              "const": "lsp.diagnostics",
+              "type": "string"
+            },
+            "unsure": {
+              "description": "Some of them may have been there before the change.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "server"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Checks of the project start to run (CHK-4).",
           "properties": {
             "names": {
@@ -4671,6 +4715,45 @@
       "required": [
         "path",
         "why"
+      ],
+      "type": "object"
+    },
+    "LspDiagnostic": {
+      "description": "An error a language server reports.",
+      "properties": {
+        "code": {
+          "description": "The server's name for this kind of error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "column": {
+          "description": "Column in characters, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "Line, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "description": "What the server says.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, by its path in the project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "column",
+        "message"
       ],
       "type": "object"
     },
@@ -8722,6 +8805,7 @@
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "lsp.diagnostics",
     "checks.started",
     "checks.finished",
     "copy.created",
@@ -8854,6 +8938,14 @@
       "default": true,
       "description": "Snapshot files before edits and allow rewind",
       "name": "checkpoints",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Use the language servers of the configuration: errors after a change, and a tool to look things up",
+      "name": "lsp",
       "owner": "core",
       "remove_by": "1.0",
       "stage": "beta"

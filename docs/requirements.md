@@ -80,7 +80,7 @@ Every event carries: session ID, sequence number, timestamp, type, the turn and 
 - Model: model.delta, model.message, usage.updated
 - Tools: tool.requested, tool.started, tool.output, tool.finished, file.changed
 - Policy: policy.decided, approval.requested, approval.resolved, mode.changed
-- Extensions: hook.ran, skill.loaded, checks.started, checks.finished
+- Extensions: hook.ran, skill.loaded, checks.started, checks.finished, lsp.diagnostics
 - Context: context.compacted, checkpoint.created
 - Background: task.updated, message.received, subagent.started, subagent.finished
 - UI: ui.block (a typed payload such as A2UI or MCP Apps content)
@@ -593,6 +593,19 @@ What a project has to find its own mistakes: format, types, lint, tests.
 |CHK-6 |A command MUST list the checks of a folder and suggest some from what the project has, without running or adding any. Another MUST run them. |
 |CHK-7 |What fails MUST go back to the agent as data, for a limited number of rounds without progress. One that failed before the agent's changes MUST NOT be blamed on it when that is known. |
 |CHK-8 |When files that decide what the checks do changed in the session, the result MUST name them. |
+
+## Language servers
+Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.
+|ID |Requirement |
+|LSP-1 |After a step in which files changed, errors that a language server newly reports for them MUST go to the agent as data, limited in number and size. When it is not known which were there before, that MUST be said. |
+|LSP-2 |A step MUST NOT wait for a server longer than a limit that can be set. When nothing is known because the server was not ready, that MUST be said. |
+|LSP-3 |Servers MUST be configurable by the administrator, the user and a trusted project. One that nobody configured MUST NOT start, and none in a folder that is not trusted. A project MUST NOT replace another's or open the sandbox, and what the administrator locked MUST stay as it is. |
+|LSP-4 |A server MUST run in the sandbox: it reads the project, writes only in its own folder and where the user allows it, and has no network unless the user gives it some. Deny rules MUST hold. After text from outside it MUST NOT have network. |
+|LSP-5 |What was found MUST be an event with server, file, line and message, and MUST be shown to people in one line. |
+|LSP-6 |A command MUST list the servers of a folder, suggest some from what the project has, and try one, without installing any. |
+|LSP-7 |An agent MUST be able to ask for definitions, uses, symbols, descriptions and errors. That MUST change nothing, and MUST NOT show anything of files that deny rules close or that are outside the project. |
+|LSP-8 |What a server sends MUST be limited in size, number, nesting and time, and masked. What it wants to have changed, run or opened MUST be refused. One that is broken MUST NOT hurt the session, and MUST NOT be started without end. |
+|LSP-9 |Each session MUST have its own servers. They MUST end with the session, with Stewpot, and after a time without use, with everything they started. |
 
 ## Network control
 The sandbox closes the network to commands (SBX-3, SBX-5). This is about one policy for every way out.

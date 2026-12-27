@@ -277,6 +277,13 @@ function checksText(e) {
     e.going_on && 'The agent goes on',
   ].filter(Boolean).join('. ');
 }
+/** What a language server says about files that changed, in the words that the terminal uses too. */
+function lspText(e) {
+  const [first] = e.errors, n = e.errors.length + (e.more || 0);
+  if (!first) return e.note ? `Language server ${e.server}: ${e.note}` : '';
+  const what = n === 1 ? (e.unsure ? '1 error, perhaps not new' : '1 new error') : e.unsure ? `${n} errors, perhaps not all new` : `${n} new errors`;
+  return `Language server ${e.server}: ${what}: ${first.path}:${first.line} ${firstLine(first.message).slice(0, 120)}${n > 1 ? ', and more' : ''}`;
+}
 const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
 
 // ------------------------------------------------------------------ agents of other makers
@@ -750,6 +757,7 @@ function sessionScreen(id) {
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
+    'lsp.diagnostics': (e) => { const text = lspText(e); if (text) note(text, e.errors.length > 0); },
     'checks.started': (e) => note(`Checking: ${e.names.join(', ')}`),
     'checks.finished': (e) => {
       const bad = e.results.some((r) => r.outcome !== 'passed');
