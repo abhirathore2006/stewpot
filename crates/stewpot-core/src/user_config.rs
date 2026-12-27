@@ -25,7 +25,7 @@ fn bad(e: impl Into<String>) -> io::Error {
 /// Change the user's `config.toml`, and leave everything else in there as it is. The result must be
 /// valid, or nothing is written.
 pub fn edit(data_dir: &Path, change: impl FnOnce(&mut DocumentMut) -> io::Result<()>) -> io::Result<()> {
-    let path = data_dir.join("config.toml");
+    let path = path(data_dir);
     // A link stays one.
     rewrite(data_dir, &path.canonicalize().unwrap_or(path), || Ok(()), change, |_, _| Ok(()))
 }
@@ -44,7 +44,7 @@ pub(crate) fn plain(path: &Path) -> io::Result<Vec<u8>> {
 /// [`edit`] for a change that comes from elsewhere: the file must be a plain one in the data folder,
 /// `seen` says whether it is the one that was read before, and `good` looks at the text before and after.
 pub(crate) fn edit_plain<E: From<io::Error>>(data_dir: &Path, seen: impl Fn(&[u8]) -> Result<(), E>, change: impl FnOnce(&mut DocumentMut) -> Result<(), E>, good: impl FnOnce(&str, &str) -> Result<(), E>) -> Result<(), E> {
-    let path = data_dir.join("config.toml");
+    let path = path(data_dir);
     let (at, before) = (path.clone(), std::cell::RefCell::new(None));
     let look = || {
         let now = plain(&at)?;
@@ -60,6 +60,12 @@ pub(crate) fn edit_plain<E: From<io::Error>>(data_dir: &Path, seen: impl Fn(&[u8
 
 fn rewrite<E: From<io::Error>>(data_dir: &Path, path: &Path, look: impl Fn() -> Result<(), E>, change: impl FnOnce(&mut DocumentMut) -> Result<(), E>, good: impl FnOnce(&str, &str) -> Result<(), E>) -> Result<(), E> {
     std::fs::create_dir_all(data_dir)?;
+    if let Some(d) = path.parent().filter(|d| !d.exists()) {
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.recursive(true).create(d)?;
+    }
     // Two commands at once would lose what one of them wrote.
     let _alone = crate::store::wait_lock(&FileStore::new(data_dir.join("auth")), "config")?;
     look()?;
@@ -333,7 +339,8 @@ pub(crate) fn save_notifications(data_dir: &Path, admin: &Admin, n: &Notificatio
     })
 }
 
-/// The user's settings file.
+/// The user's settings file. It is in the data folder, or in the config folder of the system's convention
+/// (CFG-14).
 pub fn path(data_dir: &Path) -> PathBuf {
-    data_dir.join("config.toml")
+    stewpot_protocol::folders::config_dir(data_dir).join(stewpot_protocol::folders::SETTINGS)
 }

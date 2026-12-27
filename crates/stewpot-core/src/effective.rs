@@ -65,7 +65,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     let project = env.workspace.join(".stewpot").join("config.toml");
     let files = [
         ("project", if Trust::new(data_dir).is_trusted(&env.workspace) { table(&project) } else { Default::default() }),
-        ("user", table(&data_dir.join("config.toml"))),
+        ("user", table(&crate::user_config::path(data_dir))),
         ("administrator", admin.table.clone()),
     ];
     let mut settings = vec![];

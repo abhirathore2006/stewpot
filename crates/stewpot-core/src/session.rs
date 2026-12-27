@@ -786,7 +786,7 @@ pub enum OpenKind {
 /// (SDK-19), of the configuration, and of the session.
 pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_protocol::RuleSpec], env: &PlanEnv) -> Vec<policy::Rule> {
     let path = crate::paths::to_policy_path;
-    let mut out: Vec<policy::Rule> = policy::default_deny(&path(&rt.cfg.home), &path(&rt.cfg.data_dir));
+    let mut out: Vec<policy::Rule> = crate::paths::closed(&rt.cfg.home, &rt.cfg.data_dir);
     for (i, d) in rt.state_dirs().iter().enumerate() {
         let under = policy::PathPattern::Under(path(d));
         out.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));

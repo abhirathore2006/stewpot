@@ -428,7 +428,8 @@ pub(crate) fn list(rt: &Runtime, p: SettingsListParams) -> SettingsListResult {
         let admin = rt.admin()?;
         out.administrator = admin.path.as_ref().map(|p| p.display().to_string());
         // A link is read like everywhere else. It is only never written through.
-        let bytes = plain(&dir.join("config.toml")).or_else(|e| if e.kind() == io::ErrorKind::Unsupported { std::fs::read(dir.join("config.toml")) } else { Err(e) }).map_err(|e| format!("config.toml: {e}"))?;
+        let file = crate::user_config::path(dir);
+        let bytes = plain(&file).or_else(|e| if e.kind() == io::ErrorKind::Unsupported { std::fs::read(&file) } else { Err(e) }).map_err(|e| format!("config.toml: {e}"))?;
         out.version = version(rt, &bytes);
         let j = judge(&admin, std::str::from_utf8(&bytes).map_err(|_| "config.toml is not text")?, &rt.cfg.home)?;
         // Without a folder: one in which there is no project.

@@ -511,7 +511,7 @@ fn closed(cfg: &crate::engine::EngineConfig, workspace: &Path, path: &Path) -> R
     if let Some(why) = loaded.broken {
         return Err(why);
     }
-    let mut rules = policy::default_deny(&as_policy(&cfg.home), &as_policy(&cfg.data_dir));
+    let mut rules = crate::paths::closed(&crate::paths::normalize(&cfg.home), &crate::paths::normalize(&cfg.data_dir));
     rules.extend(cfg.admin_deny.iter().cloned());
     rules.extend(loaded.deny);
     let action = policy::Action { tool: "core.read".into(), reads: vec![as_policy(path)], call_id: String::new(), pipelines: vec![], writes: vec![], hosts: vec![], mcp: None, effect: policy::Effect::ReadOnly };
