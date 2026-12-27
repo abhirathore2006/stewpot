@@ -100,6 +100,17 @@ fn serve_stdio_speaks_json_rpc() {
     let _ = child.wait();
 }
 
+#[cfg(unix)]
+#[test]
+fn output_that_nobody_reads_is_no_crash() {
+    use std::os::unix::process::ExitStatusExt;
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Fixture::new(json!([])).cmd().args(["storage", "show"]).stdout(writer).stderr(std::process::Stdio::piped()).output().unwrap();
+    assert!(out.status.code() == Some(141) || out.status.signal().is_some(), "{:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
 #[test]
 fn explain_shows_the_deny_rule() {
     let f = Fixture::new(json!({"steps": []}));
