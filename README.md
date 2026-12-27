@@ -410,7 +410,7 @@ work as usual.
   spelled out, and keys pressed just before the question appears are ignored.
 - Subagents run side by side, each with a line saying what it is doing. Their questions come to you too.
 - You can type while it works: enter adds your message to the current turn, esc stops it.
-- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous. `/` lists the
+- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous, and `/model provider/name` changes the model. `/` lists the
   commands, among them `/sessions` to switch sessions and `/output` for a step's full output.
 
 Colours follow a light or dark background and `NO_COLOR`. `--plain` prints simple lines, which is

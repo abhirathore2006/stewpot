@@ -170,6 +170,24 @@ fn keys_and_commands() {
     assert_eq!(a.key(Key::Ctrl('c'), Instant::now()), Some(Action::Quit));
 }
 
+#[test]
+fn model_command_shows_or_changes_the_model() {
+    let mut a = app();
+    type_in(&mut a, "/help");
+    a.key(Key::Enter, Instant::now());
+    assert!(done(&mut a).contains("/model"), "help lists /model");
+    type_in(&mut a, "/model");
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    assert!(done(&mut a).contains("Model: p/some-model"), "bare /model shows the model in use");
+    type_in(&mut a, "/model q/other-one");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::SetModel("q/other-one".into())));
+    // The footer changes only once the engine has taken it.
+    assert_eq!(a.info.model, "p/some-model");
+    a.set_model("q/other-one");
+    assert_eq!(a.info.model, "q/other-one");
+    assert!(done(&mut a).contains("Model changed to q/other-one"));
+}
+
 /// The live part never outgrows the screen, at any size and in any state.
 #[test]
 fn fits_every_size() {

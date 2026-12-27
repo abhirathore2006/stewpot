@@ -22,6 +22,7 @@ const DIFF_LINES: usize = 24;
 pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "Keys and commands"),
     ("mode", "Choose how much Stewpot may do without asking"),
+    ("model", "Show the model, or change it: /model provider/name"),
     ("sessions", "Switch to another session in this folder"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
@@ -38,6 +39,8 @@ pub enum Action {
     Interrupt,
     Quit,
     SetMode(Mode),
+    /// `provider/name`, as typed; the engine checks it.
+    SetModel(String),
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
     Answer { session: String, request: String, reply: Reply },
@@ -1403,6 +1406,8 @@ impl App {
                 let sel = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
                 self.pick = Some(Pick { title: "How much may Stewpot do without asking?", items, sel });
             }
+            "model" if !arg.is_empty() => return Some(Action::SetModel(arg.to_string())),
+            "model" => self.note(&format!("Model: {}. Change it with /model provider/name", self.info.model)),
             n => return Some(Action::Command(n)),
         }
         None
@@ -1416,6 +1421,12 @@ impl App {
         let mut lines: Vec<Line> = vec![vec![bold(format!("All output of: {}", fit(&title, 200)))]];
         lines.extend(clean(&out).lines().map(|l| vec![plain(l.to_string())]));
         self.blocks.push_back(Block::Lines(lines));
+    }
+
+    /// The engine took a new model; the footer shows it from now on.
+    pub fn set_model(&mut self, model: &str) {
+        self.info.model = model.to_string();
+        self.note(&format!("Model changed to {model}. It is used from the next turn."));
     }
 
     /// Rows for `/status`.
