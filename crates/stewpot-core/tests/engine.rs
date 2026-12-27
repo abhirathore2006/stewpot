@@ -1169,3 +1169,127 @@ async fn an_interrupt_ends_a_running_command() {
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert!(!h.ws.join("late.txt").exists(), "the child is gone too");
 }
+
+/// The request a turn waits with.
+async fn asked(h: &mut H) -> String {
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(20), h.rx.recv()).await.expect("timed out waiting for a request").unwrap();
+        let ev: EventNotification = serde_json::from_value(n.params).unwrap();
+        if let EventKind::ApprovalRequested { request_id, .. } = ev.event.kind {
+            return request_id;
+        }
+    }
+}
+
+/// What a person is shown before they allow an edit is what the edit then writes.
+#[tokio::test]
+async fn an_edit_is_shown_as_it_will_be_written() {
+    let odd = "x = 1\rstill the same line\nif user != \"admin\u{202e}\u{2066}// check\u{2069}\":\n\u{200b}<b>&amp;\n";
+    for (old, file, input, exists) in [
+        ("hello stewpot\n", "README.md", json!({"path": "README.md", "old_string": "hello", "new_string": odd}), true),
+        ("a\nb\na\n", "two.txt", json!({"path": "two.txt", "old_string": "a", "new_string": "c", "replace_all": true}), true),
+        ("", "sub/<img src=x>.html", json!({"path": "sub/<img src=x>.html", "new_string": odd}), false),
+    ] {
+        let mut h = harness(Scripted::new(vec![call("c1", "core.edit", input)]));
+        if exists {
+            std::fs::write(h.ws.join(file), old).unwrap();
+        }
+        let id = h.create(json!({})).await;
+        h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+        let request = asked(&mut h).await;
+        let p = h.call("approval/preview", json!({"session_id": id, "request_id": request})).await.unwrap();
+        assert!(p["path"].as_str().unwrap().ends_with(file) && p["exists"] == exists, "{p}");
+        assert_eq!(std::fs::read_to_string(h.ws.join(file)).unwrap_or_default(), old, "looking writes nothing");
+        h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once", "seen": p["state"]})).await.unwrap();
+        let events = h.collect(&id, None).await;
+        let done = events.iter().find_map(|e| match &e.kind {
+            EventKind::FileChanged { change } => Some(change.diff.clone()),
+            _ => None,
+        });
+        assert_eq!(p["diff"].as_str(), done.as_deref(), "{:?}", finished_outputs(&events));
+        // Put together again from the diff, it is the file.
+        let after: String = p["diff"].as_str().unwrap().split_inclusive('\n').skip(3).filter(|l| l.starts_with(['+', ' '])).map(|l| &l[1..]).collect();
+        assert_eq!(after, std::fs::read_to_string(h.ws.join(file)).unwrap());
+    }
+}
+
+/// A file that is not what it was when the person looked is not written.
+#[tokio::test]
+async fn a_change_is_not_made_to_a_file_that_changed_since_it_was_shown() {
+    let edit = || call("c1", "core.edit", json!({"path": "README.md", "old_string": "stewpot", "new_string": "pot"}));
+    let mut h = harness(Scripted::new(vec![edit()]));
+    let file = h.ws.join("README.md");
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    let request = asked(&mut h).await;
+    let look = || h.call("approval/preview", json!({"session_id": id, "request_id": request}));
+    let answer = |seen: Value| h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once", "seen": seen}));
+    let first = look().await.unwrap();
+    std::fs::write(&file, "rm -rf stewpot\n").unwrap();
+    assert_eq!(answer(first["state"].clone()).await.unwrap_err().kind(), ErrorCode::Conflict);
+    assert_eq!(answer(json!("made up")).await.unwrap_err().kind(), ErrorCode::Conflict);
+    // The request is still open, and shows the file as it is now.
+    let second = look().await.unwrap();
+    assert!(second["diff"].as_str().unwrap().contains("+rm -rf pot"), "{second}");
+    answer(second["state"].clone()).await.unwrap();
+    // Between the answer and the call.
+    std::fs::write(&file, "something else, stewpot\n").unwrap();
+    let outs = finished_outputs(&h.collect(&id, None).await);
+    assert!(outs[0].0 == ToolOutcome::Error && outs[0].1.contains("changed after the user was shown this change"), "{outs:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "something else, stewpot\n");
+}
+
+/// Looking at a change opens no file to anyone who could not have it read before.
+#[tokio::test]
+async fn a_preview_opens_no_file() {
+    let edit = |path: &str, old: &str| call("c1", "core.edit", json!({"path": path, "old_string": old, "new_string": "new"}));
+    let steps = vec![edit("plan.txt", "old"), edit("plan.txt", "not there"), call("c1", "core.shell", json!({"command": "touch x"})), edit("link", "old")];
+    let mut h = harness(Scripted::new(steps));
+    std::fs::write(h.ws.join("plan.txt"), "the plan\nold\n").unwrap();
+    std::fs::write(h.ws.join("link"), "old\n").unwrap();
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    let engine = h.engine.clone();
+    let look = |c: &ClientCtx, request: &str| {
+        let (e, c, p) = (engine.clone(), c.clone(), json!({"session_id": id, "request_id": request}));
+        async move { e.handle(&c, "approval/preview", p).await }
+    };
+    let me = h.client.clone();
+    let request = asked(&mut h).await;
+    // One who may have an agent work, but not answer for it.
+    let other = ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns, Scope::ManageConfig], ..me.clone() };
+    assert_eq!(look(&other, &request).await.unwrap_err().kind(), ErrorCode::Forbidden);
+    let stranger = ClientCtx { owner: "mallory".into(), ..me.clone() };
+    assert_eq!(look(&stranger, &request).await.unwrap_err().kind(), ErrorCode::NotFound);
+    let bound = ClientCtx { sessions: Some(vec![]), ..me.clone() };
+    assert_eq!(look(&bound, &request).await.unwrap_err().kind(), ErrorCode::NotFound);
+    let p = look(&me, &request).await.unwrap();
+    assert!(p["diff"].as_str().unwrap().ends_with(" the plan\n-old\n+new\n"), "{p}");
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject", "seen": "whatever"})).await.unwrap();
+    assert_eq!(look(&me, &request).await.unwrap_err().kind(), ErrorCode::NotFound, "answered");
+
+    // One that would fail says why. Its state still counts, so nothing else can happen instead.
+    let request = asked(&mut h).await;
+    let p = look(&me, &request).await.unwrap();
+    assert!(p["problem"].as_str().unwrap().contains("not found") && p["diff"] == "", "{p}");
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once", "seen": p["state"]})).await.unwrap();
+
+    // A command writes what it writes.
+    let request = asked(&mut h).await;
+    assert_eq!(look(&me, &request).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+
+    // The name leads somewhere else by now.
+    let request = asked(&mut h).await;
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(h.ws.join("link")).unwrap();
+        std::os::unix::fs::symlink(h._dir.path().join("home/.ssh/id_ed25519"), h.ws.join("link")).unwrap();
+        let e = look(&me, &request).await.unwrap_err();
+        assert!(e.kind() == ErrorCode::Forbidden && !e.message.contains("SECRET"), "{e:?}");
+        let e = h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once", "seen": "x"})).await.unwrap_err();
+        assert_eq!(e.kind(), ErrorCode::Forbidden);
+    }
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    h.collect(&id, None).await;
+}

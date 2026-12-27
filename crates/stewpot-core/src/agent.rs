@@ -1375,6 +1375,8 @@ async fn handle_call(
         (crate::outside::care(s, risk.as_deref(), taken.as_ref()), taken)
     };
     let (mut care, mut taken) = look();
+    // Which state of a file the user saw the change of.
+    let mut shown = None;
     let decision = loop {
         let with_care = care.is_some();
         let pol = lock(&s.live).policy.clone().with_care(care);
@@ -1472,10 +1474,12 @@ async fn handle_call(
                         let only_person = p.by_hook() || p.care().is_some();
                         // Only a service comes back to the call, and only to one the model made itself.
                         let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
-                        let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep).await;
+                        let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep, Some(&tool)).await;
                         let Ok(asked) = asked else {
                             return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
                         };
+                        let (asked, seen) = asked.unzip();
+                        shown = seen.flatten();
                         match asked {
                             Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
                             Some(ApprovalDecision::AllowSession) => {
@@ -1571,7 +1575,7 @@ async fn handle_call(
         crate::outside::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
         (result, outcome)
     } else {
-        execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
+        execute(rt, s, &meta, tool, &spec, input.clone(), (token, shown), cancel).await
     };
     let ran = running.elapsed();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
@@ -1613,6 +1617,8 @@ async fn handle_call(
 /// The service stopped before anyone answered.
 pub(crate) struct Postponed;
 
+/// Ask the user, or the agent that leads this one. An answer comes with what the user was shown, if
+/// it was a change of a file.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ask_user(
     rt: &Arc<Runtime>,
@@ -1625,7 +1631,8 @@ pub(crate) async fn ask_user(
     (reason, only_person, risk): (&str, bool, Option<String>),
     cancel: &CancellationToken,
     keep: bool,
-) -> Result<Option<ApprovalDecision>, Postponed> {
+    tool: Option<&Arc<dyn Tool>>,
+) -> Result<Option<(ApprovalDecision, Option<String>)>, Postponed> {
     if let Some(r) = &s.replay {
         r.refuse();
         return Ok(None);
@@ -1648,7 +1655,7 @@ pub(crate) async fn ask_user(
         None => (crate::ids::new_id("req"), timeout),
     };
     let (tx, rx) = oneshot::channel();
-    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk, only_person };
+    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk, only_person, call: tool.map(|t| (t.clone(), input.clone())) };
     lock(&s.approvals).insert(request_id.clone(), open);
     waits(s);
     // A hook that asks wants the user, not the agent that leads this one. After outside text, too.
@@ -1696,7 +1703,7 @@ pub(crate) async fn ask_user(
         },
         meta.clone(),
     );
-    Ok(answer.map(|a| a.decision))
+    Ok(answer.map(|a| (a.decision, a.seen)))
 }
 
 /// The session waits for the user.
@@ -1767,7 +1774,7 @@ async fn execute(
     tool: Arc<dyn Tool>,
     spec: &ToolSpec,
     input: Value,
-    token: policy::ApprovalToken,
+    (token, shown): (policy::ApprovalToken, Option<String>),
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
     let action = token.into_action();
@@ -1810,6 +1817,7 @@ async fn execute(
         traceparent: None,
         ask: Some(Arc::new(asker)),
         mask: Some(s.mask.clone()),
+        shown,
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));

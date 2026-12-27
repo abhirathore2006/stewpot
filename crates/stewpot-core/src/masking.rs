@@ -504,6 +504,47 @@ impl Masker {
         out
     }
 
+    /// The lines of a text without what is hidden, as many as the text has, each without its end. A
+    /// value over several lines leaves its mark in each, so that no other line moves.
+    pub(crate) fn seen_lines(&self, text: &str) -> Vec<String> {
+        let hidden = self.seen(text);
+        let (mut out, mut start, mut next) = (vec![], 0, 0);
+        for l in crate::difference::lines(text) {
+            let end = start + l.strip_suffix('\n').unwrap_or(l).len();
+            let (mut line, mut at) = (String::new(), start);
+            while let Some(s) = hidden.get(next).filter(|s| s.from <= end) {
+                if s.to <= start {
+                    // It ended with the line before.
+                    next += 1;
+                    continue;
+                }
+                line.push_str(&text[at..s.from.max(at)]);
+                line.push_str(&s.with);
+                at = s.to.min(end);
+                if s.to > end {
+                    break;
+                }
+                next += 1;
+            }
+            line.push_str(&text[at..end]);
+            out.push(line);
+            start += l.len();
+        }
+        out
+    }
+
+    /// Names a file and what is in it, or that there is none. Nobody without this computer's key can
+    /// check a guess of the content with it.
+    pub fn state(&self, path: &Path, content: Option<&[u8]>) -> String {
+        let mut h = Sha256::new();
+        h.update(self.key);
+        h.update(b"state");
+        h.update(path.as_os_str().as_encoded_bytes());
+        h.update([0, content.is_some() as u8]);
+        h.update(content.unwrap_or_default());
+        hex::encode(&h.finalize()[..16])
+    }
+
     /// [`Masker::edited`], for one who was shown all of the file and gives all of it back.
     pub(crate) fn rewritten(&self, before: &str, new: &str) -> Result<Option<String>, String> {
         let view = put(before, 0, &self.seen(before));

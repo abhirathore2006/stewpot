@@ -144,6 +144,38 @@ export interface ApprovalListResult {
   approvals: ApprovalInfo[];
 }
 
+/** `approval/preview` parameters. */
+export interface ApprovalPreviewParams {
+  /** Session. */
+  session_id: SessionId;
+  /** The open request. */
+  request_id: string;
+}
+
+/**
+ * `approval/preview` result: what a call that waits for an answer would do to the file as it is now.
+ * Only for a call that writes one file from its input.
+ */
+export interface ApprovalPreviewResult {
+  /** The file, as an absolute path. */
+  path: string;
+  /** Whether it is there now. */
+  exists: boolean;
+  /**
+   * Unified diff from the file to what would be in it. It has every line that would change. Lines
+   * end in a line feed only, so a carriage return is part of one. Empty when nothing would change.
+   */
+  diff: string;
+  /** Names the file and what is in it now. Give it back as `seen` with the answer. */
+  state: string;
+  /** Masking hides values in the diff. What is written has the values. */
+  hidden?: boolean;
+  /** The file has bytes that are not UTF-8. The call replaces them, also in lines the diff does not show. */
+  not_text?: boolean;
+  /** Why the call would fail, if it would. */
+  problem?: string | null;
+}
+
 /** `approval/respond` parameters (CSEC-8). */
 export interface ApprovalRespondParams {
   /** Session. */
@@ -152,6 +184,12 @@ export interface ApprovalRespondParams {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
+  /**
+   * `state` of the `approval/preview` that the user saw. When the file has changed since, the
+   * answer is refused with `conflict` and the request stays open. When it changes after that and
+   * before the call, the call fails and writes nothing.
+   */
+  seen?: string | null;
 }
 
 /** Work an agent kept: a page, document, image or other file. */
@@ -3196,6 +3234,7 @@ export interface Methods {
   "agent/stop": { params: AgentStateParams; result: AgentInfo };
   "agent/team": { params: Empty; result: TeamListResult };
   "approval/list": { params: Empty; result: ApprovalListResult };
+  "approval/preview": { params: ApprovalPreviewParams; result: ApprovalPreviewResult };
   "approval/respond": { params: ApprovalRespondParams & IdempotencyKey; result: Empty };
   "artifact/delete": { params: ArtifactRef & IdempotencyKey; result: Empty };
   "artifact/list": { params: ArtifactListParams; result: ArtifactListResult };
@@ -3283,6 +3322,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/stop": "send_turns",
   "agent/team": "read_events",
   "approval/list": "read_events",
+  "approval/preview": "answer_approvals",
   "approval/respond": "answer_approvals",
   "artifact/delete": "manage_config",
   "artifact/list": "read_events",

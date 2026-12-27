@@ -77,6 +77,7 @@ pub fn ctx() -> ToolContext {
         traceparent: None,
         ask: None,
         mask: None,
+        shown: None,
     }
 }
 

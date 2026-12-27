@@ -127,6 +127,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(Empty {})
         }
         "approval/list" => ok(ApprovalListResult { approvals: crate::approvals::list(rt, client)? }),
+        "approval/preview" => ok(crate::approvals::preview(rt, client, params(p)?).await?),
         "question/respond" => {
             let r: QuestionRespondParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;

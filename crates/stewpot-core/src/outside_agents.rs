@@ -973,6 +973,10 @@ impl Tool for Request {
         })
     }
 
+    fn would_write(&self, input: &Value, before: Option<&str>, mask: Option<&crate::masking::Masker>) -> Option<Result<String, String>> {
+        (self.name == WRITE).then(|| written(input["content"].as_str().unwrap_or_default(), before, mask))
+    }
+
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         if self.name == SEND {
             let text = input["text"].as_str().unwrap_or_default().into();
@@ -995,28 +999,29 @@ impl Tool for Request {
             WRITE => {
                 let content = input["content"].as_str().unwrap_or_default();
                 let _one_at_a_time = crate::tools::edit::path_lock(&path).lock().await;
-                let before = match tokio::fs::try_exists(&path).await {
-                    Ok(true) => Some(String::from_utf8_lossy(&ctx.read_file(&path).await?).into_owned()),
-                    _ => None,
+                let before = ctx.read_before(&path).await?;
+                let content = match written(content, before.as_deref(), ctx.mask.as_deref()) {
+                    Ok(c) => c,
+                    Err(why) => return Ok(ToolResult::error(why)),
                 };
-                // It may have been given marks in place of values. Those are not written (MSK-4).
-                let old = before.as_deref().unwrap_or_default();
-                if crate::guardrails::has_mark(content) && !crate::guardrails::has_mark(old) {
-                    return Ok(ToolResult::error("Not written: a guardrail hid a part of this text, and what was there is not known here."));
-                }
-                let restored = match ctx.mask.as_ref().map(|m| m.rewritten(old, content)) {
-                    Some(Err(why)) => return Ok(ToolResult::error(why)),
-                    Some(Ok(r)) => r,
-                    None => None,
-                };
-                let content = restored.as_deref().unwrap_or(content);
                 ctx.write_file(&path, content.as_bytes()).await?;
-                let change: FileChange = crate::tools::edit::change(&path, before.as_deref(), content);
+                let change: FileChange = crate::tools::edit::change(&path, before.as_deref(), &content);
                 Ok(ToolResult { output: format!("wrote {}", change.path), changes: vec![change], ..Default::default() })
             }
             _ => Ok(ToolResult::ok("The agent may do this. It does it by itself.")),
         }
     }
+}
+
+/// The file after an outside agent gave its new content, or why there is none.
+fn written(content: &str, before: Option<&str>, mask: Option<&crate::masking::Masker>) -> Result<String, String> {
+    // It may have been given marks in place of values. Those are not written (MSK-4).
+    let old = before.unwrap_or_default();
+    if crate::guardrails::has_mark(content) && !crate::guardrails::has_mark(old) {
+        return Err("Not written: a guardrail hid a part of this text, and what was there is not known here.".into());
+    }
+    let restored = mask.map(|m| m.rewritten(old, content)).transpose()?.flatten();
+    Ok(restored.unwrap_or_else(|| content.to_string()))
 }
 
 // ------------------------------------------------------------------ the session's side

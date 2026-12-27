@@ -200,7 +200,54 @@ class ApprovalListResult(TypedDict):
     approvals: List[ApprovalInfo]
 
 
-class ApprovalRespondParams(TypedDict):
+class ApprovalPreviewParams(TypedDict):
+    """`approval/preview` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: The open request.
+    request_id: str
+
+
+class _ApprovalPreviewResultOptional(TypedDict, total=False):
+    #: Masking hides values in the diff. What is written has the values.
+    hidden: bool
+
+    #: The file has bytes that are not UTF-8. The call replaces them, also in lines the diff does not show.
+    not_text: bool
+
+    #: Why the call would fail, if it would.
+    problem: Optional[str]
+
+
+class ApprovalPreviewResult(_ApprovalPreviewResultOptional):
+    """`approval/preview` result: what a call that waits for an answer would do to the file as it is now.
+    Only for a call that writes one file from its input.
+    """
+
+    #: The file, as an absolute path.
+    path: str
+
+    #: Whether it is there now.
+    exists: bool
+
+    #: Unified diff from the file to what would be in it. It has every line that would change. Lines
+    #: end in a line feed only, so a carriage return is part of one. Empty when nothing would change.
+    diff: str
+
+    #: Names the file and what is in it now. Give it back as `seen` with the answer.
+    state: str
+
+
+class _ApprovalRespondParamsOptional(TypedDict, total=False):
+    #: `state` of the `approval/preview` that the user saw. When the file has changed since, the
+    #: answer is refused with `conflict` and the request stays open. When it changes after that and
+    #: before the call, the call fails and writes nothing.
+    seen: Optional[str]
+
+
+class ApprovalRespondParams(_ApprovalRespondParamsOptional):
     """`approval/respond` parameters (CSEC-8)."""
 
     #: Session.
@@ -4316,6 +4363,7 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/stop": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
+    "approval/preview": MethodSpec("ApprovalPreviewParams", "ApprovalPreviewResult", "answer_approvals"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
     "artifact/delete": MethodSpec("ArtifactRef", "Empty", "manage_config"),
     "artifact/list": MethodSpec("ArtifactListParams", "ArtifactListResult", "read_events"),
@@ -4457,6 +4505,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["approval/list"], params: Optional[Empty] = None
     ) -> ApprovalListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["approval/preview"], params: ApprovalPreviewParams
+    ) -> ApprovalPreviewResult: ...
 
     @overload
     async def request(

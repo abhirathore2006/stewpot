@@ -446,3 +446,34 @@ async fn a_text_can_be_tried_without_a_session() {
     let r = h.call("masking/try", json!({"text": MAIL, "masking": {"kinds": {"email": "off"}}})).await.unwrap();
     assert_eq!((r["text"].as_str(), r["found"].as_array().unwrap().len()), (Some(MAIL), 0));
 }
+
+/// Who is asked about an edit sees it without the values, and with every line in its place.
+#[tokio::test]
+async fn a_change_that_is_shown_before_it_is_made_keeps_values_hidden() {
+    let mut h = harness(ALL);
+    let t = token();
+    let key = format!("-----BEGIN {0} KEY-----\n{1}\n{1}\n-----END {0} KEY-----", "PRIVATE", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7".repeat(1));
+    std::fs::write(h.ws("c.txt"), format!("{key}\nport = 1\ntoken = \"{t}\"\nmail = \"{MAIL}\"\n")).unwrap();
+    let id = h.open(json!({"allow": []})).await.unwrap();
+    let new = format!("port = 2\nother = \"{t}\"");
+    *h.model.steps.lock().unwrap() = vec![call("core__edit", json!({"path": "c.txt", "old_string": "port = 1", "new_string": new}))];
+    h.call("turn/send", json!({"session_id": id, "text": "edit"})).await.unwrap();
+    let request = loop {
+        let n = tokio::time::timeout(Duration::from_secs(30), h.rx.recv()).await.unwrap().unwrap();
+        if n.params["event"]["type"] == "approval.requested" {
+            break n.params["event"]["request_id"].clone();
+        }
+    };
+    let p = h.call("approval/preview", json!({"session_id": id, "request_id": request})).await.unwrap();
+    let diff = p["diff"].as_str().unwrap();
+    assert!(p["hidden"] == true && !diff.contains(&t) && !diff.contains(MAIL) && !diff.contains("MIIE"), "{p}");
+    let body: Vec<&str> = diff.lines().skip(2).collect();
+    let private = " [REDACTED private-key]";
+    assert_eq!(body[..6], ["@@ -2,6 +2,7 @@", private, private, private, "-port = 1", "+port = 2"], "{diff}");
+    assert!(body[6].starts_with("+other = ") && body[6].contains("[REDACTED github-token]"), "{diff}");
+    assert!(body[7].contains("[REDACTED github-token]") && body[8].contains("[stand-in email "), "{diff}");
+    assert_eq!(body.len(), 9);
+    // The state names no content to anyone else: it is no plain hash.
+    let raw = std::fs::read(h.ws("c.txt")).unwrap();
+    assert!(!stewpot_core::ids::sha256_hex(&raw).starts_with(p["state"].as_str().unwrap()));
+}
