@@ -418,7 +418,7 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
     let manifest = unpack(input, &stage.0)?;
 
     // The service will look where the restored config says.
-    let restored = crate::config::StorageToml::load(&stage.0.join("files"), None).map_err(BackupError)?;
+    let restored = crate::config::StorageToml::load(&stage.0.join("files"), &Default::default()).map_err(BackupError)?;
     restored.apply(&mut cfg).map_err(BackupError)?;
     let store = cfg.open_store();
     usable(&*store)?;

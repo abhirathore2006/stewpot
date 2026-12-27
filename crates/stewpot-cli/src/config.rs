@@ -1,0 +1,133 @@
+//! `stewpot config`: which settings count and why, and whether a file is right before it is used.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::{Subcommand, ValueEnum};
+use stewpot_core::admin::Admin;
+use stewpot_core::effective::effective;
+use stewpot_core::tool::PlanEnv;
+use stewpot_core::EngineConfig;
+
+use crate::tui::clean;
+use crate::Common;
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Whose {
+    /// The administrator's file, for everybody on this computer.
+    Administrator,
+    /// Your own.
+    User,
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCmd {
+    /// Show every setting that counts here, where it comes from and whether you can change it.
+    Show {
+        /// Folder of the project (default: the current directory).
+        #[arg(short = 'C', long)]
+        workspace: Option<PathBuf>,
+        /// Show what would count with this as the administrator's file. Nothing uses it.
+        #[arg(long, value_name = "FILE")]
+        with: Option<PathBuf>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look for mistakes in the files that are in use, or in one before you put it in place.
+    Check {
+        /// A file that is not in place yet.
+        file: Option<PathBuf>,
+        /// Whose it is to be.
+        #[arg(long = "as", value_enum, default_value = "administrator", requires = "file")]
+        whose: Whose,
+    },
+}
+
+fn read(file: &Path) -> Result<String> {
+    std::fs::read_to_string(file).with_context(|| file.display().to_string())
+}
+
+pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
+    let mut cfg = EngineConfig::from_home();
+    if let Some(d) = &common.data_dir {
+        cfg.data_dir = std::path::absolute(d)?;
+    }
+    let mine = stewpot_core::user_config::path(&cfg.data_dir);
+    match cmd {
+        ConfigCmd::Show { workspace, with, json } => {
+            let admin = match &with {
+                Some(f) => Admin::from_text(&read(f)?, f),
+                None => cfg.admin.read(),
+            };
+            let admin = admin.map_err(anyhow::Error::msg)?;
+            let ws = match workspace {
+                Some(p) => std::path::absolute(p)?,
+                None => std::env::current_dir()?,
+            };
+            let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
+            let e = effective(&cfg.data_dir, &admin, &env).map_err(anyhow::Error::msg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({"administrator": admin.path, "user": mine, "settings": e.settings, "left_out": e.left_out}))?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            match &admin.path {
+                Some(p) if with.is_some() => println!("As if {} were the administrator's file.\n", clean(&p.display().to_string())),
+                Some(p) => println!("The administrator set some of this in {}.\n", clean(&p.display().to_string())),
+                None => println!("There is no administrator's file ({}).\n", cfg.admin.path().display()),
+            }
+            for s in &e.settings {
+                let from = if s.held.is_empty() { s.from.to_string() } else { format!("{}, {}", s.from, s.held) };
+                println!("{:<32} {:<40} {from}", clean(&s.key), clean(&s.value));
+            }
+            if e.settings.iter().any(|s| s.held == "limited") {
+                println!("\nlimited: you can be stricter, not looser.");
+            }
+            if !e.left_out.is_empty() {
+                println!("\nLeft out:");
+                for l in &e.left_out {
+                    println!("  {}", clean(l));
+                }
+            }
+            println!("\nYour settings: {}. An option, a variable or a client can choose otherwise for one session, except what is locked.", clean(&mine.display().to_string()));
+            Ok(ExitCode::SUCCESS)
+        }
+        ConfigCmd::Check { file: Some(f), whose } => {
+            let text = read(&f)?;
+            let r = match whose {
+                Whose::Administrator => Admin::from_text(&text, &f).map(|_| ()),
+                Whose::User => cfg.admin.read().and_then(|a| a.hold_file(&text, &f.display().to_string())).map(|(_, held)| {
+                    for (key, why) in held {
+                        println!("{} would not count: {}", clean(&key), clean(&why));
+                    }
+                }),
+            };
+            if let Err(e) = r {
+                println!("{}", clean(&e));
+                return Ok(ExitCode::FAILURE);
+            }
+            println!("{} has no mistakes.", clean(&f.display().to_string()));
+            if whose == Whose::Administrator {
+                println!("Put it at {}, where it, its folder and all above belong to the administrator and nobody else can write. Then run: stewpot config check", cfg.admin.path().display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ConfigCmd::Check { file: None, .. } => {
+            let mut ok = true;
+            let mut say = |what: &str, r: Result<String, String>| match r {
+                Ok(s) => println!("{what}: {}", clean(&s)),
+                Err(e) => {
+                    ok = false;
+                    println!("{what}: {}", clean(&e));
+                }
+            };
+            let admin = cfg.admin.read();
+            let there = |a: &Admin| a.path.as_ref().map_or(format!("there is none ({})", cfg.admin.path().display()), |p| format!("{} is protected and has no mistakes", p.display()));
+            say("Administrator", admin.as_ref().map(there).map_err(Clone::clone));
+            let user = stewpot_core::config::user_file(&cfg.data_dir, &admin.unwrap_or_default());
+            say("You", user.map(|_| if mine.exists() { format!("{} has no mistakes", mine.display()) } else { format!("no settings yet ({})", mine.display()) }));
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+    }
+}

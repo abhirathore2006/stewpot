@@ -48,6 +48,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
+| `stewpot config show` | Every setting that counts, where it comes from, and what an administrator locked: [settings](docs/settings.md). |
 | `stewpot telemetry send-to <address>` | Send traces and metrics to an [OpenTelemetry collector](docs/telemetry.md) of yours. Off by default, and without prompts or output. |
 
 [docs/install.md](docs/install.md) has more on installing, updating and removing. There is no release to download yet.
@@ -486,7 +487,8 @@ hook or local MCP server does, whether or not the command names the file or host
 - **Files, on Linux:** the sandbox can hide only files that are there when the command starts. **A matching file that appears while a
   command runs can be read and written until that command ends,** by it and by others that
   were running already; the next one does not see it. The same goes for a
-  rule without `*` whose file does not exist yet. For each command, Stewpot looks for matches where the pattern can match. If that
+  rule without `*` whose file does not exist yet. For each command, Stewpot looks for matches where the pattern can match. In a
+  folder with 100,000 files that took about 0.07 seconds on a Mac with 8 cores, and a second with a million. If that
   is too much (two million files, ten seconds or 2000 matches), or a folder cannot be read, the command does not run and the
   error names the rule. So write `workspace/*.env`, not `*.env`. A pattern that starts with `*` is not looked for in system folders
   such as `/etc` and `/usr`.

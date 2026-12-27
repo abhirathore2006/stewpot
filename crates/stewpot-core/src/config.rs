@@ -17,6 +17,7 @@ use stewpot_protocol::{
 
 use crate::confine::{AllowToml, Loaded, Whose};
 use crate::limits::LimitsToml;
+use crate::admin::Admin;
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
 /// Current config schema version (STB-9).
@@ -94,13 +95,13 @@ pub struct StorageToml {
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
     /// The most one scratchpad may hold, such as `"5 GB"`, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::memory", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_max: Option<u64>,
     /// The most files in one scratchpad, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::count", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::count", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_max_files: Option<u64>,
     /// The most all scratchpads may hold together, such as `"20 GB"`, or `"off"`.
-    #[serde(default, deserialize_with = "crate::limits::memory", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::limits::memory", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_total_max: Option<u64>,
     /// What keeps session logs, records and locks: files, the default, or the database below.
     #[serde(default)]
@@ -199,14 +200,9 @@ pub const TEMPORARY: &str = "temporary";
 
 impl StorageToml {
     /// The `[storage]` settings of the user's config over the system's.
-    pub fn load(data_dir: &Path, system_path: Option<&Path>) -> Result<StorageToml, String> {
-        let read = |p: &Path| match std::fs::read_to_string(p) {
-            Ok(text) => parse_config(&text, &p.display().to_string()).map(|c| c.storage),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StorageToml::default()),
-            Err(e) => Err(format!("{}: {e}", p.display())),
-        };
-        let system = system_path.map(read).transpose()?.unwrap_or_default();
-        let user = read(&data_dir.join("config.toml"))?;
+    pub fn load(data_dir: &Path, admin: &Admin) -> Result<StorageToml, String> {
+        let system = admin.cfg.storage.clone();
+        let user = user_file(data_dir, admin)?.storage;
         Ok(StorageToml {
             sessions: user.sessions.or(system.sessions),
             scratch: user.scratch.or(system.scratch),
@@ -316,18 +312,10 @@ impl Destination {
     /// Write it into the user's config, and leave everything else in there as it is, comments too.
     /// `now` are the settings in use, of which the system's config may hold a part.
     pub fn save(&self, data_dir: &Path, now: &StorageToml) -> std::io::Result<()> {
-        use toml_edit::{value, Item, Table};
+        use toml_edit::{value, Item};
         let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-        let path = data_dir.join("config.toml");
-        // A link stays one.
-        let path = path.canonicalize().unwrap_or(path);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
-        let storage = doc.entry("storage").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("storage in config.toml is not a table".into()))?;
+        crate::user_config::edit(data_dir, |doc| {
+        let storage = crate::user_config::table(doc, "storage")?;
         storage.insert("state", value(if self.state == StateIn::Postgres { "postgres" } else { "files" }));
         storage.insert("large", value(if self.large == LargeIn::S3 { "s3" } else { "state" }));
         if let Some(f) = &self.folder {
@@ -342,28 +330,40 @@ impl Destination {
             }
             storage.get_mut("postgres").and_then(Item::as_table_like_mut).ok_or_else(|| bad("storage.postgres in config.toml is not a table".into()))?.insert("schema", value(s.as_str()));
         }
-        let text = doc.to_string();
-        parse_config(&text, "config.toml").map_err(bad)?;
-        let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
-        let write = || -> std::io::Result<()> {
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&part)?;
-            std::io::Write::write_all(&mut f, text.as_bytes())?;
-            f.sync_all()?;
-            if let Ok(m) = std::fs::metadata(&path) {
-                f.set_permissions(m.permissions())?;
-            }
-            drop(f);
-            std::fs::rename(&part, &path)
-        };
-        write().inspect_err(|_| _ = std::fs::remove_file(&part))
+            Ok(())
+        })
     }
+}
+
+/// Where telemetry goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryToml {
+    /// Address of the collector, without `/v1/traces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The address may be on this computer or a private network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_internal: bool,
+    /// Also send prompts, answers, and what tools read and write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_content: bool,
+    /// Names of headers the collector needs. Their values are not written here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+}
+
+/// What the user wants to be told about. Where it goes is set with `stewpot notices`: such an
+/// address is often a key itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticesToml {
+    /// Show notices in the web app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
+    /// What they are about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<stewpot_protocol::NoticeType>>,
 }
 
 /// One config file.
@@ -443,6 +443,15 @@ pub struct ConfigFile {
     /// Plugin settings.
     #[serde(default)]
     pub plugins: crate::plugins::PluginsToml,
+    /// Where telemetry goes. Not in a project's file.
+    #[serde(default)]
+    pub telemetry: TelemetryToml,
+    /// What to be told about. Not in a project's file.
+    #[serde(default)]
+    pub notices: NoticesToml,
+    /// What users may not change. Counts in the administrator's file only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<crate::admin::AdminToml>,
 }
 
 /// An MCP server as written in TOML (name comes from the table key).
@@ -513,9 +522,24 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
     Ok(cfg)
 }
 
+/// The user's own file, without what the administrator does not leave to them.
+pub fn user_file(data_dir: &Path, admin: &Admin) -> Result<ConfigFile, String> {
+    let p = data_dir.join("config.toml");
+    match std::fs::read_to_string(&p) {
+        Ok(text) => Ok(admin.hold_file(&text, &p.display().to_string())?.0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ConfigFile::default()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
 /// Everything loaded for one session.
 #[derive(Clone, Debug, Default)]
 pub struct LoadedConfig {
+    /// What the administrator decided.
+    pub admin: Admin,
+    /// Why the user's own file could not be used. Its deny rules would be missing, so no session
+    /// starts.
+    pub broken: Option<String>,
     /// Model.
     pub model: Option<String>,
     /// Reviewer model.
@@ -602,7 +626,7 @@ impl LoadedConfig {
     }
 }
 
-fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
+pub(crate) fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
 }
 
@@ -667,8 +691,8 @@ impl Trust {
 pub struct Loader<'a> {
     /// Data directory (user config lives here).
     pub data_dir: &'a Path,
-    /// System config path.
-    pub system_path: Option<PathBuf>,
+    /// What the administrator decided.
+    pub admin: &'a Admin,
     /// Plan environment, for path expansion.
     pub env: &'a PlanEnv,
 }
@@ -676,13 +700,11 @@ pub struct Loader<'a> {
 impl Loader<'_> {
     /// Load every named source. Errors in one file are reported, not fatal.
     pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
-        let mut out = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
+        let mut out = LoadedConfig { admin: self.admin.clone(), after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
         let trust = Trust::new(self.data_dir);
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
         if wants_user {
-            if let Some(sys) = &self.system_path {
-                self.load_file(&mut out, sys, policy::Layer::System, FlagSource::System, "system");
-            }
+            self.load_admin(&mut out);
             let user = self.data_dir.join("config.toml");
             self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
         }
@@ -690,9 +712,7 @@ impl Loader<'_> {
             // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.
             // Nothing that loosens comes along.
             let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
-            if let Some(sys) = &self.system_path {
-                self.load_file(&mut rest, sys, policy::Layer::System, FlagSource::System, "system");
-            }
+            self.load_admin(&mut rest);
             out.flags = rest.flags.iter().filter(|f| rest.locked_flags.contains(&f.name)).cloned().collect();
             if sources.contains(&ConfigSource::UserLimits) {
                 self.load_file(&mut rest, &self.data_dir.join("config.toml"), policy::Layer::User, FlagSource::User, "user");
@@ -705,6 +725,13 @@ impl Loader<'_> {
             out.after_untrusted_floor = rest.after_untrusted_floor.max(users.unwrap_or(AfterUntrusted::Off));
             out.after_untrusted = rest.after_untrusted.max(out.after_untrusted);
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
+            out.broken = rest.broken;
+            // What is locked holds here too.
+            let lock = |key: &str| self.admin.locked(key);
+            out.reviewer_model = rest.reviewer_model.filter(|_| lock("reviewer_model"));
+            out.compaction_model = rest.compaction_model.filter(|_| lock("compaction_model"));
+            out.fallback_models = if lock("fallback_models") { rest.fallback_models } else { vec![] };
+            out.reviewer_guidance = if lock("reviewer_guidance") { rest.reviewer_guidance } else { vec![] };
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
         }
         for s in sources {
@@ -730,7 +757,16 @@ impl Loader<'_> {
             }
         }
         crate::plugins::finish_load(&mut out, sources, self.data_dir, self.env);
+        self.admin.hold_loaded(&mut out);
         out
+    }
+
+    fn load_admin(&self, out: &mut LoadedConfig) {
+        if let Some(p) = &self.admin.path {
+            self.load_settings(out, (*self.admin.cfg).clone(), p, policy::Layer::System, FlagSource::System, "system");
+            // Said in either way, and also without a value: then the built-in one counts.
+            out.locked_flags = self.admin.locked_flags();
+        }
     }
 
     fn load_folder(&self, out: &mut LoadedConfig, trust: &Trust, dir: &Path, origin: &str) {
@@ -754,18 +790,26 @@ impl Loader<'_> {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) => {
-                out.skipped.push(item("config", &path.display().to_string(), origin, Some(e.to_string())));
-                return;
-            }
+            Err(e) => return self.cannot(out, path, layer, origin, format!("{}: {e}", path.display())),
         };
-        let cfg = match parse_config(&text, &path.display().to_string()) {
-            Ok(c) => c,
-            Err(e) => {
-                out.skipped.push(item("config", &path.display().to_string(), origin, Some(e)));
-                return;
+        let cfg = match self.admin.hold_file(&text, &path.display().to_string()) {
+            Ok((c, held)) => {
+                out.skipped.extend(held.into_iter().map(|(key, why)| item("setting", &key, origin, Some(why))));
+                c
             }
+            Err(e) => return self.cannot(out, path, layer, origin, e),
         };
+        self.load_settings(out, cfg, path, layer, fsrc, origin);
+    }
+
+    fn cannot(&self, out: &mut LoadedConfig, path: &Path, layer: policy::Layer, origin: &str, why: String) {
+        if layer == policy::Layer::User {
+            out.broken = Some(why.clone());
+        }
+        out.skipped.push(item("config", &path.display().to_string(), origin, Some(why)));
+    }
+
+    fn load_settings(&self, out: &mut LoadedConfig, cfg: ConfigFile, path: &Path, layer: policy::Layer, fsrc: FlagSource, origin: &str) {
         out.items.push(item("config", &path.display().to_string(), origin, None));
         let weak = matches!(layer, policy::Layer::Project | policy::Layer::Imported);
         if weak {
@@ -781,6 +825,11 @@ impl Loader<'_> {
         }
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
+        }
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notices != NoticesToml::default(), "notices")] {
+            if weak && there {
+                out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
+            }
         }
         out.review_all |= cfg.review_all;
         if let Some(v) = cfg.after_untrusted {
@@ -844,9 +893,6 @@ impl Loader<'_> {
         for (name, enabled) in cfg.flags {
             out.flags.push(FlagSetting { name: name.clone(), enabled, source: fsrc });
             out.items.push(item("flag", &name, origin, Some(format!("{enabled}"))));
-        }
-        if layer == policy::Layer::System {
-            out.locked_flags.extend(cfg.locked_flags);
         }
         for r in &cfg.deny {
             out.deny.push(rule_from_spec(r, layer, self.env));
@@ -953,6 +999,10 @@ impl LoadedConfig {
 mod tests {
     use super::*;
 
+    fn admin_in(p: &Path) -> Admin {
+        std::fs::read_to_string(p).map_or_else(|_| Admin::default(), |t| Admin::from_text(&t, p).unwrap())
+    }
+
     /// The administrator's value is the least there is, for the user's file, a project and a client.
     #[test]
     fn nobody_goes_below_what_the_administrator_set_for_outside_text() {
@@ -986,7 +1036,7 @@ mod tests {
             file(&dir.path().join("config.toml"), user);
             file(&ws.join(".stewpot/config.toml"), project);
             let e = env(&ws);
-            let mut out = Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(sources);
+            let mut out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(sources);
             if let Some(c) = client {
                 out.choose_after_untrusted(c);
             }
@@ -1045,7 +1095,7 @@ mod tests {
         std::fs::write(ws.join(".stewpot/config.toml"), "[[allow]]\nid=\"all\"\nmatch=\"tool\"\ntool=\"*\"\n").unwrap();
         std::fs::write(ws.join("AGENTS.md"), "be nice").unwrap();
         let e = env(&ws);
-        let loader = Loader { data_dir: dir.path(), system_path: None, env: &e };
+        let loader = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e };
         let out = loader.load(&[ConfigSource::Project]);
         assert!(out.allow.is_empty() && out.instructions.is_empty());
         assert_eq!(out.skipped.len(), 1);
@@ -1061,7 +1111,7 @@ mod tests {
         let toml = "mode = \"auto\"\nreview_all = true\n[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.shell\"\n[[allow]]\nid=\"a\"\nmatch=\"tool\"\ntool=\"*\"\n[mcp_servers.x]\ncommand=\"true\"\n";
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
         let e = env(dir.path());
-        let l = Loader { data_dir: dir.path(), system_path: None, env: &e };
+        let l = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e };
         assert!(l.load(&[]).deny.is_empty(), "nothing is loaded unnamed (SDK-15)");
         for sources in [vec![ConfigSource::UserLimits], vec![ConfigSource::Project, ConfigSource::UserLimits]] {
             let out = l.load(&sources);
@@ -1085,7 +1135,7 @@ mod tests {
         write(e.workspace.join(".stewpot/config.toml"), "memory = \"off\"\ncpu = \"1m\"");
         Trust::new(dir.path()).trust(&e.workspace).unwrap();
         let load = |s: &[ConfigSource]| {
-            let l = Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(s).command_limits();
+            let l = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(s).command_limits();
             (l.memory_bytes.unwrap_or(0) >> 30, l.cpu_secs.unwrap_or(0), l.processes)
         };
         assert_eq!(load(&[ConfigSource::User, ConfigSource::Project]), (3, 60, Some(900)));
@@ -1102,7 +1152,7 @@ mod tests {
         std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n").unwrap();
         Trust::new(dir.path()).trust(&ws).unwrap();
         let e = env(&ws);
-        let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[ConfigSource::Project]);
+        let out = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e }.load(&[ConfigSource::Project]);
         assert_eq!(out.mode, None);
         assert!(out.network.is_empty());
     }
@@ -1112,7 +1162,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), "model = \"x/y\"\n").unwrap();
         let e = env(dir.path());
-        let out = Loader { data_dir: dir.path(), system_path: None, env: &e }.load(&[]);
+        let out = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e }.load(&[]);
         assert!(out.model.is_none() && out.items.is_empty());
     }
 
@@ -1125,7 +1175,7 @@ mod tests {
         std::fs::write(&system, toml).unwrap();
         std::fs::write(dir.path().join("config.toml"), "[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.edit\"\n").unwrap();
         let e = env(dir.path());
-        let l = Loader { data_dir: dir.path(), system_path: Some(system), env: &e };
+        let l = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e };
         for (sources, deny) in [(vec![], vec!["admin"]), (vec![ConfigSource::Project], vec!["admin"]), (vec![ConfigSource::UserLimits], vec!["admin", "mine"])] {
             let out = l.load(&sources);
             assert_eq!(out.deny.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), deny);
@@ -1134,7 +1184,72 @@ mod tests {
             assert_eq!(out.flags.iter().map(|f| (f.name.as_str(), f.enabled)).collect::<Vec<_>>(), [("tools.code_mode", false)]);
             assert_eq!(out.locked_flags, ["tools.code_mode"]);
         }
+        // The same said in the newer way.
+        std::fs::write(&system, toml.replace("locked_flags = [\"tools.code_mode\"]\n", "") + "[admin]\nlocked = [\"flags.tools.code_mode\"]\n").unwrap();
+        let admin = admin_in(&system);
+        let out = Loader { admin: &admin, ..l }.load(&[]);
+        assert_eq!((out.flags.len(), out.locked_flags.as_slice()), (1, &["tools.code_mode".to_string()][..]));
         assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
+    }
+
+    /// What each file brings, and a plugin, which has no file that could be held.
+    #[test]
+    fn of_locked_lists_only_the_administrators_part_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let file = |of: &str| {
+            format!(
+                "[[allow]]\nid = \"{of}\"\nmatch = \"tool\"\ntool = \"x.y\"\n[[hooks]]\nname = \"{of}\"\nevent = \"post_tool\"\ncommand = \"true {of}\"\nsandbox = {{ off = true }}\n\
+                 [mcp_servers.{of}]\ncommand = \"true\"\nsandbox = {{ off = true }}\n[agents.{of}]\ndescription = \"d\"\n[tools.{of}]\ndescription = \"d\"\ncommand = [\"true\"]\n"
+            )
+        };
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        std::fs::write(dir.path().join("config.toml"), file("user")).unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), file("project").replace("sandbox = { off = true }\n", "")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let e = env(&ws);
+        let all = ["admin", "user", "project", "plugin"];
+        let ours = ["admin"];
+        for (locked, rest, grants) in [
+            ("", &all[..], &["admin", "user", "plugin"][..]),
+            ("\"allow\", \"hooks\", \"mcp_servers\", \"tools\", \"agents\"", &ours, &ours),
+            // One by one: the administrator has no such entry, so there is none.
+            ("\"mcp_servers.user\", \"mcp_servers.plugin\", \"tools.user\", \"agents.user\"", &["admin", "project"], &ours),
+            ("\"sandbox.allow\"", &all, &ours),
+            ("\"sandbox\"", &all, &ours),
+        ] {
+            let admin = Admin::from_text(&format!("{}[admin]\nlocked = [{locked}]\n", file("admin")), Path::new("system.toml")).unwrap();
+            let mut out = Loader { data_dir: dir.path(), admin: &admin, env: &e }.load(&[ConfigSource::User, ConfigSource::Project]);
+            let grant = || Some(SandboxGrant { network: vec!["a.test".into()], ..Default::default() });
+            let extra = crate::hooks::HookExtra { origin: "plugin:p".into(), from: Whose::Plugin("p".into()), ..Default::default() };
+            out.hooks.push(HookDef { name: "plugin".into(), event: "post_tool".into(), command: "true".into(), sandbox: grant(), extra, ..Default::default() });
+            let mut spec = McpServerSpec { sandbox: grant(), ..out.mcp_servers[0].spec.clone() };
+            spec.name = "plugin".into();
+            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), spec, own: vec![] });
+            let def = crate::declarative::CommandToolDef { name: "plugin.p.t".into(), origin: "plugin:p".into(), def: out.command_tools[0].def.clone() };
+            out.command_tools.push(def);
+            admin.hold_loaded(&mut out);
+
+            let sorted = |mut v: Vec<String>| {
+                v.sort();
+                v
+            };
+            let want = |l: &[&str]| sorted(l.iter().map(|s| s.to_string()).collect());
+            let whole = locked.contains("\"hooks\"");
+            assert_eq!(sorted(out.mcp_servers.iter().map(|s| s.spec.name.clone()).collect()), want(rest), "servers, {locked}");
+            assert_eq!(sorted(out.hooks.iter().map(|h| h.name.clone()).collect()), want(if whole { &ours } else { &all }), "hooks, {locked}");
+            let files = |l: &[&str]| want(&l.iter().copied().filter(|n| *n != "plugin").collect::<Vec<_>>());
+            assert_eq!(sorted(out.agents.keys().cloned().collect()), files(rest), "agents, {locked}");
+            assert_eq!(sorted(out.allow.iter().map(|r| r.id.clone()).collect()), files(if whole { &ours } else { &all }), "allow, {locked}");
+            let tools = sorted(out.command_tools.iter().map(|t| t.name.trim_start_matches("cmd.").to_string()).collect());
+            let plugin = if whole { vec![] } else { vec!["plugin.p.t".to_string()] };
+            assert_eq!(tools, sorted(files(rest).into_iter().chain(plugin).collect()), "tools, {locked}");
+            let granted = out.mcp_servers.iter().filter(|s| s.spec.sandbox.is_some()).map(|s| s.spec.name.clone()).collect();
+            assert_eq!(sorted(granted), want(grants), "what servers may use, {locked}");
+            let hooks: Vec<_> = out.hooks.iter().filter(|h| h.sandbox.is_some()).map(|h| h.name.as_str()).collect();
+            let hook_grants = if whole || locked.contains("sandbox") { &ours[..] } else { &["admin", "user", "plugin"] };
+            assert_eq!(hooks, hook_grants, "what hooks may use, {locked}");
+        }
     }
 
     #[test]
@@ -1144,7 +1259,7 @@ mod tests {
             std::fs::write(t.path().join("config.toml"), format!("[storage]\n{user}")).unwrap();
             std::fs::write(t.path().join("system.toml"), format!("[storage]\n{system}")).unwrap();
             let mut cfg = crate::EngineConfig::from_home();
-            StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).and_then(|s| s.apply(&mut cfg)).map(|()| cfg.scratch_limits)
+            StorageToml::load(t.path(), &admin_in(&t.path().join("system.toml"))).and_then(|s| s.apply(&mut cfg)).map(|()| cfg.scratch_limits)
         };
         assert_eq!(read("", "").unwrap(), crate::scratch::Limits::default());
         let l = read("scratch_max = \"500 MB\"\nscratch_total_max = \"off\"\n", "scratch_max = \"1 GB\"\nscratch_max_files = 300\n").unwrap();
@@ -1172,7 +1287,7 @@ mod tests {
         let memory = t.path().join("memory");
         std::fs::write(&system, format!("[storage]\nscratch = \"/srv/scratch\"\nmemory = {memory:?}\n")).unwrap();
         std::fs::write(t.path().join("config.toml"), "[storage]\nsessions = \"~/pots\"\nscratch = \"temporary\"\nscratch_retention_days = 2\n").unwrap();
-        let storage = StorageToml::load(t.path(), Some(&system)).unwrap();
+        let storage = StorageToml::load(t.path(), &admin_in(&system)).unwrap();
         let mut cfg = crate::EngineConfig::from_home();
         cfg.home = t.path().join("home");
         storage.apply(&mut cfg).unwrap();
@@ -1188,7 +1303,7 @@ mod tests {
         mem.apply(&mut cfg).unwrap();
         assert_eq!(cfg.store.unwrap().name(), "memory");
         std::fs::write(t.path().join("config.toml"), "[storage]\nscrtch = \"/x\"\n").unwrap();
-        assert!(StorageToml::load(t.path(), None).is_err(), "a typo is reported, not ignored");
+        assert!(StorageToml::load(t.path(), &Admin::default()).is_err(), "a typo is reported, not ignored");
     }
 
     #[test]
@@ -1197,10 +1312,10 @@ mod tests {
         let path = t.path().join("config.toml");
         let to = |state, large| Destination { state, large, folder: None, schema: None };
         let save = |d: &Destination| {
-            let now = StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).unwrap();
+            let now = StorageToml::load(t.path(), &admin_in(&t.path().join("system.toml"))).unwrap();
             let want = d.over(&now).unwrap();
             d.save(t.path(), &now).unwrap();
-            assert_eq!(StorageToml::load(t.path(), Some(&t.path().join("system.toml"))).unwrap(), want);
+            assert_eq!(StorageToml::load(t.path(), &admin_in(&t.path().join("system.toml"))).unwrap(), want);
         };
         save(&to(StateIn::Postgres, LargeIn::State));
         let text = "# mine\nmodel = \"x/y\" # yes\n\n[storage] # here\nmemory = \"/m\"\n\n[storage.postgres]\nhost = \"db\" # there\ndatabase = \"d\"\nuser = \"u\"\n";
@@ -1221,7 +1336,7 @@ mod tests {
         assert!(s.apply(&mut cfg).unwrap_err().contains("[storage.postgres]"));
         assert!(StorageToml { sessions: Some(TEMPORARY.into()), ..s }.apply(&mut cfg).unwrap_err().contains("memory"));
         std::fs::write(&path, "[storage.postgres]\nhost = \"db\"\ndatabase = \"d\"\nuser = \"u\"\npassword = \"made-up\"\n").unwrap();
-        let e = StorageToml::load(t.path(), None).unwrap_err();
+        let e = StorageToml::load(t.path(), &Admin::default()).unwrap_err();
         assert!(e.contains("line 5: ") && e.contains("password_file") && !e.contains("made-up"), "{e}");
     }
 }

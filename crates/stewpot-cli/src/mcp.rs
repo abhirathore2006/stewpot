@@ -79,8 +79,8 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
         None => std::env::current_dir()?,
     };
     let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
-    let system = cfg!(unix).then(|| PathBuf::from("/etc/stewpot/config.toml"));
-    let loaded = Loader { data_dir: &cfg.data_dir, system_path: system, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    let loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     let mut deny = stewpot_core::policy::default_deny(&cfg.home.display().to_string(), &cfg.data_dir.display().to_string());
     deny.extend(loaded.deny.iter().cloned());
     let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
