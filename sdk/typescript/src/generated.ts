@@ -1664,12 +1664,20 @@ export interface NoticeListResult {
   web: boolean;
   /** The latest notices, newest first. */
   notices: Notice[];
+  /** Kinds the web app shows and the webhook gets. */
+  kinds?: NoticeType[];
+  /** Browsers that get notices while the web app is closed. */
+  push?: PushDevice[];
   /** Where webhooks go, if anywhere. */
   webhook?: WebhookInfo | null;
 }
 
 /** `notice/set` parameters. What is absent stays as it is. */
 export interface NoticeSetParams {
+  /** Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice. */
+  kinds?: NoticeType[] | null;
+  /** Stop Web Push to the devices with these IDs. */
+  push_off?: string[];
   /** Show notices in the web app. */
   web?: boolean | null;
   /** Send them to this address too, signed with a new secret. */
@@ -1682,6 +1690,8 @@ export interface NoticeSetParams {
 export interface NoticeSetResult {
   /** The web app shows notices. */
   web: boolean;
+  /** Kinds the web app shows and the webhook gets. */
+  kinds?: NoticeType[];
   /** The new signing secret (`whsec_…`), shown only now. */
   secret?: string | null;
   /** Where webhooks go, if anywhere. */
@@ -1689,15 +1699,22 @@ export interface NoticeSetResult {
 }
 
 /**
- * What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
- * are Stewpot's own.
+ * What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+ * Code's names; the others are Stewpot's own.
  */
 export type NoticeType =
   | "permission_prompt" // An approval request has waited for some seconds.
   | "agent_needs_input" // A question has waited for some seconds.
   | "scheduled_run_failed" // A scheduled run could not start or did not end well.
   | "budget_exceeded" // A budget or daily limit stopped an agent.
+  | "agent_completed" // Work the user asked for is over, done or not, and it took a while.
   | "test"; // Sent by `notice/test`.
+
+/** `notice/watching` parameters: what the user has before them now. */
+export interface NoticeWatchingParams {
+  /** The session on the screen. Absent: none any more. */
+  session_id?: SessionId | null;
+}
 
 /** Who asked for a change. */
 export type Origin =
@@ -1799,6 +1816,24 @@ export type Provenance =
   | "imported_config" // Configuration imported from another harness.
   | "hook" // Added by a hook.
   | "trigger"; // A trigger: schedule, timer, webhook.
+
+/** A browser that gets notices while the web app is closed. */
+export interface PushDevice {
+  /** ID of the signed-in device. */
+  id: string;
+  /** The name its user gave it. */
+  label: string;
+  /** Host of the push service that passes the messages on. The rest of the address is a secret. */
+  service: string;
+  /** Kinds of notices it gets. */
+  kinds: NoticeType[];
+  /** Its messages name agents and schedules. */
+  names: boolean;
+  /** Since when, RFC 3339. */
+  since: string;
+  /** Why the latest notice did not get there. */
+  problem?: string | null;
+}
 
 /** How the user answers a question. */
 export type QuestionAction =
@@ -2688,6 +2723,7 @@ export interface Methods {
   "notice/list": { params: Empty; result: NoticeListResult };
   "notice/set": { params: NoticeSetParams; result: NoticeSetResult };
   "notice/test": { params: Empty; result: Empty };
+  "notice/watching": { params: NoticeWatchingParams; result: Empty };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
@@ -2770,6 +2806,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "notice/list": "read_events",
   "notice/set": "administer",
   "notice/test": "administer",
+  "notice/watching": "read_events",
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",

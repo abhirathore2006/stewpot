@@ -22,6 +22,7 @@ mod artifacts;
 mod conn;
 mod health;
 mod incoming;
+mod push;
 mod stdio;
 mod tls;
 mod web;
@@ -36,6 +37,7 @@ pub use conn::{
 };
 pub use health::HealthServer;
 pub use incoming::{IncomingServer, DEFAULT_WEBHOOK_PORT};
+pub use push::{PushRequest, WebPush};
 pub use stdio::{current_user, serve_stdio, serve_stdio_with};
 pub use tls::{load_tls_config, tls_config};
 pub use web::{web_origin, WebConfig, WebServer};

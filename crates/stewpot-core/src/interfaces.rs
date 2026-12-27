@@ -226,3 +226,28 @@ pub trait WebhookSender: Send + Sync {
     /// Send once.
     async fn send(&self, hook: &Webhook) -> Result<(), WebhookError>;
 }
+
+/// One Web Push message. The browser's maker passes it on without being able to read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushMessage {
+    /// The same on every try, so that a notice is shown once.
+    pub id: String,
+    /// What the user reads.
+    pub text: String,
+    /// The page of the web app that a click opens, from its `#` on.
+    pub page: String,
+    /// Someone waits for the user.
+    pub urgent: bool,
+}
+
+/// Reaches browsers that asked for it while the web app is closed (Web Push). It keeps their
+/// addresses and secrets to itself. A device counts for as long as it is signed in.
+#[async_trait]
+pub trait PushSender: Send + Sync {
+    /// The devices of an owner that want messages.
+    fn devices(&self, owner: &str) -> Vec<stewpot_protocol::PushDevice>;
+    /// Send once. After [`WebhookError::Gone`] the device is no longer among them.
+    async fn send(&self, owner: &str, device: &str, message: &PushMessage) -> Result<(), WebhookError>;
+    /// Forget a device. False when there is none with this ID.
+    fn remove(&self, owner: &str, device: &str) -> Result<bool, String>;
+}

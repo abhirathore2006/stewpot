@@ -7,12 +7,14 @@
 //! requests made by other sites. Someone who is not signed in gets the sign-in page and no more.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
+use stewpot_core::interfaces::PushSender;
 use stewpot_core::Engine;
+use stewpot_protocol::NoticeType;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -20,6 +22,7 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
 use crate::conn::{AuthMode, ConnConfig};
+use crate::push::{PushRequest, WebPush};
 use crate::ws::{serve_accepted, socket_limits, ServeError};
 
 const MAX_HEAD: usize = 16 * 1024;
@@ -44,6 +47,8 @@ pub struct WebConfig {
     pub behind_proxy: bool,
     /// Limits per connection.
     pub conn: ConnConfig,
+    /// Lets signed-in browsers get notices while the app is closed.
+    pub push: Option<Arc<WebPush>>,
 }
 
 /// A bound listener for the web app.
@@ -62,6 +67,9 @@ struct App {
     origins: Vec<String>,
     cookie: String,
     secure: bool,
+    push: Option<Arc<WebPush>>,
+    /// Held while a new subscription is tried, so that a browser can have one request made at a time.
+    subscribing: Mutex<()>,
 }
 
 /// `scheme://host[:port]` in one spelling: lower case, without a default port or a final `/`.
@@ -128,7 +136,7 @@ impl WebServer {
         let secure = origins[0].starts_with("https://");
         // Browsers share cookies between ports, so two services on one computer need two names.
         let cookie = if secure { "__Host-stewpot".to_string() } else { format!("stewpot-{port}") };
-        let app = App { engine, issuer, conn: cfg.conn, origins, cookie, secure };
+        let app = App { engine, issuer, conn: cfg.conn, origins, cookie, secure, push: cfg.push, subscribing: Mutex::new(()) };
         Ok(WebServer { listener, addr, tls: cfg.tls.map(TlsAcceptor::from), app: Arc::new(app) })
     }
 
@@ -294,6 +302,12 @@ impl App {
             ("GET", "/style.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/style.css")),
             ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
             ("GET", "/mark.svg") => Reply::file("image/svg+xml", include_bytes!("../web/mark.svg")),
+            // Without anything of the user's: browsers ask for the manifest without the cookie.
+            ("GET", "/manifest.webmanifest") => Reply::file("application/manifest+json", include_bytes!("../web/manifest.webmanifest")),
+            ("GET", "/worker.js") => Reply::file(JS, include_bytes!("../web/worker.js")),
+            ("GET", "/icon-180.png") => Reply::file("image/png", include_bytes!("../web/icon-180.png")),
+            ("GET", "/icon-192.png") => Reply::file("image/png", include_bytes!("../web/icon-192.png")),
+            ("GET", "/icon-512.png") => Reply::file("image/png", include_bytes!("../web/icon-512.png")),
             ("GET", "/app.js") => match self.device(r) {
                 Ok(_) => Reply::file(JS, include_bytes!("../web/app.js")),
                 Err(e) => Reply::failed(&e),
@@ -302,13 +316,26 @@ impl App {
                 Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
                 Err(e) => Reply::failed(&e),
             },
+            ("GET", "/auth/push") => match (self.device(r), &self.push) {
+                (Err(e), _) => Reply::failed(&e),
+                (_, None) => Reply::error("404 Not Found", "this service does not reach closed browsers"),
+                (Ok((_, me)), Some(push)) => match push.public_key() {
+                    Ok(key) => {
+                        let chosen = push.choice(&me.owner, &me.id);
+                        let on = chosen.is_some();
+                        let (kinds, names) = chosen.unwrap_or_else(|| (NoticeType::usual(), false));
+                        Reply::json("200 OK", json!({ "on": on, "key": key, "kinds": kinds, "names": names }))
+                    }
+                    Err(e) => Reply::failed(&e),
+                },
+            },
             // For the desktop app. Whoever passes the question on to the real service gets the answer
             // for that one's address, which is of no use for their own.
             ("GET", p) if !self.secure && p.strip_prefix("/auth/proof/").is_some_and(|n| (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric())) => {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -338,9 +365,13 @@ impl App {
             };
         }
         let me = match self.device(r) {
-            Ok((_, d)) => d.id,
+            Ok((_, d)) => d,
             Err(e) => return Reply::failed(&e),
         };
+        if r.path.starts_with("/auth/push") {
+            return self.push(&me, r.path == "/auth/push", body);
+        }
+        let me = me.id;
         let id = if r.path == "/auth/sign-out" { me.as_str() } else { text("id") };
         match self.issuer.revoke_device(id) {
             Ok(true) => {
@@ -353,15 +384,39 @@ impl App {
         }
     }
 
+    /// Turn Web Push on or off for the device that asks, and for no other.
+    fn push(&self, me: &Device, on: bool, body: &Value) -> Reply {
+        let Some(push) = &self.push else { return Reply::error("404 Not Found", "this service does not reach closed browsers") };
+        if !on {
+            return match push.remove(&me.owner, &me.id) {
+                Ok(_) => Reply::json("200 OK", json!({})),
+                Err(e) => Reply::error("500 Internal Server Error", &e),
+            };
+        }
+        let text = |k: &str| body[k].as_str().unwrap_or_default().to_string();
+        let Ok(kinds) = serde_json::from_value(body["kinds"].clone()) else { return Reply::error("400 Bad Request", "unknown kind of notice") };
+        let asked = PushRequest { endpoint: text("endpoint"), p256dh: text("p256dh"), auth: text("auth"), kinds, names: body["names"] == true };
+        let Ok(_one) = self.subscribing.try_lock() else { return Reply::error("429 Too Many Requests", "another device is being set up; try again in a moment") };
+        // This runs on a thread for work that blocks.
+        match tokio::runtime::Handle::current().block_on(push.subscribe(&me.owner, &me.id, asked)) {
+            Ok(()) => {
+                tracing::info!(device = %me.id, "browser gets notices by Web Push");
+                Reply::json("200 OK", json!({}))
+            }
+            Err(e) => Reply::error("400 Bad Request", &e),
+        }
+    }
+
     /// No inline script or style, nothing from elsewhere, no framing, and no way to turn text
-    /// into HTML in browsers that know trusted types.
+    /// into HTML in browsers that know trusted types. The one policy they may make names the worker.
     fn policy(&self) -> String {
         // Policies cannot name IPv6 addresses; current browsers count the socket as 'self' anyway.
         let named = self.origins.iter().filter(|o| !o.contains('['));
         let sockets: Vec<String> = named.map(|o| o.replacen("http", "ws", 1)).collect();
         format!(
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' {}; \
-             base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+             manifest-src 'self'; worker-src 'self'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types stewpot-worker",
             sockets.join(" ")
         )
     }

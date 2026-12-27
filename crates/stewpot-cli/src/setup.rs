@@ -149,6 +149,7 @@ pub fn engine_ext(common: &Common, service: bool, approval_wait: Option<std::tim
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), [keys(&cfg.data_dir), cfg.open_store().secrets()].concat()));
     }
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
+    cfg.push = Some(Arc::new(stewpot_server::WebPush::new(&cfg.data_dir)));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(stewpot_mcp::BrokerConfig {
         sign_ins_of: Some(stewpot_server::current_user()),

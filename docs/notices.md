@@ -2,15 +2,19 @@
 
 ## Notices
 
-Stewpot can tell you when an agent needs you, a scheduled run fails or a limit is reached. This is off until you turn it on,
-on the computer that runs Stewpot:
+Stewpot can tell you when an agent needs you, a scheduled run fails, a limit is reached or longer work is over. This is off until
+you turn it on. A phone or browser that should also get notices [while the web app is closed](#on-a-phone-or-with-the-app-closed)
+is set up in that browser. The rest is set on the computer that runs Stewpot:
 
 ```sh
 stewpot notices app on                       # in the web app while it is open
 stewpot notices send-to                      # asks for a web address, and prints the secret to check signatures with
 stewpot notices test                         # sends one now, and says how it went
 stewpot notices show                         # where notices go, and the latest ones
-stewpot notices off                          # forget the address too
+stewpot notices kind finished on             # also when work is over; off otherwise
+stewpot notices browsers                     # who gets notices while the web app is closed
+stewpot notices forget ID                    # no more to that browser
+stewpot notices off                          # forget the address and the browsers too
 ```
 
 `stewpot service` sends the notices. Work in another Stewpot process, such as `stewpot run` in a terminal, sends none.
@@ -23,14 +27,34 @@ stewpot notices off                          # forget the address too
 | A question of an [MCP server](mcp.md#questions-from-servers) has waited 6 seconds | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
 | A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
+| Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |
 | You ran `stewpot notices test` | `test` | `notification.test` | Stewpot |
 
 Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own.
-`idle_prompt` and `agent_completed` are not sent.
+`idle_prompt` is not sent; `agent_completed` says the same once.
+
+`stewpot notices kind` turns each kind on or off for the web app and the webhook: `permission`, `question`, `failed-run`, `limit`
+and `finished`. All but `finished` are on. Browsers with Web Push have their own choice.
 
 A session has one open `permission_prompt` and one open `agent_needs_input` notice at a time. A notice does not say what the
 question is, nor which server asks. The same schedule or agent sends the same kind at most once an hour,
 and a daily limit counts once a day.
+
+### Finished work
+
+`agent_completed` says "builder finished", or "builder stopped before it was done" when the turn ended with an error, in circles
+or after calls nobody approved. To be worth reading, it is left out when:
+
+- **You know already.** The session is open in the web app or the desktop app, on the screen and in the front. Terminals do not
+  report this, so following a session there with `--remote` does not count.
+- **It was quick.** Less than a minute since your last message in that session.
+- **It is not over.** The session has started another turn, or a subagent still works. A background command does not count.
+- **It has its own notice, or none is due.** You stopped or paused it, or a budget did; subagents; runs of schedules and webhooks,
+  which only report failures.
+
+What ends within 30 seconds is one notice, such as "2 of 3 sessions finished, 1 stopped before". Each of your messages is told
+at most once: when an agent goes on by itself later, such as after a timer or a message from another agent, and its first turn was
+told, the later ones are not. When the service stops within those 30 seconds, the notice is lost.
 
 ### Webhooks
 
@@ -67,11 +91,58 @@ The body is not what Slack, Discord or ntfy expect in their own webhooks. Those 
 The app shows a short message, and lists the latest notices under **Notices**. A button there also shows them outside the page,
 with the browser's [Notifications API](https://notifications.spec.whatwg.org/). That works while the app is open in a tab, and needs
 HTTPS or this computer. A browser may slow a hidden tab down, so a notice can be a minute late. Chrome on Android shows them only
-inside the page. Nothing arrives when the app is closed; that would need Web Push.
+inside the page, unless Web Push is on.
+
+### On a phone, or with the app closed
+
+This is Web Push. The browser needs an address with `https://` ([how to get one](deploy.md#first-run)), or
+`http://127.0.0.1` on the computer that runs Stewpot. The service has to run, and has to reach the internet.
+
+**iPhone or iPad**, iOS 16.4 or newer:
+
+1. Open Stewpot's address in Safari.
+2. Tap **Share**, then **Add to Home Screen**. Safari alone cannot do this; only the app on the home screen can.
+3. Open Stewpot from the home screen. If it is not signed in, run `stewpot web login` on the computer and paste the link there.
+4. Go to **More**, **Notices**, **Get notices on this device**. Choose what you want to hear of, and allow notifications.
+
+**Android:** sign in with Chrome, Edge or Firefox, and do step 4. You can also add Stewpot to the home screen from the browser's menu.
+
+**Mac, Windows or Linux:** sign in with Chrome, Edge, Firefox or Safari, and do step 4. The browser itself has to run, without a
+tab of Stewpot; on a Mac, Safari need not. The desktop app has [its own notices](desktop.md) instead.
+
+A first notice comes at once: "Notices reach this device". If it cannot be sent, nothing is turned on and the page says why. If it was
+sent and does not appear, look at the notification settings of the system, and at Focus or battery saving.
+
+**Turn off** on the same page ends it. So does signing the device out, there or with `stewpot web revoke`, the end of its sign-in
+after 30 days, and `stewpot notices forget`. After signing in again, turn it on again.
+
+What others learn:
+
+- **The company that makes the browser** (Google, Apple, Mozilla or Microsoft) passes each message on. It cannot read it: it is
+  encrypted for your browser. It does learn when there is one, its rough size, whether it is urgent, the address of your service on the
+  internet, that it is a Stewpot, and which browser it is for. If that is too much, leave this off.
+- **Whoever sees the phone** reads the kind of the notice, such as "A session needs your permission". Agents and schedules are
+  only named if you choose that. What an agent did, said or asked is never in it.
+- **A tap** opens the session in the web app, which asks for the sign-in as always. There is nothing in a notice to approve or
+  answer with.
+
+How it works, for those who run a firewall or check it:
+
+- Messages follow RFC 8030, encrypted as in RFC 8291 and RFC 8188, padded to steps of 256 bytes, and signed as in RFC 8292 with a
+  key made on your computer. As contact, the signature names Stewpot's project page, not you.
+- They go straight from the service to `https` addresses the browsers gave it: hosts under `googleapis.com`, `push.apple.com`,
+  `push.services.mozilla.com` or `notify.windows.com`. Only the usual port, never an address in your network, no redirect, no proxy.
+- After a failure there are 3 more tries, after about 5 s, 5 min and 30 min. The push service keeps a message 12 hours for a
+  phone that is off. When it answers 404 or 410, the browser is forgotten.
+- The key and the subscriptions are in `auth/push.json`, which tools cannot read and plain backups leave out.
+
+**Not tried yet:** a real phone, and the real push services. The encryption is checked against the examples in the RFCs, sending
+against a push service made for the tests, and the pages in Chrome on a Mac with messages handed to the browser by its
+developer tools.
 
 ### Hooks
 
-A `Notification` hook runs a program of yours for each of the first three kinds, also when notices are off. It has the name and
+A `Notification` hook runs a program of yours for each kind but the test, also when notices are off or the kind is turned off. It has the name and
 input of [Claude Code's hook](https://code.claude.com/docs/en/hooks.md): `session_id`, `cwd`, `hook_event_name`, `message` and
 `notification_type`, and the other fields [all shared hooks get](hooks-and-plugins.md#input-and-output). It cannot stop or change a notice.
 
@@ -83,8 +154,8 @@ command = "afplay /System/Library/Sounds/Glass.aiff"
 ```
 
 A hook belongs to a session, so a scheduled run that could not start has none. Codex's
-[`notify`](https://developers.openai.com/codex/config-advanced.md) setting only reports finished turns, which Stewpot sends no
-notice for.
+[`notify`](https://developers.openai.com/codex/config-advanced.md) setting reports every finished turn; to get only those that
+matter here, use the matcher `agent_completed`.
 
 ## Times in schedules
 

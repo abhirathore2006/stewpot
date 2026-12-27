@@ -851,6 +851,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     if go_on && logged && !ended.as_ref().is_some_and(|t| t.hold) {
         crate::extras::settle(rt, s, ended.and_then(|t| t.next));
     }
+    crate::notices::turn_ended(rt, s, reason);
 }
 
 impl crate::session::Live {

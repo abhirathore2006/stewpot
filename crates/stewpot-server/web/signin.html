@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sign in to Stewpot</title>
 <link rel="icon" href="/mark.svg">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1d3b4a">
 <link rel="stylesheet" href="/style.css">
 <script src="/signin.js" defer></script>
 </head>
@@ -21,7 +24,9 @@
   <div id="help" hidden>
     <p>This browser is not signed in. On the computer that runs Stewpot, type:</p>
     <pre>stewpot web login</pre>
-    <p>Then open the link it prints here, in this browser.</p>
+    <p>Then open the link it prints here, in this browser. In an app on a home screen, paste it:</p>
+    <label for="link">Sign-in link</label>
+    <input id="link" autocomplete="off" autocapitalize="off" spellcheck="false">
   </div>
   <p id="problem" class="problem" role="alert"></p>
   <noscript><p>Stewpot needs JavaScript. Allow it for this address and reload.</p></noscript>

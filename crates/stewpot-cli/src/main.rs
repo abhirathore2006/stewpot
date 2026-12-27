@@ -926,7 +926,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     }
     let web = match a.web {
         Some(addr) => {
-            let c = stewpot_server::WebConfig { url: a.web_url, tls: tls.clone(), behind_proxy: a.web_behind_proxy, ..Default::default() };
+            let c = stewpot_server::WebConfig { url: a.web_url, tls: tls.clone(), behind_proxy: a.web_behind_proxy, push: Some(std::sync::Arc::new(stewpot_server::WebPush::new(&cfg.data_dir))), ..Default::default() };
             Some(stewpot_server::WebServer::bind(engine.clone(), issuer.clone(), addr, c).await?)
         }
         None => None,

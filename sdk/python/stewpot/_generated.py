@@ -2263,6 +2263,12 @@ class NoticeDelivery(_NoticeDeliveryOptional):
 
 
 class _NoticeListResultOptional(TypedDict, total=False):
+    #: Kinds the web app shows and the webhook gets.
+    kinds: List[NoticeType]
+
+    #: Browsers that get notices while the web app is closed.
+    push: List[PushDevice]
+
     #: Where webhooks go, if anywhere.
     webhook: Optional[WebhookInfo]
 
@@ -2280,6 +2286,12 @@ class NoticeListResult(_NoticeListResultOptional):
 class NoticeSetParams(TypedDict, total=False):
     """`notice/set` parameters. What is absent stays as it is."""
 
+    #: Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
+    kinds: Optional[List[NoticeType]]
+
+    #: Stop Web Push to the devices with these IDs.
+    push_off: List[str]
+
     #: Show notices in the web app.
     web: Optional[bool]
 
@@ -2291,6 +2303,9 @@ class NoticeSetParams(TypedDict, total=False):
 
 
 class _NoticeSetResultOptional(TypedDict, total=False):
+    #: Kinds the web app shows and the webhook gets.
+    kinds: List[NoticeType]
+
     #: The new signing secret (`whsec_…`), shown only now.
     secret: Optional[str]
 
@@ -2305,15 +2320,23 @@ class NoticeSetResult(_NoticeSetResultOptional):
     web: bool
 
 
-# What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
-# are Stewpot's own.
+# What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+# Code's names; the others are Stewpot's own.
 NoticeType = Literal[
     "permission_prompt",  # An approval request has waited for some seconds.
     "agent_needs_input",  # A question has waited for some seconds.
     "scheduled_run_failed",  # A scheduled run could not start or did not end well.
     "budget_exceeded",  # A budget or daily limit stopped an agent.
+    "agent_completed",  # Work the user asked for is over, done or not, and it took a while.
     "test",  # Sent by `notice/test`.
 ]
+
+
+class NoticeWatchingParams(TypedDict, total=False):
+    """`notice/watching` parameters: what the user has before them now."""
+
+    #: The session on the screen. Absent: none any more.
+    session_id: Optional[SessionId]
 
 
 # Who asked for a change.
@@ -2447,6 +2470,33 @@ Provenance = Literal[
     "hook",  # Added by a hook.
     "trigger",  # A trigger: schedule, timer, webhook.
 ]
+
+
+class _PushDeviceOptional(TypedDict, total=False):
+    #: Why the latest notice did not get there.
+    problem: Optional[str]
+
+
+class PushDevice(_PushDeviceOptional):
+    """A browser that gets notices while the web app is closed."""
+
+    #: ID of the signed-in device.
+    id: str
+
+    #: The name its user gave it.
+    label: str
+
+    #: Host of the push service that passes the messages on. The rest of the address is a secret.
+    service: str
+
+    #: Kinds of notices it gets.
+    kinds: List[NoticeType]
+
+    #: Its messages name agents and schedules.
+    names: bool
+
+    #: Since when, RFC 3339.
+    since: str
 
 
 # How the user answers a question.
@@ -3617,6 +3667,7 @@ METHODS: Dict[str, MethodSpec] = {
     "notice/list": MethodSpec("Empty", "NoticeListResult", "read_events"),
     "notice/set": MethodSpec("NoticeSetParams", "NoticeSetResult", "administer"),
     "notice/test": MethodSpec("Empty", "Empty", "administer"),
+    "notice/watching": MethodSpec("NoticeWatchingParams", "Empty", "read_events"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
@@ -3868,6 +3919,11 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["notice/test"], params: Optional[Empty] = None
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["notice/watching"], params: Optional[NoticeWatchingParams] = None
     ) -> Empty: ...
 
     @overload

@@ -259,14 +259,18 @@ shown as source until you publish them. There are no passkeys yet.
 
 ### Notices
 
-Stewpot can tell you when an agent needs you, a scheduled run fails or a limit is reached, in the web app or with a signed
-webhook. It is off until you turn it on, and says who and what kind, never what an agent did.
+Stewpot can tell you when an agent needs you, a scheduled run fails, a limit is reached or longer work is over: in the web app, with
+a signed webhook, or on your phone while the app is closed. It is off until you turn it on, and never says what an agent did.
 
 ```sh
 stewpot notices app on                       # in the web app while it is open
 stewpot notices send-to                      # asks for a web address and prints the secret for the signatures
+stewpot notices kind finished on             # also when longer work is over
 stewpot notices test
 ```
+
+For a phone or a closed browser, open **Notices** in the web app there. It needs an `https` address, and on an iPhone the app on
+the home screen. [Step by step](docs/notices.md#on-a-phone-or-with-the-app-closed); not tried with a real phone yet.
 
 [docs/notices.md](docs/notices.md) has the format, the hook for your own programs, and time zones in schedules.
 
@@ -515,7 +519,6 @@ largest gaps in order. In short, not built yet:
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
 - **Other:** releases, screens for [own copies](docs/copies.md) in the web page and the desktop app,
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
