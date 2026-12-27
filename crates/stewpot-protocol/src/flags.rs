@@ -86,6 +86,7 @@ pub fn registry() -> Vec<FlagDef> {
         def("adapters.acp", "ACP server adapter", Experimental, false),
         def("adapters.a2a", "A2A adapter", Experimental, false),
         def("adapters.ag_ui", "AG-UI event adapter", Experimental, false),
+        def("adapters.mcp", "Stewpot as an MCP server", Experimental, false),
     ]
 }
 

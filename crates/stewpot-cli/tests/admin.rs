@@ -272,6 +272,34 @@ fn a_mistake_in_the_users_file_is_no_missing_file() {
     assert!(e.contains("cannot be used"), "{e}");
 }
 
+/// Locked, only the administrator's outside agents count. A project names none, locked or not.
+#[test]
+fn nobody_adds_an_outside_agent_to_locked_ones() {
+    let agent = |name: &str| format!("[outside_agents.{name}]\ncommand = \"/bin/sh\"\n");
+    let c = Computer::new("");
+    c.user(&agent("mine"));
+    std::fs::create_dir_all(c.at("ws/.stewpot")).unwrap();
+    std::fs::write(c.at("ws/.stewpot/config.toml"), agent("theirs")).unwrap();
+    assert!(c.say(&["trust", c.at("ws").to_str().unwrap()]).0);
+    let there = |c: &Computer| {
+        let mut a = Client::new(c);
+        ["office", "mine", "theirs"].map(|n| {
+            let r = a.call("session/create", json!({"workspace": c.at("ws"), "model": format!("outside/{n}"), "config_sources": [{"kind": "user"}, {"kind": "project"}]}));
+            if let Err(e) = &r {
+                assert!(e.contains("no outside agent"), "{e}");
+            }
+            r.is_ok()
+        })
+    };
+    assert_eq!(there(&c), [false, true, false]);
+    c.admin(&agent("office"));
+    assert_eq!(there(&c), [true, true, false]);
+    c.admin(&format!("{}[admin]\nlocked = [\"outside_agents\"]\n", agent("office")));
+    assert_eq!(there(&c), [true, false, false]);
+    let (ok, said) = c.say(&["outside"]);
+    assert!(ok && said.contains("office") && !said.contains("mine") && !said.contains("theirs"), "{said}");
+}
+
 /// Every setting that can also be given another way than in a file: the other way is refused, or
 /// brought in line. Every name in `SETTINGS` is here, or in the list of those that only files set.
 #[test]
@@ -329,7 +357,7 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "outside_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
         "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];

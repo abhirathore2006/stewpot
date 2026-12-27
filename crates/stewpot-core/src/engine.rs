@@ -58,6 +58,10 @@ pub struct EngineConfig {
     pub reviewer: Option<Arc<dyn ActionReviewer>>,
     /// MCP connector.
     pub mcp: Option<Arc<dyn McpConnector>>,
+    /// Starts other agents as subagents and team members (ADP-11). `None`: none can be started.
+    pub outside: Option<Arc<dyn crate::outside_agents::OutsideDriver>>,
+    /// How many Stewpots and outside agents started each other above this one.
+    pub depth: usize,
     /// Memory store.
     pub memory: Option<Arc<dyn MemoryStore>>,
     /// Where session logs, schedules, timers and checkpoints are kept. `None` keeps them as
@@ -91,6 +95,10 @@ pub struct EngineConfig {
     /// True for the long-lived service process: it runs the scheduler and resumes
     /// sessions with pending timers at start (AON-1, SCH-8, TMR-6).
     pub service: bool,
+    /// The one who starts work here cannot answer for the user, as when a program calls. Requests for
+    /// permission can then be answered from any other process of the user, and questions of servers
+    /// get no answer.
+    pub answers_elsewhere: bool,
 }
 
 /// Where scratchpads go by default: a place the system does not clean, so they are still there
@@ -126,6 +134,8 @@ impl EngineConfig {
             credentials: None,
             reviewer: None,
             mcp: None,
+            outside: None,
+            depth: 0,
             memory: None,
             store: None,
             backends: None,
@@ -141,6 +151,7 @@ impl EngineConfig {
             approval_timeout: std::time::Duration::from_secs(300),
             shutdown_grace: std::time::Duration::ZERO,
             service: false,
+            answers_elsewhere: false,
         }
     }
 }

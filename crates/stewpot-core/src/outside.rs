@@ -487,7 +487,8 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
         ToolKind::Client => return s.mark(OutsideKind::ClientTool, &spec.name),
         _ => {}
     }
-    let own = spec.kind == ToolKind::Builtin && spec.name.starts_with("core.");
+    // Sending words brings none back: what the agent answers is marked where it comes in.
+    let own = spec.kind == ToolKind::Builtin && (spec.name.starts_with("core.") || spec.name == crate::outside_agents::SEND);
     if runs(spec) {
         let output = result.as_ref().map_or("", |r| r.output.as_str());
         after_command(rt, s, action, reached, network, output);
@@ -539,6 +540,10 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
         ToolKind::Client if reads && spec.capabilities.network.is_empty() => return None,
         ToolKind::Client => return Some("it runs in the connected program, where no sandbox holds it".into()),
         _ => {}
+    }
+    if spec.kind == ToolKind::Builtin && spec.name == crate::outside_agents::SEND {
+        let to = action.hosts.first().map_or("another computer", String::as_str);
+        return (!crate::outside_agents::only_answers(s)).then(|| format!("it sends words to {to}"));
     }
     if spec.kind == ToolKind::Builtin && spec.name == crate::schedule::TOOL {
         return Some("its runs start later by themselves, when nobody may be there".into());

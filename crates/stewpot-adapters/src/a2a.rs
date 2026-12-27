@@ -674,7 +674,7 @@ pub(crate) mod v1 {
 
 /// Handle one JSON-RPC request on the A2A endpoint. `version` is the `A2A-Version`
 /// header.
-pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: Option<&str>, body: &[u8]) -> Resp {
+pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: Option<&str>, depth: usize, body: &[u8]) -> Resp {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return json_response(200, &rpc_err(&Value::Null, A2aError::new(-32700, "parse error"))),
@@ -698,8 +698,13 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
     let (ctx, _rx) = st.ctx(token);
     let access = st.access(token);
     let opts = st.cfg.a2a.clone().unwrap_or_default();
+    // Also for a session that goes on: a circle of agents may come back to the same one.
+    let sends = [method::MESSAGE_SEND, method::V1_SEND, method::MESSAGE_STREAM, method::V1_STREAM].contains(&m);
+    if sends && depth >= stewpot_core::outside_agents::MAX_DEPTH {
+        return fail(A2aError::new(error_code::UNSUPPORTED_OPERATION, format!("agents that call each other may nest at most {} deep", stewpot_core::outside_agents::MAX_DEPTH)));
+    }
     let r: Result<Value, A2aError> = match m {
-        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &access, &params, is_v1).await {
+        method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &access, &params, is_v1, depth).await {
             Ok((task, _)) => {
                 let option = |k: &str| params.pointer(&format!("/configuration/{k}")).and_then(|b| b.as_bool());
                 let wait = if is_v1 { !option("returnImmediately").unwrap_or(false) } else { option("blocking").unwrap_or(true) };
@@ -712,7 +717,7 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
             Err(e) => Err(e),
         },
         method::MESSAGE_STREAM | method::V1_STREAM => {
-            return match start(st, &opts, &ctx, &access, &params, is_v1).await {
+            return match start(st, &opts, &ctx, &access, &params, is_v1, depth).await {
                 Ok((task, rx)) => stream_task(id, task, rx, is_v1, access),
                 Err(e) => fail(e),
             };
@@ -826,6 +831,7 @@ async fn start(
     access: &Access,
     params: &Value,
     is_v1: bool,
+    depth: usize,
 ) -> Result<(Arc<Task>, broadcast::Receiver<Value>), A2aError> {
     let msg = parse_message(params)?;
     // Checked before anything starts.
@@ -873,6 +879,7 @@ async fn start(
                 operator_enabled: opts.operator_enabled,
                 mcp_servers: vec![],
                 name: None,
+                depth,
             };
             create_session(engine, ctx, spec).await?
         }

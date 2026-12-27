@@ -262,6 +262,8 @@ export interface BoardAddParams {
   assignee?: string | null;
   /** What the agent needs to know. */
   details?: string;
+  /** A program wrote it, not the user. Agents then treat it as text from outside. */
+  from_program?: boolean;
 }
 
 /** `board/list` parameters. */
@@ -2041,6 +2043,43 @@ export type Origin =
   | "imported_config" // Configuration imported from another harness.
   | "trigger"; // A schedule, timer or other trigger.
 
+/** An outside agent in the configuration, or one that Stewpot knows how to start. */
+export interface OutsideAgentInfo {
+  /** Name. The model of its sessions is `outside/` and this. */
+  name: string;
+  /** What it is. */
+  description: string;
+  /** What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one. */
+  protocol: string;
+  /** The user or the administrator set it up, so it can be started. */
+  enabled: boolean;
+  /** It runs in Stewpot's sandbox. Never one on another computer. */
+  sandboxed: boolean;
+  /** Works in an own copy of the project. */
+  own_copy: boolean;
+  /** Hosts it may contact. */
+  network: string[];
+  /** Folders outside the project that it may read and change. */
+  write: string[];
+  /** What to know before using it. */
+  note?: string | null;
+  /** Why it would not start now, as far as that can be told without starting it. */
+  problem?: string | null;
+}
+
+/** Which outside agent works in a session, and what holds it. */
+export interface OutsideAgentRef {
+  /** Its name in the configuration. */
+  name: string;
+  /** What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one. */
+  protocol: string;
+  /**
+   * It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
+   * what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
+   */
+  sandboxed: boolean;
+}
+
 /** How text from outside came into a session (SEC-5). */
 export type OutsideKind =
   | "command" // Output of a command that reached the network, or may have.
@@ -2054,7 +2093,14 @@ export type OutsideKind =
   | "memory" // Memory saved by a session that had read outside text.
   | "file" // A file changed by a session that had read outside text.
   | "session" // Another session that had read outside text.
-  | "schedule"; // A schedule that was set up by a session that had read outside text.
+  | "schedule" // A schedule that was set up by a session that had read outside text.
+  | "agent"; // All that an outside agent says and reports.
+
+/** `outside/list` result. */
+export interface OutsideListResult {
+  /** Those in the user's and the administrator's configuration first, then the others Stewpot knows. */
+  agents: OutsideAgentInfo[];
+}
 
 /** One source of outside text in a session's context. */
 export interface OutsideSource {
@@ -2549,6 +2595,11 @@ export interface SessionCreateParams {
   credentials?: string[];
   /** Extra deny rules. */
   deny?: RuleSpec[];
+  /**
+   * How many agents called each other before this session. Counts like nesting of subagents, so
+   * that agents cannot start each other without an end.
+   */
+  depth?: number;
   /** Flag settings (SDK session option). */
   flags?: FlagSetting[];
   /** Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs. */
@@ -2648,6 +2699,8 @@ export interface SessionInfo {
   copy?: CopyRef | null;
   /** Optional human-readable name (SID-12). */
   name?: string | null;
+  /** The program that does the work of this session, when that is not a model but another agent (ADP-11). */
+  outside?: OutsideAgentRef | null;
   /** Parent session, for forks and subagents (SID-6). */
   parent?: ParentRef | null;
   /** Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5). */
@@ -3175,6 +3228,7 @@ export interface Methods {
   "notice/set": { params: NoticeSetParams; result: NoticeSetResult };
   "notice/test": { params: Empty; result: Empty };
   "notice/watching": { params: NoticeWatchingParams; result: Empty };
+  "outside/list": { params: Empty; result: OutsideListResult };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
@@ -3261,6 +3315,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "notice/set": "administer",
   "notice/test": "administer",
   "notice/watching": "read_events",
+  "outside/list": "read_events",
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",

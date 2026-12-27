@@ -142,7 +142,7 @@ struct EchoMcp;
 #[async_trait]
 impl stewpot_core::interfaces::McpConnector for EchoMcp {
     async fn connect(&self, spec: &McpServerSpec, _: &stewpot_core::confine::ServerRun, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-        anyhow::bail!("instance={}", spec.instance)
+        anyhow::bail!("instance={} depth={:?}", spec.instance, spec.env.get("STEWPOT_DEPTH").or(spec.headers.get("stewpot-depth")))
     }
     async fn detach(&self, _: &SessionId) {}
     fn list(&self, _: &str) -> Vec<McpServerInfo> {
@@ -808,7 +808,10 @@ async fn mcp_sharing_flag_controls_instances() {
             }))
             .await;
         let events = h.turn(&id, "hi", None).await;
-        assert!(format!("{events:?}").contains(want), "expected {want}");
+        let events = format!("{events:?}");
+        assert!(events.contains(want), "expected {want}");
+        // One that starts Stewpot again tells it how deep it is.
+        assert!(events.contains("depth=Some(\\\"1\\\")"), "{events}");
     }
 }
 

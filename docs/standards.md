@@ -9,9 +9,9 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 
 | Standard | Version | Supported | Section |
 | --- | --- | --- | --- |
-| Agent Client Protocol | v1 (schema 1.39.1) | Agent side, on stdio | [ACP](#agent-client-protocol) |
-| Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
-| Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
+| Agent Client Protocol | v1 (schema 1.39.1) | Agent side and client side, on stdio | [ACP](#agent-client-protocol) |
+| Agent2Agent | 1.0; 0.3 as a server only | Server side and client side, JSON-RPC over HTTP | [A2A](#agent2agent) |
+| Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 (client only) | Client side and server side, tools only | [MCP](#model-context-protocol) |
 | OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
 | AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
 | Standard Webhooks | 1.0.0 | Sending and receiving, `v1` signatures | [Others](#others) |
@@ -40,10 +40,27 @@ Where Stewpot differs or the standard leaves a choice:
   open, and for the session a named agent lives in. Artifacts stay.
 - MCP servers that come with `session/load` or `session/resume` are ignored; the session keeps those it was created with.
 
+### Starting other agents
+
+Stewpot as the client: [outside-agents.md](outside-agents.md). The tests are in `stewpot-adapters`, file `outside_agents`, with a
+made-up agent. No published agent has been tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| `initialize`, `session/new`, `session/prompt`, `session/cancel` | Built; every message fits the published schema | `both_sides_keep_to_the_schema`, `stopping_and_starting_again` |
+| `session/request_permission` | Built. Only `allow_once` and `reject_once` are ever chosen | `what_it_asks_for_goes_through_the_rules`, `only_options_for_this_once_are_chosen` |
+| `fs/*`, `terminal/*` | Built. Offered only when the session has such a tool and is not in plan mode | `plan_mode_lets_it_change_nothing_by_asking` |
+| Message, thought and tool call updates | Built | `a_session_is_worked_in_by_the_agent` |
+| Tokens and cost | `usage_update`, the older `usage` of an answer, and `token_usage`, which is a proposal and not in the schema yet | `cached_tokens_are_counted_once`, `budgets_hold` |
+| `session/load`, `resume`, `fork`, modes, configuration options, commands, plans, elicitation, authentication, MCP servers for the agent | Not used | |
+
+- A terminal's output is there when the command has ended, not while it runs.
+- An agent that leaves the mode it was started in is ended, if its entry names one.
+
 ## Agent2Agent
 
-`stewpot service --a2a`. Specification: <https://a2a-protocol.org/v1.0.0/specification/>. Stewpot answers other agents; it
-does not call them yet.
+`stewpot service --a2a`. Specification: <https://a2a-protocol.org/v1.0.0/specification/>. Stewpot answers other agents,
+and can [call them](#calling-other-agents).
 
 | Part | State | Test in `stewpot-adapters`, file `a2a` |
 | --- | --- | --- |
@@ -63,6 +80,25 @@ Where Stewpot differs or the standard leaves a choice:
 - Only schemes whose credentials can be sent as they are, so not `Digest`. `token` goes into `X-A2A-Notification-Token`, as in
   version 0.3 and the official libraries; the 1.0 text names no header for it.
 - At most 5 configurations for a task and 200 in all. Adding one to a finished task is an `UnsupportedOperationError`.
+
+### Calling other agents
+
+Stewpot as the client, version 1.0 only: [outside-agents.md](outside-agents.md#remote-agents). The tests are in
+`stewpot-adapters`, file `a2a_client`, with a made-up agent and with Stewpot's own server side. No published agent has been
+tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| Every request fits the published schema | Built, for sending messages | `it_gets_a_task_and_answers`; `the_schema_check_finds_mistakes` |
+| `SendStreamingMessage`, `SendMessage`, `GetTask`, `SubscribeToTask` | Built | `it_gets_a_task_and_answers`, `without_streaming_and_after_a_break_it_is_looked_after` |
+| `CancelTask` | Built | `stopping_tells_it_to_stop` |
+| `INPUT_REQUIRED`, `AUTH_REQUIRED` | Built: a question to the user. No credentials are passed on | `what_it_asks_goes_to_the_user` |
+| Signatures of agent cards | Built: ES256, ES384, EdDSA and RS256, with keys from the user only; `jku` is not fetched | `a_signature_counts_only_with_a_key_of_the_users`, `an_rsa_signature_of_the_rfc`, `the_canonical_form_is_that_of_the_specification` |
+| Files in answers | Named, not loaded | `it_gets_a_task_and_answers` |
+| Security schemes of the card, extensions, push updates, extended card, 0.3, gRPC, HTTP+JSON | Not used. A required extension is an error | |
+
+- The card is used for the address and for whether it can stream. An address on another server is refused unless the user
+  named it.
 
 ## Model Context Protocol
 
@@ -86,6 +122,20 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
 
 The large ones, in the order they would help most: Tasks (MCP-11 to 13), Skills (MCP-15, 16).
+
+### Stewpot as the server
+
+MCP-20: [mcp-server.md](mcp-server.md). The tests are in `stewpot-adapters`, file `mcp_server`, unless noted. Stewpot's own client gets
+along with it (`an_mcp_client_can_use_it`). No other published client has been tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| Revision 2026-07-28 on stdio and Streamable HTTP | Built for tools; results fit the published schema | `it_speaks_the_current_revision`, `requests_that_break_the_rules_get_the_right_errors` |
+| 2025-11-25, 2025-06-18, 2025-03-26 | Built, with `initialize`; over HTTP without sessions and streams | `older_programs_shake_hands_first` |
+| Tasks extension | Built: `tasks/get`, `tasks/cancel`; `tasks/update` is accepted and has nothing to answer. Not built: `subscriptions/listen`, so programs poll | `long_work_is_a_task` |
+| Work that waits for the user | A state in the result, or the task's message. No elicitation, as the program could answer that itself | `only_the_user_gives_permission`, `permission_comes_from_another_process` |
+| Sign-in over HTTP | Stewpot's own tokens. The authorization of the specification (OAuth) is optional and not built | `a_token_gives_no_more_than_its_scopes` |
+| Progress, logging, resources, prompts | Not built, and not declared | |
 
 How questions (MCP-5) differ from the specification, or narrow it:
 
@@ -126,7 +176,7 @@ Also:
 | TEL-2 | Spans for turns, model calls, tools, hooks and policy decisions | Built | The same |
 | TEL-3 | Off by default; content only by opt-in, redacted | Built | `content_goes_only_when_asked_for_and_without_secrets`; in `stewpot-cli`: `telemetry_goes_where_the_user_says_and_without_content` |
 | TEL-4 | Metrics for tokens, cache, cost, latency, tools, approvals, verdicts and compactions | Built | `spans_and_metrics_follow_the_conventions_and_hold_no_content`. |
-| TEL-6 | Trace context to MCP servers, subagents and A2A peers | Partial | MCP and subagents: see MCP-9 and the first test. Stewpot calls no A2A peers yet, and does not take over the trace of its callers |
+| TEL-6 | Trace context to MCP servers, subagents and A2A peers | Built | MCP and subagents: see MCP-9 and the first test. A2A: `it_gets_a_task_and_answers` in `stewpot-adapters`, file `a2a_client`. Stewpot does not take over the trace of its callers |
 
 Where Stewpot differs or the standard leaves a choice:
 

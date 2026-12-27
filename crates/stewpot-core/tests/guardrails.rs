@@ -410,6 +410,17 @@ async fn an_answer_is_held_back_until_it_was_looked_at() {
 
 /// The model that checks gets the text as data, without what masking hides, and an answer that is
 /// not one counts as a failure.
+/// Text that was held back is masked like text that streams.
+#[tokio::test]
+async fn what_was_held_back_is_masked_too() {
+    let token = ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat();
+    let mut h = harness("[[guardrails.rule]]\nname = \"heron\"\nat = [\"answer\"]\nwords = [\"heron\"]\nthen = \"hide\"\n");
+    let id = h.open(json!({})).await.unwrap();
+    let seen = h.turn(&id, "go", vec![Message::assistant_text(format!("It is {token} there"))]).await;
+    let shown = joined(&seen, "model.delta", "text");
+    assert!(shown.starts_with("It is [REDACTED") && shown.ends_with("there") && !json!(seen).to_string().contains(&token), "{shown}");
+}
+
 #[tokio::test]
 async fn a_question_to_a_model_fails_closed() {
     let config = "[masking.kinds]\ncard = \"hide\"\n".to_string() + &rule("ask", "answer", "refuse", "ask = \"Does it promise a refund?\"");

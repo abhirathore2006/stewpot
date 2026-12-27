@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use stewpot_protocol::{BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, OutsideKind, RpcError, ToolKind, ToolSpec};
+use stewpot_protocol::{MaskPlace, BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, OutsideKind, RpcError, ToolKind, ToolSpec};
 
 use crate::ids::now;
 use crate::runtime::Runtime;
@@ -61,9 +61,17 @@ fn find<'a>(f: &'a mut File, owner: &str, workspace: Option<&str>, id: &str) -> 
 }
 
 /// Add a task. Returns it, and whether it can be started now.
-pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: BoardAddParams, outside: bool) -> Result<(BoardTask, bool), RpcError> {
+pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, mut p: BoardAddParams, outside: bool) -> Result<(BoardTask, bool), RpcError> {
     if p.title.trim().is_empty() || p.title.len() + p.details.len() > MAX_TEXT {
         return Err(RpcError::invalid_params("a task needs a title, and at most 16 KB of text"));
+    }
+    // The list is kept and shown outside of sessions, so what is to be hidden never gets into it.
+    let mask = rt.mask();
+    for text in [&mut p.title, &mut p.details] {
+        if let Some(why) = mask.refuses(MaskPlace::Stored, text) {
+            return Err(RpcError::forbidden(format!("The task was not added: {why}, and a masking rule refuses that. Take it out first.")));
+        }
+        *text = mask.at(MaskPlace::Stored).text(text).into_owned();
     }
     change(rt, |f| {
         let here = |t: &&Stored| t.owner == owner && t.task.workspace == p.workspace;
@@ -116,6 +124,7 @@ fn claim(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str) -> Res
 
 /// Finish a task. Returns it and the assigned tasks that can start because of it.
 fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, result: &str, outside: bool) -> Result<(BoardTask, Vec<BoardTask>), RpcError> {
+    let result = rt.mask().at(MaskPlace::Stored).text(result).into_owned();
     change(rt, |f| {
         let t = find(f, owner, Some(workspace), id)?;
         if t.state != BoardState::Claimed || t.claimed_by.as_deref() != Some(who) {
@@ -254,6 +263,78 @@ impl Tool for BoardTool {
     }
 }
 
+/// Title, details and what the tasks before it gave. Outside text in them counts for the session.
+fn all_of(rt: &Runtime, s: &Session, owner: &str, t: &BoardTask) -> String {
+    if outside(rt, owner, &t.workspace, |id| t.id == id || t.after.iter().any(|a| a == id)) {
+        s.mark(OutsideKind::Session, &format!("behind task {}", t.id));
+    }
+    let results: Vec<String> =
+        list(rt, owner, Some(&t.workspace)).into_iter().filter(|x| t.after.contains(&x.id)).map(|x| format!("{} gave: {}", x.id, x.result.unwrap_or_default())).collect();
+    format!("{}\n{}\n{}", t.title, t.details, results.join("\n"))
+}
+
+/// Finish a task, and tell those who waited for that.
+async fn hand_in(rt: &Arc<Runtime>, s: &Session, owner: &str, ws: &str, who: &str, id: &str, result: &str) -> Result<BoardTask, RpcError> {
+    let hops = crate::messaging::current_hops(s);
+    let (t, next) = finish(rt, owner, ws, who, id, result, s.has_outside())?;
+    for n in &next {
+        tell(rt, owner, who, hops, n).await;
+    }
+    if t.created_by != who && t.created_by != "user" {
+        note(rt, owner, who, &t.created_by, hops, &format!("Task {} is done: {}\nResult: {}", t.id, t.title, t.result.as_deref().unwrap_or_default()), s.has_outside()).await;
+    }
+    Ok(t)
+}
+
+/// A task that an outside agent works on. It does not have `core.board`, so this is done for it.
+pub(crate) struct Taken {
+    id: String,
+    who: String,
+    /// What it has to be told.
+    pub text: String,
+}
+
+/// The first task that is meant for this member of a team and can be started.
+pub(crate) fn take(rt: &Runtime, s: &Session) -> Option<Taken> {
+    let meta = lock(&s.meta).clone();
+    let who = crate::agents::name_of_session(rt, &s.id)?;
+    let mine = list(rt, &meta.owner, Some(&meta.workspace)).into_iter().filter(|t| t.assignee.as_deref() == Some(&who) || t.claimed_by.as_deref() == Some(&who));
+    let t = mine.filter(|t| t.state != BoardState::Done).find_map(|t| claim(rt, &meta.owner, &meta.workspace, &who, &t.id).ok())?;
+    let text = format!("Task {} from the task list, which was claimed for you. Your last text in this turn is its result.\n{}", t.id, all_of(rt, s, &meta.owner, &t));
+    Some(Taken { id: t.id, who, text })
+}
+
+/// It is done with the task, or (`Err`) not. `Err(Some(why))` gives it back for others to do.
+pub(crate) async fn taken_back(rt: &Arc<Runtime>, s: &Session, t: Taken, how: Result<&str, Option<&str>>) {
+    let meta = lock(&s.meta).clone();
+    let (owner, ws) = (meta.owner.as_str(), meta.workspace.as_str());
+    let hops = crate::messaging::current_hops(s);
+    let r = match how {
+        Ok(result) => hand_in(rt, s, owner, ws, &t.who, &t.id, result).await.map(|_| ()),
+        Err(why) => {
+            let to = if why.is_none() { Some(t.who.clone()) } else { None };
+            let r = release(rt, owner, Some(ws), &t.id, to, |c| c == Some(&t.who));
+            if let (Ok(b), Some(why)) = (&r, why) {
+                if b.created_by != "user" {
+                    note(rt, owner, &t.who, &b.created_by, hops, &format!("Task {} was not done by {}, and is open again: {}\nWhy: {why}", b.id, t.who, b.title), s.has_outside()).await;
+                }
+            }
+            r.map(|_| ())
+        }
+    };
+    if let Err(e) = r {
+        tracing::warn!("the task list was not updated for {}: {}", t.who, e.message);
+    }
+    // The next one, if there is one: it was told of that while it was busy.
+    let waits = |x: &BoardTask| x.state == BoardState::Open && x.assignee.as_deref() == Some(&t.who) && x.id != t.id;
+    if let (Ok(_), Some(next)) = (how, list(rt, owner, Some(ws)).into_iter().find(waits)) {
+        let ready = list(rt, owner, Some(ws)).iter().all(|x| !next.after.contains(&x.id) || x.state == BoardState::Done);
+        if ready {
+            tell(rt, owner, "task list", hops, &next).await;
+        }
+    }
+}
+
 async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<String, RpcError> {
     let get = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default();
     let meta = lock(&s.meta).clone();
@@ -271,7 +352,7 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
     match get("action") {
         "add" => {
             let after = input["after"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-            let p = BoardAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee };
+            let p = BoardAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee, from_program: false };
             let (t, start) = add(rt, owner, &who, p, s.has_outside())?;
             if start {
                 tell(rt, owner, &who, hops, &t).await;
@@ -280,21 +361,10 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
         }
         "claim" => {
             let t = claim(rt, owner, ws, &who, id)?;
-            if outside(rt, owner, ws, |id| t.id == id || t.after.iter().any(|a| a == id)) {
-                s.mark(OutsideKind::Session, &format!("behind task {}", t.id));
-            }
-            let results: Vec<String> =
-                list(rt, owner, Some(ws)).into_iter().filter(|x| t.after.contains(&x.id)).map(|x| format!("{} gave: {}", x.id, x.result.unwrap_or_default())).collect();
-            Ok(format!("{} is yours: {}\n{}\n{}", t.id, t.title, t.details, results.join("\n")))
+            Ok(format!("{} is yours: {}", t.id, all_of(rt, s, owner, &t)))
         }
         "finish" => {
-            let (t, next) = finish(rt, owner, ws, &who, id, get("result"), s.has_outside())?;
-            for n in &next {
-                tell(rt, owner, &who, hops, n).await;
-            }
-            if t.created_by != who && t.created_by != "user" {
-                note(rt, owner, &who, &t.created_by, hops, &format!("Task {} is done: {}\nResult: {}", t.id, t.title, t.result.as_deref().unwrap_or_default()), s.has_outside()).await;
-            }
+            let t = hand_in(rt, s, owner, ws, &who, id, get("result")).await?;
             Ok(format!("{} is done.", t.id))
         }
         "release" | "hand_over" => {

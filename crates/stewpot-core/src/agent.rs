@@ -433,6 +433,9 @@ pub async fn run_turn(
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;
         s.save_meta();
+    } else if rt.cfg.answers_elsewhere {
+        lock(&s.meta).answerable = true;
+        s.save_meta();
     }
     {
         let mut live = lock(&s.live);
@@ -494,6 +497,24 @@ pub async fn run_turn(
                 break 'turn ("error", None, None);
             }
         };
+        if let Some(name) = crate::outside_agents::name_in(&model_spec) {
+            // Another agent does the work, not a model. All around it stays the same.
+            let over = |more| {
+                // Time spent waiting for a person is only taken off once they have answered.
+                let waits = lock(&s.live).waiting_since.is_some();
+                !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::agents::over_today(&rt, &meta).is_some())
+            };
+            let (step, took) = crate::outside_agents::step(&rt, &s, &tmeta, name, &events, over, &cancel).await;
+            steps += took;
+            match step {
+                crate::outside_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+                    Some(end) => break 'turn end,
+                    None => continue 'turn,
+                },
+                crate::outside_agents::Step::Look => continue 'turn,
+                crate::outside_agents::Step::Over(reason, text) => break 'turn (reason, Some(text), None),
+            }
+        }
         let mut ctx = assemble(&events);
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
             && estimate_tokens(&ctx.system, &ctx.messages) > COMPACT_AT
@@ -587,16 +608,18 @@ pub async fn run_turn(
             live.cached = Some(Cached { model: resp.model.clone(), tokens: resp.usage.cache_read_tokens + resp.usage.cache_write_tokens, at: Instant::now() });
             (live.usage, broken)
         };
-        crate::agents::charge(&rt, &meta, &resp.usage);
-        let refused = guardrails::answer(&rt, &s, &tmeta, &cancel, &mut resp.message).await;
+        crate::agents::charge(&rt, &meta, &resp.usage, crate::agents::unpriced(&resp.usage));
+        let refused = guardrails::answer(&rt, &s, &tmeta, &cancel, &mut resp.message, false).await;
         if holds {
             let of = |b: &ContentBlock| match b {
                 ContentBlock::Text { text } => Some((text.clone(), false)),
                 ContentBlock::Thinking { thinking, .. } => Some((thinking.clone(), true)),
                 _ => None,
             };
+            // Pieces are not looked at when they are emitted.
+            let stored = s.mask.at(MaskPlace::Stored);
             for (text, thinking) in resp.message.content.iter().filter_map(of).filter(|t| !t.0.is_empty()) {
-                s.emit(EventKind::ModelDelta { text, thinking }, tmeta.clone());
+                s.emit(EventKind::ModelDelta { text: stored.text(&text).into_owned(), thinking }, tmeta.clone());
             }
         }
         s.emit(
@@ -618,33 +641,10 @@ pub async fn run_turn(
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
-            // The user added something while this answer was being written: go on with that.
-            vet_input(&rt, &s, &tmeta, &cancel).await;
-            if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
-                continue 'turn;
+            match answered(&rt, &s, &tmeta, &cancel, &final_text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+                Some(end) => break 'turn end,
+                None => continue 'turn,
             }
-            let mut structured = None;
-            if let Some(schema) = &output_schema {
-                match check_output(schema, &final_text) {
-                    Ok(v) => structured = Some(v),
-                    Err(why) if schema_retries < 2 => {
-                        schema_retries += 1;
-                        s.queue(
-                            format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
-                            Provenance::System,
-                            None,
-                        );
-                        continue 'turn;
-                    }
-                    Err(why) => break 'turn ("error", Some(format!("The final answer did not match the output schema: {why}")), None),
-                }
-            }
-            if stop_hooks(&rt, &s, &tmeta, &cancel, &final_text, (held_back, continued)).await {
-                continued += 1;
-                held_back = true;
-                continue 'turn;
-            }
-            break 'turn ("end_turn", Some(final_text), structured);
         }
         continued = 0;
 
@@ -714,6 +714,48 @@ pub async fn run_turn(
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
     finish(&rt, &s, &tmeta, reason, result, structured, true);
+}
+
+/// The agent has an answer. Returns how the turn ends with it, or `None` when it goes on.
+#[allow(clippy::too_many_arguments)]
+async fn answered(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    tmeta: &EventMeta,
+    cancel: &CancellationToken,
+    final_text: &str,
+    output_schema: &Option<Value>,
+    schema_retries: &mut u32,
+    held_back: &mut bool,
+    continued: &mut u32,
+) -> Option<(&'static str, Option<String>, Option<Value>)> {
+    // The user added something while this answer was being written: go on with that.
+    vet_input(rt, s, tmeta, cancel).await;
+    if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
+        return None;
+    }
+    let mut structured = None;
+    if let Some(schema) = output_schema {
+        match check_output(schema, final_text) {
+            Ok(v) => structured = Some(v),
+            Err(why) if *schema_retries < 2 => {
+                *schema_retries += 1;
+                s.queue(
+                    format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
+                    Provenance::System,
+                    None,
+                );
+                return None;
+            }
+            Err(why) => return Some(("error", Some(format!("The final answer did not match the output schema: {why}")), None)),
+        }
+    }
+    if stop_hooks(rt, s, tmeta, cancel, final_text, (*held_back, *continued)).await {
+        *continued += 1;
+        *held_back = true;
+        return None;
+    }
+    Some(("end_turn", Some(final_text.to_string()), structured))
 }
 
 /// Most times in a row that hooks can keep the agent going, as in Claude Code.
@@ -934,6 +976,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
     {
         let mut m = lock(&s.meta);
         m.unfinished &= reason == "shutdown";
+        m.answerable = false;
         m.crashes = 0;
     }
     s.save_notes();
@@ -1052,7 +1095,7 @@ async fn compact(
     clock.report(s, meta, CallPurpose::Compaction, chain.asked(), clock.at.elapsed(), None, &resp, cancel.is_cancelled());
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
-    crate::agents::charge(rt, &session, &resp.usage);
+    crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
     // It counts toward the session's budgets like any other call.
     let total = {
         let mut live = lock(&s.live);
@@ -1119,9 +1162,10 @@ fn recorded_as(s: &Session, tool: &str, input: &Value) -> String {
     signature(tool, &input)
 }
 
-/// Whether what a call gives to the tool leaves this computer, or may.
+/// Whether what a call gives to the tool leaves this computer, or may. A request for permission goes
+/// nowhere: what it is about must be judged, and refused or not, as the agent would do it.
 pub(crate) fn goes_outside(spec: &ToolSpec) -> bool {
-    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || spec.name != "core.shell" && !spec.capabilities.network.is_empty()
+    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || ![crate::outside_agents::PERMISSION, "core.shell"].contains(&spec.name.as_str()) && !spec.capabilities.network.is_empty()
 }
 
 /// Hide in the input what may not go out (MSK-5), or say why the call cannot be made. This is before
@@ -1345,7 +1389,7 @@ async fn handle_call(
                             let mut shown = input.clone();
                             for_model.json(&mut shown);
                             let req = ReviewRequest {
-                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
+                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::outside_agents::reviewer(rt, s)),
                                 user_requests: requests_for_review(rt, s).iter().map(|r| for_model.text(r).into_owned()).collect(),
                                 tool: spec.name.clone(),
                                 input: shown,
@@ -1372,7 +1416,7 @@ async fn handle_call(
                                     live.usage
                                 };
                                 let session = lock(&s.meta).clone();
-                                crate::agents::charge(rt, &session, &call);
+                                crate::agents::charge(rt, &session, &call, crate::agents::unpriced(&call));
                                 s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
                             }
                             review.verdict
@@ -1626,7 +1670,7 @@ pub(crate) async fn ask_user(
     // The log holds the question, so it must be on disk before a wait that can take days.
     let _ = s.log.sync();
     let elsewhere = async {
-        match rt.cfg.service {
+        match rt.cfg.service || rt.cfg.answers_elsewhere {
             true => crate::approvals::left(rt, &s.id, &request_id).await,
             false => std::future::pending().await,
         }
@@ -1705,7 +1749,7 @@ async fn client_call(
 const QUIET: Duration = Duration::from_millis(150);
 
 /// The next piece of a stream. When none comes for a moment, `show` gets what may be shown by then.
-async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stream<'_>, show: impl Fn(String)) -> Option<T> {
+async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stream, show: impl Fn(String)) -> Option<T> {
     if cleaner.waits() {
         match tokio::time::timeout(QUIET, from.recv()).await {
             Ok(piece) => return piece,

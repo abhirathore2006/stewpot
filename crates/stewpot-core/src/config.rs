@@ -557,6 +557,9 @@ pub struct ConfigFile {
     /// Plugin settings.
     #[serde(default)]
     pub plugins: crate::plugins::PluginsToml,
+    /// Other agents that may work here (ADP-13). In the user's and the administrator's config only.
+    #[serde(default)]
+    pub outside_agents: BTreeMap<String, crate::outside_agents::OutsideAgentToml>,
     /// Where telemetry goes. Not in a project's file.
     #[serde(default)]
     pub telemetry: TelemetryToml,
@@ -719,6 +722,8 @@ pub struct LoadedConfig {
     pub instruction_files: Vec<PathBuf>,
     /// Subagents.
     pub agents: BTreeMap<String, AgentDef>,
+    /// Other agents that may be started.
+    pub outside_agents: crate::outside_agents::Setup,
     /// Loaded items, for config/explain.
     pub items: Vec<ConfigItem>,
     /// Skipped items and why.
@@ -895,6 +900,10 @@ impl Loader<'_> {
         }
         crate::plugins::finish_load(&mut out, sources, self.data_dir, self.env);
         self.admin.hold_loaded(&mut out);
+        // Where the model is locked, no other one may work here either.
+        if !self.admin.locked("model") {
+            crate::outside_agents::subagents(&mut out);
+        }
         out
     }
 
@@ -1130,6 +1139,22 @@ impl Loader<'_> {
         for (name, a) in cfg.agents {
             out.items.push(item("subagent", &name, origin, None));
             out.agents.insert(name, a);
+        }
+        if weak {
+            for (name, a) in cfg.outside_agents {
+                // It can do without one, but not bring one, nor change how one is started.
+                match a.enabled {
+                    Some(false) => drop(out.outside_agents.agents.remove(&name)),
+                    _ => out.skipped.push(item("outside_agent", &name, origin, Some("project config cannot say which other agents may be started".into()))),
+                }
+            }
+        } else {
+            for (name, made) in crate::outside_agents::collect(&mut out.outside_agents, cfg.outside_agents, &self.env.home, layer == policy::Layer::System) {
+                match made {
+                    Ok(()) => out.items.push(item("outside_agent", &name, origin, None)),
+                    Err(why) => out.skipped.push(item("outside_agent", &name, origin, Some(why))),
+                }
+            }
         }
         crate::declarative::collect(out, cfg.tools, origin, weak);
         out.disabled_skills.extend(cfg.skills.disabled);
@@ -1474,6 +1499,27 @@ mod tests {
         let out = Loader { admin: &admin, ..l }.load(&[]);
         assert_eq!((out.flags.len(), out.locked_flags.as_slice()), (1, &["tools.code_mode".to_string()][..]));
         assert_eq!(l.load(&[ConfigSource::User]).deny.len(), 2, "once, not twice");
+    }
+
+    /// Other agents are held like every setting, and a locked model leaves no way around it by one.
+    #[test]
+    fn outside_agents_can_be_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("system.toml");
+        std::fs::write(dir.path().join("config.toml"), "[outside_agents.mine]\ncommand = \"true\"\n").unwrap();
+        let e = env(dir.path());
+        let ours = "[outside_agents.ours]\ncommand = \"true\"\n";
+        for (admin, agents, subagents) in [
+            (ours.to_string(), &["mine", "ours"][..], &["mine", "ours"][..]),
+            (format!("{ours}[admin]\nlocked = [\"outside_agents\"]\n"), &["ours"], &["ours"]),
+            ("[admin]\nlocked = [\"outside_agents.mine\"]\n".into(), &[], &[]),
+            (format!("model = \"x/y\"\n{ours}[admin]\nlocked = [\"model\"]\n"), &["mine", "ours"], &[]),
+        ] {
+            std::fs::write(&system, &admin).unwrap();
+            let out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(&[ConfigSource::User]);
+            assert_eq!(out.outside_agents.agents.keys().collect::<Vec<_>>(), agents, "{admin}");
+            assert_eq!(out.agents.keys().collect::<Vec<_>>(), subagents, "{admin}");
+        }
     }
 
     /// What each file brings, and a plugin, which has no file that could be held.

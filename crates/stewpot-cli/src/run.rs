@@ -486,7 +486,7 @@ impl Client {
             *at_line_start = true;
         }
         let from = clean(server.as_deref().unwrap_or("A tool"));
-        eprintln!("{} {}", self.term.ember("?"), self.term.ember(&format!("The MCP server {from} asks you")));
+        eprintln!("{} {}", self.term.ember("?"), self.term.ember(&asks(&from)));
         eprintln!("  {}", reveal(question).replace('\n', "\n  "));
         let mut answer = json!({"session_id": e.session_id, "request_id": request_id, "action": "cancel"});
         if !std::io::stdin().is_terminal() {
@@ -1039,4 +1039,12 @@ pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, w
     println!("effect    {}", r["effect"].as_str().unwrap_or(""));
     println!("reason    {}", r["reason"].as_str().unwrap_or(""));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Says who asks a question.
+pub(crate) fn asks(from: &str) -> String {
+    match from.strip_prefix("outside/") {
+        Some(agent) => format!("The outside agent {agent} asks you"),
+        None => format!("The MCP server {from} asks you"),
+    }
 }

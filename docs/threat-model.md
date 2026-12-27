@@ -28,6 +28,9 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Client-side tool results, hook output | **Untrusted data** (CSEC-13) | Labelled before the model sees them. |
 | Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
 | Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
+| Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
+| Outside agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
+| Remote agents (A2A) | **Untrusted** | On computers the user chose to send tasks to. Nothing holds them; they can do nothing here, and all they say, their card included, is data. |
 | Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
 
 ## Trust boundaries
@@ -129,6 +132,39 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Repeated calls or runaway loops | Step, token, cost, wall-clock and turn budgets; an agent that repeats calls, errors or edits without progress is told so and then stopped; pause after 3 rejections in a row. |
 | Secrets echoed in output | Known secret values are hidden in tool output before it is logged or sent to the model, and in what a client sees live: command output, the model's text and reasoning, tool input, file changes, errors and what subagents say. A value spread over any number of pieces is still hidden, as the stream keeps back what may be the start of one; when it pauses for 150 ms, at most four such characters are shown. SEC-2 |
 
+### Outside agents
+
+| Threat | Mitigation |
+|---|---|
+| An outside agent does something without asking | Nothing can check it beforehand, and people are told so. It runs in the sandbox with a clean environment and a home of its own, reaches only named hosts, and works in its own copy of the project. Without an enforcing sandbox it does not start, unless the user turned that off for this one agent. ADP-12 |
+| A program in the project takes the place of a known agent, and with it the folders and key meant for that one | Programs are looked up without the folders of the project, its copies and the scratchpad, by name and by where links lead; a path must be written out, and for a known agent must not lead there. NET-4 |
+| An outside agent is a way around the organisation's lists | It is held to `[network]` by the proxy of the sandbox, and does not start where nothing can hold it; requests to a remote one are judged by name and address. In `[approved]` it is a model like any other. NET-3, NET-4 |
+| It asks for one thing and means another | A command in the input counts as a command whatever the agent calls it; what it does not say is taken for destructive; files and hosts are shown before its own words. An allowed request does not widen the sandbox. Requests it could only have granted for good are refused without asking. ADP-12 |
+| A project, plugin or model adds an agent, or loosens one | Only the configuration of the user and the administrator is read for it. The leader's model cannot take the own copy away. ADP-13 |
+| Stewpot becomes a way to another program's sign-in | Stewpot reads none and starts none. A known agent gets only its own folder; entries that need an API key keep the maker's sign-in folder closed, also against a grant, and refuse variables that carry a sign-in. The host allowlist limits where a stolen one could go. ADP-14 |
+| It gets around masking and guardrails | They hold for all that passes through Stewpot, both ways, and nothing of an answer is shown before a guardrail that can change it has looked. What it does by itself they do not see: only the sandbox and its own copy limit that, and the documentation says so. |
+| It changes its own settings, which count when the user starts it without Stewpot | For Codex they are read-only in the sandbox. Where the system cannot close a file that does not exist yet (Linux), the user is told when one appears. For agents of the user's own, the folders named in `write` are open. |
+| It hangs, floods or crashes | Limits on message size, messages, text, calls and open requests; time limits for start, silence and stopping; memory and processes as for a command. It is ended with all it started, and only its own turn fails. |
+| Agents start each other without end | At most three deep, counted across programs through a variable. A program that drops it is still in the sandbox, where Stewpot's folder is closed. |
+| A second run, a measurement or a fork makes it act again | Those sessions have no outside agents, and one that is the work of an outside agent cannot be used for them. |
+
+| A remote agent is used to carry things out | Each message is checked as the tool `outside.send` with its host, and shown to the user. After text from outside, or when other agents wrote the words, a person decides whatever rule there is. ID of the session, names and folders are not sent. What the user or an allowed agent writes into a task does go out. ADP-5 |
+| Its card or a redirect leads the task or key elsewhere | Only the server the user named gets them; redirects are not followed, and internal addresses need `allow_internal`, judged by the address the connection goes to. A signature counts only with a key the user gave. |
+| A remote agent asks for a password, or pretends to be Stewpot | Its question is shown under its name as text without control characters, at most ten in a turn. The user can still be talked into something. |
+| A remote agent goes on after it was stopped | It is told to cancel. Nothing more can be done from here, and the documentation says so. |
+
+### Programs that use Stewpot over MCP
+
+| Threat | Mitigation |
+|---|---|
+| A program allows what its own session asks for | No tool answers a request, and its client in the engine lacks the right, whatever its token says. It is told that the user must decide, and where. Over MCP nothing is asked back that the program could answer itself. CSEC-8 |
+| Its words pass for those of the user | Sessions it starts count as having read outside text from the start, so risky calls are strict. A message to another session or agent, and a task on the list, are marked as a program's. SEC-5 |
+| It reads or stops what is not its business | Only sessions, agents and tasks of the folders the user named, with links resolved. Only sessions that a program started can be stopped or gone on with. A session elsewhere looks as if there were none. |
+| It gets a looser mode, other settings or a costlier model | There are no such arguments; unknown ones are refused. The mode and model are the user's, `dangerous` is not possible, and an allow rule cannot be passed. |
+| Programs and agents start each other without end | The depth is passed on in a variable or a header and the fourth level refused. A program that drops it still meets the limit of sessions at work. |
+| It floods the server | Limits on the length of messages, requests at a time and sessions at work; over HTTP also the rate limit. A broken message ends only its own request, one without an end the connection. |
+| An answer to a request is forged through the shared store | Only an engine of the same user writes there, for a client with that right; sandboxed commands cannot reach the store. A program that runs as the user without a sandbox can do all the user can. That is not guarded against. |
+
 ### Tools and the OS
 
 | Threat | Mitigation |
@@ -185,7 +221,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A client deletes the history of a session it should not touch | `session/delete` needs `manage_config` and hides sessions of other owners or outside the token's sessions. It refuses while the session or a subagent of it works, while another process has it open, and for the session an agent lives in. Editors get it only with `stewpot acp --allow-delete`; without that it is neither advertised nor accepted. The audit record of a deleted session goes with it. |
 | An editor picks a mode or model the operator did not mean to offer | The ACP mode option has no dangerous mode, and the model option holds only the session's own model and those given with `--offer-model`. |
 | A remote A2A caller names an address for task updates, to reach inside the network or to learn what is there | Off unless the operator starts the service with `--a2a-push`. Only https addresses on the internet are used, judged by the address the connection really goes to; redirects are not followed; internal ones need `--a2a-push-internal`. A refusal does not say why. Credentials must be printable text, stay in memory, and are never shown again or logged. Tries, configurations per task and in all are limited. Updates and streams end within about a second when the token is revoked or expires. The caller learns nothing it could not read with its token. |
-| Adapter HTTP endpoints (A2A, AG-UI) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
+| Adapter HTTP endpoints (A2A, AG-UI, MCP) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
 
 ## Known holes and limits
 
@@ -241,7 +277,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **A stand-in can be linked and tested.** The same value has the same stand-in in every session on a computer. An agent that guesses a value can write it to a file, read it and compare. For what can be guessed, `hide` is the better choice.
 - **Guardrails check text.** Words and patterns miss what is phrased another way, encoded or split over fields, and a model that checks can be fooled. They do not replace deny rules and the sandbox. When a person is asked about a text, the text is in the log.
 - **Commands work with the real values.** Masking changes what is read and shown. A command an agent writes can still send a file with a password out, within what the policy and the sandbox allow. Hooks on this computer get calls as the agent made them. Checkpoints and own copies hold files as they were, and logs from before masking keep what is in them.
-- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported.
+- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported. The client sides of ACP and A2A have met made-up agents only.
 - **The desktop app is as safe as the web view of the system**, which gets its fixes with the system's updates. Its sign-in is a cookie in that web view's folder, readable by the user's other programs. Builds are not signed by a developer.
 - **Releases (CSEC-16)** are prepared but there is none. Archives come with checksums and a bill of materials; the signed record of who built them is off until the owner publishes, and nothing is signed with an Apple certificate. `install.sh` finds a damaged archive, not a forged one.
 - **An installed service trusts its place.** launchd or systemd starts whatever is at the path of the program. Whoever can write there, or to the service's file, runs as you at the next start; that is anyone who can already run programs as you. Agents in the sandbox cannot.

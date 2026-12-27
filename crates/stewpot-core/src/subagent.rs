@@ -33,7 +33,8 @@ pub struct AgentTool;
 
 /// How deep a session is in a subagent tree: 0 for a top-level session.
 pub fn depth(rt: &Runtime, meta: &SessionMeta) -> usize {
-    let mut d = 0;
+    // What a session starts has its parameters, so this holds below it too.
+    let mut d = rt.cfg.depth.max(meta.params.depth as usize);
     let mut parent = meta.parent.clone();
     while let Some(p) = parent {
         if p.kind != ParentKind::Subagent || d > MAX_DEPTH + 1 {
@@ -67,7 +68,14 @@ struct Child {
 
 /// Whether a subagent works in an own copy: the call decides, then its configuration (SUB-5).
 pub(crate) fn wants_copy(s: &Session, input: &Value) -> bool {
-    let configured = || input["agent"].as_str().and_then(|a| s.cfg.agents.get(a)).is_some_and(|a| a.own_copy);
+    let def = input["agent"].as_str().and_then(|a| s.cfg.agents.get(a));
+    // Nobody sees what an outside agent does before it happens, so only the user lets it work in the
+    // project itself (ADP-12).
+    let outside = def.and_then(|d| d.model.as_deref()).and_then(crate::outside_agents::name_in).and_then(|n| s.cfg.outside_agents.agents.get(n));
+    if outside.is_some_and(|a| a.own_copy) {
+        return true;
+    }
+    let configured = || def.is_some_and(|a| a.own_copy);
     input["own_copy"].as_bool().unwrap_or_else(configured)
 }
 
@@ -115,7 +123,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         .filter(|(_, spec)| spec.kind != ToolKind::Client)
         .filter(|(name, spec)| match &def {
             Some(d) if d.tools.is_empty() => spec.capabilities.effect == Effect::ReadOnly,
-            Some(d) => d.tools.iter().any(|t| t == name),
+            Some(d) => d.tools.iter().any(|t| t == name || t == "*"),
             None => true,
         })
         .map(|(n, _)| n.clone())
@@ -157,12 +165,14 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         closed: false,
         scratch: None,
         unfinished: false,
+        answerable: false,
         crashes: 0,
         last_seq: 0,
         // Without an own one, it works where its parent does.
         copy: place.clone().or(pmeta.copy),
         replay: None,
         untrusted: vec![],
+        outside: None,
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;

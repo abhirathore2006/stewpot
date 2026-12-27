@@ -262,6 +262,21 @@ pub fn guarded(url: &str, allow_internal: bool, timeout: Duration) -> Result<(Ur
     Ok((url, client))
 }
 
+/// As [`guarded`], for an answer that may go on for long: `quiet` is how long nothing may come.
+pub fn guarded_long(url: &str, allow_internal: bool, quiet: Duration) -> Result<(Url, reqwest::Client), String> {
+    let (url, rule) = Rule::of(url, allow_internal)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(Guard(rule)))
+        .connect_timeout(quiet.min(Duration::from_secs(15)))
+        .read_timeout(quiet)
+        .user_agent("Stewpot")
+        .build()
+        .map_err(|e| cause(&e))?;
+    Ok((url, client))
+}
+
 /// A client for one streamed request over TLS, which connects only where the rule allows. HTTP/1.1
 /// only, so that what is sent is what was checked. `ca_pem` are certificate authorities to trust
 /// besides the public ones.

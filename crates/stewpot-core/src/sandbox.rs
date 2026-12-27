@@ -346,7 +346,7 @@ fn whole(cut: &mut Vec<u8>, bytes: &[u8]) -> String {
 /// Wait until nothing is left of a group that was ended, for half a second at most. The system ends
 /// programs a moment after it is told to, and one that was just being started may not have heard of it.
 #[cfg(unix)]
-async fn gone(pid: u32) {
+pub async fn gone(pid: u32) {
     let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else { return };
     for _ in 0..100 {
         // SAFETY: libc::kill has no memory-safety preconditions.
@@ -357,8 +357,9 @@ async fn gone(pid: u32) {
     }
 }
 
+/// There are no groups to wait for.
 #[cfg(not(unix))]
-async fn gone(_: u32) {}
+pub async fn gone(_: u32) {}
 
 /// Kills a process and all it started when dropped.
 struct Group(u32);

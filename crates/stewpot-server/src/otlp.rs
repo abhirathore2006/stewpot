@@ -640,6 +640,14 @@ impl Otlp {
             return;
         }
         let mut a = known(a);
+        // Which program of somebody else, or agent elsewhere, did or asked for it. What it says is content.
+        let model = match &e.kind {
+            EventKind::SessionStarted { model, .. } => Some(model),
+            _ => st.sessions.get(&e.session_id).map(|s| &s.model),
+        };
+        if let Some(name) = model.and_then(|m| stewpot_core::outside_agents::name_in(m)) {
+            a.insert("stewpot.outside.agent".into(), json!(name));
+        }
         a.insert("gen_ai.conversation.id".into(), json!(e.session_id));
         // Where to find it in the log of the session, which has all of it and its hash.
         a.insert("stewpot.event.seq".into(), json!(e.seq));
@@ -1148,6 +1156,17 @@ mod tests {
                 o.record(&e);
             }
         };
+        let outside = |o: &Otlp| {
+            for (n, (call, kind)) in [
+                (None, json!({"type": "session.started", "model": "outside/codex", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [], "budgets": {}})),
+                (None, json!({"type": "config.changed", "what": "outside agent codex started (ACP), SECRET-HOW", "origin": "config"})),
+                (Some("o1"), json!({"type": "tool.requested", "tool": "outside.permission", "input": {"title": "SECRET-TITLE", "input": {"command": "SECRET-COMMAND"}}, "client_side": false})),
+                (Some("o1"), json!({"type": "policy.decided", "tool": "outside.permission", "decision": "needs_user", "source": "static_check", "reason": "SECRET-REASON", "mode": "manual", "effect": "destructive", "dangerous": false})),
+                (Some("o1"), json!({"type": "approval.requested", "request_id": "r1", "tool": "outside.permission", "summary": "SECRET-SUMMARY", "reason": "SECRET-REASON", "input": {"title": "SECRET-TITLE"}, "timeout_ms": 1000})),
+            ].into_iter().enumerate() {
+                o.record(&event("theirs", "t1", call, 970 + n as u32, kind));
+            }
+        };
         // Nobody who has telemetry today gets something new.
         let (to, got) = collector(Some("200 OK")).await;
         let o = Otlp::start(to, Arc::new(EnvSecrets::new()), vec![]);
@@ -1163,6 +1182,7 @@ mod tests {
             let o = Otlp::start(to, Arc::new(EnvSecrets::new()), vec![]);
             play(&o);
             more(&o);
+            outside(&o);
             o.flush().await;
             let (all, spans) = (records(&got), spans(&got));
             let named = |n: &str| all.iter().find(|r| r["eventName"] == n).unwrap_or_else(|| panic!("no record {n}"));
@@ -1177,6 +1197,11 @@ mod tests {
             let list = |v: &str| json!({"arrayValue": {"values": [{"stringValue": v}]}});
             assert_eq!((&guard["severityText"], attr(guard, "stewpot.guardrail.name"), attr(guard, "stewpot.guardrail.outcome")), (&json!("WARN"), &list("strict"), &list("refused")));
             assert_eq!(attr(named("stewpot.sensitive.found"), "stewpot.sensitive.count"), &json!({"intValue": "2"}));
+            // Whatever an outside agent does or asks for says which one it was, and nobody else's does.
+            let theirs: Vec<_> = all.iter().filter(|r| *attr(r, "gen_ai.conversation.id") == json!({"stringValue": "theirs"})).collect();
+            assert_eq!(theirs.len(), 4, "{theirs:?}");
+            assert!(theirs.iter().all(|r| *attr(r, "stewpot.outside.agent") == json!({"stringValue": "codex"})));
+            assert!(attr(policy, "stewpot.outside.agent").is_null());
             let text = Value::Array(all.clone()).to_string();
             assert_eq!(text.contains("SECRET-"), content, "{text}");
             assert_eq!(text.contains("SECRET-HOST") && text.contains("SECRET-REASON") && text.contains("SECRET-ITEM"), content);

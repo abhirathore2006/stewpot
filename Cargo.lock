@@ -2150,6 +2150,7 @@ name = "stewpot-adapters"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "http-body-util",
@@ -2157,11 +2158,15 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "stewpot-auth",
  "stewpot-core",
+ "stewpot-mcp",
+ "stewpot-net",
  "stewpot-protocol",
+ "stewpot-sandbox",
  "stewpot-server",
  "tempfile",
  "thiserror 2.0.24",
@@ -2196,6 +2201,7 @@ name = "stewpot-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "clap",
  "crossterm",

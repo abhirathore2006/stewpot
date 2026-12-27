@@ -46,13 +46,15 @@ administrator blocks names and has no `only` list: nobody could say which name i
 | Credentials for commands | Before a key is added |
 | Model providers, and signing in to them | Each request |
 | Remote MCP servers, and signing in to them | Each request |
+| [Outside agents](outside-agents.md) on this computer | Through the proxy of the sandbox. Neither the hosts Stewpot knows an agent needs nor `sandbox.network` opens what a list closes |
+| Outside agents on other computers (A2A) | Each request |
 | Webhooks and other notices, Web Push, answers to A2A callers | Each request |
 | Telemetry | Each request |
 | Storage in a database or a bucket | Each connection |
 | `--remote` and `stewpot connect` | Each connection |
 
-If the administrator set a list, commands, hooks and local servers run only in a sandbox, since nothing else can hold them to it.
-Without one they do not start, and `sandbox = { off = true }` for a server or hook does not count.
+If the administrator set a list, commands, hooks, local servers and outside agents run only in a sandbox, since nothing else can
+hold them to it. Without one they do not start, and `sandbox = { off = true }` for a server, hook or agent does not count.
 
 ## What has to stay reachable
 
@@ -91,6 +93,11 @@ mcp_servers = [
 
 A list that is missing allows everything, an empty one nothing. A model is checked when a session starts or changes to it and
 again at each request, which covers subagents, reviewers, summaries and fallbacks.
+
+An [outside agent](outside-agents.md) counts as the model `outside/NAME` of the provider `outside`. So a list that does not name it
+closes it, also as a subagent and for a session from before: add `"outside"` to `providers`, and `"outside/codex"` or `"outside/*"`
+to `models`. That says which entry may be used, by its name, and nothing about its program or the models it asks. To decide
+those as well, write the entry into the administrator's file, where no user can change it.
 
 A server is compared by its address, or its command with the arguments. One that is not approved is left out, and the session says
 so. Those in the administrator's own `[mcp_servers]` need no entry. What users, projects, plugins and clients bring along cannot

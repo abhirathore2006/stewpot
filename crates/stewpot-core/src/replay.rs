@@ -326,6 +326,8 @@ pub(crate) fn contain(cfg: &mut LoadedConfig) {
     cfg.network.clear();
     cfg.write_roots.clear();
     cfg.fallback_models.clear();
+    cfg.outside_agents = Default::default();
+    cfg.agents.retain(|_, a| a.model.as_deref().and_then(crate::outside_agents::name_in).is_none());
 }
 
 /// The mode of a replay, and whether the copy itself is the permission for what runs in it.

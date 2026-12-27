@@ -53,7 +53,7 @@ fn names(v: &Value) -> String {
 }
 
 /// Settings that every file adds to.
-const ADDED: [&str; 15] = ["masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+const ADDED: [&str; 16] = ["masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "outside_agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
 
 /// Look at the files as a session in `env.workspace` would.
 pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
@@ -154,7 +154,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             };
             let mine = *who == "administrator" || !admin.locked(key);
             // A project has no say in these.
-            let counts = *who != "project" || !key.starts_with("sandbox") && !key.starts_with("network");
+            let counts = *who != "project" || !key.starts_with("sandbox") && !key.starts_with("network") && key != "outside_agents";
             if !list.is_empty() && mine && counts {
                 push(key, Some(list), who);
             }

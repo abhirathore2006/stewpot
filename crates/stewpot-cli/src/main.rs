@@ -18,6 +18,7 @@ mod masking;
 mod untrusted;
 mod network;
 mod notices;
+mod outside;
 mod remote;
 mod replay;
 mod copies;
@@ -200,6 +201,12 @@ enum Cmd {
     Mcp {
         #[command(subcommand)]
         cmd: mcp::McpCmd,
+    },
+    /// List other agents that Stewpot can give work to, such as Codex, and what holds them.
+    Outside {
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Send traces and metrics to an OpenTelemetry collector of yours. Off until you turn it on.
     Telemetry {
@@ -482,7 +489,10 @@ struct ServiceArgs {
     /// Serve the AG-UI adapter (token required).
     #[arg(long)]
     ag_ui: bool,
-    /// Address for the A2A and AG-UI adapters.
+    /// Be an MCP server at /mcp, so that other programs can give work (token required).
+    #[arg(long)]
+    mcp: bool,
+    /// Address for the A2A and AG-UI adapters and the MCP server.
     #[arg(long, default_value = "127.0.0.1:7342")]
     adapter_bind: std::net::SocketAddr,
     /// Workspace for sessions the adapters create.
@@ -864,6 +874,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             mcp::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Outside { json } => {
+            outside::list(&common, json).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Telemetry { cmd } => {
             telemetry::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
@@ -1055,16 +1069,16 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         eprintln!("web app on {}; sign a browser in with: stewpot web login", server.url());
         tasks.spawn(server.run());
     }
-    if a.a2a || a.ag_ui {
+    if a.a2a || a.ag_ui || a.mcp {
         let workspace = match a.workspace {
             Some(w) => std::path::absolute(w)?,
-            None => bail!("--a2a and --ag-ui need --workspace: remote callers cannot choose one"),
+            None => bail!("--a2a, --ag-ui and --mcp need --workspace: remote callers cannot choose one"),
         };
         let http = stewpot_adapters::HttpAdapterConfig {
             bind: a.adapter_bind,
             tls,
             session: stewpot_adapters::SessionDefaults {
-                workspace: Some(workspace),
+                workspace: Some(workspace.clone()),
                 mode: a.mode,
                 acknowledge_no_sandbox: a.acknowledge_no_sandbox,
                 ..Default::default()
@@ -1075,6 +1089,12 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
                     sender: std::sync::Arc::new(stewpot_server::HttpWebhooks::default()),
                     allow_internal: a.a2a_push_internal,
                 }),
+                ..Default::default()
+            }),
+            mcp: a.mcp.then(|| stewpot_adapters::McpServeOptions {
+                folders: vec![workspace.clone()],
+                mode: a.mode,
+                acknowledge_no_sandbox: a.acknowledge_no_sandbox,
                 ..Default::default()
             }),
             ag_ui: a.ag_ui.then(|| stewpot_adapters::AgUiOptions { operator_enabled: true, ..Default::default() }),

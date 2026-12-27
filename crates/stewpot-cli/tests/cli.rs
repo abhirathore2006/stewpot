@@ -850,6 +850,55 @@ fn text_from_outside_makes_a_run_stricter() {
     assert!(f.ws().join("second").exists(), "{said}");
 }
 
+/// Another program gives work over MCP; the user sees and answers its request from elsewhere.
+#[test]
+fn a_program_gives_work_and_the_user_allows_it() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "x.txt", "new_string": "x"}}]},
+        {"text": "Written."}
+    ]}));
+    // Where programs without a project start it, it does not open everything.
+    let out = f.cmd().args(["mcp", "serve"]).current_dir("/").stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--folder"));
+
+    let mut child = f.cmd().args(["mcp", "serve"]).current_dir(f.ws()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let mut from = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut call = |name: &str, args: Value| -> Value {
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+        writeln!(to, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}})).unwrap();
+        let v: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
+        v["result"]["structuredContent"].clone()
+    };
+    let v = call("start", json!({"task": "Write x"}));
+    assert_eq!(v["state"], "waits_for_permission", "{v}");
+    let out = f.cmd().args(["approvals", "list", "--json"]).output().unwrap();
+    let open: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((open.as_array().unwrap().len(), &open[0]["session_id"]), (1, &v["session"]), "{open}");
+
+    let mut user = f.cmd().args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut say = user.stdin.take().unwrap();
+    let mut heard = BufReader::new(user.stdout.take().unwrap()).lines();
+    for (i, (method, params)) in [
+        ("initialize", json!({"protocol_version": "0.1", "client": {"name": "t", "version": "0"}})),
+        ("approval/respond", json!({"session_id": v["session"], "request_id": open[0]["request_id"], "decision": "allow_once"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        writeln!(say, "{}", json!({"jsonrpc": "2.0", "id": i, "method": method, "params": params})).unwrap();
+        let r = heard.by_ref().map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap()).find(|r| r["id"] == i).unwrap();
+        assert!(r.get("error").is_none(), "{r}");
+    }
+    let v = call("follow", json!({"session": v["session"]}));
+    assert_eq!((v["state"].as_str(), v["answer"].as_str()), (Some("done"), Some("Written.")), "{v}");
+    assert!(v["changed_files"][0].as_str().unwrap().ends_with("ws/x.txt") && f.ws().join("x.txt").exists(), "{v}");
+    drop(to);
+    assert!(child.wait().unwrap().success());
+    drop(say);
+    user.wait().unwrap();
+}
+
 /// `stewpot masking` shows, tries and writes the rules (MSK-3, MSK-6).
 #[test]
 fn guardrails_are_shown_tried_and_turned_on() {

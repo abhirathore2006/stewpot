@@ -60,7 +60,8 @@ fn open_in(meta: &SessionMeta, events: Vec<Event>) -> Vec<ApprovalInfo> {
     open.into_iter().map(|(_, a)| a).filter(in_time).collect()
 }
 
-/// Open requests of a session that the service runs in another process.
+/// Open requests of a session that another process runs and takes answers for: the service, or one
+/// that works for a program.
 fn elsewhere(rt: &Runtime, meta: &SessionMeta) -> Vec<ApprovalInfo> {
     if !running(rt, meta) {
         return vec![];
@@ -74,8 +75,7 @@ fn elsewhere(rt: &Runtime, meta: &SessionMeta) -> Vec<ApprovalInfo> {
 
 /// Whether a session that is not open here has a turn that did not end.
 fn running(rt: &Runtime, meta: &SessionMeta) -> bool {
-    // Only the service marks its turns as unfinished.
-    meta.unfinished && !meta.closed && rt.live(&meta.session_id).is_none()
+    (meta.unfinished || meta.answerable) && !meta.closed && rt.live(&meta.session_id).is_none()
 }
 
 /// Whether the service runs it. Nobody has the log when that was killed, and then nobody would take

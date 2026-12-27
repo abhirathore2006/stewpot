@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod acp_schema;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -54,6 +56,10 @@ pub struct Env {
 }
 
 pub fn env(model: Arc<Scripted>) -> Env {
+    env_with(model, |_| {})
+}
+
+pub fn env_with(model: Arc<Scripted>, change: impl FnOnce(&mut EngineConfig)) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -69,6 +75,7 @@ pub fn env(model: Arc<Scripted>) -> Env {
     cfg.providers = reg;
     cfg.approval_timeout = Duration::from_secs(10);
     cfg.extra_tools = vec![Arc::new(Asks)];
+    change(&mut cfg);
     let data = cfg.data_dir.clone();
     let engine = Engine::new(cfg).unwrap();
     Env { engine, ws, data, dir }

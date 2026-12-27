@@ -359,6 +359,9 @@ class _BoardAddParamsOptional(TypedDict, total=False):
     #: What the agent needs to know.
     details: str
 
+    #: A program wrote it, not the user. Agents then treat it as text from outside.
+    from_program: bool
+
 
 class BoardAddParams(_BoardAddParamsOptional):
     """`board/add` parameters."""
@@ -2762,6 +2765,56 @@ Origin = Literal[
 ]
 
 
+class _OutsideAgentInfoOptional(TypedDict, total=False):
+    #: What to know before using it.
+    note: Optional[str]
+
+    #: Why it would not start now, as far as that can be told without starting it.
+    problem: Optional[str]
+
+
+class OutsideAgentInfo(_OutsideAgentInfoOptional):
+    """An outside agent in the configuration, or one that Stewpot knows how to start."""
+
+    #: Name. The model of its sessions is `outside/` and this.
+    name: str
+
+    #: What it is.
+    description: str
+
+    #: What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.
+    protocol: str
+
+    #: The user or the administrator set it up, so it can be started.
+    enabled: bool
+
+    #: It runs in Stewpot's sandbox. Never one on another computer.
+    sandboxed: bool
+
+    #: Works in an own copy of the project.
+    own_copy: bool
+
+    #: Hosts it may contact.
+    network: List[str]
+
+    #: Folders outside the project that it may read and change.
+    write: List[str]
+
+
+class OutsideAgentRef(TypedDict):
+    """Which outside agent works in a session, and what holds it."""
+
+    #: Its name in the configuration.
+    name: str
+
+    #: What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.
+    protocol: str
+
+    #: It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
+    #: what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
+    sandboxed: bool
+
+
 # How text from outside came into a session (SEC-5).
 OutsideKind = Literal[
     "command",  # Output of a command that reached the network, or may have.
@@ -2776,7 +2829,15 @@ OutsideKind = Literal[
     "file",  # A file changed by a session that had read outside text.
     "session",  # Another session that had read outside text.
     "schedule",  # A schedule that was set up by a session that had read outside text.
+    "agent",  # All that an outside agent says and reports.
 ]
+
+
+class OutsideListResult(TypedDict):
+    """`outside/list` result."""
+
+    #: Those in the user's and the administrator's configuration first, then the others Stewpot knows.
+    agents: List[OutsideAgentInfo]
 
 
 class OutsideSource(TypedDict):
@@ -3442,6 +3503,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Extra deny rules.
     deny: List[RuleSpec]
 
+    #: How many agents called each other before this session. Counts like nesting of subagents, so
+    #: that agents cannot start each other without an end.
+    depth: int
+
     #: Flag settings (SDK session option).
     flags: List[FlagSetting]
 
@@ -3538,6 +3603,9 @@ class _SessionInfoOptional(TypedDict, total=False):
 
     #: Optional human-readable name (SID-12).
     name: Optional[str]
+
+    #: The program that does the work of this session, when that is not a model but another agent (ADP-11).
+    outside: Optional[OutsideAgentRef]
 
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
@@ -4280,6 +4348,7 @@ METHODS: Dict[str, MethodSpec] = {
     "notice/set": MethodSpec("NoticeSetParams", "NoticeSetResult", "administer"),
     "notice/test": MethodSpec("Empty", "Empty", "administer"),
     "notice/watching": MethodSpec("NoticeWatchingParams", "Empty", "read_events"),
+    "outside/list": MethodSpec("Empty", "OutsideListResult", "read_events"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
@@ -4548,6 +4617,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["notice/watching"], params: Optional[NoticeWatchingParams] = None
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["outside/list"], params: Optional[Empty] = None
+    ) -> OutsideListResult: ...
 
     @overload
     async def request(

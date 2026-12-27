@@ -293,8 +293,18 @@ fn spent(rt: &Runtime, r: &Record) -> Usage {
     spend(rt, r).map(|s| s.usage).unwrap_or_default()
 }
 
-/// Add one model call to today's use of the session's agent.
-pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage) {
+/// Whether the session's agent has a daily limit on tokens or cost.
+pub(crate) fn has_daily_limit(rt: &Runtime, meta: &SessionMeta) -> bool {
+    agent_of(rt, meta).and_then(|r| r.spec.daily).is_some_and(|b| b.max_tokens.is_some() || b.max_cost_usd.is_some())
+}
+
+/// A call that used tokens at a price nobody knows.
+pub(crate) fn unpriced(call: &Usage) -> bool {
+    call.cost_usd.is_none() && call.total_tokens() > 0
+}
+
+/// Add one model call to today's use of the session's agent. `unpriced`: nobody knows what it cost.
+pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage, unpriced: bool) {
     let Some(r) = agent_of(rt, meta) else { return };
     let saved = store::wait_lock(&*rt.store, "spend").and_then(|_g| {
         let mut l: Ledger = store::read_json(&*rt.store, SPEND)?;
@@ -302,7 +312,7 @@ pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage) {
         l.retain(|_, s| s.day == day);
         let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false });
         s.usage.add(call);
-        s.unpriced |= call.cost_usd.is_none() && call.total_tokens() > 0;
+        s.unpriced |= unpriced;
         store::put_json(&*rt.store, SPEND, &l)
     });
     if let Err(e) = saved {

@@ -64,7 +64,7 @@ limited = ["mode", "storage.scratch_max"]
 
 - **A default** counts until a user, an option or a client chooses otherwise.
 - **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `tools`,
-  `agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
+  `agents`, `outside_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
   `sandbox.allow` it covers what a server or hook says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
@@ -114,7 +114,7 @@ these checks. Only the management of the device, which decides what may run, and
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,
 the mode and what happens after text from outside, it can only choose stricter ones. It cannot choose the model, the reviewer,
-the storage, telemetry or notices, nor widen the sandbox. `stewpot config show` lists what was left out.
+the storage, telemetry or notices, nor widen the sandbox or add [outside agents](outside-agents.md). `stewpot config show` lists what was left out.
 
 It can add allow rules, hooks, MCP servers, tools and subagents of its own, which is why nothing counts before you trust the
 folder. An administrator who does not want that locks `allow`, `hooks` and `mcp_servers`.

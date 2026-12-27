@@ -295,6 +295,10 @@ pub struct SessionCreateParams {
     /// then counts as having read outside text from its start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_input: bool,
+    /// How many agents called each other before this session. Counts like nesting of subagents, so
+    /// that agents cannot start each other without an end.
+    #[serde(default, skip_serializing_if = "no_depth")]
+    pub depth: u32,
     /// The user's own guidance for the reviewer, added to any from configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_guidance: Option<String>,
@@ -869,6 +873,10 @@ pub struct EventsSubscribeParams {
     /// First sequence number to send; 1 replays everything.
     #[serde(default = "one")]
     pub from_seq: u64,
+}
+
+fn no_depth(d: &u32) -> bool {
+    *d == 0
 }
 
 fn one() -> u64 {
@@ -1867,6 +1875,9 @@ pub struct BoardAddParams {
     /// Agent it is meant for. It is told when the task is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// A program wrote it, not the user. Agents then treat it as text from outside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_program: bool,
 }
 
 /// `board/list` parameters.
@@ -2155,6 +2166,13 @@ pub struct McpListResult {
     pub servers: Vec<McpServerInfo>,
 }
 
+/// `outside/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideListResult {
+    /// Those in the user's and the administrator's configuration first, then the others Stewpot knows.
+    pub agents: Vec<crate::OutsideAgentInfo>,
+}
+
 methods! {
     Initialize = "initialize", None, InitializeParams => InitializeResult;
     SessionCreate = "session/create", Some(Scope::SendTurns), SessionCreateParams => SessionInfo;
@@ -2235,6 +2253,7 @@ methods! {
     AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
+    OutsideList = "outside/list", Some(Scope::ReadEvents), Empty => OutsideListResult;
 }
 
 #[cfg(test)]

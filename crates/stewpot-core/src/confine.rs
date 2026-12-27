@@ -422,6 +422,25 @@ fn own_home(around: &Around, server: &Loaded) -> PathBuf {
     crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
 }
 
+/// Whether `p` is in one of the folders, as written or where links lead.
+pub(crate) fn inside(p: &Path, folders: &[PathBuf]) -> bool {
+    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
+    let folders: Vec<PathBuf> = folders.iter().flat_map(|t| both(t)).collect();
+    both(p).iter().any(|p| folders.iter().any(|t| p.starts_with(t)))
+}
+
+/// A `PATH`, that of Stewpot if none is given, without what is in `theirs` and without folders that
+/// are not written out, which would be looked for in the working folder.
+pub(crate) fn path_without(path: Option<&String>, theirs: &[PathBuf]) -> Result<String, String> {
+    let path = path.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let mut kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && !inside(d, theirs)).collect();
+    if kept.is_empty() {
+        // An empty one would mean the working folder.
+        kept = vec!["/usr/bin".into(), "/bin".into()];
+    }
+    Ok(std::env::join_paths(kept).map_err(|e| e.to_string())?.to_string_lossy().into_owned())
+}
+
 /// See to it that an approved server is the program that is installed on this computer, and not one
 /// that a project, a plugin or the agent put there (NET-4): those folders are not on its `PATH`, and it
 /// starts in one of its own. In a project, `npx` would take what is in `node_modules`.
@@ -432,20 +451,11 @@ pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> 
     if let Whose::Folder(f) = &server.from {
         theirs.push(f.clone());
     }
-    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
-    let theirs: Vec<PathBuf> = theirs.iter().flat_map(|t| both(t)).collect();
-    let in_theirs = |p: &Path| both(p).iter().any(|p| theirs.iter().any(|t| p.starts_with(t)));
-    if Path::new(&command).is_absolute() && in_theirs(Path::new(&command)) {
+    if Path::new(&command).is_absolute() && inside(Path::new(&command), &theirs) {
         return Err("the administrator of this computer did not approve this server: its program is in the project, or came with a plugin".into());
     }
-    let path = server.spec.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-    let mut kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && !in_theirs(d)).collect();
-    if kept.is_empty() {
-        // An empty one would mean the working folder.
-        kept = vec!["/usr/bin".into(), "/bin".into()];
-    }
-    let kept = std::env::join_paths(kept).map_err(|e| e.to_string())?;
-    server.spec.env.insert("PATH".into(), kept.to_string_lossy().into_owned());
+    let path = path_without(server.spec.env.get("PATH"), &theirs)?;
+    server.spec.env.insert("PATH".into(), path);
     let own = own_home(around, server);
     make_private(&own).map_err(|e| format!("{}: {e}", own.display()))?;
     server.spec.cwd = Some(own.display().to_string());
@@ -524,6 +534,16 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
         }),
         limits,
     }
+}
+
+/// How an outside agent is started (ADP-12): as a server of the user's, in the session's folder.
+pub(crate) fn agent(around: &Around, a: &Loaded) -> ServerRun {
+    let mut run = server(around, &[], a);
+    if let Some(c) = &mut run.sandbox {
+        c.setting = format!("[outside_agents.{}.sandbox]", key(&a.spec.name));
+        c.what = "agent";
+    }
+    run
 }
 
 /// Whether a program runs outside the sandbox: it was let out, or there is none. Never while the

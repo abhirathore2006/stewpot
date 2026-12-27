@@ -452,6 +452,7 @@ async fn open_thread(st: &Arc<HttpState>, opts: &AgUiOptions, ctx: &ClientCtx, t
         operator_enabled: opts.operator_enabled,
         mcp_servers: vec![],
         name: Some(name),
+        depth: 0,
     };
     let info = create_session(engine, ctx, spec).await?;
     lock(&st.ag_ui.threads).insert(key, info.session_id.clone());

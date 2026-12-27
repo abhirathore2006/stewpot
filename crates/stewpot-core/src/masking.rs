@@ -429,8 +429,8 @@ impl Masker {
     }
 
     /// For text that arrives in pieces and is shown at once.
-    pub fn stream(&self) -> Stream<'_> {
-        Stream { masker: self, known: Cleaner::new(&self.secrets.known_values()), pieces: Pieces::new(self.detector(MaskPlace::Stored)), shown: 0 }
+    pub fn stream(self: &Arc<Self>) -> Stream {
+        Stream { masker: self.clone(), known: Cleaner::new(&self.secrets.known_values()), pieces: Pieces::new(self.detector(MaskPlace::Stored)), shown: 0 }
     }
 
     /// Hide things in what an event tells, before it is stored and sent. The parts that are only
@@ -502,6 +502,12 @@ impl Masker {
             }
         }
         out
+    }
+
+    /// [`Masker::edited`], for one who was shown all of the file and gives all of it back.
+    pub(crate) fn rewritten(&self, before: &str, new: &str) -> Result<Option<String>, String> {
+        let view = put(before, 0, &self.seen(before));
+        self.edited(before, Some(&view), new, false)
     }
 
     /// Replace `old` by `new` in a file that says `before`, when one of them holds a mark. `None`
@@ -685,15 +691,15 @@ fn put(text: &str, mut at: usize, swaps: &[Swap]) -> String {
 /// Hides things in text that arrives in pieces, as it is stored and shown. It keeps the end back as
 /// long as that may belong to something. What a rule would refuse is hidden: what came before it is
 /// out already.
-pub struct Stream<'a> {
-    masker: &'a Masker,
+pub struct Stream {
+    masker: Arc<Masker>,
     known: Cleaner,
     pieces: Pieces,
     /// How much of what is kept back went out already, when the text paused.
     shown: usize,
 }
 
-impl Stream<'_> {
+impl Stream {
     /// Whether something is kept back that [`Stream::pause`] could give.
     pub fn waits(&self) -> bool {
         self.known.waits() || self.pieces.held().len() > self.shown
