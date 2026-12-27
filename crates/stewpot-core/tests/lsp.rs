@@ -393,14 +393,52 @@ async fn a_server_that_says_when_it_is_ready_is_believed() {
 /// A compiler that is done after the step, when no file changes any more, is heard too.
 #[tokio::test]
 async fn errors_of_a_slow_compiler_are_not_lost() {
-    let mut h = harness(&toy("toy", &["--pull", "--rust", "--check=2.5"], "diagnostics_timeout = 1"));
-    let id = h.open(json!({})).await;
+    // Also when its first check, of all files, ends after the server is ready and the file is open.
+    for first in ["", "--check-later"] {
+        let mut h = harness(&toy("toy", &["--pull", "--rust", "--check=2.5", first], "diagnostics_timeout = 1"));
+        let id = h.open(json!({})).await;
+        h.put("a.toy", "x\n");
+        h.turn(&id, vec![ask(json!({"operation": "diagnostics", "path": "a.toy"}))]).await;
+        // Then a step that changes nothing.
+        let mut steps = vec![change("a.toy", "x", "TYPE BAD"), shell("sleep 6"), read("a.toy")];
+        steps.push(read("a.toy"));
+        let e = h.turn(&id, steps).await;
+        let all = told(&e);
+        assert_eq!((all.iter().filter(|t| t.contains("cannot find TYPE")).count(), all.iter().filter(|t| t.contains("do not write")).count()), (1, 1), "{all:?}");
+    }
+}
+
+/// When the compiler of a server does not run, errors are missing. That is said once, in its words, and
+/// they are no words of Stewpot's.
+#[tokio::test]
+async fn a_server_that_does_not_find_all_says_so() {
+    let mut h = harness(&toy("toy", &["--pull", "--rust", "--no-compiler"], ""));
     h.put("a.toy", "x\n");
-    h.turn(&id, vec![ask(json!({"operation": "diagnostics", "path": "a.toy"}))]).await;
-    let mut steps = vec![change("a.toy", "x", "TYPE")];
-    steps.extend((0..6).map(|_| shell("sleep 1")));
-    let e = h.turn(&id, steps).await;
-    assert_eq!(told(&e).iter().filter(|t| t.contains("cannot find TYPE")).count(), 1, "{:?}", told(&e));
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![read("a.toy"), change("a.toy", "x", "BAD TYPE"), change("a.toy", "TYPE", "TYPE x"), shell("sleep 1"), ask(json!({"operation": "diagnostics", "path": "a.toy"}))]).await;
+    let all = told(&e);
+    assert_eq!(all.iter().filter(|t| t.contains("may not find all errors") && t.contains("cargo check failed")).count(), 1, "{all:?}");
+    assert!(all.iter().any(|t| t.contains("do not write BAD TYPE")), "{all:?}");
+    assert!(outputs(&e, "core.lsp")[0].contains("there may be more: cargo check failed"));
+    let with: Vec<&str> = e.iter().filter(|e| e["type"] == "input.added" && e["text"].as_str().unwrap().contains("cargo check")).map(|e| e["provenance"].as_str().unwrap()).collect();
+    assert_eq!(with, ["tool"]);
+    assert!(!h.sent().contains("sekret"));
+}
+
+/// Cargo makes a lock file, which it cannot in a project that a server only reads. One that is there counts.
+#[tokio::test]
+async fn cargo_can_check_a_project_without_a_lock_file() {
+    for has in [false, true] {
+        let mut h = harness(&toy("toy", PUSH, ""));
+        h.put("Cargo.toml", "");
+        if has {
+            h.put("Cargo.lock", "");
+        }
+        let id = h.open(json!({})).await;
+        h.turn(&id, vec![write("a.toy", "x")]).await;
+        let (env, own) = (h.log()[0]["env"].clone(), h.held()[0].write_roots[0].join("Cargo.lock"));
+        assert_eq!(env["CARGO_RESOLVER_LOCKFILE_PATH"].as_str(), (!has).then(|| own.to_str().unwrap()));
+    }
 }
 
 /// A server that does not say which text it means may still speak of the one before.

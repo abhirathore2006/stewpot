@@ -607,6 +607,10 @@ pub(crate) fn lsp_server(around: &Around, a: &Loaded, name: &str, read: Vec<Path
     if let Some(c) = &mut run.sandbox {
         // What it builds would go into the project, which it cannot write.
         c.vars.extend(c.home.as_ref().map(|h| ("CARGO_TARGET_DIR", h.join("target"))));
+        // Nor could cargo make the lock file that a project does not have, and then it checks nothing.
+        if around.workspace.join("Cargo.toml").exists() && !around.workspace.join("Cargo.lock").exists() {
+            c.vars.extend(c.home.as_ref().map(|h| ("CARGO_RESOLVER_LOCKFILE_PATH", h.join("Cargo.lock"))));
+        }
         c.setting = format!("[lsp_servers.{}.sandbox]", key(name));
         c.what = "language server";
         let seen = matches!(c.profile.network, NetworkAccess::Hosts(_)) || c.profile.network == NetworkAccess::Any && !c.profile.open_network();

@@ -127,15 +127,22 @@ def rust_reads():
         send({"method": "$/progress", "params": {"token": name, "value": {"kind": "begin", "title": name}}})
         time.sleep(0.2)
         send({"method": "$/progress", "params": {"token": name, "value": {"kind": "end"}}})
-    for p, _ in list(files()):
-        if uri(p) not in docs:
-            rust_checks(uri(p), None)
+    if "--check-later" not in args:
+        rust_checks_all()
     time.sleep(1.5)
     ready.set()
     send({"method": "experimental/serverStatus", "params": {"health": "ok", "quiescent": True, "message": None}})
+    if "--check-later" in args:
+        rust_checks_all()
 
 
 checked = {}
+
+
+def rust_checks_all():
+    for p, _ in list(files()):
+        if uri(p) not in docs:
+            rust_checks(uri(p), None)
 
 
 def rust_checks(u, version):
@@ -149,7 +156,9 @@ def rust_checks(u, version):
         for i, l in enumerate(lines):
             if word in l:
                 out += [{"range": spot(i, l, word[1:]), "severity": s, "code": code, "message": message + l.strip()} for s in (1, 4)]
-    if checked.get(u, []) != out:
+    if "--no-compiler" in args:
+        send({"method": "experimental/serverStatus", "params": {"health": "warning", "quiescent": True, "message": "cargo check failed to start:\nsekret-value-1234567 cannot be written"}})
+    elif checked.get(u, []) != out:
         checked[u] = out
         send({"method": "textDocument/publishDiagnostics", "params": {"uri": u, "version": version, "diagnostics": out}})
     send({"method": "$/progress", "params": {"token": "check", "value": {"kind": "end"}}})
