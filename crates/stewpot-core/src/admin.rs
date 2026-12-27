@@ -739,6 +739,46 @@ mod windows {
             std::fs::write(folder.join("config.toml"), "").unwrap();
             assert!(super::protected(&folder.join("config.toml")).is_err());
         }
+
+        /// Takes the folder away again, also when the test fails.
+        struct Folder(std::path::PathBuf);
+
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// Beside the real place, which stays as it is. Needs the rights of an administrator, which
+        /// the computers that test every change have; elsewhere there is nothing to see.
+        #[test]
+        fn a_file_that_only_administrators_can_change_counts_until_others_can() {
+            let folder = Folder(super::program_data().join(format!("stewpot-test-{}", std::process::id())));
+            let file = folder.0.join("config.toml");
+            let set = |p: &std::path::Path, args: &[&str]| std::process::Command::new("icacls").arg(p).args(args).output().unwrap().status.success();
+            std::fs::create_dir(&folder.0).unwrap();
+            // Administrators and the system may do everything, users may read.
+            let closed = ["/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"];
+            let ready = set(&folder.0, &closed) && std::fs::write(&file, "").is_ok() && set(&file, &["/setowner", "*S-1-5-32-544"]) && set(&folder.0, &["/setowner", "*S-1-5-32-544"]);
+            if !ready {
+                assert!(std::env::var_os("CI").is_none(), "the test could not set up its folder");
+                return;
+            }
+            assert_eq!(super::protected(&file), Ok(Some(file.clone())));
+            let refused = |why: &str| {
+                let e = super::protected(&file).unwrap_err();
+                assert!(e.contains(why), "{e}");
+            };
+            // Everyone may write to the file, then only to the folder.
+            assert!(set(&file, &["/grant", "*S-1-1-0:(W)"]));
+            refused("can be changed by others (S-1-1-0)");
+            assert!(set(&file, &["/remove", "*S-1-1-0"]) && super::protected(&file).is_ok());
+            assert!(set(&folder.0, &["/grant", "*S-1-1-0:(W)"]));
+            refused("can be changed by others (S-1-1-0)");
+            assert!(set(&folder.0, &["/remove", "*S-1-1-0"]) && super::protected(&file).is_ok());
+            assert!(set(&file, &["/setowner", "*S-1-5-32-545"]));
+            refused("does not belong to the administrators");
+        }
     }
 }
 
