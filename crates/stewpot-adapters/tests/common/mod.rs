@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod acp_schema;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

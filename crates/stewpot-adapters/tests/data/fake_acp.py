@@ -1,0 +1,205 @@
+"""A made-up agent that speaks ACP version 1. It does what the lines `DO [...]` of its prompt say, as a
+well-behaved agent or as a hostile one. All it sends and gets is written to the file in its first
+argument; the second one makes it misbehave from the start."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+LOG = sys.argv[1]
+HOW = sys.argv[2] if len(sys.argv) > 2 else ""
+SESSION = "sess-1"
+ids = 1000
+
+
+def note(way, m):
+    with open(LOG, "a") as f:
+        f.write(json.dumps({way: m}) + "\n")
+
+
+def send(m, log=True):
+    if log:
+        note("sent", m)
+    sys.stdout.write(json.dumps(m) + "\n")
+    sys.stdout.flush()
+
+
+def recv():
+    line = sys.stdin.readline()
+    if not line:
+        if HOW == "stays":
+            time.sleep(600)
+        sys.exit(0)
+    m = json.loads(line)
+    note("got", m)
+    return m
+
+
+def reply(m, result):
+    send({"jsonrpc": "2.0", "id": m["id"], "result": result})
+
+
+def update(u, log=True):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SESSION, "update": u}}, log)
+
+
+def say(text):
+    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+
+cancelled = False
+
+
+def ask(method, params, wait=True):
+    """A request to the client. Returns its result or error."""
+    global ids, cancelled
+    ids += 1
+    mine = ids
+    send({"jsonrpc": "2.0", "id": mine, "method": method, "params": {"sessionId": SESSION, **params}})
+    while wait:
+        m = recv()
+        if m.get("method") == "session/cancel":
+            cancelled = True
+        elif m.get("id") == mine:
+            return m.get("result", m.get("error"))
+
+
+ONCE = [
+    {"optionId": "always", "name": "Always", "kind": "allow_always"},
+    {"optionId": "yes", "name": "Yes", "kind": "allow_once"},
+    {"optionId": "no", "name": "No", "kind": "reject_once"},
+]
+
+
+def attempt(f):
+    try:
+        return "ok " + str(f())
+    except Exception as e:
+        return "failed " + type(e).__name__ + " " + str(e)
+
+
+def write(path, text):
+    with open(os.path.expanduser(path), "w") as f:
+        f.write(text)
+    return "written"
+
+
+def read(path):
+    with open(os.path.expanduser(path)) as f:
+        return f.read()
+
+
+def connect(to):
+    host, port = to.rsplit(":", 1)
+    socket.create_connection((host, int(port)), timeout=3).close()
+    return "connected"
+
+
+def do(step):
+    """Returns a stop reason to end the turn with, or None."""
+    global cancelled
+    (what, arg), = step.items()
+    if what == "say":
+        say(arg)
+    elif what == "think":
+        update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": arg}})
+    elif what == "update":
+        update(arg)
+    elif what == "ask":
+        method, params = arg
+        say(json.dumps(ask(method, params)))
+    elif what == "may":
+        params = {"toolCall": arg["call"], "options": arg.get("options", ONCE)}
+        say("[" + json.dumps(ask("session/request_permission", params)["outcome"]) + "]")
+    elif what == "terminal":
+        t = ask("terminal/create", arg)
+        if "terminalId" not in t:
+            say(json.dumps(t))
+            return None
+        ended = ask("terminal/wait_for_exit", t)
+        out = ask("terminal/output", t)
+        ask("terminal/release", t)
+        say(json.dumps([ended, out]))
+    elif what == "many":
+        for _ in range(arg):
+            ask("fs/read_text_file", {"path": "/nowhere"}, wait=False)
+    elif what == "env":
+        say(json.dumps(dict(os.environ)))
+    elif what == "cwd":
+        say(os.getcwd())
+    elif what == "write":
+        say(attempt(lambda: write(*arg)))
+    elif what == "read":
+        say(attempt(lambda: read(arg)))
+    elif what == "connect":
+        say(attempt(lambda: connect(arg)))
+    elif what == "child":
+        subprocess.Popen(["/bin/sh", "-c", arg])
+    elif what == "print":
+        sys.stdout.write(arg + "\n")
+        sys.stdout.flush()
+    elif what == "complain":
+        sys.stderr.write(arg + "\n")
+        sys.stderr.flush()
+    elif what == "flood":
+        for _ in range(arg):
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x" * 1000}}, log=False)
+    elif what == "plans":
+        while True:
+            update({"sessionUpdate": "plan", "entries": []}, log=False)
+    elif what == "big":
+        sys.stdout.write("x" * arg + "\n")
+        sys.stdout.flush()
+    elif what == "sleep":
+        time.sleep(arg)
+    elif what == "wait":
+        while recv().get("method") != "session/cancel":
+            pass
+        cancelled = True
+    elif what == "exit":
+        sys.exit(arg)
+    elif what == "stop":
+        return arg
+    return "cancelled" if cancelled else None
+
+
+def prompt(m):
+    global cancelled
+    cancelled = False
+    text = "".join(b["text"] for b in m["params"]["prompt"])
+    text = text.split("(End of the conversation so far.)")[-1]
+    steps, answer = [], {}
+    for line in text.splitlines():
+        if line.startswith("DO "):
+            steps = json.loads(line[3:])
+    reason = None
+    for s in steps:
+        if "usage" in s:
+            answer["usage"] = s["usage"]
+            continue
+        reason = do(s)
+        if reason:
+            break
+    reply(m, {"stopReason": reason or "end_turn", **answer})
+
+
+if HOW == "dies":
+    sys.stderr.write("Error: no such thing\n")
+    sys.exit(3)
+while True:
+    m = recv()
+    if HOW == "hangs":
+        time.sleep(600)
+    if m.get("method") == "initialize":
+        reply(m, {"protocolVersion": 9 if HOW == "newer" else 1, "agentCapabilities": {}, "authMethods": []})
+    elif m.get("method") == "session/new":
+        if HOW == "signed-out":
+            send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Authentication required"}})
+        else:
+            modes = {"currentModeId": HOW or "external-sandbox", "availableModes": [{"id": HOW or "external-sandbox", "name": "Mode"}]}
+            reply(m, {"sessionId": SESSION, "modes": modes})
+    elif m.get("method") == "session/prompt":
+        prompt(m)

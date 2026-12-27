@@ -222,6 +222,12 @@ an optional merge), `pipeline` (each gets the result before it) and `review` (a 
 checks the work and sends it back). A session can start up to 16 subagents in total. Subagents that change files at the same
 time can each work in their [own copy](docs/copies.md) of the project, and the agent brings back what it wants.
 
+### Other agents
+
+Codex, Gemini CLI, Goose, OpenCode, Claude Agent and other programs that speak the Agent Client Protocol can work as subagents
+and team members, once you name them in `~/.stewpot/config.toml`. What they ask for goes through your rules; what they do by
+themselves is held by the sandbox, in their own copy of the project. [Outside agents](docs/outside-agents.md).
+
 ## Artifacts
 
 Agents keep finished work, such as a page, report or image, as artifacts with versions (the `core.artifact` tool). Other

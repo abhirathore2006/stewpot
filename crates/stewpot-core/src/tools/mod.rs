@@ -3,7 +3,7 @@
 //! They use only the public [`Tool`](crate::tool::Tool) interface and reach the
 //! file system and processes only through [`ToolContext`](crate::tool::ToolContext) (P-3, TOOL-5).
 
-mod edit;
+pub(crate) mod edit;
 mod read;
 mod search;
 pub(crate) mod shell;

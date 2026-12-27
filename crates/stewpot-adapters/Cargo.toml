@@ -32,4 +32,5 @@ tokio-util.workspace = true
 [dev-dependencies]
 jsonschema.workspace = true
 reqwest.workspace = true
+stewpot-sandbox.workspace = true
 tempfile.workspace = true

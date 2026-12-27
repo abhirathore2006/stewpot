@@ -15,6 +15,9 @@ pub trait SecretsBroker: Send + Sync {
 
     /// Every value this broker could hand out, for redaction.
     fn known_values(&self) -> Vec<String>;
+
+    /// Hide this value from now on. It came from elsewhere, such as the key of an outside agent.
+    fn hide(&self, _value: &str) {}
 }
 
 /// Secrets from environment variables, named by an explicit map from secret name
@@ -64,6 +67,7 @@ pub(crate) struct Known {
     pub broker: Arc<dyn SecretsBroker>,
     pub providers: ProviderRegistry,
     pub store: Arc<dyn crate::store::Store>,
+    pub more: RwLock<std::collections::BTreeSet<String>>,
 }
 
 /// Shorter model keys are place-holders such as `ollama`, not secrets.
@@ -78,7 +82,12 @@ impl SecretsBroker for Known {
         let mut v = self.broker.known_values();
         v.extend(self.providers.secrets().into_iter().filter(|k| k.len() >= MODEL_KEY));
         v.extend(self.store.secrets());
+        v.extend(self.more.read().unwrap_or_else(|e| e.into_inner()).iter().cloned());
         v
+    }
+
+    fn hide(&self, value: &str) {
+        self.more.write().unwrap_or_else(|e| e.into_inner()).insert(value.into());
     }
 }
 

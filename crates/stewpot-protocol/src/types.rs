@@ -143,6 +143,8 @@ pub enum OutsideKind {
     Session,
     /// A schedule that was set up by a session that had read outside text.
     Schedule,
+    /// All that an outside agent says and reports.
+    Agent,
 }
 
 /// One source of outside text in a session's context.
@@ -170,6 +172,7 @@ impl std::fmt::Display for OutsideSource {
             OutsideKind::File => write!(f, "the file {n}, changed after outside text was read"),
             OutsideKind::Session => write!(f, "session {n}, which had read some"),
             OutsideKind::Schedule => write!(f, "the schedule {n}, set up after outside text was read"),
+            OutsideKind::Agent => write!(f, "the outside agent {n}"),
         }
     }
 }
@@ -290,6 +293,48 @@ pub struct SessionInfo {
     /// Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untrusted: Vec<OutsideSource>,
+    /// The program that does the work of this session, when that is not a model but another agent (ADP-11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<OutsideAgentRef>,
+}
+
+/// Which outside agent works in a session, and what holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideAgentRef {
+    /// Its name in the configuration.
+    pub name: String,
+    /// What it speaks: `acp`.
+    pub protocol: String,
+    /// It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
+    /// what it does by itself (ADP-12). False: nothing holds that.
+    pub sandboxed: bool,
+}
+
+/// An outside agent in the configuration, or one that Stewpot knows how to start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideAgentInfo {
+    /// Name. The model of its sessions is `outside/` and this.
+    pub name: String,
+    /// What it is.
+    pub description: String,
+    /// What it speaks: `acp`.
+    pub protocol: String,
+    /// The user or the administrator set it up, so it can be started.
+    pub enabled: bool,
+    /// Why it would not start now, as far as that can be told without starting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// It runs in Stewpot's sandbox.
+    pub sandboxed: bool,
+    /// Works in an own copy of the project.
+    pub own_copy: bool,
+    /// Hosts it may contact.
+    pub network: Vec<String>,
+    /// Folders outside the project that it may read and change.
+    pub write: Vec<String>,
+    /// What to know before using it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Names an own copy of a workspace.

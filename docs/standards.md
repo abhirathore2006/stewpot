@@ -9,7 +9,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 
 | Standard | Version | Supported | Section |
 | --- | --- | --- | --- |
-| Agent Client Protocol | v1 (schema 1.39.1) | Agent side, on stdio | [ACP](#agent-client-protocol) |
+| Agent Client Protocol | v1 (schema 1.39.1) | Agent side and client side, on stdio | [ACP](#agent-client-protocol) |
 | Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
 | Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 | Client side, tools only | [MCP](#model-context-protocol) |
 | OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
@@ -39,6 +39,23 @@ Where Stewpot differs or the standard leaves a choice:
 - `session/delete` is final, takes subagent sessions along, and fails while the session works, while another process has it
   open, and for the session a named agent lives in. Artifacts stay.
 - MCP servers that come with `session/load` or `session/resume` are ignored; the session keeps those it was created with.
+
+### Starting other agents
+
+Stewpot as the client: [outside-agents.md](outside-agents.md). The tests are in `stewpot-adapters`, file `outside_agents`, with a
+made-up agent. No published agent has been tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| `initialize`, `session/new`, `session/prompt`, `session/cancel` | Built; every message fits the published schema | `both_sides_keep_to_the_schema`, `stopping_and_starting_again` |
+| `session/request_permission` | Built. Only `allow_once` and `reject_once` are ever chosen | `what_it_asks_for_goes_through_the_rules`, `only_options_for_this_once_are_chosen` |
+| `fs/*`, `terminal/*` | Built. Offered only when the session has such a tool and is not in plan mode | `plan_mode_lets_it_change_nothing_by_asking` |
+| Message, thought and tool call updates | Built | `a_session_is_worked_in_by_the_agent` |
+| Tokens and cost | `usage_update`, the older `usage` of an answer, and `token_usage`, which is a proposal and not in the schema yet | `cached_tokens_are_counted_once`, `budgets_hold` |
+| `session/load`, `resume`, `fork`, modes, configuration options, commands, plans, elicitation, authentication, MCP servers for the agent | Not used | |
+
+- A terminal's output is there when the command has ended, not while it runs.
+- An agent that leaves the mode it was started in is ended, if its entry names one.
 
 ## Agent2Agent
 

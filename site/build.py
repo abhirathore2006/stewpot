@@ -44,6 +44,7 @@ PAGES = [
     ("Connect", [
         ("sdks.md", "SDKs", "# SDKs"),
         ("mcp.md", "MCP servers", "docs/mcp.md"),
+        ("outside-agents.md", "Outside agents", "docs/outside-agents.md"),
         ("hooks-and-plugins.md", "Hooks and plugins", "docs/hooks-and-plugins.md"),
         ("credentials.md", "Credentials", "docs/credentials.md"),
         ("telemetry.md", "Telemetry", "docs/telemetry.md"),

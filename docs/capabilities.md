@@ -24,7 +24,7 @@ code and its tests on 27 December 2026.
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
-| [Adapters](#adapters) | 7 | 0 | 2 | 5 |
+| [Adapters](#adapters) | 11 | 0 | 2 | 1 |
 | [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
@@ -41,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 394** | **231** | **15** | **92** | **56** |
+| **All 394** | **235** | **15** | **92** | **52** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -72,6 +72,7 @@ differently.
 | --- | --- | --- |
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
+| Outside agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
 | Incoming webhooks | The examples GitHub and Standard Webhooks publish | GitHub itself |
 | Notices | A receiver written for the tests | ntfy, Slack or another service |
@@ -457,10 +458,10 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
-| ADP-11 | Missing |  |
-| ADP-12 | Missing |  |
-| ADP-13 | Missing |  |
-| ADP-14 | Missing |  |
+| ADP-11 | Built | `outside-agents::a_leader_uses_it_like_any_subagent`, `outside-agents::it_can_be_a_member_of_a_team`, `outside-agents::both_sides_keep_to_the_schema`. With a made-up agent only: none of the named ones has been run |
+| ADP-12 | Built | `outside-agents::what_it_asks_for_goes_through_the_rules`, `outside-agents::the_sandbox_holds_what_it_does_by_itself`, `outside-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
+| ADP-13 | Built | `outside-agents::only_the_user_and_the_administrator_name_agents`, `outside-config::the_administrators_word_stands` |
+| ADP-14 | Built | `outside-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `outside-agents::it_gets_nothing_of_ours`, `outside-config::entries_that_need_a_key_take_nothing_else` |
 
 ## Sensitive information
 
@@ -699,6 +700,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| outside-config | [crates/stewpot-core/src/outside_agents.rs](../crates/stewpot-core/src/outside_agents.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
@@ -766,6 +768,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
+| outside-agents | [crates/stewpot-adapters/tests/outside_agents.rs](../crates/stewpot-adapters/tests/outside_agents.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |

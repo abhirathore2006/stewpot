@@ -18,8 +18,8 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 use stewpot_core::confine::ServerRun;
 #[cfg(unix)]
-use stewpot_core::limits::{end_all, watch_server};
-use stewpot_core::limits::Over;
+use stewpot_core::limits::{end_all, ended, watch_server};
+use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
 use stewpot_core::sandbox::CommandSpec;
 use stewpot_protocol::McpServerSpec;
 
@@ -67,57 +67,6 @@ async fn write_line(stdin: &Stdin, msg: &Value) -> Result<(), McpError> {
     w.flush().await.map_err(|e| McpError::Closed(format!("write to server failed: {e}")))
 }
 
-#[cfg(unix)]
-fn kill_group(pid: u32) {
-    // The server leads its own process group, so this reaches its children too.
-    // Only called while the leader is still unreaped, so the group ID cannot be reused.
-    if let Ok(pid) = i32::try_from(pid) {
-        // SAFETY: kill(2) with a negative PID signals a process group; no memory is touched.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
-
-/// Whether a child has ended, without collecting it: until that, nothing else can get its process or
-/// group ID.
-#[cfg(unix)]
-fn ended(pid: u32) -> bool {
-    // SAFETY: `info` is plain numbers, for which zero is valid, and outlives the call.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && info.si_pid() != 0
-    }
-}
-
-/// Run `f` on a thread that never ends. On Linux the sandbox goes away with the thread that started
-/// it, and the runtime ends threads that are idle.
-fn on_lasting_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, McpError> {
-    type Job = Box<dyn FnOnce() + Send>;
-    static JOBS: OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> = OnceLock::new();
-    let jobs = JOBS.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<Job>();
-        std::thread::spawn(move || {
-            for job in rx {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-            }
-        });
-        Mutex::new(tx)
-    });
-    let runtime = tokio::runtime::Handle::current();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let job = Box::new(move || {
-        let _in = runtime.enter();
-        let _ = tx.send(f());
-    });
-    let lost = |_| McpError::Spawn("the thread that starts servers ended".into());
-    lock(jobs).send(job).map_err(|e| lost(e.to_string()))?;
-    rx.recv().map_err(|e| lost(e.to_string()))
-}
-
 impl StdioTransport {
     /// Start `command`, the one of `spec`, with exactly `env` as its environment, as `run` says.
     pub(crate) fn spawn(spec: &McpServerSpec, command: &str, env: BTreeMap<String, String>, run: &ServerRun) -> Result<Self, McpError> {
@@ -130,7 +79,7 @@ impl StdioTransport {
         };
         if let Some(sandbox) = run.sandbox.clone() {
             let own = spec.env.clone();
-            start = on_lasting_thread(move || sandbox.wrap(start, &own))?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
+            start = on_lasting_thread(move || sandbox.wrap(start, &own)).map_err(McpError::Spawn)?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
         }
         let mut cmd = Command::new(&start.program);
         cmd.args(&start.args)
@@ -145,7 +94,7 @@ impl StdioTransport {
         }
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = on_lasting_thread(move || cmd.spawn())?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
+        let mut child = on_lasting_thread(move || cmd.spawn()).map_err(McpError::Spawn)?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn("no stdin pipe".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("no stdout pipe".into()))?;

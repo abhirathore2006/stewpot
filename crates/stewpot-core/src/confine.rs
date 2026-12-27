@@ -491,6 +491,16 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     }
 }
 
+/// How an outside agent is started (ADP-12): as a server of the user's, in the session's folder.
+pub(crate) fn agent(around: &Around, a: &Loaded) -> ServerRun {
+    let mut run = server(around, &[], a);
+    if let Some(c) = &mut run.sandbox {
+        c.setting = format!("[outside_agents.{}.sandbox]", key(&a.spec.name));
+        c.what = "agent";
+    }
+    run
+}
+
 /// How a hook runs, given what a command of the agent may do. `None`: outside the sandbox.
 pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile) -> Option<Confined> {
     let from = &h.extra.from;

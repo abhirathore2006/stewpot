@@ -12,12 +12,23 @@ use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 pub struct EditTool;
 
 /// The lock for edits of `path`. A few paths may share one, which only makes them wait.
-fn path_lock(path: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn path_lock(path: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
     use std::hash::{Hash, Hasher};
     static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
     let mut h = std::hash::DefaultHasher::new();
     path.hash(&mut h);
     &LOCKS[h.finish() as usize % LOCKS.len()]
+}
+
+/// What writing `after` to a file changed.
+pub(crate) fn change(path: &std::path::Path, before: Option<&str>, after: &str) -> FileChange {
+    let display = to_policy_path(path);
+    let diff = TextDiff::from_lines(before.unwrap_or(""), after)
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a{display}"), &format!("b{display}"))
+        .to_string();
+    FileChange { path: display, hash_before: before.map(|b| sha256_hex(b.as_bytes())), hash_after: Some(sha256_hex(after.as_bytes())), diff }
 }
 
 #[async_trait]
@@ -115,20 +126,11 @@ impl Tool for EditTool {
             return Ok(ToolResult::ok("no change"));
         }
         ctx.write_file(&path, after.as_bytes()).await?;
-        let display = to_policy_path(&path);
-        let diff = TextDiff::from_lines(before.as_deref().unwrap_or(""), &after)
-            .unified_diff()
-            .context_radius(3)
-            .header(&format!("a{display}"), &format!("b{display}"))
-            .to_string();
-        let change = FileChange {
-            path: display.clone(),
-            hash_before: before.as_ref().map(|b| sha256_hex(b.as_bytes())),
-            hash_after: Some(sha256_hex(after.as_bytes())),
-            diff: diff.clone(),
-        };
+        let change = change(&path, before.as_deref(), &after);
+        let (display, diff) = (&change.path, &change.diff);
         let verb = if before.is_some() { "edited" } else { "created" };
         let shown: String = diff.lines().take(60).collect::<Vec<_>>().join("\n");
-        Ok(ToolResult { output: format!("{verb} {display}\n{shown}"), changes: vec![change], ..Default::default() })
+        let output = format!("{verb} {display}\n{shown}");
+        Ok(ToolResult { output, changes: vec![change], ..Default::default() })
     }
 }

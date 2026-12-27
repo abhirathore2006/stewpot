@@ -226,6 +226,59 @@ pub fn end_all(root: u32) {
     }
 }
 
+#[cfg(unix)]
+/// Kill a program that leads its own process group, and its children in that.
+pub fn kill_group(pid: u32) {
+    // The server leads its own process group, so this reaches its children too.
+    // Only called while the leader is still unreaped, so the group ID cannot be reused.
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill(2) with a negative PID signals a process group; no memory is touched.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+/// Kill a program that leads its own process group, and its children in that.
+pub fn kill_group(_pid: u32) {}
+
+/// Whether a child has ended, without collecting it: until that, nothing else can get its process or
+/// group ID.
+#[cfg(unix)]
+pub fn ended(pid: u32) -> bool {
+    // SAFETY: `info` is plain numbers, for which zero is valid, and outlives the call.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && info.si_pid() != 0
+    }
+}
+
+/// Run `f` on a thread that never ends. On Linux the sandbox goes away with the thread that started
+/// it, and the runtime ends threads that are idle.
+pub fn on_lasting_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for job in rx {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    let runtime = tokio::runtime::Handle::current();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = Box::new(move || {
+        let _in = runtime.enter();
+        let _ = tx.send(f());
+    });
+    let lost = "the thread that starts programs ended";
+    jobs.lock().unwrap_or_else(|e| e.into_inner()).send(job).map_err(|_| lost)?;
+    rx.recv().map_err(|_| lost.into())
+}
+
 async fn watch_every(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>, longest: Duration) {
     let l = (limits.memory_bytes, limits.cpu_secs, limits.processes);
     if root <= 1 || l == (None, None, None) {

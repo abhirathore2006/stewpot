@@ -76,7 +76,7 @@ impl Runtime {
             cfg.memory_dir = Some(crate::paths::normalize(d));
         }
         let store = cfg.open_store();
-        cfg.secrets = Arc::new(crate::secrets::Known { broker: cfg.secrets, providers: cfg.providers.clone(), store: store.clone() });
+        cfg.secrets = Arc::new(crate::secrets::Known { broker: cfg.secrets, providers: cfg.providers.clone(), store: store.clone(), more: Default::default() });
         crate::store::moving::usable(&*store)?;
         // Tools may write to scratchpads but never touch Stewpot's own state, so neither can
         // contain the other.
@@ -227,6 +227,7 @@ impl Runtime {
             let _ = s.log.sync();
             s.save_meta();
         }
+        futures::future::join_all(sessions.iter().map(|s| crate::outside_agents::close(s))).await;
         if let Some(mcp) = &self.cfg.mcp {
             let ids: Vec<SessionId> = lock(&self.sessions).keys().cloned().collect();
             for id in ids {

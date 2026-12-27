@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use common::acp_schema::conforms;
 use common::{call, env, Env, Scripted};
 use serde_json::{json, Value};
 use stewpot_adapters::{serve_acp, AcpConfig};
@@ -17,27 +17,6 @@ struct Editor {
     r: Lines<BufReader<DuplexStream>>,
     next: i64,
     _env: Env,
-}
-
-/// Check a value against a type of the published ACP v1 schema (schema-v1.39.1 of
-/// github.com/agentclientprotocol/agent-client-protocol, Apache-2.0).
-fn conforms(kind: &str, v: &Value) {
-    static SCHEMA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("data/acp-v1.schema.json")).unwrap());
-    static BUILT: LazyLock<Mutex<HashMap<String, Arc<jsonschema::JSONSchema>>>> = LazyLock::new(Default::default);
-    let validator = BUILT
-        .lock()
-        .unwrap()
-        .entry(kind.to_string())
-        .or_insert_with(|| {
-            assert!(SCHEMA["$defs"].get(kind).is_some(), "ACP has no type {kind}");
-            let schema = json!({"$schema": SCHEMA["$schema"], "$ref": format!("#/$defs/{kind}"), "$defs": SCHEMA["$defs"]});
-            Arc::new(jsonschema::JSONSchema::options().compile(&schema).unwrap())
-        })
-        .clone();
-    if let Err(errors) = validator.validate(v) {
-        let all: Vec<String> = errors.map(|e| format!("{e} at {}", e.instance_path)).collect();
-        panic!("not a valid {kind}: {all:?}: {v}");
-    };
 }
 
 /// The type of a method's result.
@@ -347,7 +326,7 @@ async fn deleting_is_offered_only_with_the_scope_and_never_removes_a_working_ses
     let refused = ed.recv().await;
     assert_eq!((&refused["id"], &refused["error"]["data"]["code"]), (&json!("d"), &json!("conflict")), "{refused}");
     ed.send(json!({"jsonrpc": "2.0", "id": "c", "method": "session/close", "params": {"sessionId": sid}})).await;
-    let mut answers = HashMap::new();
+    let mut answers = std::collections::HashMap::new();
     while answers.len() < 2 {
         let m = ed.recv().await;
         if let Some(id) = m["id"].as_str() {

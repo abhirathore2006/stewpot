@@ -58,6 +58,10 @@ pub struct EngineConfig {
     pub reviewer: Option<Arc<dyn ActionReviewer>>,
     /// MCP connector.
     pub mcp: Option<Arc<dyn McpConnector>>,
+    /// Starts other agents as subagents and team members (ADP-11). `None`: none can be started.
+    pub outside: Option<Arc<dyn crate::outside_agents::OutsideDriver>>,
+    /// How many Stewpots and outside agents started each other above this one.
+    pub depth: usize,
     /// Memory store.
     pub memory: Option<Arc<dyn MemoryStore>>,
     /// Where session logs, schedules, timers and checkpoints are kept. `None` keeps them as
@@ -124,6 +128,8 @@ impl EngineConfig {
             credentials: None,
             reviewer: None,
             mcp: None,
+            outside: None,
+            depth: 0,
             memory: None,
             store: None,
             backends: None,

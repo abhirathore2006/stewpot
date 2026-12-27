@@ -96,7 +96,8 @@ const tokens = (n) => `${n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + '
 const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
 const folder = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
 const short = (path) => String(path).replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
-const toolName = (t) => String(t).replace(/^core\./, '');
+const OUTSIDE_TOOLS = { 'outside.permission': 'its own tool', 'outside.reported': 'did by itself:', 'outside.read': 'read', 'outside.write': 'edit' };
+const toolName = (t) => OUTSIDE_TOOLS[t] || String(t).replace(/^core\./, '');
 const firstLine = (s) => String(s ?? '').split('\n')[0];
 
 let toastTimer;
@@ -258,9 +259,16 @@ const OUTSIDE = {
   command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
   event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
   memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
-  schedule: (n) => `the schedule ${n}, set up after outside text was read`,
+  schedule: (n) => `the schedule ${n}, set up after outside text was read`, agent: (n) => `the outside agent ${n}`,
 };
 const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
+
+// ------------------------------------------------------------------ agents of other makers
+const OUTSIDE_MODEL = 'outside/';
+/** The outside agents that can work here. None on a Stewpot that does not know them, or for a client that may not ask. */
+const outsideAgents = async () => (await call('outside/list').catch(() => ({ agents: [] }))).agents.filter((a) => a.enabled && !a.problem);
+/** What holds an outside agent, in words. */
+const heldBy = (o) => (o.sandboxed ? 'What it asks for goes through your rules. What it does by itself is not seen before it happens, and only the sandbox holds it.' : 'It runs without a sandbox: only what it asks for goes through your rules, and nothing holds what it does by itself.');
 
 const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A session');
 
@@ -386,7 +394,8 @@ const folderField = (workspaces, value) => [
 const pickField = (label, name, value, options, on) => el('label', null, label, el('select', { name, on }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t))));
 const MODES = [['manual', 'Ask before it changes anything'], ['plan', 'Only read and plan'], ['auto', 'Decide by itself, checked by a second model']];
 const modeField = (value) => pickField('What it may do', 'mode', value, MODES.some(([m]) => m === value) ? MODES : [...MODES, [value, 'Anything, without asking']]);
-const modelField = (value) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off' }));
+const modelField = (value, outside = []) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off', ...(outside.length && { list: 'outside-agents' }) }),
+  outside.length > 0 && el('datalist', { id: 'outside-agents' }, outside.map((a) => el('option', { value: OUTSIDE_MODEL + a.name }, a.description))));
 const numberOr = (v) => (v === '' || v === undefined ? undefined : Number(v));
 
 // ------------------------------------------------------------------ team
@@ -411,6 +420,7 @@ const limitFields = (daily) => {
 const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) }; return d.max_cost_usd || d.max_tokens ? d : undefined; };
 
 async function newAgent() {
+  const outside = await outsideAgents();
   const { workspaces } = await places();
   await ask({
     title: 'New agent', action: 'Create agent',
@@ -419,7 +429,7 @@ async function newAgent() {
       el('label', null, 'What is it for?', el('textarea', { name: 'description', rows: 3 }), el('span', { class: 'small quiet' }, 'The agent reads this too.')),
       folderField(workspaces),
       modeField('manual'),
-      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField(), limitFields())),
+      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField('', outside), limitFields())),
     ],
     work: async (f) => {
       await call('agent/create', {
@@ -446,9 +456,10 @@ const team = {
   title: 'Team',
   load: async () => {
     const [{ members }, { agents }] = await Promise.all([call('agent/team'), call('agent/list')]);
-    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])) };
+    const models = agents.map((a) => [a.spec.name, a.spec.session.model || '']);
+    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), outside: Object.fromEntries(models.filter(([, m]) => m.startsWith(OUTSIDE_MODEL)).map(([n, m]) => [n, m.slice(OUTSIDE_MODEL.length)])) };
   },
-  draw: ({ members, daily }) => {
+  draw: ({ members, daily, outside }) => {
     const limit = (m) => {
       const d = daily[m.name] || {};
       const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })].filter(Boolean);
@@ -467,12 +478,12 @@ const team = {
       const li = el('li', null, el('div', { class: 'agent' },
         pot(s.look, s.text),
         el('div', { class: 'wrap' },
-          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.leader}`)),
+          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.leader}`), outside[m.name] && el('small', { class: 'quiet' }, `, the outside agent ${outside[m.name]}`)),
           el('p', null, el('span', { class: s.hot ? 'hot' : 'quiet' }, s.text), m.state === 'active' && el('span', { class: 'quiet' }, lasting(m.since))),
           m.detail && m.state === 'active' && el('p', { class: 'small' }, firstLine(m.detail)),
           m.tasks.map((t) => el('p', { class: 'small' }, `Task ${t}`)),
           m.workers.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.workers.length, 'helper')}: ${m.workers.map((w) => w.name).join(', ')}`)),
-        el('div', { class: 'cost small' }, el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`), ' ', limit(m)),
+        el('div', { class: 'cost small' }, outside[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(m)),
         el('div', { class: 'row' },
           button('Limits', setLimits(m.name), 'plain', `l${m.name}`),
           button(step[0], set(m, step[1], false), '', `p${m.name}`),
@@ -524,24 +535,27 @@ const sessions = {
   draw: ({ sessions: all, workspaces }) => {
     const start = async () => {
       let made = null;
+      const outside = await outsideAgents();
       const f = await ask({
         title: 'Start a session', action: 'Start session',
         fields: [
           folderField(workspaces),
           el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
+          outside.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), outside.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.sandboxed ? '' : ' (without a sandbox)'}`)))),
+          outside.length > 0 && el('p', { class: 'small quiet' }, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
           el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'own' }), el('span', null, 'Work in its own copy of the folder', el('span', { class: 'small quiet' }, 'The folder stays as it is until you bring the changes back.'))),
           el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
         ],
         work: async (v) => {
           // Not ticked leaves it to the user's settings, which can ask for a copy every time.
-          made = await call('session/create', { workspace: v.workspace, mode: 'manual', own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
+          made = await call('session/create', { workspace: v.workspace, mode: 'manual', model: v.by ? OUTSIDE_MODEL + v.by : undefined, own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
         },
       });
       if (!f) return;
       location.hash = `#/session/${made.session_id}`;
       await call('turn/send', { session_id: made.session_id, text: f.text });
     };
-    const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.copy && 'in its own copy'].filter(Boolean).join(', ');
+    const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.outside && `by the outside agent ${s.outside.name}`, s.copy && 'in its own copy'].filter(Boolean).join(', ');
     const main = all.filter((s) => !(s.parent && s.parent.kind === 'subagent'));
     return [
       head('Sessions', usualModel !== null && button('Start a session', start, 'main')),
@@ -617,12 +631,13 @@ function sessionScreen(id) {
   /** What is special about this session. Only drawn again when it changed, to leave the keyboard where it is. */
   let factsOf = '';
   function drawFacts() {
-    const now = JSON.stringify([info.copy, info.parent, info.untrusted]);
+    const now = JSON.stringify([info.copy, info.parent, info.untrusted, info.outside]);
     if (now === factsOf) return;
     factsOf = now;
     const said = [
       info.parent?.kind === 'replay' && ['A second run of ', el('a', { href: `#/session/${info.parent.session_id}` }, 'this session'), '.'],
       info.copy && ['Works in ', el('a', { href: `#/copy/${info.copy.copy_id}` }, 'its own copy'), ' of the project.'],
+      info.outside && [`The outside agent ${info.outside.name} works here. ${heldBy(info.outside)}`],
       info.untrusted?.length > 0 && [button('Has read text from outside', () => outsideDialog(info.untrusted), 'plain')],
     ].filter(Boolean);
     facts.replaceChildren(...said.flatMap((x, i) => (i ? [' ', ...x] : x)));

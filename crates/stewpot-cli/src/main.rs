@@ -14,6 +14,7 @@ mod mcp;
 mod memory;
 mod untrusted;
 mod notices;
+mod outside;
 mod remote;
 mod replay;
 mod copies;
@@ -186,6 +187,12 @@ enum Cmd {
     Mcp {
         #[command(subcommand)]
         cmd: mcp::McpCmd,
+    },
+    /// List other agents that Stewpot can give work to, such as Codex, and what holds them.
+    Outside {
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Send traces and metrics to an OpenTelemetry collector of yours. Off until you turn it on.
     Telemetry {
@@ -807,6 +814,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Mcp { cmd } => {
             mcp::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Outside { json } => {
+            outside::list(&common, json).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Telemetry { cmd } => {

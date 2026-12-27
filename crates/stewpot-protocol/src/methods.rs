@@ -2072,6 +2072,13 @@ pub struct McpListResult {
     pub servers: Vec<McpServerInfo>,
 }
 
+/// `outside/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideListResult {
+    /// Those in the user's and the administrator's configuration first, then the others Stewpot knows.
+    pub agents: Vec<crate::OutsideAgentInfo>,
+}
+
 methods! {
     Initialize = "initialize", None, InitializeParams => InitializeResult;
     SessionCreate = "session/create", Some(Scope::SendTurns), SessionCreateParams => SessionInfo;
@@ -2150,6 +2157,7 @@ methods! {
     AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
+    OutsideList = "outside/list", Some(Scope::ReadEvents), Empty => OutsideListResult;
 }
 
 #[cfg(test)]

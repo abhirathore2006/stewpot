@@ -479,6 +479,24 @@ pub async fn run_turn(
                 break 'turn ("error", None, None);
             }
         };
+        if let Some(name) = crate::outside_agents::name_in(&model_spec) {
+            // Another agent does the work, not a model. All around it stays the same.
+            let over = |more| {
+                // Time spent waiting for a person is only taken off once they have answered.
+                let waits = lock(&s.live).waiting_since.is_some();
+                !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::agents::over_today(&rt, &meta).is_some())
+            };
+            let (step, took) = crate::outside_agents::step(&rt, &s, &tmeta, name, &events, over, &cancel).await;
+            steps += took;
+            match step {
+                crate::outside_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+                    Some(end) => break 'turn end,
+                    None => continue 'turn,
+                },
+                crate::outside_agents::Step::Look => continue 'turn,
+                crate::outside_agents::Step::Over(reason, text) => break 'turn (reason, Some(text), None),
+            }
+        }
         let mut ctx = assemble(&events);
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
             && estimate_tokens(&ctx.system, &ctx.messages) > COMPACT_AT
@@ -569,7 +587,7 @@ pub async fn run_turn(
             live.cached = Some(Cached { model: resp.model.clone(), tokens: resp.usage.cache_read_tokens + resp.usage.cache_write_tokens, at: Instant::now() });
             (live.usage, broken)
         };
-        crate::agents::charge(&rt, &meta, &resp.usage);
+        crate::agents::charge(&rt, &meta, &resp.usage, crate::agents::unpriced(&resp.usage));
         s.emit(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
@@ -586,33 +604,10 @@ pub async fn run_turn(
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
-            // The user added something while this answer was being written: go on with that.
-            vet_input(&rt, &s, &tmeta, &cancel).await;
-            if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
-                continue 'turn;
+            match answered(&rt, &s, &tmeta, &cancel, &final_text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+                Some(end) => break 'turn end,
+                None => continue 'turn,
             }
-            let mut structured = None;
-            if let Some(schema) = &output_schema {
-                match check_output(schema, &final_text) {
-                    Ok(v) => structured = Some(v),
-                    Err(why) if schema_retries < 2 => {
-                        schema_retries += 1;
-                        s.queue(
-                            format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
-                            Provenance::System,
-                            None,
-                        );
-                        continue 'turn;
-                    }
-                    Err(why) => break 'turn ("error", Some(format!("The final answer did not match the output schema: {why}")), None),
-                }
-            }
-            if stop_hooks(&rt, &s, &tmeta, &cancel, &final_text, (held_back, continued)).await {
-                continued += 1;
-                held_back = true;
-                continue 'turn;
-            }
-            break 'turn ("end_turn", Some(final_text), structured);
         }
         continued = 0;
 
@@ -682,6 +677,48 @@ pub async fn run_turn(
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
     finish(&rt, &s, &tmeta, reason, result, structured, true);
+}
+
+/// The agent has an answer. Returns how the turn ends with it, or `None` when it goes on.
+#[allow(clippy::too_many_arguments)]
+async fn answered(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    tmeta: &EventMeta,
+    cancel: &CancellationToken,
+    final_text: &str,
+    output_schema: &Option<Value>,
+    schema_retries: &mut u32,
+    held_back: &mut bool,
+    continued: &mut u32,
+) -> Option<(&'static str, Option<String>, Option<Value>)> {
+    // The user added something while this answer was being written: go on with that.
+    vet_input(rt, s, tmeta, cancel).await;
+    if lock(&s.inbox).iter().any(|i| i.from == Provenance::User) {
+        return None;
+    }
+    let mut structured = None;
+    if let Some(schema) = output_schema {
+        match check_output(schema, final_text) {
+            Ok(v) => structured = Some(v),
+            Err(why) if *schema_retries < 2 => {
+                *schema_retries += 1;
+                s.queue(
+                    format!("Your final answer must be only JSON matching the required schema. Problem: {why}. Reply again with only the JSON."),
+                    Provenance::System,
+                    None,
+                );
+                return None;
+            }
+            Err(why) => return Some(("error", Some(format!("The final answer did not match the output schema: {why}")), None)),
+        }
+    }
+    if stop_hooks(rt, s, tmeta, cancel, final_text, (*held_back, *continued)).await {
+        *continued += 1;
+        *held_back = true;
+        return None;
+    }
+    Some(("end_turn", Some(final_text.to_string()), structured))
 }
 
 /// Most times in a row that hooks can keep the agent going, as in Claude Code.
@@ -972,7 +1009,7 @@ async fn compact(
     clock.report(s, meta, CallPurpose::Compaction, chain.asked(), clock.at.elapsed(), None, &resp, cancel.is_cancelled());
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
-    crate::agents::charge(rt, &session, &resp.usage);
+    crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
     // It counts toward the session's budgets like any other call.
     let total = {
         let mut live = lock(&s.live);
@@ -1205,7 +1242,7 @@ async fn handle_call(
                     let verdict = match &rt.cfg.reviewer {
                         Some(r) => {
                             let req = ReviewRequest {
-                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
+                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::outside_agents::reviewer(rt, s)),
                                 user_requests: requests_for_review(rt, s),
                                 tool: spec.name.clone(),
                                 input: input.clone(),
@@ -1232,7 +1269,7 @@ async fn handle_call(
                                     live.usage
                                 };
                                 let session = lock(&s.meta).clone();
-                                crate::agents::charge(rt, &session, &call);
+                                crate::agents::charge(rt, &session, &call, crate::agents::unpriced(&call));
                                 s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
                             }
                             review.verdict
