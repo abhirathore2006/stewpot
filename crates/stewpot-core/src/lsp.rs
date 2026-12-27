@@ -9,13 +9,14 @@
 //! - Each session has its own. They differ in what they may read, and in what is open in them.
 
 mod client;
+pub(crate) mod folders;
 mod text;
 mod tool;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -254,7 +255,11 @@ impl Site<'_> {
             None => def.command.clone(),
         };
         // A name means what is installed on this computer, and nothing that lies in the project.
-        env.insert("PATH".into(), crate::confine::path_without(env.get("PATH"), &theirs)?);
+        let path = crate::confine::path_without(env.get("PATH"), &theirs)?;
+        if cfg!(unix) && !command.contains('/') && crate::confine::on_path(&command, &path).is_none() {
+            return Err(format!("{command} is not installed, or not on the PATH"));
+        }
+        env.insert("PATH".into(), path);
         crate::external_agents::hide_keys(rt, &env);
 
         // Who wrote the configuration allowed it, but nobody allows what is denied.
@@ -289,10 +294,20 @@ impl Site<'_> {
         };
         let around = Around { sandbox: &rt.cfg.sandbox, home: &self.env.home, data_dir: &rt.cfg.data_dir, owner: &self.owner, workspace: ws, deny: &self.deny, limits: self.limits.clone() };
         let lent = self.copy.iter().flat_map(InCopy::lent).collect();
-        let run = crate::confine::lsp_server(&around, &Loaded { spec, from: Whose::User, own: vec![] }, &server.name, lent);
+        // What a project names in its arguments or its `PATH` opens nothing.
+        let from = if server.origin == "project" { Whose::Folder(ws.clone()) } else { Whose::User };
+        let run = crate::confine::lsp_server(&around, &Loaded { spec, from, own: vec![] }, &server.name, lent);
         if closed && (run.sandbox.is_none() || !rt.cfg.sandbox.is_enforcing()) {
             return Err("this session has read text from outside, and no sandbox holds the server".into());
         }
+        let held = match run.sandbox.as_ref().and_then(|c| c.home()) {
+            Some(home) => {
+                let (all, keep) = (home.parent().unwrap_or(home).to_path_buf(), rt.cfg.scratch_retention);
+                std::thread::spawn(move || folders::sweep(&all, keep));
+                Some(folders::hold(home, ws).map_err(|e| format!("{}: {e}", home.display()))?)
+            }
+            None => None,
+        };
         let mut all = crate::sandbox::allowlisted_env(&[]);
         all.extend(env.clone());
         let around = client::Around {
@@ -305,15 +320,28 @@ impl Site<'_> {
             open: run.sandbox.as_ref().is_none_or(|c| *c.network() != NetworkAccess::None),
             sandbox: run.sandbox.clone(),
         };
-        Client::start(around, CommandSpec { program: command, args: def.args.clone(), cwd: ws.clone(), env: all, stdin: None }, &env, run)
+        Client::start(around, CommandSpec { program: command, args: def.args.clone(), cwd: ws.clone(), env: all, stdin: None }, &env, run, held)
     }
 }
 
 /// What a finding is known by. Its line moves when something above changes, and the text there does not.
-type Mark = (String, Option<String>, String);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mark {
+    message: String,
+    code: Option<String>,
+    line: String,
+    pushed: bool,
+}
+
+impl Mark {
+    /// Whether both are the same error. A compiler has other words for one than the server itself.
+    fn same(&self, o: &Mark) -> bool {
+        self.line == o.line && self.code == o.code && (self.message == o.message || self.pushed != o.pushed && self.code.is_some())
+    }
+}
 
 fn mark(f: &Finding, text: &str) -> Mark {
-    (f.message.clone(), f.code.clone(), text.lines().nth(f.line as usize).unwrap_or_default().trim().to_string())
+    Mark { message: f.message.clone(), code: f.code.clone(), line: text.lines().nth(f.line as usize).unwrap_or_default().trim().to_string(), pushed: f.pushed }
 }
 
 fn marks(all: &[Finding], text: &str) -> Vec<Mark> {
@@ -372,7 +400,7 @@ impl Slot {
     async fn ensure(&self, rt: &Runtime, s: &Session) -> Result<Arc<Client>, String> {
         let mut held = self.client.lock().await;
         if let Some(c) = held.take() {
-            if c.around.open && barred(s) {
+            if c.around.open && barred(rt, s) {
                 c.cut(OUTSIDE, false);
             }
             if c.alive() {
@@ -403,14 +431,19 @@ impl Slot {
             limits: s.cfg.command_limits(),
             idle: s.cfg.lsp_servers.idle(),
         };
-        let c = site.start(&self.server, barred(s)).inspect_err(|why| {
+        let c = site.start(&self.server, barred(rt, s)).inspect_err(|why| {
             self.faults.fetch_add(1, Ordering::Relaxed);
             lock(&self.fault).clone_from(why);
         })?;
         *held = Some(c.clone());
         *lock(&self.now) = Some(c.clone());
+        if c.around.open && s.cfg.after_untrusted != AfterUntrusted::Off {
+            let mut open = lock(&OPEN);
+            open.retain(|(c, _)| c.upgrade().is_some_and(|c| c.alive()));
+            open.push((Arc::downgrade(&c), crate::outside::roots(s)));
+        }
         // Text from outside may have come in since it was asked, and whoever saw that knew nothing of this one.
-        if c.around.open && barred(s) || s.lsp.over.load(Ordering::SeqCst) {
+        if c.around.open && barred(rt, s) || s.lsp.over.load(Ordering::SeqCst) {
             c.cut(OUTSIDE, false);
             return Err(OUTSIDE.into());
         }
@@ -426,6 +459,26 @@ impl Slot {
 }
 
 const OUTSIDE: &str = "it had network, and the session has read text from outside; it is started again without";
+
+/// Those that can send something out, of all sessions, with the folders that they read. Not of sessions
+/// that take no care of outside text.
+#[allow(clippy::type_complexity)]
+static OPEN: Mutex<Vec<(Weak<Client>, Vec<String>)>> = Mutex::new(vec![]);
+
+/// Text from outside is in one of these files or folders, or may come there at any time: the servers
+/// that read them and can send something out end at once, whose session it may be (LSP-4). They read
+/// what changes on the disk by themselves.
+pub(crate) fn outside_in(places: &[PathBuf]) {
+    use crate::outside::{key, under};
+    let places: Vec<String> = places.iter().map(|p| key(p)).collect();
+    let mut found = vec![];
+    lock(&OPEN).retain(|(c, roots)| {
+        let hit = roots.iter().any(|r| places.iter().any(|p| under(p, r) || under(r, p)));
+        found.extend(c.upgrade().filter(|_| hit));
+        !hit && c.strong_count() > 0
+    });
+    found.iter().for_each(|c| c.cut(OUTSIDE, false));
+}
 
 /// The language servers of a session.
 #[derive(Default)]
@@ -446,10 +499,6 @@ impl Lsp {
         *lock(&self.seen) = seq;
     }
 
-    /// Text from outside came in: those that can send something out end at once.
-    pub(crate) fn text_from_outside(&self) {
-        self.slots.iter().filter_map(|s| s.running()).filter(|c| c.around.open).for_each(|c| c.cut(OUTSIDE, false));
-    }
 }
 
 impl Drop for Lsp {
@@ -473,9 +522,9 @@ pub(crate) async fn close(s: &Session) {
 }
 
 /// Whether a server must not have network: text from outside is in the session, or in the project,
-/// which the server reads by itself.
-fn barred(s: &Session) -> bool {
-    s.cfg.after_untrusted != AfterUntrusted::Off && (s.has_outside() || crate::outside::in_project(s).is_some())
+/// which the server reads by itself, or in another session that can write it there.
+fn barred(rt: &Runtime, s: &Session) -> bool {
+    s.cfg.after_untrusted != AfterUntrusted::Off && (s.has_outside() || crate::outside::beside(rt, s) || crate::outside::in_project(s).is_some())
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -594,6 +643,8 @@ struct Report {
     more: u32,
     unsure: bool,
     note: Option<String>,
+    /// The note is Stewpot's own word, that the server is not ready.
+    late: bool,
 }
 
 /// A step is over: if it changed files, ask the servers for new errors and tell the agent.
@@ -647,7 +698,7 @@ async fn look(rt: &Runtime, s: &Session, slot: &Slot, paths: &[PathBuf], unknown
     };
     let limit = if slot.late.load(Ordering::Relaxed) { slot.server.timeout().min(SHORT) } else { slot.server.timeout() };
     let until = Instant::now() + limit.min(left);
-    let mut note = None;
+    let (mut note, mut late) = (None, false);
     if !due.is_empty() {
         let ask = async {
             let asked = tokio::time::timeout_at((until + Duration::from_millis(250)).into(), ask(rt, s, slot, &due, until)).await;
@@ -658,13 +709,15 @@ async fn look(rt: &Runtime, s: &Session, slot: &Slot, paths: &[PathBuf], unknown
             _ = cancel.cancelled() => return None,
         };
         slot.late.store(!matches!(asked, Ok(true)), Ordering::Relaxed);
+        late = matches!(asked, Err(No::Late));
         note = match asked {
             Ok(_) => None,
             Err(No::Late) => Some(format!("not ready within {} s, so nothing is known yet about errors in the changed files", slot.server.timeout().as_secs())),
             Err(why) => Some(slot.trouble(s, lock(&slot.now).clone().as_deref(), &why.to_string())),
         };
     }
-    let mut r = slot.running().map(|c| news(s, slot, &c)).unwrap_or(Report { errors: vec![], more: 0, unsure: false, note: None });
+    let mut r = slot.running().map(|c| news(s, slot, &c)).unwrap_or(Report { errors: vec![], more: 0, unsure: false, note: None, late: false });
+    r.late = late;
     // Said once, until it works again.
     let mut said = lock(&slot.said);
     r.note = note.clone().filter(|n| said.as_ref() != Some(n));
@@ -739,7 +792,7 @@ async fn ask(rt: &Runtime, s: &Session, slot: &Slot, due: &[PathBuf], until: Ins
 
 /// The errors in files of the session that were not known yet.
 fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
-    let mut r = Report { errors: vec![], more: 0, unsure: false, note: None };
+    let mut r = Report { errors: vec![], more: 0, unsure: false, note: None, late: false };
     let Some(encoding) = c.encoding() else { return r };
     let mut files = lock(&slot.files);
     for (p, k) in files.iter_mut().filter(|(_, k)| k.changed) {
@@ -748,15 +801,15 @@ fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
             k.due &= k.tries < MAX_TRIES;
             continue;
         };
-        let own = c.about_text(p).unwrap_or_default();
+        let (own, sure, old) = (c.about_text(p).unwrap_or_default(), c.names_version(p), c.outdated(p));
         let mut known = k.known.clone().unwrap_or_default();
         for f in found.iter().filter(|f| f.severity == 1) {
             let m = mark(f, &text);
-            if let Some(i) = known.iter().position(|x| *x == m) {
+            if let Some(i) = known.iter().position(|x| x.same(&m)) {
                 known.swap_remove(i);
                 continue;
             }
-            r.unsure |= k.known.is_none() || k.partly && !own.contains(f);
+            r.unsure |= k.known.is_none() || !sure || k.partly && !own.contains(f);
             if r.errors.len() >= MAX_ERRORS {
                 r.more += 1;
                 continue;
@@ -770,7 +823,10 @@ fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
                 message: cut(&s.clean(&f.message), MAX_WORDS),
             });
         }
-        (k.known, k.partly, k.due, k.before) = (Some(marks(&found, &text)), false, false, None);
+        // What the compiler said about an older text may still hold, and is not new when it says so again.
+        known.retain(|m| m.pushed && old.iter().any(|f| f.message == m.message && f.code == m.code));
+        known.extend(marks(&found, &text));
+        (k.known, k.partly, k.due, k.before) = (Some(known), false, false, None);
     }
     r
 }
@@ -778,33 +834,42 @@ fn news(s: &Session, slot: &Slot, c: &Client) -> Report {
 /// Give the agent what is new. A server can say anything, so it is data (P-8).
 fn tell(rt: &Runtime, s: &Session, meta: &EventMeta, slot: &Slot, r: Report) {
     let name = &slot.server.name;
-    if let Some(n) = &r.note {
-        s.queue_passing(format!("[Stewpot: the language server {name} says nothing about your last change: {n}]"), Provenance::System);
+    match &r.note {
+        Some(n) if r.late => s.queue_passing(format!("[Stewpot: the language server {name} says nothing about your last change: {n}]"), Provenance::System),
+        // Why it failed is in its own words, and not in Stewpot's.
+        Some(n) => {
+            heard(rt, s, slot, None);
+            s.queue_passing(format!("[Stewpot: the language server {name} says nothing about your last change. Why is below, as data.]"), Provenance::System);
+            s.queue_passing(format!("Language server {name}: {n}"), Provenance::Tool);
+        }
+        None => {}
     }
     if !r.errors.is_empty() {
         let out: Vec<String> = r.errors.iter().map(|e| format!("{}:{}:{}: error{}: {}", e.path, e.line, e.column, e.code.as_ref().map(|c| format!("[{c}]")).unwrap_or_default(), e.message)).collect();
         let more = if r.more > 0 { format!("\n… and {} more", r.more) } else { String::new() };
         let out = format!("{}{more}", out.join("\n"));
-        if let Some(c) = slot.running() {
-            heard(rt, s, &c, &out);
-        }
-        let new = if r.unsure { "errors in files you changed. It is not known whether they were there before" } else { "new errors after your change" };
+        heard(rt, s, slot, None);
+        let new = if r.unsure { "errors in files you changed. It is not known whether they were there before, or are about an older text" } else { "new errors after your change" };
         s.queue_passing(format!("[Stewpot: the language server {name} reports {new}. They are below, as data. If more changes are to come that settle them, go on with those.]"), Provenance::System);
         s.queue_passing(format!("Language server {name}:\n{out}"), Provenance::Tool);
     }
     s.emit(EventKind::LspDiagnostics { server: name.clone(), errors: r.errors, more: r.more, unsure: r.unsure, note: r.note }, meta.clone());
 }
 
-/// Words of a server enter the context. They can come from hosts that it reached, and from files that
-/// somebody else wrote.
-fn heard(rt: &Runtime, s: &Session, c: &Client, words: &str) {
-    if let Some(sandbox) = &c.around.sandbox {
-        crate::outside::from_server(rt, s, &c.around.name, sandbox.network(), sandbox.reached());
-    }
-    crate::outside::shows(s, words);
+/// Words of a server enter the context, also those of one that has ended. They can come from hosts that
+/// it reached, and from any file of the project: an error in one file can quote another. `known`: the
+/// words, when they are lines that Stewpot read, each with its file.
+fn heard(rt: &Runtime, s: &Session, slot: &Slot, known: Option<&str>) {
+    let c = lock(&slot.now).clone();
+    let sandbox = c.as_ref().and_then(|c| c.around.sandbox.as_ref());
+    let (network, reached) = sandbox.map_or((&NetworkAccess::None, None), |b| (b.network(), b.reached()));
+    crate::outside::from_server(rt, s, &slot.server.name, network, reached, known);
 }
 
 // ------------------------------------------------------------------ for people
+
+/// How long a server that is tried may take to read the project. The first time it builds a lot.
+pub const TRY: Duration = Duration::from_secs(180);
 
 /// What trying a server showed.
 #[derive(Clone, Debug)]
@@ -821,6 +886,8 @@ pub struct Tried {
     pub reach: String,
     /// What it finds in the file that was named.
     pub found: Option<Vec<String>>,
+    /// It said that this is all about the file.
+    pub done: bool,
 }
 
 impl crate::Engine {
@@ -853,11 +920,11 @@ impl crate::Engine {
         let c = site.start(&server, false).map_err(|e| clean(&e))?;
         let tried = async {
             let begun = Instant::now();
-            let until = begun + Duration::from_secs(60);
+            let until = begun + TRY;
             let can = c.up(until).await?;
             let ready = c.ready(until).await;
             let ready_ms = ready.then(|| begun.elapsed().as_millis() as u64);
-            let mut found = None;
+            let (mut found, mut done) = (None, false);
             if let Some(p) = file.map(|f| env.resolve(&f.to_string_lossy())) {
                 let inside = p.starts_with(&env.workspace) && !crate::tool::denied(&profile, &p, false);
                 let text = if inside { read(&p).await } else { None };
@@ -867,10 +934,10 @@ impl crate::Engine {
                 if can.pull {
                     c.pull(&can, &p);
                 }
-                c.settled(std::slice::from_ref(&p), Instant::now() + Duration::from_secs(60)).await;
-                if let Some((f, text)) = c.findings(&p) {
-                    found = Some(f.iter().take(50).map(|f| clean(&tool::line_of(f, &text, can.encoding, ""))).collect());
-                }
+                // A compiler begins a moment after a file was saved, and nobody is in a hurry here.
+                done = ready && c.calm(std::slice::from_ref(&p), Instant::now() + Duration::from_secs(60), Duration::from_secs(2)).await;
+                let (f, text) = c.findings(&p).unwrap_or_default();
+                found = Some(f.iter().filter(|f| f.severity <= 2).take(50).map(|f| clean(&tool::line_of(f, &text, can.encoding, ""))).collect());
             }
             if let Some(e) = c.ended() {
                 return Err(No::Over(e.why));
@@ -883,6 +950,7 @@ impl crate::Engine {
                 ready_ms,
                 reach: c.around.sandbox.as_ref().map_or("It runs outside the sandbox.".into(), |b| b.reach()),
                 found,
+                done,
             })
         };
         let out = tried.await;
@@ -992,9 +1060,21 @@ mod tests {
         assert!(rest.contains("gopls") && !rest.contains("rust-analyzer"), "{rest}");
     }
 
+    /// The same mistake in the words of a server and of its compiler is one. Two of one source are two.
+    #[test]
+    fn a_compiler_says_the_same_in_other_words() {
+        let f = |code: Option<&str>, message: &str, pushed| Finding { line: 0, column: 0, severity: 1, code: code.map(Into::into), message: message.into(), pushed };
+        let same = |a: &Finding, b: &Finding| mark(a, "x").same(&mark(b, "x"));
+        let (own, compiler) = (f(Some("E0308"), "expected i32, found usize", false), f(Some("E0308"), "mismatched types", true));
+        assert!(same(&own, &compiler) && same(&compiler, &own));
+        assert!(!same(&own, &f(Some("E0308"), "expected u8, found usize", false)) && !same(&own, &f(Some("E0425"), "cannot find", true)));
+        assert!(!same(&f(None, "a", false), &f(None, "b", true)));
+        assert!(!mark(&own, "x").same(&mark(&compiler, "y")));
+    }
+
     #[test]
     fn an_error_is_known_by_its_line_and_words() {
-        let f = |line, message: &str| Finding { line, column: 0, severity: 1, code: None, message: message.into() };
+        let f = |line, message: &str| Finding { line, column: 0, severity: 1, code: None, message: message.into(), pushed: false };
         // One line further down, and the same words.
         assert_eq!(marks(&[f(1, "no x")], "a\nuse x;\n"), marks(&[f(2, "no x")], "a\nb\n  use x;\n"));
         assert_ne!(marks(&[f(0, "no x")], "use x;"), marks(&[f(0, "no x")], "use x::y;"));

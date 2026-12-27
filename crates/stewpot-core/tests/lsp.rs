@@ -161,6 +161,13 @@ impl H {
         std::fs::write(p, text).unwrap();
     }
 
+    /// A folder of the user's that is not the project.
+    fn papers(&self) -> String {
+        let p = self.at("home/papers");
+        std::fs::create_dir_all(&p).unwrap();
+        p.display().to_string()
+    }
+
     async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         self.engine.handle(&self.client, method, params).await
     }
@@ -367,6 +374,56 @@ async fn questions_are_answered() {
     }
 }
 
+/// As rust-analyzer does it: it is busy with gaps in between, answers with nothing before it is ready,
+/// and what only the compiler finds comes by itself, with other words for what was in the answer.
+#[tokio::test]
+async fn a_server_that_says_when_it_is_ready_is_believed() {
+    let mut h = harness(&toy("toy", &["--pull", "--rust"], ""));
+    h.put("a.toy", "BAD old\nfine\nplain\n");
+    let id = h.open(json!({})).await;
+    let mut steps = vec![read("a.toy"), change("a.toy", "fine", "BAD new"), change("a.toy", "plain", "TYPE"), change("a.toy", "BAD old", "x\nBAD old")];
+    steps.extend((0..3).map(|_| shell("sleep 0.5")));
+    steps.push(ask(json!({"operation": "diagnostics", "path": "a.toy"})));
+    let e = h.turn(&id, steps).await;
+    let all = told(&e).join("\n");
+    assert_eq!((all.matches("BAD new").count(), all.matches("cannot find TYPE").count(), all.matches("BAD old").count(), all.matches("note").count()), (1, 1, 0, 0), "{all}");
+    assert_eq!(outputs(&e, "core.lsp"), ["2:1: error[E1]: do not write BAD old\n3:1: error[E1]: do not write BAD new\n4:2: error[E2]: cannot find TYPE"]);
+}
+
+/// A compiler that is done after the step, when no file changes any more, is heard too.
+#[tokio::test]
+async fn errors_of_a_slow_compiler_are_not_lost() {
+    let mut h = harness(&toy("toy", &["--pull", "--rust", "--check=2.5"], "diagnostics_timeout = 1"));
+    let id = h.open(json!({})).await;
+    h.put("a.toy", "x\n");
+    h.turn(&id, vec![ask(json!({"operation": "diagnostics", "path": "a.toy"}))]).await;
+    let mut steps = vec![change("a.toy", "x", "TYPE")];
+    steps.extend((0..6).map(|_| shell("sleep 1")));
+    let e = h.turn(&id, steps).await;
+    assert_eq!(told(&e).iter().filter(|t| t.contains("cannot find TYPE")).count(), 1, "{:?}", told(&e));
+}
+
+/// A server that does not say which text it means may still speak of the one before.
+#[tokio::test]
+async fn errors_without_a_version_are_not_called_new() {
+    let mut h = harness(&toy("toy", &["--unversioned"], ""));
+    h.put("a.toy", "x\n");
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![write("b.toy", "BAD b"), read("a.toy"), change("a.toy", "x", "BAD a")]).await;
+    // Of a file that is new there was no text before.
+    assert_eq!(told(&e), ["b.toy:1:1 do not write BAD b", "a.toy:1:1 do not write BAD a | unsure"]);
+}
+
+/// One that asks for something while many files wait for it is busy, not broken.
+#[tokio::test]
+async fn a_busy_server_gets_its_answers() {
+    let mut h = harness(&toy("toy", &["--asks-while-reading"], ""));
+    let id = h.open(json!({})).await;
+    // Large, so that they do not fit into the pipe.
+    let e = h.turn(&id, vec![shell("for i in $(seq 20); do { echo BAD; head -c 200000 /dev/zero | tr '\\0' x; } > f$i.toy; done")]).await;
+    assert!(h.starts() == 1 && told(&e).len() == 1 && told(&e)[0].contains("+10"), "{:?}", told(&e));
+}
+
 /// Text that changed behind its back, as when changes are taken back, is what the server answers about.
 #[tokio::test]
 async fn answers_are_about_the_files_as_they_are() {
@@ -399,9 +456,9 @@ async fn without_a_server_there_is_no_tool() {
 /// A project's own configuration counts when it is trusted, gives no rights, and changes nothing of the user's.
 #[tokio::test]
 async fn a_project_needs_trust_and_cannot_open_anything() {
-    let mine = toy("toy", PUSH, "sandbox = { network = [\"*\"], write = [\"~/\"] }");
     for trusted in [false, true] {
         let mut h = harness_in("", true, trusted);
+        let mine = toy("toy", &[&h.papers()], "sandbox = { network = [\"*\"], write = [\"~/\"] }");
         h.put(".stewpot/config.toml", &mine.replace("@log", &h.at("log").display().to_string()));
         let id = h.open(json!({})).await;
         let e = h.turn(&id, vec![write("a.toy", "BAD")]).await;
@@ -410,6 +467,14 @@ async fn a_project_needs_trust_and_cannot_open_anything() {
             let p = &h.held()[0];
             assert_eq!(p.network, NetworkAccess::None);
             assert!(!p.write_roots.contains(&h.at("home")), "{:?}", p.write_roots);
+            // The same words in the user's own configuration open the folder.
+            assert!(!p.read_roots.contains(&h.at("home/papers")), "{:?}", p.read_roots);
+            let mut h = harness("");
+            let papers = h.papers();
+            std::fs::write(h.at("data/config.toml"), toy("toy", &[&papers], "").replace("@log", &h.at("log").display().to_string())).unwrap();
+            let id = h.open(json!({})).await;
+            h.turn(&id, vec![write("a.toy", "BAD")]).await;
+            assert!(h.held()[0].read_roots.contains(&h.at("home/papers")));
         }
     }
 }
@@ -517,7 +582,7 @@ async fn a_broken_server_is_left_alone() {
     let mut h = harness("[lsp_servers.toy]\ncommand = \"there-is-no-such-program\"\nextensions = [\".toy\"]\n");
     let id = h.open(json!({})).await;
     let e = h.turn(&id, vec![write("a.toy", "BAD")]).await;
-    assert!(told(&e)[0].contains("cannot be started"), "{:?}", told(&e));
+    assert!(told(&e)[0].contains("not installed"), "{:?}", told(&e));
 }
 
 /// What a server says is limited and masked, and goes to the model as data.
@@ -616,6 +681,73 @@ async fn text_from_outside_in_the_project_counts() {
     assert!(h.held().iter().all(|p| p.network == NetworkAccess::None));
     let e = h.turn(&id, vec![ask(json!({"operation": "definition", "path": "a.toy", "symbol": "two"}))]).await;
     assert_eq!(marks(&e).len(), 1, "{:?}", outputs(&e, "core.lsp"));
+}
+
+/// A server reads what changes on the disk. So its network goes as soon as another session can write
+/// text from outside there, and not when this session needs it the next time.
+#[tokio::test]
+async fn text_from_outside_in_another_session_closes_the_network() {
+    let mut h = harness(&toy("toy", PUSH, "sandbox = { network = [\"example.com\"] }"));
+    let id = h.open(json!({})).await;
+    h.turn(&id, vec![write("a.toy", "x")]).await;
+    let first = h.log()[0]["pid"].as_u64().unwrap();
+    let elsewhere = h.at("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    h.open(json!({"untrusted_input": true, "workspace": elsewhere})).await;
+    assert!(alive(first), "that one works in another folder");
+    h.open(json!({"untrusted_input": true})).await;
+    until("the server ends", || !alive(first)).await;
+    let mut e = h.turn(&id, vec![change("a.toy", "x", "y")]).await;
+    e.retain(|e| e["session_id"] == id);
+    assert!(marks(&e).is_empty() && h.held().last().unwrap().network == NetworkAccess::None);
+}
+
+/// What a server says can quote any file, whatever file it is about. And why it failed is in its own
+/// words, which are not Stewpot's.
+#[tokio::test]
+async fn words_of_a_server_are_not_stewpots() {
+    async fn run(args: &[&str], theirs: bool, step: Message) -> Vec<Value> {
+        let mut h = harness(&toy("toy", args, ""));
+        h.put("a.toy", "x\n");
+        if theirs {
+            let other = h.open(json!({"untrusted_input": true})).await;
+            h.turn(&other, vec![write("theirs.md", "from a page")]).await;
+        }
+        let id = h.open(json!({})).await;
+        h.turn(&id, vec![step]).await
+    }
+    let bad = || change("a.toy", "x", "BAD");
+    let about = |operation: &str| ask(json!({"operation": operation, "path": "a.toy", "symbol": "x"}));
+    for (args, step) in [(PUSH, bad()), (&["--crash"], bad()), (&["--crash"], about("diagnostics")), (PUSH, about("hover"))] {
+        assert!(marks(&run(args, false, step.clone()).await).is_empty());
+        assert_eq!(marks(&run(args, true, step.clone()).await).len(), 1, "{args:?} {step:?}");
+    }
+    let e = run(&["--crash"], false, bad()).await;
+    assert!(told(&e)[0].contains("out of order"), "{:?}", told(&e));
+    let with: Vec<&str> = e.iter().filter(|e| e["type"] == "input.added" && e["text"].as_str().unwrap().contains("out of order")).map(|e| e["provenance"].as_str().unwrap()).collect();
+    assert_eq!(with, ["tool"]);
+}
+
+/// What a server built is removed after a while, and not while one runs.
+#[tokio::test]
+async fn old_folders_of_servers_go() {
+    let mut h = harness(&toy("toy", PUSH, ""));
+    let id = h.open(json!({})).await;
+    h.turn(&id, vec![write("a.toy", "x")]).await;
+    let used = h.held()[0].write_roots[0].clone();
+    let note = |p: &PathBuf| p.with_extension("lsp");
+    let old = h.at("data/servers/lsp-old-1");
+    std::fs::create_dir_all(old.join("target")).unwrap();
+    std::fs::write(note(&old), h.at("ws").display().to_string()).unwrap();
+    for p in [&old, &used] {
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(99 * 24 * 3600);
+        std::fs::File::options().write(true).open(note(p)).unwrap().set_modified(long_ago).unwrap();
+    }
+    // The start of another one looks after them.
+    let other = h.open(json!({})).await;
+    h.turn(&other, vec![write("b.toy", "x")]).await;
+    until("the old one goes", || !old.exists() && !note(&old).exists()).await;
+    assert!(used.exists());
 }
 
 /// Without a sandbox nothing holds a server. Then it does not run any more once outside text is there.

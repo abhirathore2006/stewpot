@@ -65,10 +65,9 @@ impl Session {
             live.untrusted.len() == 1
         };
         self.emit(EventKind::ContextUntrusted { source, after_untrusted: self.cfg.after_untrusted }, EventMeta::default().with_provenance(Provenance::System));
-        if first && self.cfg.after_untrusted != stewpot_protocol::AfterUntrusted::Off {
-            self.lsp.text_from_outside();
-        }
         if first {
+            // From now on it can write that text into its folder, where servers of others read it too.
+            crate::lsp::outside_in(std::slice::from_ref(&self.env.workspace));
             // Its scratch files can hold the text too, and commands write there unseen.
             let owner = lock(&self.meta).owner.clone();
             add_files(&*self.store, &owner, &self.env.scratch, [self.env.scratch.clone()]);
@@ -144,6 +143,9 @@ pub(crate) fn restore(s: &Session, events: &[Event]) {
         }
     }
     marks_in(events).into_iter().for_each(|m| s.mark_as(m));
+    if s.has_outside() {
+        crate::lsp::outside_in(std::slice::from_ref(&s.env.workspace));
+    }
 }
 
 /// Whether outside text had entered a session that need not be open.
@@ -209,7 +211,7 @@ pub(crate) struct Files {
     lost: bool,
 }
 
-fn key(p: &Path) -> String {
+pub(crate) fn key(p: &Path) -> String {
     // On some disks two spellings are one file.
     to_policy_path(p).to_lowercase()
 }
@@ -251,13 +253,14 @@ fn change(store: &dyn Store, f: impl FnOnce(&mut BTreeMap<String, BTreeSet<Strin
     store::put_json(store, FILES, &all)
 }
 
-fn under(p: &str, root: &str) -> bool {
+pub(crate) fn under(p: &str, root: &str) -> bool {
     p.strip_prefix(root).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
 /// Write down files below `root` that hold, or may hold, outside text.
 pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl IntoIterator<Item = PathBuf>) {
-    let new: Vec<String> = files.into_iter().map(|p| to_policy_path(&p)).collect();
+    let files: Vec<PathBuf> = files.into_iter().collect();
+    let new: Vec<String> = files.iter().map(|p| to_policy_path(p)).collect();
     let known = Files::load(store);
     if new.iter().all(|p| known.holds(&p.to_lowercase())) {
         return;
@@ -277,6 +280,8 @@ pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl
     if let Err(e) = done {
         tracing::error!("could not write down which files hold outside text: {e}");
     }
+    // Afterwards, so that one that starts meanwhile finds them on the list.
+    crate::lsp::outside_in(&files);
 }
 
 /// The session changed these files, by their path in its folder.
@@ -330,7 +335,7 @@ pub(crate) fn forget(rt: &Runtime, owner: &str, workspace: &Path, files: &[Strin
 }
 
 /// The folders whose files a session sees at its workspace: that itself, and what it is a copy of.
-fn roots(s: &Session) -> Vec<String> {
+pub(crate) fn roots(s: &Session) -> Vec<String> {
     let of = lock(&s.meta).copy.as_ref().map(|c| c.of.clone()).unwrap_or_default();
     [key(&s.env.workspace)].into_iter().chain(of.iter().map(|p| key(Path::new(p)))).collect()
 }
@@ -525,6 +530,16 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
     }
 }
 
+/// Whether another open session with outside text works in the folder of this one, and may write it there.
+pub(crate) fn beside(rt: &Runtime, s: &Session) -> bool {
+    let all: Vec<_> = lock(&rt.sessions).values().cloned().collect();
+    let here = roots(s);
+    all.iter().any(|o| {
+        let at = key(&o.env.workspace);
+        o.has_outside() && here.iter().any(|r| under(&at, r) || under(r, &at))
+    })
+}
+
 /// A file of the session's folder that holds outside text, for a program that reads the whole folder.
 pub(crate) fn in_project(s: &Session) -> Option<String> {
     let files = Files::load(&*s.store);
@@ -535,8 +550,9 @@ pub(crate) fn in_project(s: &Session) -> Option<String> {
     files.all.iter().find(|(p, _)| roots.iter().any(|r| under(p, r))).map(|(_, name)| name.clone())
 }
 
-/// Words of a language server enter the context. It can have brought them from hosts.
-pub(crate) fn from_server(rt: &Runtime, s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>) {
+/// Words of a language server enter the context. It can have brought them from hosts, and it reads all
+/// of the project without saying which file its words are from. `known`: they name their files.
+pub(crate) fn from_server(rt: &Runtime, s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>, known: Option<&str>) {
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
         s.mark(OutsideKind::Command, &h);
     }
@@ -544,13 +560,13 @@ pub(crate) fn from_server(rt: &Runtime, s: &Session, name: &str, network: &Netwo
     if *network == NetworkAccess::Any && rt.cfg.sandbox.is_enforcing() {
         s.mark(OutsideKind::Command, &format!("the language server {name}, which may have reached the network"));
     }
-}
-
-/// Text that names files of the project enters the context.
-pub(crate) fn shows(s: &Session, text: &str) {
     if !s.has_outside() {
-        if let Some(p) = shown(s, &Files::load(&*s.store), text) {
-            s.mark(OutsideKind::File, &p);
+        let file = match known {
+            Some(text) => shown(s, &Files::load(&*s.store), text),
+            None => in_project(s),
+        };
+        if let Some(f) = file {
+            s.mark(OutsideKind::File, &f);
         }
     }
 }
