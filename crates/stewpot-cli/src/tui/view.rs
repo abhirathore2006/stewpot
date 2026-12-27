@@ -29,7 +29,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("model", "Show the model, or change it: /model provider/name"),
     ("theme", "Choose light, dark or high contrast"),
     ("vision", "Choose colors for color blindness"),
-    ("sessions", "Switch to another session in this folder"),
+    ("sessions", "Switch to another session in this folder, or to a subagent"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
     ("team", "What your named agents are doing, and what they cost"),
@@ -115,7 +115,6 @@ struct Step {
 }
 
 struct Subagent {
-    name: String,
     steps: usize,
     doing: String,
 }
@@ -213,7 +212,11 @@ pub struct App {
     pick: Option<Pick>,
     pub look: Look,
     palette: usize,
-    subagents: HashMap<String, String>,
+    /// The other sessions whose requests are shown here, with the call that shows what each does, if there
+    /// is one, and its name.
+    subagents: HashMap<String, (String, String)>,
+    /// This session is closed: it is read, and opened again when something is written.
+    pub ended: bool,
     queued: Vec<Message>,
     turn_started: Instant,
     turn_usage: Usage,
@@ -352,6 +355,7 @@ impl App {
             look: Look::default(),
             palette: 0,
             subagents: HashMap::new(),
+            ended: false,
             queued: vec![],
             turn_started: Instant::now(),
             turn_usage: Usage::default(),
@@ -470,8 +474,7 @@ impl App {
             self.answered.take_if(|a| a.request() == request_id);
         }
         if e.session_id.0 != self.info.session {
-            self.subagent_event(e);
-            return None;
+            return self.subagent_event(e, live);
         }
         let call = e.call_id.as_deref();
         match &e.kind {
@@ -608,17 +611,23 @@ impl App {
                     self.note("Nobody answered in time, so the call was refused.");
                 }
             }
-            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            EventKind::QuestionResolved { request_id, by, .. } => self.answered(request_id, by.as_deref()),
             EventKind::SubagentStarted { subagent, name, .. } => {
                 if let Some(s) = self.step(call) {
-                    s.subagent = Some(Subagent { name: clean(name), steps: 0, doing: "starting".into() });
+                    s.subagent = Some(Subagent { steps: 0, doing: "starting".into() });
                 }
-                self.subagents.insert(subagent.0.clone(), call.unwrap_or_default().into());
+                self.subagents.insert(subagent.0.clone(), (call.unwrap_or_default().into(), clean(name)));
                 return live.then(|| subagent.0.clone());
             }
             EventKind::SubagentFinished { subagent, .. } => {
                 self.asks.retain(|a| a.session != subagent.0);
                 self.subagents.remove(&subagent.0);
+            }
+            EventKind::SessionClosed {} if live => {
+                self.ended = true;
+                if self.chat {
+                    self.note("This session was closed. Write to it to go on.");
+                }
             }
             EventKind::ModeChanged { to, .. } => self.mode = *to,
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => self.note(&clean(&crate::rewind::not_kept(not_kept))),
@@ -723,9 +732,42 @@ impl App {
         }
     }
 
-    fn subagent_event(&mut self, e: &Event) {
-        let Some(call) = self.subagents.get(&e.session_id.0).cloned() else { return };
+    /// Go to another session. Requests of this one stay, as those of its subagents do.
+    pub fn leave(&mut self, to: Info, mode: Mode) {
+        self.finish_stream();
+        // What still runs is shown again on coming back.
+        self.blocks.retain(|b| !matches!(b, Block::Step(s) if s.outcome.is_none()));
+        let (from, name) = (self.info.session.clone(), clean(self.info.name.as_deref().unwrap_or("the other session")));
+        self.asks.iter_mut().filter(|a| a.session == from).for_each(|a| a.who = Some(name.clone()));
+        self.questions.iter_mut().filter(|q| q.session == from).for_each(|q| q.who = Some(name.clone()));
+        self.subagents.insert(from, (String::new(), name));
+        self.subagents.remove(&to.session);
+        // Its history brings its own back.
+        self.asks.retain(|a| a.session != to.session);
+        self.questions.retain(|q| q.session != to.session);
+        (self.info, self.mode) = (to, mode);
+        (self.running, self.ended, self.thinking, self.checking, self.setting_up) = (false, false, false, false, false);
+        (self.total, self.turn_usage) = (Usage::default(), Usage::default());
+        self.queued.clear();
+        self.streamed.clear();
+    }
+
+    /// A subagent that works, from before this session was shown here.
+    pub fn knows(&mut self, session: &str, name: &str) {
+        self.subagents.entry(session.into()).or_insert_with(|| (String::new(), clean(name)));
+    }
+
+    fn subagent_event(&mut self, e: &Event, live: bool) -> Option<String> {
+        let (call, name) = self.subagents.get(&e.session_id.0).cloned()?;
         match &e.kind {
+            EventKind::SubagentStarted { subagent, name, .. } if live => {
+                if subagent.0 == self.info.session {
+                    self.ended = false;
+                } else {
+                    self.knows(&subagent.0, name);
+                }
+                return Some(subagent.0.clone());
+            }
             EventKind::ToolRequested { tool, input, .. } => {
                 let (verb, what) = self.describe(tool, input);
                 let doing = format!("{verb} {}", fit(&what, 200));
@@ -740,18 +782,26 @@ impl App {
                 }
             }
             EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } => {
-                let who = self.step(Some(&call)).and_then(|s| s.subagent.as_ref()).map_or("a subagent".into(), |c| c.name.clone());
-                self.ask(e, Some(who));
+                self.ask(e, Some(name));
             }
             EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
-            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            EventKind::QuestionResolved { request_id, by, .. } => self.answered(request_id, by.as_deref()),
             _ => {}
+        }
+        None
+    }
+
+    fn answered(&mut self, request: &str, by: Option<&str>) {
+        self.questions.retain(|a| a.request != *request);
+        if let Some(by) = by {
+            self.note(&format!("{} answered the question.", clean(by)));
         }
     }
 
     /// A request that was open before this session was shown here.
     pub fn reopen(&mut self, e: &Event) {
-        self.ask(e, None);
+        let who = self.subagents.get(&e.session_id.0).map(|s| s.1.clone());
+        self.ask(e, who);
     }
 
     /// The last answer arrived, or (`false`) it may not have: then the request is shown again.
@@ -802,8 +852,15 @@ impl App {
                     sel: 0,
                 });
             }
-            EventKind::QuestionRequested { request_id, question, server, fields, url, .. } => {
-                self.questions.push_back(Form::new(&session, request_id, who, server.as_deref(), question, fields, url.as_deref()));
+            EventKind::QuestionRequested { request_id, question, server, fields, url, lead, .. } => {
+                // Its lead agent left it to the user. What they have filled in stays.
+                if let Some(q) = self.questions.iter_mut().find(|q| q.request == *request_id) {
+                    q.lead = lead.clone();
+                    return;
+                }
+                let mut q = Form::new(&session, request_id, who, server.as_deref(), question, fields, url.as_deref());
+                q.lead = lead.clone();
+                self.questions.push_back(q);
             }
             _ => return,
         }

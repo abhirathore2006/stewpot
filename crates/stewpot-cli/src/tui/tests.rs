@@ -157,6 +157,55 @@ fn subagents_report_and_ask() {
     assert!(shown.find("│ one").unwrap() < shown.find("│ two").unwrap() && !shown.contains("(session"), "{shown}");
 }
 
+fn asks_from(session: &str, lead: Option<&str>) -> Event {
+    ev(session, "k", json!({"type": "question.requested", "request_id": "q1", "question": "Which plums?", "server": "subagent reader", "timeout_ms": 1000, "lead": lead,
+        "fields": [{"name": "answer", "kind": "text", "required": true}]}))
+}
+
+#[test]
+fn a_question_of_a_subagent_says_who_else_was_asked() {
+    let mut a = app();
+    feed(&mut a, "c1", json!({"type": "subagent.started", "subagent": "kid", "name": "reader", "task": "t"}));
+    a.event(&asks_from("kid", Some("boss")), true);
+    let shown = live(&a);
+    assert!(shown.contains("The subagent reader asks you") && shown.contains("boss was asked too") && !shown.contains("in a call of"), "{shown}");
+    a.key(Key::Enter, later());
+    type_in(&mut a, "the blue");
+    // The lead leaves it to the user: the same question, with what they have typed.
+    a.event(&asks_from("kid", None), true);
+    let shown = live(&a);
+    assert!(shown.contains("the blue") && !shown.contains("boss"), "{shown}");
+    a.event(&ev("kid", "k", json!({"type": "question.resolved", "request_id": "q1", "answer": "accepted", "by": "boss"})), true);
+    assert!(!live(&a).contains("Which plums?") && done(&mut a).contains("boss answered the question."));
+}
+
+#[test]
+fn a_subagent_is_opened_while_its_lead_works() {
+    let mut a = app();
+    feed(&mut a, "", json!({"type": "turn.started", "text": "go"}));
+    feed(&mut a, "c1", json!({"type": "tool.requested", "tool": "core.agent", "input": {"task": "look"}}));
+    feed(&mut a, "c1", json!({"type": "subagent.started", "subagent": "kid", "name": "reader", "task": "t"}));
+    a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
+    done(&mut a);
+    let to = Info { session: "kid".into(), name: Some("subagent reader".into()), ..a.info.clone() };
+    a.leave(to, Mode::Plan);
+    // What the lead asks for can still be answered here, and says whose it is. Its call is not shown.
+    let shown = live(&a);
+    assert!(shown.contains("asked by the other session") && !shown.contains("look"), "{shown}");
+    assert!(matches!(a.key(Key::Char('n'), later()), Some(Action::Approve { session, .. }) if session == "main"));
+    a.event(&ev("kid", "", json!({"type": "model.message", "message": {"role": "assistant", "content": [{"type": "text", "text": "plums are blue"}]}, "model": "m", "stop_reason": "end_turn"})), true);
+    assert!(done(&mut a).contains("plums are blue"));
+    // It ends, and its lead goes on with it.
+    a.event(&ev("kid", "", json!({"type": "session.closed"})), true);
+    assert!(a.ended);
+    let again = a.event(&ev("main", "c2", json!({"type": "subagent.started", "subagent": "kid", "name": "reader", "task": "t"})), true);
+    assert_eq!((again.as_deref(), a.ended), (Some("kid"), false));
+    // Another one that the lead starts meanwhile can ask here too.
+    assert_eq!(a.event(&ev("main", "c3", json!({"type": "subagent.started", "subagent": "kid2", "name": "writer", "task": "t"})), true).as_deref(), Some("kid2"));
+    a.event(&approval("kid2", "core.shell", json!({"command": "ls"})), true);
+    assert!(live(&a).contains("asked by writer"));
+}
+
 #[test]
 fn keys_and_commands() {
     let mut a = app();

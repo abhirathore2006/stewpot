@@ -31,6 +31,14 @@ test("sessions that wait come first, then projects, with subagents below their s
   assert.ok(Array.isArray(L.groupSessions([sub('a', 'b'), sub('b', 'a')])));
 });
 
+test("a subagent that is gone on with is at work again until that ends", () => {
+  const e = (seq, type, more) => ({ seq, type: `subagent.${type}`, subagent: 'kid', ...more });
+  const log = [e(1, 'started', { task: 'one' }), e(2, 'started', { subagent: 'other' }), e(3, 'finished', { summary: 'first' }), e(4, 'started', { task: 'two' })];
+  assert.deepEqual([L.lastWork(log, 'kid').begun.task, L.lastWork(log, 'kid').over], ['two', undefined]);
+  assert.equal(L.lastWork([...log, e(5, 'finished', { summary: 'second' })], 'kid').over.summary, 'second');
+  assert.deepEqual(L.lastWork(log, 'nobody'), { begun: undefined, over: undefined });
+});
+
 test("a turn is what was asked, the steps and the answer", () => {
   const c = L.conversation((e) => (e.type === 'error' ? { text: e.message, look: 'bad' } : null));
   const says = (text) => ({ message: { content: [{ type: 'text', text }] } });

@@ -13,7 +13,7 @@ function noteOf(info) {
       const by = e.timed_out ? 'Nobody answered in time' : e.decision === 'reject' ? `${e.by || 'You'} rejected it` : `${e.by || 'You'} allowed it${e.decision === 'allow_session' ? ' for this session' : ''}`;
       return e.timed_out ? loud(by) : quiet(e.reason ? `${by}: ${e.reason}` : by);
     },
-    'question.resolved': (e) => quiet({ accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question'),
+    'question.resolved': (e) => quiet(e.by ? `${e.by} answered the question` : { accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question'),
     'message.received': (e) => loud(`Message from ${e.from}: ${e.text}`),
     'subagent.started': (e) => ({ text: `Started subagent ${e.name}: ${firstLine(e.task)}`, more: { session: e.subagent } }),
     'subagent.finished': (e) => ({ text: `Subagent ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, look: e.ok ? '' : 'bad', more: { session: e.subagent } }),

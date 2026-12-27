@@ -27,6 +27,12 @@ const Logic = (() => {
   const rest = (now, sent) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
   const titleOf = (s) => s.name || s.title || s.agent || folder(s.workspace);
 
+  /** What the log of a lead agent says of a subagent: how it was started last, and how that ended, if it has. */
+  function lastWork(events, id) {
+    const of = (type) => events.findLast((e) => e.type === type && e.subagent === id), begun = of('subagent.started'), over = of('subagent.finished');
+    return { begun, over: over && !(begun?.seq > over.seq) ? over : undefined };
+  }
+
   /** Every word has to be somewhere in what is known of the session. */
   function matches(s, query) {
     const text = [titleOf(s), s.agent, s.workspace, s.model, s.external_agent?.name, s.session_id].join(' ').toLowerCase();
@@ -406,7 +412,7 @@ const Logic = (() => {
   }
 
   return {
-    lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
+    lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };
 })();
