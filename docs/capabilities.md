@@ -54,7 +54,7 @@ medium up to a week, large more.
 
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
-| 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
+| 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -151,7 +151,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-9 | Partial | TypeScript and Python have a stand-in core and replay: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`. The Rust SDK has only the scripted model |
 | SDK-10 | Built | `rust-framing::initialize_result_is_kept`, `py-session::test_version_mismatch`, `ts-session::a major-version mismatch fails the connection` |
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
-| SDK-12 | Partial | All three work, from source only: `ts-integration::a scripted turn runs end to end against the real core`. None is published to npm, PyPI or crates.io |
+| SDK-12 | Partial | All three work, from source only: `ts-integration::a scripted turn runs end to end against the real core`. The packages are built and tried from outside the repository (`scripts/packages.sh`), but none is published to npm, PyPI or crates.io |
 | SDK-13 | Built | `rust-in-process::missing_scope_is_forbidden`, `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract` |
 | SDK-14 | Partial | Each SDK has tests of its own that cover much the same: `ts-reconnect::an approval is answered over a new connection, and no event is lost`, `py-reconnect::test_an_approval_is_answered_over_a_new_connection`. There is no shared suite |
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
@@ -252,7 +252,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
 | CSEC-14 | Built | `engine::several_clients_see_the_same_events` |
 | CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
-| CSEC-16 | Partial | Dependencies are pinned. There are no releases yet, so nothing is signed and there is no bill of materials |
+| CSEC-16 | Partial | Dependencies are pinned. A workflow makes archives with a bill of materials, licences and checksums, and can sign who built them. There is no release yet, so nothing is published or signed |
 | CSEC-17 | Partial | The tests run in CI: `authz::token_matrix`, `connection::random_lines_never_panic`, `websocket::host_and_origin_checked_at_upgrade`, and a minute of fuzzing. A failing one does not block a merge, because the main branch has no protection rule |
 | CSEC-18 | Built, not tested | Documents: [the disclosure policy](../SECURITY.md) and [the review checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18) |
 
@@ -408,7 +408,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| AON-1 | Partial | `remote::a_restarted_service_goes_on_with_the_turn_and_its_question`. It does not install itself as a service of the system; Docker Compose restarts it |
+| AON-1 | Partial | `remote::a_restarted_service_goes_on_with_the_turn_and_its_question`, `service::install_status_update_restart_and_uninstall`, `service::files_of_others_and_changed_ones_are_left_alone`, and with the real launchd and systemd `real-service::the system starts it with exactly these options`, `real-service::it comes back after a crash`. Not on Windows |
 | AON-2 | Partial | `longrun::a_crashed_turn_is_continued_a_few_times`, `cli::service_answers_health_checks_and_stops_on_sigterm`. No growing pause between tries; restarting the process is left to Docker or the system |
 | AON-3 | Built | `longrun::one_shot_schedule_fires`, `longrun::timer_fires_and_wakes_the_session`, `longrun::message_wakes_the_recipient`, `incoming::an_event_is_taken_once_also_after_a_restart` |
 | AON-4 | Built | `incoming::an_event_is_data_and_cannot_loosen_approve_or_choose` |
@@ -528,7 +528,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#setup-and-stor
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-17 | Partial | `container::a session runs, in the sandbox`. The image is built by the user, not published |
+| CLD-17 | Partial | `container::a session runs, in the sandbox`. A workflow also builds it for amd64 and arm64. It is not published, so the user builds it |
 | CLD-1 | Built | `file-store::conforms`, `longrun::state_lives_in_the_configured_store`. Memory stays files on purpose |
 | CLD-33 | Built | `real-storage::postgres_does_what_every_store_must`, `real-storage::with_object_storage_they_do_too`, `cli-storage::a_session_lives_in_the_database_and_comes_back` |
 | CLD-34 | Built | `backup::everything_comes_back_except_secrets_unless_asked`, `container::a backup made while it runs restores into empty volumes` |
@@ -719,6 +719,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |
 | cli-storage | [crates/stewpot-cli/tests/storage.rs](../crates/stewpot-cli/tests/storage.rs) |
+| service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
+| real-service | [scripts/service-test.sh](../scripts/service-test.sh) |
 | remote | [crates/stewpot-cli/tests/remote.rs](../crates/stewpot-cli/tests/remote.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |
 | real-storage | [crates/stewpot-storage/tests/real.rs](../crates/stewpot-storage/tests/real.rs) |

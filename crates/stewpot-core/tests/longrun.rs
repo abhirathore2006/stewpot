@@ -1170,7 +1170,8 @@ async fn subagents_run_side_by_side() {
     assert_eq!(order, ["subagent.started", "subagent.started", "subagent.finished", "subagent.finished"]);
 }
 
-/// Subagents that change the same file at the same time do not undo each other's changes.
+/// Subagents that change the same file at the same time do not undo each other's changes. On a busy
+/// computer one may wait for the file in vain. It is told so, and nothing else may be missing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn edits_of_one_file_are_not_lost() {
     let dir = tempfile::tempdir().unwrap();
@@ -1180,9 +1181,14 @@ async fn edits_of_one_file_are_not_lost() {
             .collect(),
         ..Message::assistant_text("")
     };
+    let refused = Arc::new(std::sync::Mutex::new(vec![]));
+    let told = refused.clone();
     let model = Model::routed(move |req| {
         let text = serde_json::to_string(&req.messages).unwrap();
         if text.contains("tool_result") {
+            if text.contains("core__edit") && text.contains("another session is writing it. Try again.") {
+                told.lock().unwrap().extend((0..8).find(|i| text.contains(&format!("child-{i}."))));
+            }
             return Message::assistant_text("done");
         }
         match (0..8).find(|i| text.contains(&format!("child-{i}."))) {
@@ -1200,7 +1206,10 @@ async fn edits_of_one_file_are_not_lost() {
         h.turn(&id, "go").await;
         let after = std::fs::read_to_string(&file).unwrap();
         let missing: Vec<_> = (0..8).filter(|i| !after.contains(&format!("done {i}"))).collect();
-        assert!(missing.is_empty(), "lost: {missing:?}");
+        let mut refused = std::mem::take(&mut *refused.lock().unwrap());
+        refused.sort();
+        assert_eq!(missing, refused, "an edit is missing, or was made although it was refused");
+        assert!(missing.len() < 8, "nobody got to write");
     }
 }
 

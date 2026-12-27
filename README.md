@@ -44,10 +44,13 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot credentials add\|list\|remove` | Keep a key that agents' commands can use for exact hosts and never see. |
 | `stewpot webhook add\|list\|secret\|remove` | Let GitHub or another service start an agent's work with signed events. |
 | `stewpot service [--ws addr] [--webhooks [addr]] [--a2a [--a2a-push]] [--ag-ui] --workspace dir` | Long-lived service: runs schedules and timers, optionally serves remote clients and adapters. |
+| `stewpot service install [options]` / `status` / `restart` / `uninstall` | Start the service when you sign in and after a crash, with launchd or systemd and without root. See [docs/install.md](docs/install.md). |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
 | `stewpot telemetry send-to <address>` | Send traces and metrics to an [OpenTelemetry collector](docs/telemetry.md) of yours. Off by default, and without prompts or output. |
+
+[docs/install.md](docs/install.md) has more on installing, updating and removing. There is no release to download yet.
 
 ### Using a plan you already pay for
 
@@ -495,6 +498,8 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
 | `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
+| `docs/install.md` | Installing, starting with the system, updating, removing |
+| `docs/publishing.md` | What a release consists of, and the steps that only the owner can take |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
 
@@ -524,7 +529,7 @@ largest gaps in order. In short, not built yet:
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
-- **Other:** releases, screens for [own copies](docs/copies.md) in the web page and the desktop app,
+- **Other:** releases, which are [prepared but not published](docs/publishing.md), screens for [own copies](docs/copies.md) in the web page and the desktop app,
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

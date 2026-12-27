@@ -222,7 +222,8 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Redaction in telemetry is by value too.** With `--include-content`, a secret Stewpot does not know, such as one in a file an agent reads, reaches the collector.
 - **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported.
 - **The desktop app is as safe as the web view of the system**, which gets its fixes with the system's updates. Its sign-in is a cookie in that web view's folder, readable by the user's other programs. Builds are not signed by a developer.
-- **Release signing and pinned SBOMs (CSEC-16)** are not in place yet.
+- **Releases (CSEC-16)** are prepared but there is none. Archives come with checksums and a bill of materials; the signed record of who built them is off until the owner publishes, and nothing is signed with an Apple certificate. `install.sh` finds a damaged archive, not a forged one.
+- **An installed service trusts its place.** launchd or systemd starts whatever is at the path of the program. Whoever can write there, or to the service's file, runs as you at the next start; that is anyone who can already run programs as you. Agents in the sandbox cannot.
 - **Fuzzing (CSEC-17) is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.
 
 ## Review checklist for protocol changes (CSEC-18)

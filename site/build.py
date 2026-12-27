@@ -23,6 +23,7 @@ REPO = "https://github.com/abhirathore2006/stewpot/blob/main/"
 PAGES = [
     ("Start", [
         ("quick-start.md", "Quick start", "# Quick start"),
+        ("install.md", "Installing and updating", "docs/install.md"),
         ("terminal.md", "The terminal interface", "# The terminal interface"),
         ("auto-mode.md", "Auto mode", "# Auto mode"),
         ("safety.md", "Safety model", "# Safety model"),
@@ -61,6 +62,7 @@ PAGES = [
         ("capabilities.md", "What is built, one by one", "docs/capabilities.md"),
         ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
         ("requirements.md", "Requirements", "docs/requirements.md"),
+        ("publishing.md", "Publishing a release", "docs/publishing.md"),
         ("development.md", "Development", "# Development"),
     ]),
 ]
