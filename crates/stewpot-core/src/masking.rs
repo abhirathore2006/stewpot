@@ -340,13 +340,19 @@ impl Masker {
 
     /// What takes the place of the things found.
     fn swaps(&self, text: &str, found: Vec<Found>, action: impl Fn(usize) -> MaskAction) -> Vec<Swap> {
-        let there: Vec<_> = if has_mark(text) { marks().find_iter(text).map(|m| m.range()).collect() } else { vec![] };
+        // A mark that is there already stays, but only one with a name that masking uses: a token can
+        // be written so that it looks like the name of a mark.
+        let ours = |m: &str| m.split([' ', ']']).nth(1).is_some_and(|n| self.rules.all().any(|i| self.rules.name(i).0 == n));
+        let there: Vec<_> = if has_mark(text) { marks().find_iter(text).filter(|m| ours(m.as_str())).map(|m| m.range()).collect() } else { vec![] };
         found
             .into_iter()
-            .filter(|f| !there.iter().any(|m| f.at.start < m.end && m.start < f.at.end))
+            .filter(|f| !there.iter().any(|m| m.start <= f.at.start && f.at.end <= m.end))
             .filter_map(|f| {
                 let a = action(f.form);
-                (a >= MaskAction::StandIn).then(|| Swap { from: f.at.start, to: f.at.end, with: self.mark(f.form, a, &text[f.at]) })
+                // A value with a mark next to it goes together with the mark.
+                let touched = there.iter().filter(|m| f.at.start < m.end && m.start < f.at.end);
+                let (from, to) = touched.fold((f.at.start, f.at.end), |(a, b), m| (a.min(m.start), b.max(m.end)));
+                (a >= MaskAction::StandIn).then(|| Swap { from, to, with: self.mark(f.form, a, &text[f.at]) })
             })
             .collect()
     }
@@ -778,5 +784,31 @@ mod tests {
         let mut old = EventKind::TurnStarted { text: "use blue-heron-77".into(), output_schema: None, idempotency_key: None };
         mask.event(&mut old, MaskPlace::Stored);
         assert!(matches!(old, EventKind::TurnStarted { text, .. } if text == "use [REDACTED]"));
+    }
+
+    /// Text that looks like a mark hides nothing by itself, or it would be a way around masking.
+    #[test]
+    fn what_looks_like_a_mark_is_no_way_out() {
+        let mask = Masker::new(Arc::new(EnvSecrets::new()), Rules::default(), [0; 32]);
+        let at = mask.at(MaskPlace::Stored);
+        let token = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+        let texts = [
+            format!("[REDACTED {token}]"),
+            format!("[stand-in {token} 0123456789]"),
+            format!("[REDACTED jwt]{token}"),
+            format!("{token}[REDACTED jwt]"),
+            format!("password={token}[REDACTED jwt]"),
+            format!("password=[REDACTED jwt]{token}"),
+            format!("password=\"[REDACTED assigned] {token}\""),
+            format!("https://app:{token}[REDACTED jwt]@db.internal/x"),
+        ];
+        for t in &texts {
+            let clean = at.text(t).into_owned();
+            assert!(!clean.contains(&token), "{t} became {clean}");
+            assert_eq!(at.text(&clean), clean, "cleaning twice is like once");
+        }
+        for t in ["password=[REDACTED assigned]", "Authorization: Bearer [REDACTED jwt]", "https://app:[REDACTED url-password]@db.internal/x", "a [stand-in email 3f9a2c81d0] b"] {
+            assert_eq!(at.text(t), t, "a mark stays");
+        }
     }
 }
