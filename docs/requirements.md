@@ -524,7 +524,7 @@ An always-on agent is a session owned by a service process instead of a terminal
 ## External protocol adapters
 Each external protocol is a separate adapter crate that translates to the core protocol, so the core depends on none of them and any can be replaced as the protocols change.
 |Protocol |Connects |Harness role |
-|ACP |Agent and code editor |Server |
+|ACP |Agent and code editor, or agent and agent |Server and client |
 |A2A 1.0 |Agent and agent |Server and client |
 |AG-UI |Agent and frontend application |Event server |
 |A2UI |Agent-generated UI components |Emits payloads |
@@ -541,6 +541,10 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-8 |Approval and question requests MUST carry through every adapter: an interactive event in AG-UI, an input-required state in A2A, a permission request in ACP. |
 |ADP-9 |Adapters that listen on a network MUST authenticate callers. Content from remote agents is untrusted input. |
 |ADP-10 |Each adapter MUST pin the protocol version it implements and SHOULD run the protocol’s conformance kit where one exists. |
+|ADP-11 |As an ACP client, the harness SHOULD run other coding agents that are installed on the computer, such as Claude Code, Codex, Gemini CLI, Goose and OpenCode, as subagents and as members of a team. |
+|ADP-12 |What such an agent asks for over the protocol (permissions, files, terminals) MUST go through the policy pipeline. What it does by itself MUST be held by the sandbox and its own copy of the project, and the user MUST be told which of the two applies. |
+|ADP-13 |Only the user and the administrator MAY say which outside agents can be started or called. A project, a plugin or a model MUST NOT add one. |
+|ADP-14 |The harness MUST NOT read, copy or send the sign-in of another agent's program. That program signs in by itself, by the rules of its maker. |
 
 ## Settings
 One file for the user and one for the administrator. The program that people run enforces them; a program they built themselves does not.
