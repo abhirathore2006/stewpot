@@ -704,8 +704,8 @@ pub(crate) async fn handle_rpc(st: &Arc<HttpState>, token: &TokenInfo, version: 
     let opts = st.cfg.a2a.clone().unwrap_or_default();
     // Also for a session that goes on: a circle of agents may come back to the same one.
     let sends = [method::MESSAGE_SEND, method::V1_SEND, method::MESSAGE_STREAM, method::V1_STREAM].contains(&m);
-    if sends && depth >= stewpot_core::outside_agents::MAX_DEPTH {
-        return fail(A2aError::new(error_code::UNSUPPORTED_OPERATION, format!("agents that call each other may nest at most {} deep", stewpot_core::outside_agents::MAX_DEPTH)));
+    if sends && depth >= stewpot_core::external_agents::MAX_DEPTH {
+        return fail(A2aError::new(error_code::UNSUPPORTED_OPERATION, format!("agents that call each other may nest at most {} deep", stewpot_core::external_agents::MAX_DEPTH)));
     }
     let r: Result<Value, A2aError> = match m {
         method::MESSAGE_SEND | method::V1_SEND => match start(st, &opts, &ctx, &access, &params, is_v1, depth).await {

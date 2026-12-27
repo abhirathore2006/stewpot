@@ -147,10 +147,10 @@ test("folded lines can be opened", () => {
 
 test("only an input that is known is shown as a change", () => {
   assert.ok(editOf('core.edit', { path: 'a', new_string: 'x' }));
-  assert.ok(editOf('outside.write', { path: 'a', content: 'x' }));
+  assert.ok(editOf('external.write', { path: 'a', content: 'x' }));
   for (const [tool, input] of [
     ['core.edit', { path: 'a', new_string: 'x', also: 1 }], ['core.edit', { path: 'a', new_string: 7 }], ['core.edit', { path: 'a', old_string: null, new_string: 'x' }], ['core.edit', null],
-    ['core.edit', ['a']], ['core.edit', { path: 'a', new_string: 'x', replace_all: 'yes' }], ['mcp.x.edit', { path: 'a', new_string: 'x' }], ['outside.write', { path: 'a', content: 'x', mode: 1 }],
+    ['core.edit', ['a']], ['core.edit', { path: 'a', new_string: 'x', replace_all: 'yes' }], ['mcp.x.edit', { path: 'a', new_string: 'x' }], ['external.write', { path: 'a', content: 'x', mode: 1 }],
   ]) assert.equal(Code.approval({ tool, input, request_id: 'r', session_id: 's' }), null, JSON.stringify(input));
   const input = { path: 'a', new_string: HOSTILE.filter((l) => !l.includes('\udce2')).join('\n') + '\u{e0041}' };
   assert.deepEqual(JSON.parse(exact(input)), input);

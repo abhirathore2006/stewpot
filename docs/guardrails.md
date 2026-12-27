@@ -44,7 +44,7 @@ stewpot guardrails try --session ID      # what they would have done in a past s
 # ~/.stewpot/config.toml
 [guardrails]
 use = ["destructive-commands"]
-model = "openai/gpt-5"           # for `ask`; otherwise the reviewer's model, or that of the session, or your default one for an outside agent
+model = "openai/gpt-5"           # for `ask`; otherwise the reviewer's model, or that of the session, or your default one for an external agent
 max_tokens = 100000              # for all questions of one session; 200,000 when you say nothing
 max_cost_usd = 0.50
 
@@ -172,7 +172,7 @@ These parts are not looked at:
 - **What a model writes into a call** is a call, not an answer. It is in the log and visible to clients when a guardrail refuses it.
 - **A message from another session** is in the log as it arrived. The guardrail decides what the agent gets.
 - **Notes of hooks**, and what Stewpot itself says.
-- **What an [outside agent](outside-agents.md) does by itself.** Its requests for permission and its words are looked at.
+- **What an [external agent](external-agents.md) does by itself.** Its requests for permission and its words are looked at.
 
 Subagents have the same guardrails, and limits of their own. Scripts of code mode, background tasks and [replays](replay.md) go
 through the same places; a replay runs no programs. A schedule has the guardrails of the files, not those a client gave the session

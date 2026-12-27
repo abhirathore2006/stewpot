@@ -89,9 +89,9 @@ pub struct SessionMeta {
     /// Where outside text in its context came from, for lists of sessions. The log decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untrusted: Vec<stewpot_protocol::OutsideSource>,
-    /// The outside agent that works in it.
+    /// The external agent that works in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside: Option<stewpot_protocol::OutsideAgentRef>,
+    pub external_agent: Option<stewpot_protocol::ExternalAgentRef>,
 }
 
 impl SessionMeta {
@@ -120,7 +120,7 @@ impl SessionMeta {
             last_seq,
             copy: self.copy.as_ref().map(InCopy::for_clients),
             untrusted: self.untrusted.clone(),
-            outside: self.outside.clone(),
+            external_agent: self.external_agent.clone(),
         }
     }
 }
@@ -335,8 +335,8 @@ pub struct Session {
     pub(crate) copy: Mutex<Option<std::fs::File>>,
     /// The record it answers from, when it is a replay.
     pub(crate) replay: Option<crate::replay::Replay>,
-    /// The program that works for it, when that is an outside agent.
-    pub(crate) outside: tokio::sync::Mutex<Option<crate::outside_agents::Open>>,
+    /// The program that works for it, when that is an external agent.
+    pub(crate) external: tokio::sync::Mutex<Option<crate::external_agents::Open>>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -797,16 +797,16 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         crate::replay::contain(&mut cfg);
     }
 
-    if let Some(name) = crate::outside_agents::name_in(&meta.model) {
+    if let Some(name) = crate::external_agents::name_in(&meta.model) {
         // A session that is only opened to read it may be of one that is set up no more.
-        match cfg.outside_agents.agents.get(name) {
+        match cfg.external_agents.agents.get(name) {
             Some(a) => {
-                if let Some(why) = crate::outside_agents::refused(&cfg.outside_agents, &meta.model).filter(|_| matches!(kind, OpenKind::Create)) {
+                if let Some(why) = crate::external_agents::refused(&cfg.external_agents, &meta.model).filter(|_| matches!(kind, OpenKind::Create)) {
                     return Err(RpcError::forbidden(why));
                 }
-                meta.outside = Some(a.as_ref());
+                meta.external_agent = Some(a.as_ref());
             }
-            None if matches!(kind, OpenKind::Create) => return Err(RpcError::invalid_params(crate::outside_agents::refused(&cfg.outside_agents, &meta.model).unwrap_or_default())),
+            None if matches!(kind, OpenKind::Create) => return Err(RpcError::invalid_params(crate::external_agents::refused(&cfg.external_agents, &meta.model).unwrap_or_default())),
             None => {}
         }
     }
@@ -932,8 +932,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                 // One that starts Stewpot again passes this on, so there is no circle without an end.
                 let depth = (crate::subagent::depth(rt, &meta) + 1).to_string();
                 match s.spec.command {
-                    Some(_) => s.spec.env.insert(crate::outside_agents::DEPTH_VAR.into(), depth),
-                    None => s.spec.headers.insert(crate::outside_agents::DEPTH_HEADER.into(), depth),
+                    Some(_) => s.spec.env.insert(crate::external_agents::DEPTH_VAR.into(), depth),
+                    None => s.spec.headers.insert(crate::external_agents::DEPTH_HEADER.into(), depth),
                 };
                 let run = match s.spec.command {
                     Some(_) => crate::confine::server(&around, &cfg.sandbox_allow, &s),
@@ -1033,7 +1033,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         cfg,
         flags: flags.clone(),
         system_prompt: prompt.clone(),
-        outside: Default::default(),
+        external: Default::default(),
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         client_calls: Mutex::new(HashMap::new()),

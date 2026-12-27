@@ -272,10 +272,10 @@ fn a_mistake_in_the_users_file_is_no_missing_file() {
     assert!(e.contains("cannot be used"), "{e}");
 }
 
-/// Locked, only the administrator's outside agents count. A project names none, locked or not.
+/// Locked, only the administrator's external agents count. A project names none, locked or not.
 #[test]
-fn nobody_adds_an_outside_agent_to_locked_ones() {
-    let agent = |name: &str| format!("[outside_agents.{name}]\ncommand = \"/bin/sh\"\n");
+fn nobody_adds_an_external_agent_to_locked_ones() {
+    let agent = |name: &str| format!("[external_agents.{name}]\ncommand = \"/bin/sh\"\n");
     let c = Computer::new("");
     c.user(&agent("mine"));
     std::fs::create_dir_all(c.at("ws/.stewpot")).unwrap();
@@ -284,9 +284,9 @@ fn nobody_adds_an_outside_agent_to_locked_ones() {
     let there = |c: &Computer| {
         let mut a = Client::new(c);
         ["office", "mine", "theirs"].map(|n| {
-            let r = a.call("session/create", json!({"workspace": c.at("ws"), "model": format!("outside/{n}"), "config_sources": [{"kind": "user"}, {"kind": "project"}]}));
+            let r = a.call("session/create", json!({"workspace": c.at("ws"), "model": format!("external/{n}"), "config_sources": [{"kind": "user"}, {"kind": "project"}]}));
             if let Err(e) = &r {
-                assert!(e.contains("no outside agent"), "{e}");
+                assert!(e.contains("no external agent"), "{e}");
             }
             r.is_ok()
         })
@@ -294,9 +294,14 @@ fn nobody_adds_an_outside_agent_to_locked_ones() {
     assert_eq!(there(&c), [false, true, false]);
     c.admin(&agent("office"));
     assert_eq!(there(&c), [true, true, false]);
-    c.admin(&format!("{}[admin]\nlocked = [\"outside_agents\"]\n", agent("office")));
+    c.admin(&format!("{}[admin]\nlocked = [\"external_agents\"]\n", agent("office")));
     assert_eq!(there(&c), [true, false, false]);
-    let (ok, said) = c.say(&["outside"]);
+    // Chosen by its name, and not together with a model.
+    let ws = c.at("ws");
+    let (ok, said) = c.say(&["run", "--agent", "mine", "-C", ws.to_str().unwrap(), "hi"]);
+    assert!(!ok && said.contains("no external agent") && said.contains("mine"), "{said}");
+    assert!(c.say(&["run", "--agent", "office", "--model", "x/y", "hi"]).1.contains("cannot be used with"));
+    let (ok, said) = c.say(&["external-agents"]);
     assert!(ok && said.contains("office") && !said.contains("mine") && !said.contains("theirs"), "{said}");
 }
 
@@ -359,7 +364,7 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "outside_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "external_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
         "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];

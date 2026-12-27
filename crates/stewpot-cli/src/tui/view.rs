@@ -10,7 +10,7 @@ use stewpot_protocol::{ContentBlock, DecisionKind, DecisionSource, Event, EventK
 use super::form::{Form, Reply};
 use super::input::Input;
 use super::text::*;
-use crate::run::outside_call;
+use crate::run::external_call;
 
 /// Keys that decide something are ignored for this long after a question appears or a key is
 /// pressed, so typing that was meant for the message box cannot approve anything.
@@ -796,8 +796,8 @@ impl App {
             "core.timer" => ("Timer", compact(input)),
             "core.schedule" => ("Schedule", format!("{}, {}", clean(text_of(input, "name")), clean(text_of(input, "when")))),
             // What another agent says about its own tool.
-            "outside.reported" => ("Did", outside_call(input)),
-            "outside.permission" => ("Asks", outside_call(input)),
+            "external.reported" => ("Did", external_call(input)),
+            "external.permission" => ("Asks", external_call(input)),
             _ => ("Use", format!("{} {}", clean(tool), compact(input))),
         }
     }

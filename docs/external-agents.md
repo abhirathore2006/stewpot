@@ -1,4 +1,4 @@
-# Outside agents
+# External agents
 
 Stewpot can give work to other coding agents on your computer: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, or any
 program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) version 1. Such an agent works in a
@@ -9,12 +9,12 @@ when it wants something, keeps its limits, and shows what it did. Agents on othe
 None is on until you say so in `~/.stewpot/config.toml`:
 
 ```toml
-[outside_agents.codex]            # a known one needs nothing more
+[external_agents.codex-acp]            # a known one needs nothing more
 
-[outside_agents.gemini]
+[external_agents.gemini]
 key_file = "~/.keys/gemini"       # first line is the key; only you may be able to read the file
 
-[outside_agents.mine]             # any other program that speaks ACP
+[external_agents.mine]             # any other program that speaks ACP
 command = "my-agent"
 args = ["--acp"]
 description = "Good at SQL"       # the model that hands out work reads this
@@ -22,9 +22,9 @@ sandbox = { network = ["api.example.com"], write = ["~/.my-agent"] }
 ```
 
 ```sh
-stewpot outside                                                        # which there are, and what holds each
-stewpot run --model outside/codex "fix the failing test"               # by itself
-stewpot agents create coder --model outside/codex                      # as a member of a team
+stewpot external-agents                                                        # which there are, and what holds each
+stewpot run --agent codex-acp "fix the failing test"                  # by itself
+stewpot agents create coder --model external/codex-acp                      # as a member of a team
 ```
 
 An agent that hands out work finds it among its subagents, by the name in the config. In the web app, choose it under "Who
@@ -36,19 +36,19 @@ Only you and the administrator can add one. A project can turn one off, and noth
 The administrator's file (`/etc/stewpot/config.toml`) wins: an entry there cannot be changed by yours, and
 
 ```toml
-[outside_agents."*"]
+[external_agents."*"]
 enabled = false
 ```
 
-there allows no others. With `locked = ["outside_agents"]` under [`[admin]`](settings.md) only those in that file count. Where
-the administrator locks the model, outside agents are no subagents either.
+there allows no others. With `locked = ["external_agents"]` under [`[admin]`](settings.md) only those in that file count. Where
+the administrator locks the model, external agents are no subagents either.
 
 [Network control](network.md) holds for them too:
 
-- `[network]` closes hosts for every outside agent, also those in the table below and those you name. If the administrator set
+- `[network]` closes hosts for every external agent, also those in the table below and those you name. If the administrator set
   such a list, an agent on this computer runs only in the sandbox: `off = true` does not count, and without a sandbox it does
   not start. OpenCode then cannot run on macOS, as the sandbox closes its own service to it.
-- In `[approved]`, an agent is the model `outside/NAME` of the provider `outside`. If the administrator approved models or
+- In `[approved]`, an agent is the model `external/NAME` of the provider `external`. If the administrator approved models or
   providers and did not name it, it is closed.
 
 ## What holds it
@@ -58,7 +58,7 @@ Two different things, and it matters which:
 - **What it asks for goes through your rules.** When it asks for permission, or has Stewpot read or write a file or run a
   command, that is checked like a tool call: deny rules, mode, hooks, the reviewer of auto mode, and your approval. Stewpot
   only ever allows a thing once. If an agent offers no answer but "always", the answer is no.
-- **What it does by itself is not seen before it happens.** An outside agent is a program with tools of its own, and decides by
+- **What it does by itself is not seen before it happens.** An external agent is a program with tools of its own, and decides by
   itself when to ask. For that there is the sandbox: it changes files in the project and in the folders below, reads the
   system's files, [what building needs](#what-its-commands-can-read) and what you name, and reaches only the hosts below. Your
   deny rules for files and hosts hold there too.
@@ -66,10 +66,10 @@ Two different things, and it matters which:
 So it also works in [its own copy](copies.md) of the project, and you bring back what you want. `own_copy = false` lets it work
 in the project itself. In plan mode it can change nothing.
 
-The session, `stewpot outside` and the web app say which of the two applies. Without a sandbox, such as on Windows, an outside
+The session, `stewpot external-agents` and the web app say which of the two applies. Without a sandbox, such as on Windows, an external
 agent does not start. If you trust one with everything you can do, say `sandbox = { off = true }` for that one.
 
-[Masking](masking.md) holds for both directions: what is to be hidden from a model is hidden from an outside agent, also in the
+[Masking](masking.md) holds for both directions: what is to be hidden from a model is hidden from an external agent, also in the
 files and output it gets through Stewpot, and what it says is stored and shown without it. An agent that writes back a file with
 a hidden value keeps the value, or is refused.
 
@@ -87,7 +87,7 @@ Everything it says counts as [text from outside](outside-text.md). It gets none 
 
 ### What its commands can read
 
-Commands of Stewpot's own `core.shell` can read every file that no rule closes. Those of an outside agent get less, all of it
+Commands of Stewpot's own `core.shell` can read every file that no rule closes. Those of an external agent get less, all of it
 only for reading:
 
 - the system's files, the folders on your `PATH`, and the folder its own program is installed in;
@@ -104,7 +104,7 @@ folder has a sign-in in it.
 
 ## Signing in
 
-An outside agent signs in by itself. Stewpot never reads, copies or passes on its sign-in, and never starts one: do that
+An external agent signs in by itself. Stewpot never reads, copies or passes on its sign-in, and never starts one: do that
 yourself first, as its maker describes. The rules of its maker apply to how you use it, also for a command of your own.
 
 **Its program is the one you installed.** A command without a path is looked up on your `PATH`, or the one in `env`, without the
@@ -119,8 +119,8 @@ Others must not be able to read the file (`chmod 600`).
 
 These were read in their published source on 27 December 2026. **None of these entries has been run with Stewpot yet**: the tests
 use a made-up agent. Claude Code has been run once, on 27 December 2026 on macOS, through an entry of its own
-(`[outside_agents.<name>]` with a `command`) and a key for another endpoint: it answered, reported its cost, and changed code in
-its own copy, all in the sandbox. The entry `claude-agent` itself, and signing in with a Claude plan, have not been run.
+(`[external_agents.<name>]` with a `command`) and a key for another endpoint: it answered, reported its cost, and changed code in
+its own copy, all in the sandbox. The entry `claude-acp` itself, and signing in with a Claude plan, have not been run.
 
 | Name | Program | Reaches | Changes besides the project | Needs |
 | --- | --- | --- | --- | --- |
@@ -165,7 +165,7 @@ An agent on another computer that speaks [Agent2Agent](https://a2a-protocol.org)
 then used like the others:
 
 ```toml
-[outside_agents.far]
+[external_agents.far]
 url = "https://agents.example.com"     # its card is read from /.well-known/agent-card.json there
 key_file = "~/.keys/far"               # if it wants a key; sent as "Authorization: Bearer ..."
 description = "Knows our orders"
@@ -173,7 +173,7 @@ description = "Knows our orders"
 
 No sandbox holds it, and it can do nothing on your computer. What matters is what you tell it:
 
-- **Every message to it goes through your rules** as the tool `outside.send`, and is shown to you before it is sent. To allow
+- **Every message to it goes through your rules** as the tool `external.send`, and is shown to you before it is sent. To allow
   it always, add `{ id = "far", match = "host", host = "agents.example.com" }` to `allow`. A deny rule for the host stops it.
 - If the session has read [text from outside](outside-text.md), or another agent wrote the words, you are asked in spite of such
   a rule, because something else may be behind them. The agent's own earlier answers do not count for what you type yourself.
@@ -234,7 +234,7 @@ the count in the header `stewpot-depth`, which only another Stewpot understands.
 
 ## What does not work
 
-- An outside agent has none of Stewpot's tools: no memory, artifacts, skills or MCP servers. It cannot write to other agents
+- An external agent has none of Stewpot's tools: no memory, artifacts, skills or MCP servers. It cannot write to other agents
   by itself; whoever writes to it and waits gets its answer. A task from the shared list is claimed for it, and its last words
   in that turn are the result.
 - Its session cannot be forked, run again or measured, and its model cannot be changed: that would make it act once more. Going

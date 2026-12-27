@@ -13,7 +13,7 @@ pub trait SecretsBroker: Send + Sync {
     /// Every value this broker could hand out, for redaction.
     fn known_values(&self) -> Vec<String>;
 
-    /// Hide this value from now on. It came from elsewhere, such as the key of an outside agent.
+    /// Hide this value from now on. It came from elsewhere, such as the key of an external agent.
     fn hide(&self, _value: &str) {}
 }
 

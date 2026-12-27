@@ -52,7 +52,7 @@ pub struct ServeArgs {
     /// Mode for new sessions (plan, manual or auto). The program can only ask for plan.
     #[arg(long, value_parser = crate::run::parse_mode)]
     mode: Option<Mode>,
-    /// Model for new sessions. `outside/NAME` is one of your other agents.
+    /// Model for new sessions. `external/NAME` is one of your other agents.
     #[arg(long)]
     model: Option<String>,
     /// How long a request for permission waits for you before it is refused, such as 30m or 12h.

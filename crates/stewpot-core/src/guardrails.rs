@@ -253,7 +253,7 @@ impl Guards {
 
     fn fitting<'a>(&'a self, at: GuardMoment, tool: Option<(&'a str, bool)>) -> impl Iterator<Item = &'a Arc<Guard>> {
         self.all.iter().filter(move |g| {
-            let is = |t: &str, name: &str| std::iter::once(&name).chain(crate::outside_agents::stands_for(name)).any(|n| stewpot_policy::glob_match(t, n));
+            let is = |t: &str, name: &str| std::iter::once(&name).chain(crate::external_agents::stands_for(name)).any(|n| stewpot_policy::glob_match(t, n));
             let named = |t: &String| tool.is_none_or(|(name, out)| if t == OUTSIDE { out } else { is(t, name) });
             g.rule.at.contains(&at) && (g.rule.tools.is_empty() || !matches!(at, GuardMoment::Call | GuardMoment::Result) || g.rule.tools.iter().any(named))
         })
@@ -575,7 +575,7 @@ impl Live<'_> {
     async fn question(&self, guards: &Guards, g: &Guard, question: &str, text: &str) -> Result<bool, String> {
         let (rt, s) = (self.rt, self.s);
         let session = lock(&s.meta).clone();
-        let model = guards.model(&g.from).map(String::from).or_else(|| s.cfg.reviewer_model.clone()).unwrap_or_else(|| crate::outside_agents::reviewer(rt, s));
+        let model = guards.model(&g.from).map(String::from).or_else(|| s.cfg.reviewer_model.clone()).unwrap_or_else(|| crate::external_agents::reviewer(rt, s));
         let chain = rt.chain_for(&model, &[]).ok_or_else(|| format!("there is no provider for the model {model}"))?;
         // It sees no more than the agent's own model does.
         let text = s.mask.at(MaskPlace::Model).text(text).into_owned();
@@ -745,8 +745,8 @@ pub(crate) async fn answer(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
 
 /// Whether a call reaches out of this computer, or can.
 pub(crate) fn reaches_out(s: &Session, spec: &ToolSpec) -> bool {
-    // Nothing is known of how far the tools of an outside agent reach.
-    crate::agent::goes_outside(spec) || spec.name == crate::outside_agents::PERMISSION || spec.capabilities.exec.allowed && s.profile_for(spec).network != crate::sandbox::NetworkAccess::None
+    // Nothing is known of how far the tools of an external agent reach.
+    crate::agent::goes_outside(spec) || spec.name == crate::external_agents::PERMISSION || spec.capabilities.exec.allowed && s.profile_for(spec).network != crate::sandbox::NetworkAccess::None
 }
 
 /// The guardrails for a call: what the policy is to make of it, and the input when a part of it
@@ -760,7 +760,7 @@ pub(crate) async fn call(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
     let live = Live { rt, s, meta, cancel };
     // A command or an edit with a piece missing would do something else.
     let can_hide = crate::agent::goes_outside(spec);
-    let looked = look(guards, Some(&live), GuardMoment::Call, tool, What::Input(crate::outside_agents::spelled_out(&spec.name, input)), (true, can_hide)).await;
+    let looked = look(guards, Some(&live), GuardMoment::Call, tool, What::Input(crate::external_agents::spelled_out(&spec.name, input)), (true, can_hide)).await;
     live.log(GuardMoment::Call, tool, &looked);
     let verdict = |name: String, outcome| HookVerdict { name: format!("guardrail {name}"), outcome };
     let mut out = vec![];

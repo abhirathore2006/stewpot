@@ -2,16 +2,16 @@
 //!
 //! The agent is a program that speaks ACP version 1 on its standard input and output. This module
 //! only speaks the protocol; what the agent may do is decided behind
-//! [`OutsideHost`](stewpot_core::outside_agents::OutsideHost).
+//! [`ExternalHost`](stewpot_core::external_agents::ExternalHost).
 //!
 //! | From the agent                      | Here                                               |
 //! |-------------------------------------|----------------------------------------------------|
 //! | `agent_message_chunk`, `agent_thought_chunk` | text and thoughts of the turn             |
 //! | `tool_call`, `tool_call_update`     | a call it made by itself, written down             |
-//! | `session/request_permission`        | [`may`](OutsideHost::may); only ever answered with an option for this once |
-//! | `fs/read_text_file`, `fs/write_text_file` | [`read`](OutsideHost::read), [`write`](OutsideHost::write) |
-//! | `terminal/*`                        | [`run`](OutsideHost::run)                          |
-//! | `token_usage`, `usage_update` and the `usage` of an answer | [`used`](OutsideHost::used) |
+//! | `session/request_permission`        | [`may`](ExternalHost::may); only ever answered with an option for this once |
+//! | `fs/read_text_file`, `fs/write_text_file` | [`read`](ExternalHost::read), [`write`](ExternalHost::write) |
+//! | `terminal/*`                        | [`run`](ExternalHost::run)                          |
+//! | `token_usage`, `usage_update` and the `usage` of an answer | [`used`](ExternalHost::used) |
 //!
 //! It is not trusted. What it sends is limited in size and number, a request outside a turn is
 //! refused, and one that hangs or breaks the protocol is ended with all it started.
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use stewpot_core::limits::{end_all, ended, watch_server};
 use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
-use stewpot_core::outside_agents::{quoted, OutsideAsk, OutsideCan, OutsideDriver, OutsideEnd, OutsideHost, OutsideMode, OutsideRan, OutsideReport, OutsideStart, OutsideTalk};
+use stewpot_core::external_agents::{quoted, ExternalAsk, ExternalCan, ExternalDriver, ExternalEnd, ExternalHost, ExternalMode, ExternalRan, ExternalReport, ExternalStart, ExternalTalk};
 use stewpot_protocol::Usage;
 use stewpot_server::{FrameReader, Inbound, LineReader};
 use tokio::io::AsyncWriteExt;
@@ -85,7 +85,7 @@ impl Default for AcpDriver {
 /// A command it started here.
 struct Terminal {
     stop: CancellationToken,
-    ran: watch::Receiver<Option<OutsideRan>>,
+    ran: watch::Receiver<Option<ExternalRan>>,
     limit: usize,
 }
 
@@ -101,7 +101,7 @@ struct Call {
 
 /// The turn that runs.
 struct Turn {
-    host: Arc<dyn OutsideHost>,
+    host: Arc<dyn ExternalHost>,
     over: CancellationToken,
     calls: HashMap<String, Call>,
     terminals: HashMap<String, Terminal>,
@@ -114,13 +114,13 @@ type Answer = Result<Value, (i64, String)>;
 
 struct Peer {
     name: String,
-    can: OutsideCan,
+    can: ExternalCan,
     cwd: String,
     out: mpsc::Sender<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
     next: AtomicU64,
     session: OnceLock<String>,
-    mode: Option<OutsideMode>,
+    mode: Option<ExternalMode>,
     /// The mode it is in, as last heard, and whether that has to be the right one by now.
     mode_now: Mutex<(Option<String>, bool)>,
     turn: Mutex<Option<Turn>>,
@@ -288,7 +288,7 @@ impl Peer {
                     _ => None,
                 };
                 let begun = u["status"] == status::IN_PROGRESS;
-                t.host.report(OutsideReport { id: id.into(), title: Some(c.title).filter(|s| !s.is_empty()), kind: Some(c.kind).filter(|s| !s.is_empty()), paths: c.paths, input: c.input, begun, done, output: c.output });
+                t.host.report(ExternalReport { id: id.into(), title: Some(c.title).filter(|s| !s.is_empty()), kind: Some(c.kind).filter(|s| !s.is_empty()), paths: c.paths, input: c.input, begun, done, output: c.output });
             }
             "token_usage" => {
                 t.measured = true;
@@ -372,7 +372,7 @@ impl Peer {
                         let _slot = me.slots.acquire().await;
                         // Nobody is asked about something that could only be allowed for good.
                         match known.filter(|c| !c.too_long && choose(&options, true).is_some()) {
-                            Some(c) => host.may(OutsideAsk { title: c.title, kind: c.kind, paths: c.paths, input: c.input }).await,
+                            Some(c) => host.may(ExternalAsk { title: c.title, kind: c.kind, paths: c.paths, input: c.input }).await,
                             None => false,
                         }
                     };
@@ -445,7 +445,7 @@ impl Peer {
                             let _open = open;
                             let r = tokio::select! {
                                 r = ran.wait_for(Option::is_some) => r.ok().and_then(|r| r.clone()).unwrap_or_default(),
-                                _ = over.cancelled() => OutsideRan::default(),
+                                _ = over.cancelled() => ExternalRan::default(),
                             };
                             me.reply(id, Ok(exit(&r)));
                         });
@@ -523,7 +523,7 @@ fn tail(text: &str, max: usize) -> (&str, bool) {
     (&text[from..], from > 0)
 }
 
-fn exit(r: &OutsideRan) -> Value {
+fn exit(r: &ExternalRan) -> Value {
     match r.code {
         Some(c) => json!({"exitCode": u32::try_from(c).unwrap_or(1)}),
         None => json!({"signal": "SIGTERM"}),
@@ -605,8 +605,8 @@ impl Drop for TurnGuard<'_> {
 }
 
 #[async_trait]
-impl OutsideTalk for Talk {
-    async fn say(&self, text: String, host: Arc<dyn OutsideHost>, cancel: CancellationToken) -> Result<OutsideEnd, String> {
+impl ExternalTalk for Talk {
+    async fn say(&self, text: String, host: Arc<dyn ExternalHost>, cancel: CancellationToken) -> Result<ExternalEnd, String> {
         let p = &self.peer;
         let session = p.session.get().cloned().unwrap_or_default();
         *lock(&p.turn) =
@@ -647,10 +647,10 @@ impl OutsideTalk for Talk {
             host.used(usage(&r["usage"]));
         }
         Ok(match r[field::STOP_REASON].as_str() {
-            Some(stop::END_TURN) => OutsideEnd::Done,
-            Some(stop::CANCELLED) => OutsideEnd::Stopped,
-            Some(stop::MAX_TOKENS | stop::MAX_TURN_REQUESTS) => OutsideEnd::Limit,
-            Some(stop::REFUSAL) => OutsideEnd::Declined,
+            Some(stop::END_TURN) => ExternalEnd::Done,
+            Some(stop::CANCELLED) => ExternalEnd::Stopped,
+            Some(stop::MAX_TOKENS | stop::MAX_TURN_REQUESTS) => ExternalEnd::Limit,
+            Some(stop::REFUSAL) => ExternalEnd::Declined,
             _ => return Err("it ended its turn without a reason that ACP knows".into()),
         })
     }
@@ -683,7 +683,7 @@ impl OutsideTalk for Talk {
 }
 
 /// `initialize`, as sent to every agent. It says nothing about the user or the computer.
-fn hello(can: OutsideCan) -> Value {
+fn hello(can: ExternalCan) -> Value {
     json!({
         "protocolVersion": ACP_PROTOCOL_VERSION,
         "clientCapabilities": {
@@ -697,9 +697,9 @@ fn hello(can: OutsideCan) -> Value {
 }
 
 #[async_trait]
-impl OutsideDriver for AcpDriver {
-    async fn open(&self, start: OutsideStart) -> Result<Arc<dyn OutsideTalk>, String> {
-        let OutsideStart { name, command, own_env, run, mode, can } = start;
+impl ExternalDriver for AcpDriver {
+    async fn open(&self, start: ExternalStart) -> Result<Arc<dyn ExternalTalk>, String> {
+        let ExternalStart { name, command, own_env, run, mode, can } = start;
         let program = command.program.clone();
         let cwd = command.cwd.display().to_string();
         let command = match run.sandbox.clone() {

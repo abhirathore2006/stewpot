@@ -232,7 +232,7 @@ time can each work in their [own copy](docs/copies.md) of the project, and the a
 Codex, Gemini CLI, Goose, OpenCode, Claude Agent and other programs that speak the Agent Client Protocol can work as subagents
 and team members, once you name them in `~/.stewpot/config.toml`. What they ask for goes through your rules; what they do by
 themselves is held by the sandbox, in their own copy of the project. Agents on other computers that speak Agent2Agent 1.0 work
-by their address, and you see what is sent to them. [Outside agents](docs/outside-agents.md).
+by their address, and you see what is sent to them. [External agents](docs/external-agents.md).
 
 It works the other way round too: Claude Code, Codex and others can give Stewpot work as an MCP server. You alone give permission.
 
@@ -277,7 +277,7 @@ unless another is named. The app is part of the binary and loads nothing from el
 change them. A schedule goes on after the browser that made it is signed out.
 
 **Settings** shows what counts and where it comes from. To change masking, guardrails, the network lists, models, the mode or
-which outside agents may be used, paste the code that `stewpot web settings` prints: see [settings](docs/settings.md#in-the-web-app).
+which external agents may be used, paste the code that `stewpot web settings` prints: see [settings](docs/settings.md#in-the-web-app).
 
 To use it from other devices, put it behind a proxy with HTTPS and name the address people open, such as
 `--web 127.0.0.1:7343 --web-url https://pot.example.com`. Then it answers under that name only. The proxy has to pass on the
@@ -607,7 +607,7 @@ largest gaps in order. In short, not built yet:
 - **Other:** releases, which are [prepared but not published](docs/publishing.md),
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
-[docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.
+[docs/standards.md](docs/standards.md) lists the external standards Stewpot follows, how far, and the tests that show it.
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.
 
 ## Development

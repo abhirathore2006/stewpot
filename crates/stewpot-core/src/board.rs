@@ -286,7 +286,7 @@ async fn hand_in(rt: &Arc<Runtime>, s: &Session, owner: &str, ws: &str, who: &st
     Ok(t)
 }
 
-/// A task that an outside agent works on. It does not have `core.board`, so this is done for it.
+/// A task that an external agent works on. It does not have `core.board`, so this is done for it.
 pub(crate) struct Taken {
     id: String,
     who: String,

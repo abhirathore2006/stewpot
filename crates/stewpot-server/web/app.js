@@ -96,10 +96,10 @@ const tokens = (n) => `${n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + '
 const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
 const folder = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
 const short = (path) => String(path).replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
-const OUTSIDE_TOOLS = { 'outside.permission': 'its own tool', 'outside.reported': 'did by itself:', 'outside.read': 'read', 'outside.write': 'edit', 'outside.send': 'send words' };
-const toolName = (t) => OUTSIDE_TOOLS[t] || String(t).replace(/^core\./, '');
-/** What an outside agent says that it did: its own words, and the files that are not in them. */
-const outsideCall = (i) => i.title && [i.title, ...(Array.isArray(i.paths) ? i.paths : []).filter((p) => !String(i.title).includes(folder(p))).map(short)].join(' ');
+const EXTERNAL_TOOLS = { 'external.permission': 'its own tool', 'external.reported': 'did by itself:', 'external.read': 'read', 'external.write': 'edit', 'external.send': 'send words' };
+const toolName = (t) => EXTERNAL_TOOLS[t] || String(t).replace(/^core\./, '');
+/** What an external agent says that it did: its own words, and the files that are not in them. */
+const externalCall = (i) => i.title && [i.title, ...(Array.isArray(i.paths) ? i.paths : []).filter((p) => !String(i.title).includes(folder(p))).map(short)].join(' ');
 const firstLine = (s) => String(s ?? '').split('\n')[0];
 
 let toastTimer;
@@ -261,7 +261,7 @@ const OUTSIDE = {
   command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
   event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
   memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
-  schedule: (n) => `the schedule ${n}, set up after outside text was read`, agent: (n) => `the outside agent ${n}`,
+  schedule: (n) => `the schedule ${n}, set up after outside text was read`, agent: (n) => `the external agent ${n}`,
 };
 /** How the project's checks ended, in the words that the terminal uses too. */
 function checksText(e) {
@@ -280,16 +280,16 @@ function checksText(e) {
 const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
 
 // ------------------------------------------------------------------ agents of other makers
-const OUTSIDE_MODEL = 'outside/';
-/** The outside agents that can work here. None on a Stewpot that does not know them, or for a client that may not ask. */
-const outsideAgents = async () => (await call('outside/list').catch(() => ({ agents: [] }))).agents.filter((a) => a.enabled && !a.problem);
-/** What holds an outside agent, in words. */
+const EXTERNAL_MODEL = 'external/';
+/** The external agents that can work here. None on a Stewpot that does not know them, or for a client that may not ask. */
+const externalAgents = async () => (await call('external_agent/list').catch(() => ({ agents: [] }))).agents.filter((a) => a.enabled && !a.problem);
+/** What holds an external agent, in words. */
 const heldBy = (o) => (o.protocol === 'a2a' ? 'It is on another computer and can do nothing here. It gets only the words that your rules let through.' : o.sandboxed ? 'What it asks for goes through your rules. What it does by itself is not seen before it happens, and only the sandbox holds it.' : 'It runs without a sandbox: only what it asks for goes through your rules, and nothing holds what it does by itself.');
 
 /** Who asks a question: at the beginning of a sentence, and short. */
 const asker = (q) => {
   const n = q.server || '';
-  if (n.startsWith(OUTSIDE_MODEL)) return [`The outside agent ${n.slice(OUTSIDE_MODEL.length)}`, n.slice(OUTSIDE_MODEL.length)];
+  if (n.startsWith(EXTERNAL_MODEL)) return [`The external agent ${n.slice(EXTERNAL_MODEL.length)}`, n.slice(EXTERNAL_MODEL.length)];
   return [`The MCP server ${n}`, n || 'the server'];
 };
 
@@ -429,8 +429,8 @@ const folderField = (workspaces, value) => [
 const pickField = (label, name, value, options, on) => el('label', null, label, el('select', { name, on }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t))));
 const MODES = [['manual', 'Ask before it changes anything'], ['plan', 'Only read and plan'], ['auto', 'Decide by itself, checked by a second model']];
 const modeField = (value) => pickField('What it may do', 'mode', value, MODES.some(([m]) => m === value) ? MODES : [...MODES, [value, 'Anything, without asking']]);
-const modelField = (value, outside = []) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off', ...(outside.length && { list: 'outside-agents' }) }),
-  outside.length > 0 && el('datalist', { id: 'outside-agents' }, outside.map((a) => el('option', { value: OUTSIDE_MODEL + a.name }, a.description))));
+const modelField = (value, outside = []) => el('label', null, 'Model ', el('span', { class: 'small quiet' }, 'empty for the usual one'), el('input', { name: 'model', value: value || '', placeholder: 'provider/model', autocomplete: 'off', ...(outside.length && { list: 'external-agents' }) }),
+  outside.length > 0 && el('datalist', { id: 'external-agents' }, outside.map((a) => el('option', { value: EXTERNAL_MODEL + a.name }, a.description))));
 const numberOr = (v) => (v === '' || v === undefined ? undefined : Number(v));
 
 // ------------------------------------------------------------------ team
@@ -455,7 +455,7 @@ const limitFields = (daily) => {
 const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) }; return d.max_cost_usd || d.max_tokens ? d : undefined; };
 
 async function newAgent() {
-  const outside = await outsideAgents();
+  const outside = await externalAgents();
   const { workspaces } = await places();
   await ask({
     title: 'New agent', action: 'Create agent',
@@ -492,7 +492,7 @@ const team = {
   load: async () => {
     const [{ members }, { agents }] = await Promise.all([call('agent/team'), call('agent/list')]);
     const models = agents.map((a) => [a.spec.name, a.spec.session.model || '']);
-    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), outside: Object.fromEntries(models.filter(([, m]) => m.startsWith(OUTSIDE_MODEL)).map(([n, m]) => [n, m.slice(OUTSIDE_MODEL.length)])) };
+    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), outside: Object.fromEntries(models.filter(([, m]) => m.startsWith(EXTERNAL_MODEL)).map(([n, m]) => [n, m.slice(EXTERNAL_MODEL.length)])) };
   },
   draw: ({ members, daily, outside }) => {
     const limit = (m) => {
@@ -513,7 +513,7 @@ const team = {
       const li = el('li', null, el('div', { class: 'agent' },
         pot(s.look, s.text),
         el('div', { class: 'wrap' },
-          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.leader}`), outside[m.name] && el('small', { class: 'quiet' }, `, the outside agent ${outside[m.name]}`)),
+          el('h2', null, el('a', { href: `#/session/${m.session_id}`, 'data-key': `a${m.name}` }, m.name), depth > 0 && el('small', { class: 'quiet' }, ` led by ${m.leader}`), outside[m.name] && el('small', { class: 'quiet' }, `, the external agent ${outside[m.name]}`)),
           el('p', null, el('span', { class: s.hot ? 'hot' : 'quiet' }, s.text), m.state === 'active' && el('span', { class: 'quiet' }, lasting(m.since))),
           m.detail && m.state === 'active' && el('p', { class: 'small' }, firstLine(m.detail)),
           m.tasks.map((t) => el('p', { class: 'small' }, `Task ${t}`)),
@@ -570,7 +570,7 @@ const sessions = {
   draw: ({ sessions: all, workspaces }) => {
     const start = async () => {
       let made = null;
-      const outside = await outsideAgents();
+      const outside = await externalAgents();
       const f = await ask({
         title: 'Start a session', action: 'Start session',
         fields: [
@@ -583,14 +583,14 @@ const sessions = {
         ],
         work: async (v) => {
           // Not ticked leaves it to the user's settings, which can ask for a copy every time.
-          made = await call('session/create', { workspace: v.workspace, mode: 'manual', model: v.by ? OUTSIDE_MODEL + v.by : undefined, own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
+          made = await call('session/create', { workspace: v.workspace, mode: 'manual', model: v.by ? EXTERNAL_MODEL + v.by : undefined, own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
         },
       });
       if (!f) return;
       location.hash = `#/session/${made.session_id}`;
       await call('turn/send', { session_id: made.session_id, text: f.text });
     };
-    const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.outside && `by the outside agent ${s.outside.name}`, s.copy && 'in its own copy'].filter(Boolean).join(', ');
+    const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.external_agent && `by the external agent ${s.external_agent.name}`, s.copy && 'in its own copy'].filter(Boolean).join(', ');
     const main = all.filter((s) => !(s.parent && s.parent.kind === 'subagent'));
     return [
       head('Sessions', usualModel !== null && button('Start a session', start, 'main')),
@@ -666,13 +666,13 @@ function sessionScreen(id) {
   /** What is special about this session. Only drawn again when it changed, to leave the keyboard where it is. */
   let factsOf = '';
   function drawFacts() {
-    const now = JSON.stringify([info.copy, info.parent, info.untrusted, info.outside]);
+    const now = JSON.stringify([info.copy, info.parent, info.untrusted, info.external_agent]);
     if (now === factsOf) return;
     factsOf = now;
     const said = [
       info.parent?.kind === 'replay' && ['A second run of ', el('a', { href: `#/session/${info.parent.session_id}` }, 'this session'), '.'],
       info.copy && ['Works in ', el('a', { href: `#/copy/${info.copy.copy_id}` }, 'its own copy'), ' of the project.'],
-      info.outside && [`The outside agent ${info.outside.name} works here. ${heldBy(info.outside)}`],
+      info.external_agent && [`The external agent ${info.external_agent.name} works here. ${heldBy(info.external_agent)}`],
       info.untrusted?.length > 0 && [button('Has read text from outside', () => outsideDialog(info.untrusted), 'plain')],
     ].filter(Boolean);
     facts.replaceChildren(...said.flatMap((x, i) => (i ? [' ', ...x] : x)));
@@ -711,7 +711,7 @@ function sessionScreen(id) {
     },
     'tool.requested': (e) => {
       const input = e.input && typeof e.input === 'object' ? e.input : {};
-      const about = input.command || input.path || input.pattern || input.query || input.url || outsideCall(input) || input.action || '';
+      const about = input.command || input.path || input.pattern || input.query || input.url || externalCall(input) || input.action || '';
       const result = el('span', { class: 'quiet' });
       const step = Code.step(e), show = () => { if (node.open) step.draw(); };
       const node = el('details', { class: 'step', on: { toggle: show } }, el('summary', null, el('strong', null, toolName(e.tool)), ' ', firstLine(about), ' ', step.total, result), step.node);
@@ -1528,10 +1528,10 @@ const SET_GROUPS = [
   ['Masking', 'What happens to sensitive information before a model, the stored session, telemetry or a server gets it.', (k) => k.startsWith('masking.')],
   ['Guardrails', 'Rules that look at what goes to a model, what comes back, and what tools are asked to do.', (k) => k.startsWith('guardrails.')],
   ['Network', 'Where Stewpot and what it runs can connect to.', (k) => k.startsWith('network.')],
-  ['Outside agents', 'Other agent programs that a session here can give work to.', (k) => k.startsWith('outside_agents.')],
+  ['External agents', 'Other agent programs that a session here can give work to.', (k) => k.startsWith('external_agents.')],
 ];
 const setName = (k) => ({ model: 'Model', mode: 'What agents may do', reviewer_model: 'Second model in auto mode', 'network.only': 'Only these hosts', 'network.block': 'Never these hosts' })[k]
-  || MASK_KINDS[k.replace('masking.kinds.', '')] || k.replace(/^guardrails\.use\.|^outside_agents\.|\.enabled$/g, '');
+  || MASK_KINDS[k.replace('masking.kinds.', '')] || k.replace(/^guardrails\.use\.|^external_agents\.|\.enabled$/g, '');
 const optionsOf = (c) => (c.key === 'mode' ? MODES : MASK_ACTIONS);
 function setValue(c) {
   if (c.kind === 'switch') return c.now ? 'On' : 'Off';

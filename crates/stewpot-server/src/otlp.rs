@@ -645,8 +645,8 @@ impl Otlp {
             EventKind::SessionStarted { model, .. } => Some(model),
             _ => st.sessions.get(&e.session_id).map(|s| &s.model),
         };
-        if let Some(name) = model.and_then(|m| stewpot_core::outside_agents::name_in(m)) {
-            a.insert("stewpot.outside.agent".into(), json!(name));
+        if let Some(name) = model.and_then(|m| stewpot_core::external_agents::name_in(m)) {
+            a.insert("stewpot.external.agent".into(), json!(name));
         }
         a.insert("gen_ai.conversation.id".into(), json!(e.session_id));
         // Where to find it in the log of the session, which has all of it and its hash.
@@ -1158,11 +1158,11 @@ mod tests {
         };
         let outside = |o: &Otlp| {
             for (n, (call, kind)) in [
-                (None, json!({"type": "session.started", "model": "outside/codex", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [], "budgets": {}})),
-                (None, json!({"type": "config.changed", "what": "outside agent codex started (ACP), SECRET-HOW", "origin": "config"})),
-                (Some("o1"), json!({"type": "tool.requested", "tool": "outside.permission", "input": {"title": "SECRET-TITLE", "input": {"command": "SECRET-COMMAND"}}, "client_side": false})),
-                (Some("o1"), json!({"type": "policy.decided", "tool": "outside.permission", "decision": "needs_user", "source": "static_check", "reason": "SECRET-REASON", "mode": "manual", "effect": "destructive", "dangerous": false})),
-                (Some("o1"), json!({"type": "approval.requested", "request_id": "r1", "tool": "outside.permission", "summary": "SECRET-SUMMARY", "reason": "SECRET-REASON", "input": {"title": "SECRET-TITLE"}, "timeout_ms": 1000})),
+                (None, json!({"type": "session.started", "model": "external/codex-acp", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [], "budgets": {}})),
+                (None, json!({"type": "config.changed", "what": "external agent codex started (ACP), SECRET-HOW", "origin": "config"})),
+                (Some("o1"), json!({"type": "tool.requested", "tool": "external.permission", "input": {"title": "SECRET-TITLE", "input": {"command": "SECRET-COMMAND"}}, "client_side": false})),
+                (Some("o1"), json!({"type": "policy.decided", "tool": "external.permission", "decision": "needs_user", "source": "static_check", "reason": "SECRET-REASON", "mode": "manual", "effect": "destructive", "dangerous": false})),
+                (Some("o1"), json!({"type": "approval.requested", "request_id": "r1", "tool": "external.permission", "summary": "SECRET-SUMMARY", "reason": "SECRET-REASON", "input": {"title": "SECRET-TITLE"}, "timeout_ms": 1000})),
             ].into_iter().enumerate() {
                 o.record(&event("theirs", "t1", call, 970 + n as u32, kind));
             }
@@ -1197,11 +1197,11 @@ mod tests {
             let list = |v: &str| json!({"arrayValue": {"values": [{"stringValue": v}]}});
             assert_eq!((&guard["severityText"], attr(guard, "stewpot.guardrail.name"), attr(guard, "stewpot.guardrail.outcome")), (&json!("WARN"), &list("strict"), &list("refused")));
             assert_eq!(attr(named("stewpot.sensitive.found"), "stewpot.sensitive.count"), &json!({"intValue": "2"}));
-            // Whatever an outside agent does or asks for says which one it was, and nobody else's does.
+            // Whatever an external agent does or asks for says which one it was, and nobody else's does.
             let theirs: Vec<_> = all.iter().filter(|r| *attr(r, "gen_ai.conversation.id") == json!({"stringValue": "theirs"})).collect();
             assert_eq!(theirs.len(), 4, "{theirs:?}");
-            assert!(theirs.iter().all(|r| *attr(r, "stewpot.outside.agent") == json!({"stringValue": "codex"})));
-            assert!(attr(policy, "stewpot.outside.agent").is_null());
+            assert!(theirs.iter().all(|r| *attr(r, "stewpot.external.agent") == json!({"stringValue": "codex"})));
+            assert!(attr(policy, "stewpot.external.agent").is_null());
             let text = Value::Array(all.clone()).to_string();
             assert_eq!(text.contains("SECRET-"), content, "{text}");
             assert_eq!(text.contains("SECRET-HOST") && text.contains("SECRET-REASON") && text.contains("SECRET-ITEM"), content);

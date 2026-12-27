@@ -19,7 +19,7 @@ mod masking;
 mod untrusted;
 mod network;
 mod notices;
-mod outside;
+mod external_agents;
 mod remote;
 mod replay;
 mod copies;
@@ -203,8 +203,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: mcp::McpCmd,
     },
-    /// List other agents that Stewpot can give work to, such as Codex, and what holds them.
-    Outside {
+    /// List external agents: other agents that Stewpot can give work to, such as Codex, and what holds them.
+    ExternalAgents {
         /// As JSON.
         #[arg(long)]
         json: bool,
@@ -886,8 +886,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             mcp::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Outside { json } => {
-            outside::list(&common, json).await?;
+        Cmd::ExternalAgents { json } => {
+            external_agents::list(&common, json).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Telemetry { cmd } => {

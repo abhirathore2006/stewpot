@@ -62,7 +62,7 @@ enough, so a lost phone or an agent cannot do it. Only your own file is changed,
 | `[masking.kinds]`: what happens to each kind | For sessions that start or are opened again |
 | `[guardrails]` `use`: the sets that come with Stewpot | For sessions that start or are opened again |
 | `[network]` `only` and `block` | At once in the service. Other Stewpot programs that run follow when they next read the files, such as for a new session |
-| `[outside_agents.<name>]` `enabled` | For sessions that start or are opened again |
+| `[external_agents.<name>]` `enabled` | For sessions that start or are opened again |
 
 Everything else is changed in the file: hooks, servers, tools, plugins, what programs run and with which arguments, files and
 folders, the sandbox, storage, telemetry, your own masking patterns and rules, and dangerous mode.
@@ -97,7 +97,7 @@ limited = ["mode", "storage.scratch_max"]
 
 - **A default** counts until a user, an option or a client chooses otherwise.
 - **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `checks`, `tools`,
-  `agents`, `outside_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
+  `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
   `sandbox.allow` it covers what a server or hook says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
@@ -150,7 +150,7 @@ these checks. Only the management of the device, which decides what may run, and
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,
 the mode and what happens after text from outside, it can only choose stricter ones. It cannot choose the model, the reviewer,
-the storage, telemetry or notices, nor widen the sandbox or add [outside agents](outside-agents.md). `stewpot config show` lists what was left out.
+the storage, telemetry or notices, nor widen the sandbox or add [external agents](external-agents.md). `stewpot config show` lists what was left out.
 
 It can add allow rules, hooks, MCP servers, tools and subagents of its own, which is why nothing counts before you trust the
 folder. An administrator who does not want that locks `allow`, `hooks` and `mcp_servers`.

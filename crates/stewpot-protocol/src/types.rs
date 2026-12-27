@@ -143,7 +143,7 @@ pub enum OutsideKind {
     Session,
     /// A schedule that was set up by a session that had read outside text.
     Schedule,
-    /// All that an outside agent says and reports.
+    /// All that an external agent says and reports.
     Agent,
 }
 
@@ -172,7 +172,7 @@ impl std::fmt::Display for OutsideSource {
             OutsideKind::File => write!(f, "the file {n}, changed after outside text was read"),
             OutsideKind::Session => write!(f, "session {n}, which had read some"),
             OutsideKind::Schedule => write!(f, "the schedule {n}, set up after outside text was read"),
-            OutsideKind::Agent => write!(f, "the outside agent {n}"),
+            OutsideKind::Agent => write!(f, "the external agent {n}"),
         }
     }
 }
@@ -295,12 +295,12 @@ pub struct SessionInfo {
     pub untrusted: Vec<OutsideSource>,
     /// The program that does the work of this session, when that is not a model but another agent (ADP-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside: Option<OutsideAgentRef>,
+    pub external_agent: Option<ExternalAgentRef>,
 }
 
-/// Which outside agent works in a session, and what holds it.
+/// Which external agent works in a session, and what holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct OutsideAgentRef {
+pub struct ExternalAgentRef {
     /// Its name in the configuration.
     pub name: String,
     /// What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.
@@ -310,10 +310,10 @@ pub struct OutsideAgentRef {
     pub sandboxed: bool,
 }
 
-/// An outside agent in the configuration, or one that Stewpot knows how to start.
+/// An external agent in the configuration, or one that Stewpot knows how to start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct OutsideAgentInfo {
-    /// Name. The model of its sessions is `outside/` and this.
+pub struct ExternalAgentInfo {
+    /// Name. The model of its sessions is `external/` and this.
     pub name: String,
     /// What it is.
     pub description: String,

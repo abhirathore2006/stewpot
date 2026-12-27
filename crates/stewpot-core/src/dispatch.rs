@@ -56,8 +56,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 return Err(RpcError::invalid_params(format!("no provider for model {}", r.model)));
             }
             let s = live_session(rt, client, &r.session_id).await?;
-            if crate::outside_agents::name_in(&lock(&s.meta).model).is_some() {
-                return Err(RpcError::conflict("an outside agent works in this session; start a new one for a model"));
+            if crate::external_agents::name_in(&lock(&s.meta).model).is_some() {
+                return Err(RpcError::conflict("an external agent works in this session; start a new one for a model"));
             }
             approved(rt, &r.model)?;
             s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
@@ -423,7 +423,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::agents::delete(rt, client, &params::<AgentRef>(p)?.name).await?;
             ok(Empty {})
         }
-        "outside/list" => ok(OutsideListResult { agents: crate::outside_agents::list(rt).map_err(RpcError::conflict)? }),
+        "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
         "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
     }
@@ -512,7 +512,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         // A client that may not loosen the mode does not get a looser one from config either.
         p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
         p.model = p.model.or(cfg.model);
-        let outside = p.model.as_deref().and_then(crate::outside_agents::name_in).and_then(|n| cfg.outside_agents.agents.get(n));
+        let outside = p.model.as_deref().and_then(crate::external_agents::name_in).and_then(|n| cfg.external_agents.agents.get(n));
         p.own_copy = p.own_copy.or((cfg.own_copy || outside.is_some_and(|a| a.own_copy)).then_some(true));
         if let Some(b) = cfg.budgets {
             p.budgets.fill_from(&b);
@@ -569,7 +569,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         copy,
         replay: None,
         untrusted: vec![],
-        outside: None,
+        external_agent: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -601,8 +601,8 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
 /// Whether the administrator lets this model be used (NET-4). Every request to one is checked again,
 /// which also covers reviewers, subagents and sessions from before.
 pub(crate) fn approved(rt: &Runtime, model: &str) -> Result<(), RpcError> {
-    if let Some(name) = crate::outside_agents::name_in(model) {
-        return crate::outside_agents::approved(name).map_err(RpcError::forbidden);
+    if let Some(name) = crate::external_agents::name_in(model) {
+        return crate::external_agents::approved(name).map_err(RpcError::forbidden);
     }
     match rt.cfg.providers.resolve(model) {
         Some((p, m)) => crate::reach::model(p.id(), &m).map_err(RpcError::forbidden),
@@ -654,7 +654,7 @@ async fn fork_from(
     upto: u64,
     own_copy: bool,
 ) -> Result<SessionInfo, RpcError> {
-    crate::outside_agents::not_repeatable(parent)?;
+    crate::external_agents::not_repeatable(parent)?;
     let id = new_session_id();
     let mut meta = parent.clone();
     meta.session_id = id.clone();
@@ -718,7 +718,7 @@ async fn fork_from(
 async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayParams) -> Result<SessionReplayResult, RpcError> {
     use crate::replay;
     let of = check_visible(rt, client, &p.session_id)?;
-    crate::outside_agents::not_repeatable(&of)?;
+    crate::external_agents::not_repeatable(&of)?;
     if let Some(s) = rt.live(&p.session_id) {
         if s.at_work().await {
             return Err(RpcError::conflict("a turn is running in that session; wait for it"));
@@ -775,7 +775,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         copy: None,
         replay: Some(replay::ReplayOf { session: of.session_id.clone(), upto, tools: p.tools, current_prompt: p.current_prompt, same_mode: p.mode.is_none() }),
         untrusted: vec![],
-        outside: None,
+        external_agent: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));
@@ -948,7 +948,7 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     let restored = EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id, files: files.clone(), conflicts, undo: undo.clone() };
     s.emit(restored.clone(), EventMeta::default());
     let parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
-    if crate::outside_agents::name_in(&parent.model).is_some() {
+    if crate::external_agents::name_in(&parent.model).is_some() {
         // Its memory of what it did cannot be taken back, so only the files are.
         return Ok(SessionRewindResult { files, session: s.info(), changes, left_out, undo });
     }
@@ -1007,7 +1007,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     if let Some(mcp) = &rt.cfg.mcp {
         mcp.detach(id).await;
     }
-    crate::outside_agents::close(&s).await;
+    crate::external_agents::close(&s).await;
     crate::extras::on_close(rt, id);
     lock(&rt.sessions).remove(id);
     lock(&s.copy).take();

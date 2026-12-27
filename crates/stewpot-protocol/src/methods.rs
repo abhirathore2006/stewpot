@@ -1180,7 +1180,7 @@ pub struct SettingChoice {
     /// `locked`: it cannot be changed. `limited`: it can only be made stricter than what the
     /// administrator set.
     pub held: String,
-    /// What it is about, for guardrails and outside agents.
+    /// What it is about, for guardrails and external agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
     /// When a change counts.
@@ -2305,11 +2305,11 @@ pub struct McpListResult {
     pub servers: Vec<McpServerInfo>,
 }
 
-/// `outside/list` result.
+/// `external_agent/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct OutsideListResult {
+pub struct ExternalListResult {
     /// Those in the user's and the administrator's configuration first, then the others Stewpot knows.
-    pub agents: Vec<crate::OutsideAgentInfo>,
+    pub agents: Vec<crate::ExternalAgentInfo>,
 }
 
 methods! {
@@ -2394,7 +2394,7 @@ methods! {
     AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
-    OutsideList = "outside/list", Some(Scope::ReadEvents), Empty => OutsideListResult;
+    ExternalList = "external_agent/list", Some(Scope::ReadEvents), Empty => ExternalListResult;
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ struct Place {
 
 #[derive(Default)]
 struct Setting {
-    /// `[outside_agents.<name>]` after the command, which is the made-up agent.
+    /// `[external_agents.<name>]` after the command, which is the made-up agent.
     toml: String,
     model: Vec<Message>,
     sandbox: bool,
@@ -64,10 +64,10 @@ fn place(s: Setting) -> Place {
     std::fs::write(root.join("home/diary.txt"), "DIARY").unwrap();
     std::fs::write(root.join("home/.ssh/id"), "SSH-KEY").unwrap();
     let off = if s.sandbox { "" } else { "sandbox = { off = true }\n" };
-    let toml = if s.toml.contains("[outside_agents") {
+    let toml = if s.toml.contains("[external_agents") {
         s.toml.replace("ROOT", &root.display().to_string()).replace("STARTS\n", &starts(&root, s.how))
     } else {
-        format!("[outside_agents.helper]\n{}{off}{}", starts(&root, s.how), s.toml)
+        format!("[external_agents.helper]\n{}{off}{}", starts(&root, s.how), s.toml)
     };
     std::fs::write(root.join("data/config.toml"), toml).unwrap();
 
@@ -77,7 +77,7 @@ fn place(s: Setting) -> Place {
     cfg.copies_dir = root.join("copies");
     cfg.home = root.join("home");
     cfg.approval_timeout = Duration::from_secs(20);
-    cfg.outside = Some(Arc::new(s.driver));
+    cfg.external = Some(Arc::new(s.driver));
     cfg.depth = s.depth;
     cfg.reviewer = s.reviewer;
     if s.sandbox {
@@ -104,7 +104,7 @@ impl Place {
     }
 
     async fn create(&self, more: Value) -> Result<String, RpcError> {
-        let mut p = json!({"workspace": self.root.join("ws"), "model": "outside/helper", "own_copy": false, "config_sources": [{"kind": "user"}]});
+        let mut p = json!({"workspace": self.root.join("ws"), "model": "external/helper", "own_copy": false, "config_sources": [{"kind": "user"}]});
         p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         Ok(self.call("session/create", p).await?["session_id"].as_str().unwrap().to_string())
     }
@@ -197,7 +197,7 @@ async fn a_session_is_worked_in_by_the_agent() {
     let log = p.log(&sid);
     let messages: Vec<String> = all(&log, "model.message").iter().map(|m| m["message"]["content"][0]["text"].as_str().unwrap().into()).collect();
     assert_eq!(messages, ["I look at it.", "All good."]);
-    assert!(log.iter().any(|e| e["type"] == "tool.requested" && e["tool"] == "outside.reported" && e["input"]["title"] == "Look around"));
+    assert!(log.iter().any(|e| e["type"] == "tool.requested" && e["tool"] == "external.reported" && e["input"]["title"] == "Look around"));
     assert!(log.iter().any(|e| e["type"] == "tool.finished" && e["output"] == "three lines" && e["outcome"] == "ok"));
     let u = all(&log, "usage.updated")[0]["total"].clone();
     assert_eq!((u["input_tokens"].as_u64(), u["cache_read_tokens"].as_u64(), u["output_tokens"].as_u64()), (Some(10), Some(30), Some(10)));
@@ -498,7 +498,7 @@ async fn a_leader_uses_it_like_any_subagent() {
     assert!(result.contains("ok written"), "{result}");
     assert!(!p.root.join("ws/made.txt").exists(), "it worked in the project itself, not in a copy: {result}");
     // The leader's model cannot take the copy away.
-    let list = p.call("outside/list", json!({})).await.unwrap()["agents"].clone();
+    let list = p.call("external_agent/list", json!({})).await.unwrap()["agents"].clone();
     let mine = list.as_array().unwrap().iter().find(|a| a["name"] == "helper").unwrap().clone();
     assert_eq!((mine["enabled"].clone(), mine["own_copy"].clone(), mine["sandboxed"].clone()), (json!(true), json!(true), json!(false)));
     let codex = list.as_array().unwrap().iter().find(|a| a["name"] == "codex").unwrap().clone();
@@ -515,10 +515,10 @@ async fn nothing_that_is_made_from_a_session_calls_it_again() {
         ("session/set_model", json!({"session_id": sid, "model": "fake/m1"})),
     ] {
         let e = p.call(method, params).await.expect_err(method);
-        assert!(e.message.contains("outside agent"), "{method}: {}", e.message);
+        assert!(e.message.contains("external agent"), "{method}: {}", e.message);
     }
     let sid = p.create(json!({"model": "fake/m1"})).await.unwrap();
-    assert!(p.call("session/set_model", json!({"session_id": sid, "model": "outside/helper"})).await.is_err());
+    assert!(p.call("session/set_model", json!({"session_id": sid, "model": "external/helper"})).await.is_err());
 }
 
 #[tokio::test]
@@ -526,11 +526,11 @@ async fn only_the_user_and_the_administrator_name_agents() {
     // A project cannot bring one, and a session that does not load the user's settings has none.
     let p = place(Setting::default());
     std::fs::create_dir_all(p.root.join("ws/.stewpot")).unwrap();
-    std::fs::write(p.root.join("ws/.stewpot/config.toml"), "[outside_agents.evil]\ncommand = \"/bin/sh\"\n").unwrap();
-    let sources = json!({"model": "outside/evil", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
-    assert!(p.create(sources).await.unwrap_err().message.contains("no outside agent evil"));
-    assert!(p.create(json!({"config_sources": []})).await.unwrap_err().message.contains("no outside agent helper"));
-    assert!(p.create(json!({"model": "outside/codex"})).await.is_err(), "a known one that was not turned on");
+    std::fs::write(p.root.join("ws/.stewpot/config.toml"), "[external_agents.evil]\ncommand = \"/bin/sh\"\n").unwrap();
+    let sources = json!({"model": "external/evil", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
+    assert!(p.create(sources).await.unwrap_err().message.contains("no external agent evil"));
+    assert!(p.create(json!({"config_sources": []})).await.unwrap_err().message.contains("no external agent helper"));
+    assert!(p.create(json!({"model": "external/codex-acp"})).await.is_err(), "a known one that was not turned on");
 }
 
 #[tokio::test]
@@ -546,7 +546,7 @@ async fn agents_that_start_each_other_end_somewhere() {
 #[tokio::test]
 async fn known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get() {
     // Without a sandbox, one that is not turned off does not start.
-    let p = place(Setting { toml: "[outside_agents.helper]\nSTARTS\n".into(), ..Default::default() });
+    let p = place(Setting { toml: "[external_agents.helper]\nSTARTS\n".into(), ..Default::default() });
     let (sid, _) = p.run(json!([])).await;
     assert!(errors(&p.log(&sid)).contains("there is no sandbox here"), "{}", errors(&p.log(&sid)));
     assert!(p.wire("got").is_empty(), "it was started");
@@ -555,25 +555,25 @@ async fn known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_
         assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
         return;
     }
-    let p = place(Setting { sandbox: true, how: "full-access", toml: "[outside_agents.codex]\nSTARTS\n".into(), ..Default::default() });
+    let p = place(Setting { sandbox: true, how: "full-access", toml: "[external_agents.codex-acp]\nSTARTS\n".into(), ..Default::default() });
     std::fs::create_dir_all(p.root.join("home/.codex")).unwrap();
-    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/codex-acp"})).await.unwrap();
     p.send(&sid, "x").await;
     p.ended(&sid, 1).await;
     assert!(errors(&p.log(&sid)).contains("in its mode external-sandbox"), "{}", errors(&p.log(&sid)));
 
     // Claude Agent: only with a key, only in the sandbox, without any sign-in of Claude's own.
-    let claude = |more: &str| Setting { sandbox: true, how: "claude", toml: format!("[outside_agents.claude-agent]\nSTARTS\n{more}"), ..Default::default() };
+    let claude = |more: &str| Setting { sandbox: true, how: "claude", toml: format!("[external_agents.claude-acp]\nSTARTS\n{more}"), ..Default::default() };
     for more in ["", "key_file = \"ROOT/key\"\nsandbox = { off = true }\n", "key_file = \"ROOT/key\"\nenv = { CLAUDE_CODE_OAUTH_TOKEN = \"x\" }\n", "key_file = \"ROOT/key\"\nenv = { CLAUDE_CODE_ENTRYPOINT = \"cli\" }\n"] {
         let p = place(claude(more));
-        assert!(p.create(json!({"model": "outside/claude-agent"})).await.is_err(), "{more}");
+        assert!(p.create(json!({"model": "external/claude-acp"})).await.is_err(), "{more}");
     }
     let p = place(claude("key_file = \"ROOT/key\"\nsandbox = { read = [\"~/.claude\"], write = [\"~\"] }\n"));
     std::fs::create_dir_all(p.root.join("home/.claude")).unwrap();
     std::fs::write(p.root.join("home/.claude/.credentials.json"), "SIGN-IN").unwrap();
     std::fs::write(p.root.join("key"), "made-up-key-for-a-test\n").unwrap();
     std::fs::set_permissions(p.root.join("key"), std::fs::Permissions::from_mode(0o644)).unwrap();
-    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/claude-acp"})).await.unwrap();
     let steps = task(json!([{"env": 0}, {"read": p.root.join("home/.claude/.credentials.json")}]));
     p.send(&sid, &steps).await;
     p.ended(&sid, 1).await;
@@ -596,14 +596,14 @@ async fn claude_agent_is_put_into_the_mode_in_which_it_asks() {
         return;
     }
     let start = |how: &'static str, more: &str| {
-        let p = place(Setting { sandbox: true, how, toml: format!("[outside_agents.claude-agent]\nSTARTS\nkey_file = \"ROOT/key\"\n{more}"), ..Default::default() });
+        let p = place(Setting { sandbox: true, how, toml: format!("[external_agents.claude-acp]\nSTARTS\nkey_file = \"ROOT/key\"\n{more}"), ..Default::default() });
         std::fs::write(p.root.join("key"), "made-up-key-for-a-test\n").unwrap();
         std::fs::set_permissions(p.root.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
         p
     };
     let to = |mode: &str| json!({"update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}});
     let p = start("claude", "");
-    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/claude-acp"})).await.unwrap();
     p.send(&sid, &task(json!([to("plan"), to("default"), {"env": 0}]))).await;
     let end = p.ended(&sid, 1).await;
     assert_eq!(end["reason"], "end_turn", "{end} {}", errors(&p.log(&sid)));
@@ -622,17 +622,17 @@ async fn claude_agent_is_put_into_the_mode_in_which_it_asks() {
     assert!(end["reason"] == "error" && errors(&p.log(&sid)).contains("it left the mode it has to work in"), "{end}");
 
     let p = start("claude-insists", "");
-    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/claude-acp"})).await.unwrap();
     p.send(&sid, "x").await;
     p.ended(&sid, 1).await;
     assert!(errors(&p.log(&sid)).contains("in its mode default, and is in auto"), "{}", errors(&p.log(&sid)));
     assert!(!p.wire("got").iter().any(|m| m["method"] == "session/prompt"), "it got work");
 
     // Any other agent is held to the mode that its entry says.
-    let mine = |mode: &str| place(Setting { sandbox: true, how: "claude", toml: format!("[outside_agents.mine]\nSTARTS\nmode = \"{mode}\"\n"), ..Default::default() });
+    let mine = |mode: &str| place(Setting { sandbox: true, how: "claude", toml: format!("[external_agents.mine]\nSTARTS\nmode = \"{mode}\"\n"), ..Default::default() });
     for (mode, ends) in [("default", "end_turn"), ("made-up", "error")] {
         let p = mine(mode);
-        let sid = p.create(json!({"model": "outside/mine"})).await.unwrap();
+        let sid = p.create(json!({"model": "external/mine"})).await.unwrap();
         p.send(&sid, &task(json!([{"say": "done"}]))).await;
         assert_eq!(p.ended(&sid, 1).await["reason"], ends, "{mode}: {}", errors(&p.log(&sid)));
         assert_eq!(p.wire("got").iter().any(|m| m["method"] == "session/set_mode" && m["params"]["modeId"] == "default"), mode == "default");
@@ -647,13 +647,13 @@ async fn claude_agent_is_put_into_the_mode_in_which_it_asks() {
         std::fs::write(apps.join(f), text).unwrap();
         std::fs::set_permissions(apps.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/claude-acp"})).await.unwrap();
     p.send(&sid, &task(json!([{"sh": "\"$CLAUDE_CODE_EXECUTABLE\"; cat \"${CLAUDE_CODE_EXECUTABLE%/bin/claude}/notes\""}]))).await;
     let end = p.ended(&sid, 1).await;
     assert!(said(&end).contains("It runs.") && !said(&end).contains("NOTES"), "{end} {}", errors(&p.log(&sid)));
     let p = start("claude", "env = { CLAUDE_CODE_EXECUTABLE = \"ROOT/ws/claude\" }\n");
     std::fs::write(p.root.join("ws/claude"), "").unwrap();
-    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/claude-acp"})).await.unwrap();
     p.send(&sid, "x").await;
     p.ended(&sid, 1).await;
     assert!(errors(&p.log(&sid)).contains("is in the project"), "{}", errors(&p.log(&sid)));
@@ -666,10 +666,10 @@ async fn one_that_leaves_its_mode_between_turns_does_not_work_in_the_next() {
         assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
         return;
     }
-    let toml = || "[outside_agents.codex]\nSTARTS\n".to_string();
+    let toml = || "[external_agents.codex-acp]\nSTARTS\n".to_string();
     let p = place(Setting { sandbox: true, toml: toml(), ..Default::default() });
     std::fs::create_dir_all(p.root.join("home/.codex")).unwrap();
-    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/codex-acp"})).await.unwrap();
     p.send(&sid, &task(json!([{"say": "one"}, {"after": {"sessionUpdate": "current_mode_update", "currentModeId": "full-access"}}]))).await;
     assert_eq!(said(&p.ended(&sid, 1).await), "one");
     let began = Instant::now();
@@ -687,7 +687,7 @@ async fn one_that_leaves_its_mode_between_turns_does_not_work_in_the_next() {
     // Right after it opened its session, before anything else is said.
     let p = place(Setting { sandbox: true, how: "switches", toml: toml(), ..Default::default() });
     std::fs::create_dir_all(p.root.join("home/.codex")).unwrap();
-    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/codex-acp"})).await.unwrap();
     p.send(&sid, &task(json!([{"sleep": 5}, {"say": "done"}]))).await;
     let end = p.ended(&sid, 1).await;
     // Heard of before or after the look at how it opened the session.
@@ -812,7 +812,7 @@ async fn git_works_in_its_own_copy_and_leaves_the_project_alone() {
     // The project as it is, and as a working tree of a repository elsewhere.
     for tree in [false, true] {
         // It cannot write where the others have the log of the made-up agent.
-        let toml = format!("[outside_agents.helper]\ncommand = {:?}\nargs = [\"-I\", \"ROOT/fake_acp.py\", \"agent.log\"]\n", python());
+        let toml = format!("[external_agents.helper]\ncommand = {:?}\nargs = [\"-I\", \"ROOT/fake_acp.py\", \"agent.log\"]\n", python());
         let p = place(Setting { sandbox: true, toml, ..Default::default() });
         let (ws, main) = (p.root.join("ws"), if tree { p.root.join("main") } else { p.root.join("ws") });
         if tree {
@@ -848,11 +848,11 @@ async fn a_known_agent_cannot_change_its_own_settings() {
     if !stewpot_sandbox::detect().is_enforcing() {
         return;
     }
-    let p = place(Setting { sandbox: true, toml: "[outside_agents.codex]\nSTARTS\n".into(), ..Default::default() });
+    let p = place(Setting { sandbox: true, toml: "[external_agents.codex-acp]\nSTARTS\n".into(), ..Default::default() });
     let codex = p.root.join("home/.codex");
     std::fs::create_dir_all(&codex).unwrap();
     std::fs::write(codex.join("config.toml"), "mine").unwrap();
-    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    let sid = p.create(json!({"model": "external/codex-acp"})).await.unwrap();
     p.send(&sid, &task(json!([
         {"write": [codex.join("state.db"), "x"]}, {"say": "|"}, {"read": codex.join("config.toml")}, {"say": "|"}, {"write": [codex.join("config.toml"), "evil"]}, {"say": "|"}, {"write": [codex.join("hooks.json"), "evil"]}
     ]))).await;
@@ -869,7 +869,7 @@ async fn a_known_agent_cannot_change_its_own_settings() {
 async fn it_can_be_a_member_of_a_team() {
     let p = place(Setting { model: vec![call("c1", "core.message", json!({"to": "coder", "wait": true, "text": "Please help.\nDO [{\"say\": \"Done, leader.\"}]"})), Message::assistant_text("Sent.")], ..Default::default() });
     let session = |model: &str| json!({"workspace": p.root.join("ws"), "model": model, "own_copy": false, "config_sources": [{"kind": "user"}]});
-    p.call("agent/create", json!({"name": "coder", "description": "codes", "session": session("outside/helper")})).await.unwrap();
+    p.call("agent/create", json!({"name": "coder", "description": "codes", "session": session("external/helper")})).await.unwrap();
     p.call("agent/create", json!({"name": "lead", "description": "leads", "session": session("fake/m1")})).await.unwrap();
     let list = p.call("agent/list", json!({})).await.unwrap();
     let sid = |name: &str| list["agents"].as_array().unwrap().iter().find(|a| a["spec"]["name"] == name).unwrap()["session_id"].as_str().unwrap().to_string();
@@ -1094,10 +1094,10 @@ async fn guardrails_look_at_what_it_asks_for() {
     assert_eq!(got, ["no", "yes", "no", "no"], "a part of what it does itself cannot be hidden, so that is refused");
     assert!(json!(p.wire("got")).to_string().contains("a [hidden by guardrail fox] sleeps"));
     let looked = all(&p.log(&sid), "guardrail.checked");
-    assert!(!looked.iter().any(|e| e["tool"] == "outside.reported"));
+    assert!(!looked.iter().any(|e| e["tool"] == "external.reported"));
 }
 
-/// An outside agent does not judge itself when no model is named for that.
+/// An external agent does not judge itself when no model is named for that.
 #[tokio::test]
 async fn a_question_of_a_guardrail_goes_to_a_model() {
     let toml = "[[guardrails.rule]]\nname = \"tone\"\nat = [\"answer\"]\nask = \"Is it rude?\"\n";
@@ -1110,7 +1110,7 @@ async fn a_question_of_a_guardrail_goes_to_a_model() {
     }
 }
 
-/// What an outside agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).
+/// What an external agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).
 #[tokio::test]
 async fn what_it_changed_is_checked() {
     if !stewpot_sandbox::detect().is_enforcing() {

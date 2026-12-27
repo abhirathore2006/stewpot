@@ -183,7 +183,7 @@ impl ProviderRegistry {
     /// Resolve `provider/model` or a bare model name to a provider and model.
     pub fn resolve(&self, spec: &str) -> Option<(Arc<dyn ModelProvider>, String)> {
         // Not a model, so no provider is asked for one of that name.
-        if spec.starts_with(crate::outside_agents::PREFIX) {
+        if spec.starts_with(crate::external_agents::PREFIX) {
             return None;
         }
         if let Some((p, m)) = spec.split_once('/') {

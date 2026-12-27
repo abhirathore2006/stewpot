@@ -69,9 +69,9 @@ struct Child {
 /// Whether a subagent works in an own copy: the call decides, then its configuration (SUB-5).
 pub(crate) fn wants_copy(s: &Session, input: &Value) -> bool {
     let def = input["agent"].as_str().and_then(|a| s.cfg.agents.get(a));
-    // Nobody sees what an outside agent does before it happens, so only the user lets it work in the
+    // Nobody sees what an external agent does before it happens, so only the user lets it work in the
     // project itself (ADP-12).
-    let outside = def.and_then(|d| d.model.as_deref()).and_then(crate::outside_agents::name_in).and_then(|n| s.cfg.outside_agents.agents.get(n));
+    let outside = def.and_then(|d| d.model.as_deref()).and_then(crate::external_agents::name_in).and_then(|n| s.cfg.external_agents.agents.get(n));
     if outside.is_some_and(|a| a.own_copy) {
         return true;
     }
@@ -172,7 +172,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         copy: place.clone().or(pmeta.copy),
         replay: None,
         untrusted: vec![],
-        outside: None,
+        external_agent: None,
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;

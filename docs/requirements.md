@@ -543,7 +543,7 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-10 |Each adapter MUST pin the protocol version it implements and SHOULD run the protocol’s conformance kit where one exists. |
 |ADP-11 |As an ACP client, the harness SHOULD run other coding agents that are installed on the computer, such as Claude Code, Codex, Gemini CLI, Goose and OpenCode, as subagents and as members of a team. |
 |ADP-12 |What such an agent asks for over the protocol (permissions, files, terminals) MUST go through the policy pipeline. What it does by itself MUST be held by the sandbox and its own copy of the project, and the user MUST be told which of the two applies. |
-|ADP-13 |Only the user and the administrator MAY say which outside agents can be started or called. A project, a plugin or a model MUST NOT add one. |
+|ADP-13 |Only the user and the administrator MAY say which external agents can be started or called. A project, a plugin or a model MUST NOT add one. |
 |ADP-14 |The harness MUST NOT read, copy or send the sign-in of another agent's program. That program signs in by itself, by the rules of its maker. |
 
 ## Settings

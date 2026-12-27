@@ -159,7 +159,7 @@ pub struct Confined {
     astray: Vec<String>,
 }
 
-/// What an outside agent needs besides what its entry in the config says.
+/// What an external agent needs besides what its entry in the config says.
 #[derive(Default)]
 pub(crate) struct AgentNeeds {
     /// Programs that it starts in its turn, which the user named.
@@ -557,7 +557,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     }
 }
 
-/// How an outside agent is started (ADP-12): as a server of the user's, in the session's folder.
+/// How an external agent is started (ADP-12): as a server of the user's, in the session's folder.
 ///
 /// Its commands have to be able to build the project, as those of `core.shell` are, which can read all
 /// that no rule closes. It gets less: what is named here, for reading. Rules that close any of that go
@@ -584,7 +584,7 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
             c.links = [("registry", &rust[2]), ("git", &rust[3])].into_iter().filter_map(|(n, p)| Some((cargo.join(n), p.clone()?))).collect();
             c.vars.push(("CARGO_HOME", cargo));
         }
-        c.setting = format!("[outside_agents.{}.sandbox]", key(&a.spec.name));
+        c.setting = format!("[external_agents.{}.sandbox]", key(&a.spec.name));
         c.what = "agent";
     }
     run

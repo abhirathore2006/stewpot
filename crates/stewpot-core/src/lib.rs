@@ -64,7 +64,7 @@ mod loops;
 mod messaging;
 mod notices;
 mod outside;
-pub mod outside_agents;
+pub mod external_agents;
 pub use notices::retry_wait;
 pub mod questions;
 mod repeat;

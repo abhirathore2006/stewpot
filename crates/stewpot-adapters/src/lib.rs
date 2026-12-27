@@ -47,7 +47,7 @@ mod http;
 pub mod mcp_server;
 
 pub use a2a::A2aOptions;
-pub use a2a_client::{A2aDriver, Outside};
+pub use a2a_client::{A2aDriver, ExternalAgents};
 pub use a2a_push::PushOptions;
 pub use acp::{serve_acp, serve_acp_stdio, AcpConfig, AcpMapper};
 pub use acp_client::AcpDriver;

@@ -1,6 +1,6 @@
 //! Other agents that work in Stewpot's sessions (ADP-11 to ADP-14).
 //!
-//! An outside agent is a program that the user or the administrator set up in `[outside_agents]`. A
+//! An external agent is a program that the user or the administrator set up in `[external_agents]`. A
 //! session whose model is `outside/<name>` has that program do the work instead of a model. So it is
 //! started, asked, stopped, limited and shown like any other session: as a subagent, as a member of a
 //! team, or by itself.
@@ -13,13 +13,13 @@
 //!   default an own copy of the project. Without an enforcing sandbox it does not start, unless the
 //!   user turned that off for this one agent.
 //!
-//! One on another computer ([`OutsideRemote`]) can do nothing here. It gets the words of its task and
+//! One on another computer ([`ExternalRemote`]) can do nothing here. It gets the words of its task and
 //! answers, and sending these words is a call like any other, with the host it goes to (ADP-5).
 //!
 //! A program signs in by itself. Stewpot never reads, copies or passes on its sign-in (ADP-14), and gives it
 //! nothing of its own environment and keys. All it says is outside text.
 //!
-//! How a program is spoken to is behind [`OutsideDriver`]; this module knows no protocol.
+//! How a program is spoken to is behind [`ExternalDriver`]; this module knows no protocol.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    CapabilityDecl, ContentBlock, Effect, ErrorCode, Event, EventKind, ExecDecl, FileChange, GuardMoment, MaskPlace, McpServerSpec, Message, Mode, Origin, OutsideAgentInfo,
-    OutsideAgentRef, OutsideKind, Provenance, Role, SandboxGrant, StopReason, ToolKind, ToolOutcome, ToolRole, ToolSpec, Usage,
+    CapabilityDecl, ContentBlock, Effect, ErrorCode, Event, EventKind, ExecDecl, FileChange, GuardMoment, MaskPlace, McpServerSpec, Message, Mode, Origin, ExternalAgentInfo,
+    ExternalAgentRef, OutsideKind, Provenance, Role, SandboxGrant, StopReason, ToolKind, ToolOutcome, ToolRole, ToolSpec, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -46,8 +46,8 @@ use crate::masking::Stream;
 use crate::session::{lock, Session, SessionMeta};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
-/// How the model of a session names an outside agent.
-pub const PREFIX: &str = "outside/";
+/// How the model of a session names an external agent.
+pub const PREFIX: &str = "external/";
 /// How deep Stewpot is below other Stewpots that started it, for programs that start one again.
 pub const DEPTH_VAR: &str = "STEWPOT_DEPTH";
 /// Deepest that agents may start each other.
@@ -73,26 +73,26 @@ const MOMENT: Duration = Duration::from_secs(2);
 /// Largest file it is given or may write.
 const MAX_FILE: usize = 10 * 1024 * 1024;
 
-pub(crate) const PERMISSION: &str = "outside.permission";
-const READ: &str = "outside.read";
-const WRITE: &str = "outside.write";
+pub(crate) const PERMISSION: &str = "external.permission";
+const READ: &str = "external.read";
+const WRITE: &str = "external.write";
 /// What a program says it did by itself. Nobody was asked, and nothing checks it.
-const REPORTED: &str = "outside.reported";
+const REPORTED: &str = "external.reported";
 /// Words that leave for a remote agent.
-pub(crate) const SEND: &str = "outside.send";
+pub(crate) const SEND: &str = "external.send";
 
-/// The name in a model such as `outside/codex`.
+/// The name in a model such as `external/codex-acp`.
 pub fn name_in(model: &str) -> Option<&str> {
     model.strip_prefix(PREFIX).filter(|n| !n.is_empty())
 }
 
-/// Whether the administrator lets this agent be used. In `[approved]` it is the model `outside/NAME`
-/// of the provider `outside` (NET-4).
+/// Whether the administrator lets this agent be used. In `[approved]` it is the model `external/NAME`
+/// of the provider `external` (NET-4).
 pub(crate) fn approved(name: &str) -> Result<(), String> {
-    crate::reach::model(PREFIX.trim_end_matches('/'), name).map_err(|_| format!("the administrator of this computer did not approve the outside agent {name}; in [approved] it is the model {PREFIX}{name}"))
+    crate::reach::model(PREFIX.trim_end_matches('/'), name).map_err(|_| format!("the administrator of this computer did not approve the external agent {name}; in [approved] it is the model {PREFIX}{name}"))
 }
 
-/// The model that reviews when no other was chosen: that of the session, unless an outside agent
+/// The model that reviews when no other was chosen: that of the session, unless an external agent
 /// works in it. That one cannot judge its own requests.
 pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> String {
     let own = lock(&s.meta).model.clone();
@@ -104,10 +104,10 @@ pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> String {
 
 // ------------------------------------------------------------------ configuration
 
-/// `[outside_agents.<name>]`. In the user's and the administrator's config only (ADP-13).
+/// `[external_agents.<name>]`. In the user's and the administrator's config only (ADP-13).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OutsideAgentToml {
+pub struct ExternalAgentToml {
     /// `false` turns it off. The administrator can do that for good, and with the name `*` for all
     /// agents that are not in the administrator's file.
     #[serde(default)]
@@ -219,7 +219,7 @@ const NONE: Known = Known {
 
 const KNOWN: &[Known] = &[
     Known {
-        name: "codex",
+        name: "codex-acp",
         about: "OpenAI Codex, through its ACP adapter",
         command: "codex-acp",
         env: &[("CODEX_HOME", "~/.codex"), ("NO_BROWSER", "1")],
@@ -275,7 +275,7 @@ const KNOWN: &[Known] = &[
         ..NONE
     },
     Known {
-        name: "claude-agent",
+        name: "claude-acp",
         about: "Claude Agent, through its ACP adapter",
         command: "claude-agent-acp",
         args: &["--hide-claude-auth"],
@@ -300,9 +300,9 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-/// An outside agent as set up.
+/// An external agent as set up.
 #[derive(Clone)]
-pub struct OutsideAgent {
+pub struct ExternalAgent {
     /// Its name.
     pub name: String,
     /// What it is good for.
@@ -345,10 +345,10 @@ fn address(what: &str, url: &str, allow_internal: bool) -> Result<url::Url, Stri
     Ok(u)
 }
 
-impl std::fmt::Debug for OutsideAgent {
+impl std::fmt::Debug for ExternalAgent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The environment may hold a key.
-        f.debug_struct("OutsideAgent").field("name", &self.name).field("command", &self.command).field("args", &self.args).finish_non_exhaustive()
+        f.debug_struct("ExternalAgent").field("name", &self.name).field("command", &self.command).field("args", &self.args).finish_non_exhaustive()
     }
 }
 
@@ -360,9 +360,9 @@ fn at_home(p: &str, home: &Path) -> PathBuf {
     }
 }
 
-impl OutsideAgent {
+impl ExternalAgent {
     /// What the config says, with what is known about the agent. The error is for the user.
-    pub fn new(name: &str, t: OutsideAgentToml, home: &Path) -> Result<Self, String> {
+    pub fn new(name: &str, t: ExternalAgentToml, home: &Path) -> Result<Self, String> {
         let well = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
         if name.is_empty() || name.len() > 64 || !name.chars().all(well) {
             return Err("its name must be 1 to 64 letters, digits, - or _".into());
@@ -431,9 +431,9 @@ impl OutsideAgent {
         if mode.is_some() && known.mode.is_some() {
             return Err("its mode cannot be changed: Stewpot starts it in the one in which it asks".into());
         }
-        Ok(OutsideAgent {
+        Ok(ExternalAgent {
             name: name.into(),
-            description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| if known.about.is_empty() { format!("The outside agent {name}") } else { known.about.into() }),
+            description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| if known.about.is_empty() { format!("The external agent {name}") } else { known.about.into() }),
             own_copy: t.own_copy.unwrap_or(true),
             mode,
             command,
@@ -447,7 +447,7 @@ impl OutsideAgent {
     }
 
     /// One on another computer.
-    fn remote(name: &str, t: OutsideAgentToml, home: &Path) -> Result<Self, String> {
+    fn remote(name: &str, t: ExternalAgentToml, home: &Path) -> Result<Self, String> {
         if t.command.is_some() || t.args.is_some() || !t.env.is_empty() || t.key_env.is_some() || t.sandbox.is_some() || t.own_copy.is_some() || t.mode.is_some() {
             return Err("command, args, env, key_env, sandbox, own_copy and mode are for a program on this computer, and do not go with url".into());
         }
@@ -464,7 +464,7 @@ impl OutsideAgent {
         }
         // What the task goes to, which rules about hosts are asked about.
         let host = endpoint.as_ref().unwrap_or(&url).host_str().unwrap_or_default().to_string();
-        Ok(OutsideAgent {
+        Ok(ExternalAgent {
             name: name.into(),
             description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| format!("The agent {name} at {host}")),
             own_copy: false,
@@ -480,7 +480,7 @@ impl OutsideAgent {
     }
 
     /// How it is spoken to, for a session that is `depth` deep. Also what of that a talk depends on.
-    fn there(&self, rt: &Runtime, r: &Remote, depth: usize) -> Result<(OutsideRemote, String), String> {
+    fn there(&self, rt: &Runtime, r: &Remote, depth: usize) -> Result<(ExternalRemote, String), String> {
         let key = self.key()?.map(|(header, key)| {
             rt.cfg.secrets.hide(&key);
             let value = if header.eq_ignore_ascii_case("authorization") && !key.contains(' ') { format!("Bearer {key}") } else { key };
@@ -488,7 +488,7 @@ impl OutsideAgent {
         });
         let card_keys = r.card_keys.as_ref().map(|f| std::fs::read_to_string(f).map_err(|e| format!("card_keys {} cannot be read: {e}", f.display()))).transpose()?;
         let all = format!("{} {:?} {} {key:?} {card_keys:?} {depth}", r.url, r.endpoint, r.allow_internal);
-        let to = OutsideRemote { name: self.name.clone(), url: r.url.clone(), endpoint: r.endpoint.clone(), allow_internal: r.allow_internal, key, card_keys, depth };
+        let to = ExternalRemote { name: self.name.clone(), url: r.url.clone(), endpoint: r.endpoint.clone(), allow_internal: r.allow_internal, key, card_keys, depth };
         Ok((to, crate::ids::sha256_hex(all.as_bytes())))
     }
 
@@ -546,7 +546,7 @@ impl OutsideAgent {
         }
         if !self.is_off() && !enforcing {
             return Some(format!(
-                "there is no sandbox here to hold what {} does by itself. If you trust it with everything you can do, set sandbox = {{ off = true }} in [outside_agents.{}] in config.toml",
+                "there is no sandbox here to hold what {} does by itself. If you trust it with everything you can do, set sandbox = {{ off = true }} in [external_agents.{}] in config.toml",
                 self.name, self.name
             ));
         }
@@ -589,10 +589,10 @@ impl OutsideAgent {
     }
 
     /// For lists.
-    fn info(&self, enforcing: bool) -> OutsideAgentInfo {
+    fn info(&self, enforcing: bool) -> ExternalAgentInfo {
         let (network, write) = self.reach();
         let network = not_closed(network);
-        OutsideAgentInfo {
+        ExternalAgentInfo {
             name: self.name.clone(),
             description: self.description.clone(),
             protocol: self.protocol().into(),
@@ -607,8 +607,8 @@ impl OutsideAgent {
     }
 
     /// What a session of it says about it.
-    pub(crate) fn as_ref(&self) -> OutsideAgentRef {
-        OutsideAgentRef { name: self.name.clone(), protocol: self.protocol().into(), sandboxed: self.remote.is_none() && !self.is_off() }
+    pub(crate) fn as_ref(&self) -> ExternalAgentRef {
+        ExternalAgentRef { name: self.name.clone(), protocol: self.protocol().into(), sandboxed: self.remote.is_none() && !self.is_off() }
     }
 
     /// Programs that it starts in its turn, as far as `env` names them.
@@ -624,7 +624,7 @@ impl OutsideAgent {
 }
 
 /// Agents from one config file. `last`: the administrator's file, whose word stands.
-pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, OutsideAgentToml>, home: &Path, admin: bool) -> Vec<(String, Result<(), String>)> {
+pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, ExternalAgentToml>, home: &Path, admin: bool) -> Vec<(String, Result<(), String>)> {
     let mut out = vec![];
     for (name, t) in from {
         if name == "*" {
@@ -645,10 +645,10 @@ pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, OutsideAgentToml>,
             continue;
         }
         if !admin && all.only_admins {
-            out.push((name, Err("the administrator allows no other outside agents".into())));
+            out.push((name, Err("the administrator allows no other external agents".into())));
             continue;
         }
-        let made = OutsideAgent::new(&name, t, home).map(|a| {
+        let made = ExternalAgent::new(&name, t, home).map(|a| {
             all.agents.insert(name.clone(), a);
         });
         out.push((name, made));
@@ -660,7 +660,7 @@ pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, OutsideAgentToml>,
 #[derive(Clone, Debug, Default)]
 pub struct Setup {
     /// By name.
-    pub agents: BTreeMap<String, OutsideAgent>,
+    pub agents: BTreeMap<String, ExternalAgent>,
     fixed: BTreeSet<String>,
     only_admins: bool,
 }
@@ -672,16 +672,16 @@ fn not_closed(mut hosts: Vec<String>) -> Vec<String> {
     hosts
 }
 
-/// `outside/list`.
-pub(crate) fn list(rt: &Runtime) -> Result<Vec<OutsideAgentInfo>, String> {
+/// `external_agent/list`.
+pub(crate) fn list(rt: &Runtime) -> Result<Vec<ExternalAgentInfo>, String> {
     let admin = rt.admin()?;
     let env = PlanEnv { workspace: rt.cfg.home.clone(), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
-    let setup = loader.load(&[stewpot_protocol::ConfigSource::User]).outside_agents;
+    let setup = loader.load(&[stewpot_protocol::ConfigSource::User]).external_agents;
     let enforcing = rt.cfg.sandbox.is_enforcing();
-    let mut out: Vec<OutsideAgentInfo> = setup.agents.values().map(|a| a.info(enforcing)).collect();
+    let mut out: Vec<ExternalAgentInfo> = setup.agents.values().map(|a| a.info(enforcing)).collect();
     for k in KNOWN.iter().filter(|k| !setup.agents.contains_key(k.name)) {
-        out.push(OutsideAgentInfo {
+        out.push(ExternalAgentInfo {
             name: k.name.into(),
             description: k.about.into(),
             protocol: "acp".into(),
@@ -705,7 +705,7 @@ pub(crate) fn known() -> impl Iterator<Item = (&'static str, &'static str)> {
 // ------------------------------------------------------------------ the interface to a protocol
 
 /// How to start one, all decided.
-pub struct OutsideStart {
+pub struct ExternalStart {
     /// Its name.
     pub name: String,
     /// Program, arguments, folder and environment.
@@ -715,21 +715,21 @@ pub struct OutsideStart {
     /// The sandbox and limits.
     pub run: ServerRun,
     /// The mode it must be in before it is given work.
-    pub mode: Option<OutsideMode>,
+    pub mode: Option<ExternalMode>,
     /// What it may ask Stewpot to do for it.
-    pub can: OutsideCan,
+    pub can: ExternalCan,
 }
 
 /// The mode a program has to work in, by its own name for that. One that leaves it is ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutsideMode {
+pub struct ExternalMode {
     /// It is put into this one, if it offers it.
     pub want: String,
     /// It may change to these too, as it may do less in them.
     pub stricter: Vec<String>,
 }
 
-impl OutsideMode {
+impl ExternalMode {
     /// Whether it may work in the mode `now`.
     pub fn holds(&self, now: &str) -> bool {
         self.want == now || self.stricter.iter().any(|m| m == now)
@@ -738,7 +738,7 @@ impl OutsideMode {
 
 /// How to speak to one on another computer (ADP-5). Nothing here says who the user is.
 #[derive(Clone)]
-pub struct OutsideRemote {
+pub struct ExternalRemote {
     /// Its name.
     pub name: String,
     /// Where it is, or its agent card.
@@ -755,9 +755,9 @@ pub struct OutsideRemote {
     pub depth: usize,
 }
 
-/// What the user said to a question of an outside agent.
+/// What the user said to a question of an external agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutsideAnswer {
+pub enum ExternalAnswer {
     /// These words.
     Said(String),
     /// They do not want to answer.
@@ -768,9 +768,9 @@ pub enum OutsideAnswer {
     Stopped,
 }
 
-/// What an outside agent may ask for, by the tools its session has.
+/// What an external agent may ask for, by the tools its session has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OutsideCan {
+pub struct ExternalCan {
     /// Read files.
     pub read: bool,
     /// Write files.
@@ -781,7 +781,7 @@ pub struct OutsideCan {
 
 /// Something a program wants to do and asks about. All of it is its own claim.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct OutsideAsk {
+pub struct ExternalAsk {
     /// What it calls that.
     pub title: String,
     /// `read`, `edit`, `delete`, `move`, `search`, `execute`, `fetch` or another word.
@@ -794,12 +794,12 @@ pub struct OutsideAsk {
 
 /// A tool call of its own that it tells about.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct OutsideReport {
+pub struct ExternalReport {
     /// Its ID for the call.
     pub id: String,
     /// What it calls that, if it says so again.
     pub title: Option<String>,
-    /// The kind, as in [`OutsideAsk`].
+    /// The kind, as in [`ExternalAsk`].
     pub kind: Option<String>,
     /// Files it names.
     pub paths: Vec<String>,
@@ -815,7 +815,7 @@ pub struct OutsideReport {
 
 /// How a command ended.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct OutsideRan {
+pub struct ExternalRan {
     /// What it printed, or why it did not run.
     pub output: String,
     /// Exit code. `None`: it was ended, or did not run.
@@ -825,33 +825,33 @@ pub struct OutsideRan {
 /// What a program can do in the session it works in. Every call may come at any time and in any
 /// order; nothing a program sends may bring down more than its own turn.
 #[async_trait]
-pub trait OutsideHost: Send + Sync {
+pub trait ExternalHost: Send + Sync {
     /// A piece of its answer, or of its thoughts.
     fn text(&self, piece: &str, thinking: bool);
     /// What it does by itself.
-    fn report(&self, r: OutsideReport);
+    fn report(&self, r: ExternalReport);
     /// Tokens and cost since the last time.
     fn used(&self, u: Usage);
     /// Whether it may do this, once.
-    async fn may(&self, ask: OutsideAsk) -> bool;
+    async fn may(&self, ask: ExternalAsk) -> bool;
     /// A file for it. The error is for the program.
     async fn read(&self, path: &str) -> Result<String, String>;
     /// Write a file for it.
     async fn write(&self, path: &str, content: &str) -> Result<(), String>;
     /// Run a command for it.
-    async fn run(&self, command: String, cancel: CancellationToken) -> OutsideRan;
+    async fn run(&self, command: String, cancel: CancellationToken) -> ExternalRan;
     /// Something to tell people about it.
     fn note(&self, what: &str);
     /// Ask the user for an answer in words, or (`elsewhere`) whether they gave a permission elsewhere
     /// that it waits for.
-    async fn ask(&self, question: &str, elsewhere: bool) -> OutsideAnswer;
+    async fn ask(&self, question: &str, elsewhere: bool) -> ExternalAnswer;
     /// The W3C `traceparent` to hand on, when telemetry is on (TEL-6).
     fn trace(&self) -> Option<String>;
 }
 
 /// How its turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutsideEnd {
+pub enum ExternalEnd {
     /// It is done.
     Done,
     /// It was told to stop.
@@ -864,23 +864,23 @@ pub enum OutsideEnd {
 
 /// A program that was started, with one conversation.
 #[async_trait]
-pub trait OutsideTalk: Send + Sync {
+pub trait ExternalTalk: Send + Sync {
     /// Give it work and wait for the end of that. When `cancel` fires, tell it to stop.
-    async fn say(&self, text: String, host: Arc<dyn OutsideHost>, cancel: CancellationToken) -> Result<OutsideEnd, String>;
+    async fn say(&self, text: String, host: Arc<dyn ExternalHost>, cancel: CancellationToken) -> Result<ExternalEnd, String>;
     /// Whether it can be given more.
     fn is_open(&self) -> bool;
     /// End it, with all it started.
     async fn close(&self);
 }
 
-/// Speaks a protocol with outside agents.
+/// Speaks a protocol with external agents.
 #[async_trait]
-pub trait OutsideDriver: Send + Sync {
+pub trait ExternalDriver: Send + Sync {
     /// Start one. The error is for the user.
-    async fn open(&self, start: OutsideStart) -> Result<Arc<dyn OutsideTalk>, String>;
+    async fn open(&self, start: ExternalStart) -> Result<Arc<dyn ExternalTalk>, String>;
 
     /// Speak to one on another computer. Nothing is sent before it is given work.
-    fn reach(&self, to: OutsideRemote) -> Result<Arc<dyn OutsideTalk>, String> {
+    fn reach(&self, to: ExternalRemote) -> Result<Arc<dyn ExternalTalk>, String> {
         let _ = to;
         Err("this Stewpot cannot speak to agents on other computers".into())
     }
@@ -898,7 +898,7 @@ struct Slot {
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
 
-/// The tools of Stewpot that a request of an outside agent is like. A guardrail for one of them looks
+/// The tools of Stewpot that a request of an external agent is like. A guardrail for one of them looks
 /// at the request too.
 pub(crate) fn stands_for(tool: &str) -> &'static [&'static str] {
     match tool {
@@ -1016,11 +1016,11 @@ fn plan_of(input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError> {
 impl Tool for Request {
     fn spec(&self) -> ToolSpec {
         let (what, props, need): (_, _, &[&str]) = match self.name {
-            READ => ("Read a file for an outside agent.", json!({"path": {"type": "string"}}), &["path"]),
-            WRITE => ("Write a file for an outside agent.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
+            READ => ("Read a file for an external agent.", json!({"path": {"type": "string"}}), &["path"]),
+            WRITE => ("Write a file for an external agent.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
             SEND => ("Send words to an agent on another computer.", json!({"agent": {"type": "string"}, "host": {"type": "string"}, "text": {"type": "string"}}), &["agent", "host", "text"]),
             _ => (
-                "An outside agent asks whether it may do something.",
+                "An external agent asks whether it may do something.",
                 json!({"agent": {"type": "string"}, "title": {"type": "string"}, "kind": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "input": {}}),
                 &["agent", "title", "kind"],
             ),
@@ -1096,7 +1096,7 @@ impl Tool for Request {
     }
 }
 
-/// The file after an outside agent gave its new content, or why there is none.
+/// The file after an external agent gave its new content, or why there is none.
 fn written(content: &str, before: Option<&str>, mask: Option<&crate::masking::Masker>) -> Result<String, String> {
     // It may have been given marks in place of values. Those are not written (MSK-4).
     let old = before.unwrap_or_default();
@@ -1111,7 +1111,7 @@ fn written(content: &str, before: Option<&str>, mask: Option<&crate::masking::Ma
 
 /// A program that works for a session.
 pub(crate) struct Open {
-    talk: Arc<dyn OutsideTalk>,
+    talk: Arc<dyn ExternalTalk>,
     /// What decided how it was started. When that changes, it is started again.
     key: String,
     /// What it has been told, by the number of the event.
@@ -1139,7 +1139,7 @@ struct Tally {
     seen: BTreeSet<String>,
     /// Calls that are not written down yet, as it has not said what they are: the log cannot be
     /// changed later.
-    vague: Vec<(OutsideReport, Instant)>,
+    vague: Vec<(ExternalReport, Instant)>,
     reports: u32,
 }
 
@@ -1155,7 +1155,7 @@ struct Host {
     s: Arc<Session>,
     meta: EventMeta,
     name: String,
-    can: OutsideCan,
+    can: ExternalCan,
     slots: Slots,
     tally: Mutex<Tally>,
     /// Fires when the program has to stop, whoever wants that.
@@ -1186,7 +1186,7 @@ fn cut(s: &str, max: usize) -> String {
 
 /// Whether a call says what it is: the command, the files, or whatever else a tool of its kind takes.
 /// Some programs report a call as soon as their model begins to write it, with an empty input.
-fn says_what(r: &OutsideReport) -> bool {
+fn says_what(r: &ExternalReport) -> bool {
     let empty = match &r.input {
         Value::Null => true,
         Value::Object(o) => o.is_empty(),
@@ -1322,7 +1322,7 @@ impl Host {
     }
 
     /// Write down a call it made by itself.
-    fn did(&self, t: &mut Tally, r: OutsideReport, began: Instant) {
+    fn did(&self, t: &mut Tally, r: ExternalReport, began: Instant) {
         let call = new_id("out");
         let title = r.title.unwrap_or_else(|| "(no title)".into());
         // Hidden before it is cut: half a secret is not known as one.
@@ -1381,7 +1381,7 @@ impl Host {
 }
 
 #[async_trait]
-impl OutsideHost for Host {
+impl ExternalHost for Host {
     fn text(&self, piece: &str, thinking: bool) {
         if self.stop.is_cancelled() || piece.is_empty() {
             return;
@@ -1407,7 +1407,7 @@ impl OutsideHost for Host {
         self.show(shown, thinking);
     }
 
-    fn report(&self, r: OutsideReport) {
+    fn report(&self, r: ExternalReport) {
         if self.stop.is_cancelled() {
             return;
         }
@@ -1451,7 +1451,7 @@ impl OutsideHost for Host {
         self.s.emit(EventKind::UsageUpdated { call: u, total, cache_broken: false }, self.meta.clone());
     }
 
-    async fn may(&self, ask: OutsideAsk) -> bool {
+    async fn may(&self, ask: ExternalAsk) -> bool {
         // Whole, or not at all: nobody can decide on part of something.
         if ask.input.to_string().len() > 256 * 1024 || ask.paths.len() > 200 {
             return false;
@@ -1489,22 +1489,22 @@ impl OutsideHost for Host {
         if ok { Ok(()) } else { Err(output) }
     }
 
-    async fn run(&self, command: String, cancel: CancellationToken) -> OutsideRan {
+    async fn run(&self, command: String, cancel: CancellationToken) -> ExternalRan {
         if !self.can.run {
-            return OutsideRan { output: "this session may not run commands".into(), code: None };
+            return ExternalRan { output: "this session may not run commands".into(), code: None };
         }
         // Stopping the turn stops it too.
         let (_, output, _) = tokio::select! {
             r = self.call("core.shell", json!({"command": command}), cancel.clone()) => r,
-            _ = self.stop.cancelled() => { cancel.cancel(); return OutsideRan { output: "stopped".into(), code: None } }
+            _ = self.stop.cancelled() => { cancel.cancel(); return ExternalRan { output: "stopped".into(), code: None } }
         };
         // It was looked at as the result of a call. What only a model may not see is hidden here.
         let output = self.s.mask.at(MaskPlace::Model).text(&output).into_owned();
         // As `core.shell` ends its output.
         let code = output.rsplit_once("\n[exit ").and_then(|(text, c)| Some((text.to_string(), c.trim_end().strip_suffix(']')?.parse().ok()?)));
         match code {
-            Some((text, c)) => OutsideRan { output: if text == "(no output)" { String::new() } else { text }, code: Some(c) },
-            None => OutsideRan { output, code: None },
+            Some((text, c)) => ExternalRan { output: if text == "(no output)" { String::new() } else { text }, code: Some(c) },
+            None => ExternalRan { output, code: None },
         }
     }
 
@@ -1512,13 +1512,13 @@ impl OutsideHost for Host {
         self.s.emit(EventKind::ConfigChanged { what: self.s.clean(&cut(what, MAX_FIELD)), origin: Origin::Config }, self.meta.clone());
     }
 
-    async fn ask(&self, question: &str, elsewhere: bool) -> OutsideAnswer {
+    async fn ask(&self, question: &str, elsewhere: bool) -> ExternalAnswer {
         use crate::questions::{form_fields, secret_field, tidy, Answer, AskUser, Asker, Question};
         self.catch_up().await;
         // It is something the agent says, so it is looked at like an answer.
         let asked = guardrails::text(&self.rt, &self.s, &self.meta, &self.stop, GuardMoment::Answer, None, tidy(question, 4000), true).await;
         if asked.refused.is_some() {
-            return OutsideAnswer::Nobody;
+            return ExternalAnswer::Nobody;
         }
         let mut q = Question { server: self.model(), message: asked.text, fields: vec![], url: None };
         if elsewhere {
@@ -1528,22 +1528,22 @@ impl OutsideHost for Host {
             q.fields = form_fields(&form).unwrap_or_default();
             // Passwords and keys do not go through here.
             if q.fields.is_empty() || secret_field(&q.message, &q.fields).is_some() {
-                return OutsideAnswer::Nobody;
+                return ExternalAnswer::Nobody;
             }
         }
         let by = Asker { rt: self.rt.clone(), s: self.s.clone(), meta: self.meta.clone(), cancel: self.stop.clone(), clock: Arc::default() };
         match by.ask(q).await {
             Answer::Accept(a) => match self.for_it(a.get("answer").and_then(Value::as_str).unwrap_or("That is done. Please go on."), GuardMoment::Request, None).await {
-                Ok(text) => OutsideAnswer::Said(text),
+                Ok(text) => ExternalAnswer::Said(text),
                 Err(why) => {
                     let message = format!("Your answer was not given to {}. {why}", self.name);
                     self.s.emit(EventKind::Error { code: ErrorCode::Forbidden, message, retryable: false }, self.meta.clone());
-                    OutsideAnswer::No
+                    ExternalAnswer::No
                 }
             },
-            Answer::Decline | Answer::Cancel => OutsideAnswer::No,
-            Answer::Nobody => OutsideAnswer::Nobody,
-            Answer::Stopped => OutsideAnswer::Stopped,
+            Answer::Decline | Answer::Cancel => ExternalAnswer::No,
+            Answer::Nobody => ExternalAnswer::Nobody,
+            Answer::Stopped => ExternalAnswer::Stopped,
         }
     }
 
@@ -1552,7 +1552,7 @@ impl OutsideHost for Host {
     }
 }
 
-/// How a step of an outside agent ended.
+/// How a step of an external agent ended.
 pub(crate) enum Step {
     /// Its answer.
     Said(String),
@@ -1593,7 +1593,7 @@ fn words(s: &Session, events: &[Event], told: u64) -> String {
 }
 
 /// Everything about starting it, for the session as it is now.
-fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<(OutsideStart, String), String> {
+fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result<(ExternalStart, String), String> {
     let project = PathBuf::from(&lock(&s.meta).workspace);
     let theirs = [project, s.env.workspace.clone(), s.env.scratch.clone(), rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
     if let Some(why) = a.problem(rt.cfg.sandbox.is_enforcing(), &theirs) {
@@ -1603,10 +1603,10 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     let (mode, mut deny, can) = {
         let live = lock(&s.live);
         let has = |t: &str| live.tools.contains_key(t);
-        (live.policy.mode(), live.deny_rules.clone(), OutsideCan { read: has("core.read"), write: has("core.edit"), run: has("core.shell") })
+        (live.policy.mode(), live.deny_rules.clone(), ExternalCan { read: has("core.read"), write: has("core.edit"), run: has("core.shell") })
     };
     let changes = mode != policy::Mode::Plan && (can.write || can.run);
-    let can = OutsideCan { write: can.write && changes, run: can.run && changes, ..can };
+    let can = ExternalCan { write: can.write && changes, run: can.run && changes, ..can };
 
     let under = |id: String, p: &Path| policy::Rule::new(id, policy::Layer::System, policy::Matcher::Path(policy::PathPattern::Under(crate::paths::to_policy_path(&crate::paths::normalize(p)))));
     let mut grant = a.grant.clone();
@@ -1616,11 +1616,11 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     grant.write.extend(a.known.write.iter().map(|w| w.to_string()));
     for (i, p) in a.settings(home).iter().enumerate() {
         // Closed, and open again for reading, as `confine` does for a folder that is closed by default.
-        deny.push(under(format!("default.outside{i}"), p));
+        deny.push(under(format!("default.external{i}"), p));
         grant.read.extend(p.exists().then(|| p.display().to_string()));
     }
     // No grant opens these: the names do not start as those of the defaults do.
-    deny.extend(a.known.closed.iter().enumerate().map(|(i, p)| under(format!("outside.closed{i}"), &at_home(p, home))));
+    deny.extend(a.known.closed.iter().enumerate().map(|(i, p)| under(format!("external.closed{i}"), &at_home(p, home))));
     let ws = s.env.workspace.display().to_string();
     if changes { &mut grant.write } else { &mut grant.read }.push(ws.clone());
 
@@ -1667,9 +1667,9 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(env.clone());
     let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };
-    let mode = a.mode.clone().or_else(|| a.known.mode.filter(|_| run.sandbox.is_some()).map(String::from)).map(|want| OutsideMode { want, stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
+    let mode = a.mode.clone().or_else(|| a.known.mode.filter(|_| run.sandbox.is_some()).map(String::from)).map(|want| ExternalMode { want, stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
     let key = format!("{} {:?} {:?} {env:?} {can:?} {}", a.command, a.args, mode, run.key());
-    Ok((OutsideStart { name: a.name.clone(), command, own_env: env, run, mode, can }, crate::ids::sha256_hex(key.as_bytes())))
+    Ok((ExternalStart { name: a.name.clone(), command, own_env: env, run, mode, can }, crate::ids::sha256_hex(key.as_bytes())))
 }
 
 /// Whether all that is new was typed by the user into this session. Then a remote agent gets nothing
@@ -1695,11 +1695,11 @@ pub(crate) fn only_answers(s: &Session) -> bool {
 
 /// What is started or spoken to.
 enum To {
-    Program(Box<OutsideStart>),
-    Remote(OutsideRemote),
+    Program(Box<ExternalStart>),
+    Remote(ExternalRemote),
 }
 
-/// Why a session cannot be one of an outside agent, or `None`.
+/// Why a session cannot be one of an external agent, or `None`.
 pub(crate) fn refused(setup: &Setup, model: &str) -> Option<String> {
     let name = name_in(model)?;
     if let Err(why) = approved(name) {
@@ -1710,21 +1710,21 @@ pub(crate) fn refused(setup: &Setup, model: &str) -> Option<String> {
     }
     let known: Vec<&str> = setup.agents.keys().map(String::as_str).collect();
     Some(match known.is_empty() {
-        true => format!("no outside agent {name} is set up; add [outside_agents.{name}] to config.toml in Stewpot's folder, and load the user's configuration"),
-        false => format!("no outside agent {name} is set up; there is: {}", known.join(", ")),
+        true => format!("no external agent {name} is set up; add [external_agents.{name}] to config.toml in Stewpot's folder, and load the user's configuration"),
+        false => format!("no external agent {name} is set up; there is: {}", known.join(", ")),
     })
 }
 
-/// A session that is made from another one must not have the outside agent work again: it would act
+/// A session that is made from another one must not have the external agent work again: it would act
 /// for real, and knows nothing of the point in time.
 pub(crate) fn not_repeatable(m: &SessionMeta) -> Result<(), stewpot_protocol::RpcError> {
     match name_in(&m.model) {
-        Some(n) => Err(stewpot_protocol::RpcError::conflict(format!("this session is the work of the outside agent {n}, which cannot be run again or go on from an earlier point; start a new session"))),
+        Some(n) => Err(stewpot_protocol::RpcError::conflict(format!("this session is the work of the external agent {n}, which cannot be run again or go on from an earlier point; start a new session"))),
         None => Ok(()),
     }
 }
 
-/// One step of a session that an outside agent works in: it is told what is new, and works until it
+/// One step of a session that an external agent works in: it is told what is new, and works until it
 /// has an answer. Returns also how many steps that counts as.
 pub(crate) async fn step(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str, events: &[Event], over: impl Fn(u32) -> bool, cancel: &CancellationToken) -> (Step, u32) {
     let r = work(rt, s, meta, name, events, over, cancel).await;
@@ -1743,13 +1743,13 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         (Step::Over("error", why), 0)
     };
     if s.replay.is_some() {
-        return fail(ErrorCode::Forbidden, "a second run of a session does not start outside agents".into());
+        return fail(ErrorCode::Forbidden, "a second run of a session does not start external agents".into());
     }
-    let Some(driver) = rt.cfg.outside.clone() else { return fail(ErrorCode::Unavailable, "this Stewpot cannot start outside agents".into()) };
-    if let Some(why) = refused(&s.cfg.outside_agents, &format!("{PREFIX}{name}")) {
+    let Some(driver) = rt.cfg.external.clone() else { return fail(ErrorCode::Unavailable, "this Stewpot cannot start external agents".into()) };
+    if let Some(why) = refused(&s.cfg.external_agents, &format!("{PREFIX}{name}")) {
         return fail(ErrorCode::Unavailable, why);
     }
-    let agent = &s.cfg.outside_agents.agents[name];
+    let agent = &s.cfg.external_agents.agents[name];
     let depth = crate::subagent::depth(rt, &lock(&s.meta).clone());
     if depth > crate::subagent::MAX_DEPTH {
         return fail(ErrorCode::Conflict, format!("agents that start each other may nest at most {} deep", crate::subagent::MAX_DEPTH));
@@ -1768,22 +1768,22 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
 
     let can = match &to {
         To::Program(p) => p.can,
-        To::Remote(_) => OutsideCan::default(),
+        To::Remote(_) => ExternalCan::default(),
     };
-    let mut held = s.outside.lock().await;
+    let mut held = s.external.lock().await;
     if held.as_ref().is_some_and(|o| o.key != key || !o.talk.is_open()) {
         if let Some(o) = held.take() {
             o.talk.close().await;
         }
     }
     if held.is_none() {
-        let how = |start: &OutsideStart| match &start.run.sandbox {
+        let how = |start: &ExternalStart| match &start.run.sandbox {
             Some(c) => format!("in the sandbox. {} What it does by itself is held by the sandbox only; what it asks for goes through your rules", c.reach()),
             None => "outside the sandbox: only what it asks for goes through your rules, and nothing holds what it does by itself".into(),
         };
         let (what, confined, opened) = match to {
             To::Program(start) => {
-                let (what, confined) = (format!("outside agent {name} started (ACP), {}", how(&start)), start.run.sandbox.clone());
+                let (what, confined) = (format!("external agent {name} started (ACP), {}", how(&start)), start.run.sandbox.clone());
                 let opened = tokio::select! {
                     r = driver.open(*start) => r,
                     _ = cancel.cancelled() => return (Step::Look, 0),
@@ -1792,7 +1792,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
             }
             To::Remote(to) => {
                 let host = agent.remote.as_ref().map(|r| r.host.as_str()).unwrap_or_default();
-                let what = format!("outside agent {name} is on another computer (A2A), at {host}. It can do nothing here, and gets only the words that go through your rules");
+                let what = format!("external agent {name} is on another computer (A2A), at {host}. It can do nothing here, and gets only the words that go through your rules");
                 (what, None, driver.reach(to))
             }
         };
@@ -1880,11 +1880,11 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         s.mark(OutsideKind::Agent, name);
     }
     let made_before = new_settings(agent, &rt.cfg.home, &[]);
-    let around = crate::checkpoint::around(rt, s, meta, format!("the outside agent {name}")).await;
+    let around = crate::checkpoint::around(rt, s, meta, format!("the external agent {name}")).await;
 
     let talk = open.talk.clone();
     let mut work = {
-        let (host, stop) = (host.clone() as Arc<dyn OutsideHost>, host.stop.clone());
+        let (host, stop) = (host.clone() as Arc<dyn ExternalHost>, host.stop.clone());
         tokio::spawn(async move { talk.say(text, host, stop).await })
     };
     // Beside the work, for a guardrail can ask a person.
@@ -1953,7 +1953,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         last = c.text;
         *lock(&host.refused) = c.refused;
     }
-    if let Some(o) = &*s.outside.lock().await {
+    if let Some(o) = &*s.external.lock().await {
         lock(&o.slots).clear();
     }
     let _ = s.log.sync();
@@ -1993,12 +1993,12 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         Step::Look
     } else {
         match ended {
-            Ok(OutsideEnd::Done) if refused.is_some() => Step::Over("rejected", refused.unwrap_or_default()),
-            Ok(OutsideEnd::Done) if last.is_empty() => Step::Said(format!("({name} finished without saying anything.)")),
-            Ok(OutsideEnd::Done) => Step::Said(last.clone()),
-            Ok(OutsideEnd::Stopped) => Step::Over("interrupted", with(format!("{name} stopped before it was done."))),
-            Ok(OutsideEnd::Limit) => Step::Over("error", with(format!("{name} reached a limit of its own."))),
-            Ok(OutsideEnd::Declined) => Step::Over("error", with(format!("{name} declined to go on."))),
+            Ok(ExternalEnd::Done) if refused.is_some() => Step::Over("rejected", refused.unwrap_or_default()),
+            Ok(ExternalEnd::Done) if last.is_empty() => Step::Said(format!("({name} finished without saying anything.)")),
+            Ok(ExternalEnd::Done) => Step::Said(last.clone()),
+            Ok(ExternalEnd::Stopped) => Step::Over("interrupted", with(format!("{name} stopped before it was done."))),
+            Ok(ExternalEnd::Limit) => Step::Over("error", with(format!("{name} reached a limit of its own."))),
+            Ok(ExternalEnd::Declined) => Step::Over("error", with(format!("{name} declined to go on."))),
             Err(why) => {
                 let why = format!("{name} failed: {}", cut(&why, 4000));
                 s.emit(EventKind::Error { code: ErrorCode::Unavailable, message: why.clone(), retryable: false }, meta.clone());
@@ -2020,7 +2020,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
 
 /// Settings of the agent that are there and were not before. Where the system cannot close what is
 /// not there yet, as on Linux, the user is at least told.
-fn new_settings(a: &OutsideAgent, home: &Path, before: &[String]) -> Vec<String> {
+fn new_settings(a: &ExternalAgent, home: &Path, before: &[String]) -> Vec<String> {
     a.settings(home).iter().filter(|p| p.symlink_metadata().is_ok()).map(|p| p.display().to_string()).filter(|p| !before.contains(p)).collect()
 }
 
@@ -2030,7 +2030,7 @@ fn forget_later(s: &Arc<Session>) {
     tokio::spawn(async move {
         tokio::time::sleep(IDLE + Duration::from_secs(1)).await;
         let Some(s) = weak.upgrade() else { return };
-        let Ok(mut held) = s.outside.try_lock() else { return };
+        let Ok(mut held) = s.external.try_lock() else { return };
         if held.as_ref().is_some_and(|o| o.used.elapsed() >= IDLE) {
             if let Some(o) = held.take() {
                 o.talk.close().await;
@@ -2042,7 +2042,7 @@ fn forget_later(s: &Arc<Session>) {
 /// The session is closed, or Stewpot ends.
 pub(crate) async fn close(s: &Session) {
     // A turn that still runs holds it, and closes it when it was told to stop.
-    let held = tokio::time::timeout(GRACE + Duration::from_secs(2), s.outside.lock()).await;
+    let held = tokio::time::timeout(GRACE + Duration::from_secs(2), s.external.lock()).await;
     if let Some(o) = held.ok().and_then(|mut h| h.take()) {
         o.talk.close().await;
     }
@@ -2050,11 +2050,11 @@ pub(crate) async fn close(s: &Session) {
 
 /// As the model of a session that a stricter mode was wanted for: see [`crate::subagent`].
 pub(crate) fn subagents(cfg: &mut crate::config::LoadedConfig) {
-    for a in cfg.outside_agents.agents.values().filter(|a| approved(&a.name).is_ok()) {
+    for a in cfg.external_agents.agents.values().filter(|a| approved(&a.name).is_ok()) {
         let kind = match (&a.remote, a.own_copy) {
             (Some(_), _) => "an agent on another computer; it sees nothing but the task you write, and can change nothing here",
-            (_, true) => "an outside agent, not one of Stewpot's; it works by itself in its own copy of the project",
-            (_, false) => "an outside agent, not one of Stewpot's; it works by itself in the project",
+            (_, true) => "an external agent, not one of Stewpot's; it works by itself in its own copy of the project",
+            (_, false) => "an external agent, not one of Stewpot's; it works by itself in the project",
         };
         cfg.agents.entry(a.name.clone()).or_insert_with(|| crate::config::AgentDef {
             description: format!("{} ({kind})", a.description),
@@ -2071,7 +2071,7 @@ pub(crate) fn subagents(cfg: &mut crate::config::LoadedConfig) {
 mod tests {
     use super::*;
 
-    fn toml(s: &str) -> BTreeMap<String, OutsideAgentToml> {
+    fn toml(s: &str) -> BTreeMap<String, ExternalAgentToml> {
         toml::from_str(s).unwrap()
     }
 
@@ -2105,7 +2105,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn remote_agents_are_named_whole() {
-        let made = |s: &str| OutsideAgent::new("far", toml::from_str(s).unwrap(), &home());
+        let made = |s: &str| ExternalAgent::new("far", toml::from_str(s).unwrap(), &home());
         let a = made("url = \"https://example.com\"\nkey_file = \"~/k\"").unwrap();
         assert_eq!((a.reach(), a.own_copy, a.protocol()), ((vec!["example.com".into()], vec![]), false, "a2a"));
         assert_eq!(a.key, Some(("Authorization".into(), home().join("k"))));
@@ -2131,8 +2131,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn entries_that_need_a_key_take_nothing_else() {
-        let made = |name: &str, s: &str| OutsideAgent::new(name, toml::from_str(s).unwrap(), &home());
-        for name in ["claude-agent", "gemini"] {
+        let made = |name: &str, s: &str| ExternalAgent::new(name, toml::from_str(s).unwrap(), &home());
+        for name in ["claude-acp", "gemini"] {
             assert!(made(name, "").unwrap_err().contains("needs key_file"));
             assert!(made(name, "key_file = \"~/k\"\nkey_env = \"OTHER\"").is_err());
             assert!(made(name, "key_file = \"~/k\"\nsandbox = { off = true }").is_err());
@@ -2141,11 +2141,11 @@ mod tests {
             }
         }
         // What hides Claude's own sign-ins is there whatever the arguments say.
-        let a = made("claude-agent", "key_file = \"~/k\"\nargs = [\"--debug\"]").unwrap();
+        let a = made("claude-acp", "key_file = \"~/k\"\nargs = [\"--debug\"]").unwrap();
         assert_eq!(a.args, ["--debug", "--hide-claude-auth"]);
         assert_eq!(a.key, Some(("ANTHROPIC_API_KEY".into(), home().join("k"))));
-        assert!(made("claude-agent", "key_file = \"~/k\"\nmode = \"auto\"").unwrap_err().contains("mode cannot be changed"));
-        let named = |p: &str| made("claude-agent", &format!("key_file = \"~/k\"\nenv = {{ CLAUDE_CODE_EXECUTABLE = \"{p}\" }}"));
+        assert!(made("claude-acp", "key_file = \"~/k\"\nmode = \"auto\"").unwrap_err().contains("mode cannot be changed"));
+        let named = |p: &str| made("claude-acp", &format!("key_file = \"~/k\"\nenv = {{ CLAUDE_CODE_EXECUTABLE = \"{p}\" }}"));
         assert_eq!(named("~/.local/bin/claude").unwrap().env["CLAUDE_CODE_EXECUTABLE"], "/home/someone/.local/bin/claude");
         assert!(named("claude").unwrap_err().contains("written out") && named("~/.claude/local/claude").unwrap_err().contains("stays closed"));
         assert!(made("mine", "").unwrap_err().contains("needs a command"));

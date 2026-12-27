@@ -59,8 +59,8 @@ pub struct EngineConfig {
     /// MCP connector.
     pub mcp: Option<Arc<dyn McpConnector>>,
     /// Starts other agents as subagents and team members (ADP-11). `None`: none can be started.
-    pub outside: Option<Arc<dyn crate::outside_agents::OutsideDriver>>,
-    /// How many Stewpots and outside agents started each other above this one.
+    pub external: Option<Arc<dyn crate::external_agents::ExternalDriver>>,
+    /// How many Stewpots and external agents started each other above this one.
     pub depth: usize,
     /// Memory store.
     pub memory: Option<Arc<dyn MemoryStore>>,
@@ -134,7 +134,7 @@ impl EngineConfig {
             credentials: None,
             reviewer: None,
             mcp: None,
-            outside: None,
+            external: None,
             depth: 0,
             memory: None,
             store: None,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::{call, Scripted};
 use serde_json::{json, Value};
-use stewpot_adapters::{A2aDriver, A2aOptions, AdapterHttpServer, HttpAdapterConfig, Outside, SessionDefaults};
+use stewpot_adapters::{A2aDriver, A2aOptions, AdapterHttpServer, HttpAdapterConfig, ExternalAgents, SessionDefaults};
 use stewpot_auth::{presets, TokenIssuer};
 use stewpot_core::provider::ProviderRegistry;
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
@@ -195,7 +195,7 @@ struct Place {
 
 const QUICK: A2aDriver = A2aDriver { request: Duration::from_secs(5), silence: Duration::from_secs(3), stop: Duration::from_secs(2), look: Duration::from_millis(20), tries: 3 };
 
-/// `more`: lines of `[outside_agents.far]` besides the address.
+/// `more`: lines of `[external_agents.far]` besides the address.
 fn place(url: &str, more: &str, model: Vec<Message>, depth: usize) -> Place {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -205,13 +205,13 @@ fn place(url: &str, more: &str, model: Vec<Message>, depth: usize) -> Place {
     std::fs::write(root.join("home/key"), "far-away-key-123\n").unwrap();
     std::fs::set_permissions(root.join("home/key"), std::fs::Permissions::from_mode(0o600)).unwrap();
     let internal = if more.contains("allow_internal") { "" } else { "allow_internal = true\n" };
-    std::fs::write(root.join("data/config.toml"), format!("[outside_agents.far]\nurl = {url:?}\n{internal}{more}")).unwrap();
+    std::fs::write(root.join("data/config.toml"), format!("[external_agents.far]\nurl = {url:?}\n{internal}{more}")).unwrap();
     let mut cfg = EngineConfig::from_home();
     cfg.data_dir = root.join("data");
     cfg.scratch_dir = root.join("scratch");
     cfg.home = root.join("home");
     cfg.approval_timeout = Duration::from_secs(20);
-    cfg.outside = Some(Arc::new(Outside { a2a: QUICK, ..Default::default() }));
+    cfg.external = Some(Arc::new(ExternalAgents { a2a: QUICK, ..Default::default() }));
     cfg.depth = depth;
     let mut reg = ProviderRegistry::new();
     reg.add(Scripted::new(model));
@@ -244,8 +244,8 @@ impl Place {
     }
 
     async fn create(&self, more: Value) -> String {
-        let allow = json!([{"id": "send", "match": "tool", "tool": "outside.send"}]);
-        let mut p = json!({"workspace": self.root.join("ws"), "model": "outside/far", "config_sources": [{"kind": "user"}], "allow": allow});
+        let allow = json!([{"id": "send", "match": "tool", "tool": "external.send"}]);
+        let mut p = json!({"workspace": self.root.join("ws"), "model": "external/far", "config_sources": [{"kind": "user"}], "allow": allow});
         p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         self.call("session/create", p).await.unwrap()["session_id"].as_str().unwrap().to_string()
     }
@@ -363,7 +363,7 @@ async fn it_gets_a_task_and_answers() {
     // It is outside text from now on.
     let info = p.call("session/get", json!({"session_id": sid})).await.unwrap();
     assert!(info.to_string().contains("\"protocol\":\"a2a\""), "{info}");
-    let list = p.call("outside/list", json!({})).await.unwrap();
+    let list = p.call("external_agent/list", json!({})).await.unwrap();
     let far = list["agents"].as_array().unwrap().iter().find(|a| a["name"] == "far").unwrap().clone();
     assert_eq!((&far["protocol"], &far["network"], &far["own_copy"], &far["problem"]), (&json!("a2a"), &json!(["127.0.0.1"]), &json!(false), &Value::Null));
 }
@@ -444,7 +444,7 @@ async fn what_it_asks_goes_to_the_user() {
     let sid = p.create(json!({})).await;
     p.send(&sid, "Paint it.").await;
     let q = p.next(&sid, "question.requested", 1).await;
-    assert_eq!((q["question"].as_str(), q["server"].as_str()), (Some("Which colour?"), Some("outside/far")));
+    assert_eq!((q["question"].as_str(), q["server"].as_str()), (Some("Which colour?"), Some("external/far")));
     let field = q["fields"][0]["name"].as_str().unwrap().to_string();
     p.call("question/respond", json!({"session_id": sid, "request_id": q["request_id"], "action": "accept", "content": {field: "Blue"}})).await.unwrap();
     assert_eq!(said(&p.ended(&sid, 1).await), "You said: Blue");
@@ -536,8 +536,8 @@ async fn the_key_and_the_task_go_to_the_users_server_only() {
     // An address inside the network needs the user's word.
     let r = remote(true, plain).await;
     let p = place(&r.url, "allow_internal = false\n", vec![], 0);
-    let e = p.call("session/create", json!({"workspace": p.root.join("ws"), "model": "outside/far", "config_sources": [{"kind": "user"}]})).await.unwrap_err();
-    assert!(e.message.contains("no outside agent"), "http is only for the inside: {}", e.message);
+    let e = p.call("session/create", json!({"workspace": p.root.join("ws"), "model": "external/far", "config_sources": [{"kind": "user"}]})).await.unwrap_err();
+    assert!(e.message.contains("no external agent"), "http is only for the inside: {}", e.message);
     let (_, errors) = place(&r.url.replace("http://127.0.0.1", "https://localhost"), "allow_internal = false\n", vec![], 0).run("x").await;
     assert!(errors.contains("allow_internal = true"), "{errors}");
     assert!(r.got.lock().unwrap().is_empty());
@@ -633,7 +633,7 @@ async fn a_leader_and_a_team_use_it() {
     assert_eq!(r.all("SendStreamingMessage")[0].headers["stewpot-depth"], "2");
 
     // As a member of a team. Its session is not run again, and does not go on from an earlier point.
-    let session = json!({"workspace": p.root.join("ws"), "model": "outside/far", "config_sources": [{"kind": "user"}], "allow": [{"id": "send", "match": "tool", "tool": "outside.send"}]});
+    let session = json!({"workspace": p.root.join("ws"), "model": "external/far", "config_sources": [{"kind": "user"}], "allow": [{"id": "send", "match": "tool", "tool": "external.send"}]});
     p.call("agent/create", json!({"name": "distant", "description": "far away", "session": session})).await.unwrap();
     let list = p.call("agent/list", json!({})).await.unwrap();
     let sid = list["agents"][0]["session_id"].as_str().unwrap().to_string();
@@ -652,7 +652,7 @@ async fn a_leader_and_a_team_use_it() {
     p.ended(&sid, 3).await;
     let before = r.got.lock().unwrap().len();
     for m in ["session/fork", "session/replay"] {
-        assert!(p.call(m, json!({"session_id": sid})).await.unwrap_err().message.contains("outside agent"), "{m}");
+        assert!(p.call(m, json!({"session_id": sid})).await.unwrap_err().message.contains("external agent"), "{m}");
     }
     assert_eq!(r.got.lock().unwrap().len(), before);
 }

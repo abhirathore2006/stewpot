@@ -72,7 +72,7 @@ differently.
 | --- | --- | --- |
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
-| Outside agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
+| External agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
 | Remote agents (A2A) | A made-up agent, the published A2A schema, and Stewpot's own A2A side | Any published agent |
 | Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
@@ -460,10 +460,10 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
-| ADP-11 | Built | `outside-agents::a_leader_uses_it_like_any_subagent`, `outside-agents::it_can_be_a_member_of_a_team`, `outside-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Claude Code was run once, through an entry of its own; none of the known entries has been |
-| ADP-12 | Built | `outside-agents::what_it_asks_for_goes_through_the_rules`, `outside-agents::the_sandbox_holds_what_it_does_by_itself`, `outside-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `outside-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `outside-agents::its_commands_find_build_tools_and_no_sign_ins`, `outside-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `outside-agents::a_call_is_written_down_when_it_says_what_it_is`, `outside-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
-| ADP-13 | Built | `outside-agents::only_the_user_and_the_administrator_name_agents`, `outside-config::the_administrators_word_stands` |
-| ADP-14 | Built | `outside-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `outside-agents::it_gets_nothing_of_ours`, `outside-config::entries_that_need_a_key_take_nothing_else` |
+| ADP-11 | Built | `external-agents::a_leader_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Claude Code was run once, through an entry of its own; none of the known entries has been |
+| ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
+| ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-config::the_administrators_word_stands` |
+| ADP-14 | Built | `external-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `external-agents::it_gets_nothing_of_ours`, `external-config::entries_that_need_a_key_take_nothing_else` |
 
 ## Settings
 
@@ -477,7 +477,7 @@ What each asks for: [requirements.md](requirements.md#settings).
 | CFG-4 | Built | `admin-file::there_is_one_place`. Only programs built for tests can use another; one built that way for release does not compile |
 | CFG-5 | Built | `admin-file::only_a_file_that_nobody_else_can_change_counts`, `admin-file::a_file_that_cannot_be_used_is_no_missing_file`, `admin-file::links_are_followed_only_through_protected_places`, `admin-file::an_access_list_that_lets_others_write_is_seen`, `admin::nothing_starts_without_the_limits_of_the_administrator`. On Windows only a place that others may write to was tried |
 | CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays` |
-| CFG-7 | Built | `admin::nobody_adds_an_outside_agent_to_locked_ones`, `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
+| CFG-7 | Built | `admin::nobody_adds_an_external_agent_to_locked_ones`, `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
 | CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-10 | Built | `settings::what_is_shown_has_names_and_no_words_commands_or_keys`, `settings::what_the_administrator_holds_is_refused_here_and_not_only_in_the_page`. The page was only tried by hand |
@@ -495,7 +495,7 @@ What each asks for: [requirements.md](requirements.md#sensitive-information).
 | MSK-2 | Built | `detect::personal_data_is_found_and_its_check_digits_are_checked` `masking::personal_data_is_left_alone_until_it_is_chosen`. National IDs of eight countries, bank accounts as IBAN |
 | MSK-3 | Built | `masking::report_only_counts` `masking::a_broken_rule_stops_the_session_from_starting` `cli::masking_is_shown_tried_and_written` |
 | MSK-4 | Built | `masking::a_stand_in_stays_the_same_in_a_session_and_after_a_restart` `masking::an_edit_keeps_the_values_the_model_did_not_see` `masking::a_stand_in_or_a_mark_cannot_carry_a_value_away` `masking::refuse_stops_a_request_a_call_and_a_result` |
-| MSK-5 | Built | `outside-agents::sensitive_information_is_hidden_both_ways` `a2a-client::masking_and_guardrails_hold_for_remote_agents` `mcp-server::masking_and_guardrails_hold_for_programs` `masking::each_place_is_chosen_by_itself` `masking::nobody_goes_below_the_layer_above` `config::nobody_masks_less_than_the_administrator_set` |
+| MSK-5 | Built | `external-agents::sensitive_information_is_hidden_both_ways` `a2a-client::masking_and_guardrails_hold_for_remote_agents` `mcp-server::masking_and_guardrails_hold_for_programs` `masking::each_place_is_chosen_by_itself` `masking::nobody_goes_below_the_layer_above` `config::nobody_masks_less_than_the_administrator_set` |
 | MSK-6 | Built | `masking::report_only_counts` `masking::a_text_can_be_tried_without_a_session` `masking::an_old_session_goes_on_without_sending_what_it_holds` `cli::masking_is_shown_tried_and_written` |
 
 ## Guardrails
@@ -504,7 +504,7 @@ What each asks for: [requirements.md](requirements.md#guardrails).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| GRD-1 | Built | `outside-agents::guardrails_look_at_what_it_says` `outside-agents::guardrails_look_at_what_it_asks_for` (not what it does by itself) `guardrails::a_request_is_refused_hidden_or_asked_about` `guardrails::a_call_is_refused_however_it_is_written` `guardrails::a_result_is_held_back_until_it_was_looked_at` `guardrails::an_answer_is_held_back_until_it_was_looked_at` `guardrails::text_added_in_the_middle_of_a_turn_is_looked_at` `guardrails::side_ways_are_looked_at_too`. [What is not looked at](guardrails.md#what-it-finds-and-what-it-misses) is written down |
+| GRD-1 | Built | `external-agents::guardrails_look_at_what_it_says` `external-agents::guardrails_look_at_what_it_asks_for` (not what it does by itself) `guardrails::a_request_is_refused_hidden_or_asked_about` `guardrails::a_call_is_refused_however_it_is_written` `guardrails::a_result_is_held_back_until_it_was_looked_at` `guardrails::an_answer_is_held_back_until_it_was_looked_at` `guardrails::text_added_in_the_middle_of_a_turn_is_looked_at` `guardrails::side_ways_are_looked_at_too`. [What is not looked at](guardrails.md#what-it-finds-and-what-it-misses) is written down |
 | GRD-2 | Built | `guardrails::a_question_to_a_model_fails_closed` `guardrails::questions_have_a_limit_of_their_own` `guardrails::a_program_decides_by_how_it_ends` `guardrails::the_ready_made_sets_are_useful_as_they_are`. The tests use a scripted model; [a real one](guardrails.md#what-it-finds-and-what-it-misses) was tried by hand on eight texts |
 | GRD-3 | Built | `guardrails::a_guardrail_asks_a_person_in_every_mode` `guardrails::a_guardrail_never_allows_what_policy_refuses` `guardrails::a_part_of_a_call_is_hidden_only_where_that_is_safe` `guardrails::a_program_decides_by_how_it_ends` |
 | GRD-4 | Built | `config::nobody_takes_a_guardrail_of_the_administrator_away` `guardrails::nobody_loosens_what_another_layer_set` |
@@ -519,7 +519,7 @@ What each asks for: [requirements.md](requirements.md#project-checks). How it wo
 | CHK-1 | Built | `checks-words::mistakes_are_told` `checks::checks_can_be_turned_off_for_a_session` `cli::a_run_says_what_was_checked` |
 | CHK-2 | Built | `checks::an_untrusted_project_brings_no_checks` `checks-words::what_wins_over_what` `admin::a_locked_check_cannot_be_replaced_or_turned_off` `admin::no_other_way_gets_around_a_lock` |
 | CHK-3 | Built | `cli::a_check_cannot_leave_the_sandbox` `checks::deny_rules_hold_for_checks` `checks::checks_have_no_network_after_outside_text` `checks::what_a_check_prints_is_masked` `checks::endless_and_hanging_checks_end` `checks::an_interrupt_ends_checks` `checks::checks_count_against_the_budgets` `checks::what_a_check_changes_can_be_taken_back`. On Windows there is no sandbox |
-| CHK-4 | Built | `checks::checks_run_when_files_they_are_about_changed` `checks::what_a_command_changed_may_be_unknown` `checks::plan_mode_runs_no_checks` `checks::independent_checks_run_together` `checks::a_check_can_run_after_each_edit` `checks::subagents_are_checked_where_they_work` `outside-agents::what_it_changed_is_checked` |
+| CHK-4 | Built | `checks::checks_run_when_files_they_are_about_changed` `checks::what_a_command_changed_may_be_unknown` `checks::plan_mode_runs_no_checks` `checks::independent_checks_run_together` `checks::a_check_can_run_after_each_edit` `checks::subagents_are_checked_where_they_work` `external-agents::what_it_changed_is_checked` |
 | CHK-5 | Built | `checks::that_nothing_was_checked_is_said` `cli::a_run_says_what_was_checked` `tui::chat_approve_and_leave` `a2a::the_answer_says_what_was_checked` `mcp-server::the_answer_says_what_was_checked` `ag-ui::checks_are_an_event` `acp::edits_arrive_as_diffs`. The line in the web app has no test |
 | CHK-6 | Built | `cli::checks_are_listed_suggested_and_run` `checks-words::suggestions_come_from_what_is_there` |
 | CHK-7 | Built | `checks::a_failure_goes_back_to_the_agent` `checks::rounds_without_progress_end` `checks::what_failed_before_is_not_blamed_on_the_agent` (known only with `before = true`) |
@@ -533,8 +533,8 @@ What each asks for: [requirements.md](requirements.md#network-control).
 | --- | --- | --- |
 | NET-1 | Built | `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule`, `reach::files_that_cannot_be_used_close_the_network` |
 | NET-2 | Built | `network::only_named_hosts_are_open_in_every_spelling`, `network::a_block_wins_and_an_address_is_no_way_around`, `network::nobody_can_add_to_the_list_of_another`, `network::a_name_says_whether_it_is_enough`, `network::an_entry_that_would_never_fit_is_an_error`; `net-reach::names_addresses_and_redirects_are_judged`; `proxy::the_administrators_lists_hold_for_commands_and_name_their_rule` |
-| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `unconfined::without_a_sandbox_no_program_starts_past_the_administrators_lists`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`; outside agents: `outside-limits::the_administrators_word_holds_for_outside_agents`. The desktop app's window and programs with an SDK are not covered |
-| NET-4 | Built | `admin::only_approved_models_and_servers_are_used`, `reach::only_what_is_approved_is_used`, `reach::an_approval_covers_no_server_that_starts_something_else`, `admin::an_approved_server_is_not_looked_up_in_the_project`; outside agents: `outside-limits::the_administrators_word_holds_for_outside_agents` |
+| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `unconfined::without_a_sandbox_no_program_starts_past_the_administrators_lists`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`; external agents: `external-limits::the_administrators_word_holds_for_external_agents`. The desktop app's window and programs with an SDK are not covered |
+| NET-4 | Built | `admin::only_approved_models_and_servers_are_used`, `reach::only_what_is_approved_is_used`, `reach::an_approval_covers_no_server_that_starts_something_else`, `admin::an_approved_server_is_not_looked_up_in_the_project`; external agents: `external-limits::the_administrators_word_holds_for_external_agents` |
 | NET-5 | Built | `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule` |
 
 ## Telemetry, audit and replay
@@ -746,7 +746,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
 | masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
 | detect | [crates/stewpot-core/src/detect.rs](../crates/stewpot-core/src/detect.rs) |
-| outside-config | [crates/stewpot-core/src/outside_agents.rs](../crates/stewpot-core/src/outside_agents.rs) |
+| external-config | [crates/stewpot-core/src/external_agents.rs](../crates/stewpot-core/src/external_agents.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
@@ -822,8 +822,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
 | a2a-client | [crates/stewpot-adapters/tests/a2a_client.rs](../crates/stewpot-adapters/tests/a2a_client.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
-| outside-agents | [crates/stewpot-adapters/tests/outside_agents.rs](../crates/stewpot-adapters/tests/outside_agents.rs) |
-| outside-limits | [crates/stewpot-adapters/tests/outside_limits.rs](../crates/stewpot-adapters/tests/outside_limits.rs) |
+| external-agents | [crates/stewpot-adapters/tests/external_agents.rs](../crates/stewpot-adapters/tests/external_agents.rs) |
+| external-limits | [crates/stewpot-adapters/tests/external_limits.rs](../crates/stewpot-adapters/tests/external_limits.rs) |
 | mcp-server | [crates/stewpot-adapters/tests/mcp_server.rs](../crates/stewpot-adapters/tests/mcp_server.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |

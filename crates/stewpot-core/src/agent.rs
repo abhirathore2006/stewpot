@@ -505,7 +505,7 @@ pub async fn run_turn(
                 break 'turn ("error", None, None);
             }
         };
-        if let Some(name) = crate::outside_agents::name_in(&model_spec) {
+        if let Some(name) = crate::external_agents::name_in(&model_spec) {
             // Another agent does the work, not a model. All around it stays the same.
             let over = |more| {
                 // Time spent waiting for a person is only taken off once they have answered.
@@ -514,15 +514,15 @@ pub async fn run_turn(
             };
             // What it changes is only known afterwards.
             crate::checks::before_change(&rt, &s, &tmeta, &cancel).await;
-            let (step, took) = crate::outside_agents::step(&rt, &s, &tmeta, name, &events, over, &cancel).await;
+            let (step, took) = crate::external_agents::step(&rt, &s, &tmeta, name, &events, over, &cancel).await;
             steps += took;
             match step {
-                crate::outside_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued, &mut checked).await {
+                crate::external_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued, &mut checked).await {
                     Some(end) => break 'turn end,
                     None => continue 'turn,
                 },
-                crate::outside_agents::Step::Look => continue 'turn,
-                crate::outside_agents::Step::Over(reason, text) => break 'turn (reason, Some(text), None),
+                crate::external_agents::Step::Look => continue 'turn,
+                crate::external_agents::Step::Over(reason, text) => break 'turn (reason, Some(text), None),
             }
         }
         let mut ctx = assemble(&events);
@@ -1191,7 +1191,7 @@ fn recorded_as(s: &Session, tool: &str, input: &Value) -> String {
 /// Whether what a call gives to the tool leaves this computer, or may. A request for permission goes
 /// nowhere: what it is about must be judged, and refused or not, as the agent would do it.
 pub(crate) fn goes_outside(spec: &ToolSpec) -> bool {
-    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || ![crate::outside_agents::PERMISSION, "core.shell"].contains(&spec.name.as_str()) && !spec.capabilities.network.is_empty()
+    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || ![crate::external_agents::PERMISSION, "core.shell"].contains(&spec.name.as_str()) && !spec.capabilities.network.is_empty()
 }
 
 /// Hide in the input what may not go out (MSK-5), or say why the call cannot be made. This is before
@@ -1417,7 +1417,7 @@ async fn handle_call(
                             let mut shown = input.clone();
                             for_model.json(&mut shown);
                             let req = ReviewRequest {
-                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::outside_agents::reviewer(rt, s)),
+                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::external_agents::reviewer(rt, s)),
                                 user_requests: requests_for_review(rt, s).iter().map(|r| for_model.text(r).into_owned()).collect(),
                                 tool: spec.name.clone(),
                                 input: shown,

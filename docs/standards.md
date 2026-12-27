@@ -1,6 +1,6 @@
 # Standards
 
-The outside standards Stewpot follows, in which version, how far, and the tests that show it. Test names are in the crate
+The external standards Stewpot follows, in which version, how far, and the tests that show it. Test names are in the crate
 given with them; run one with `cargo test -p <crate> <name>`.
 
 None of the official conformance suites has been run. What is checked is the shape of messages, against the published
@@ -42,7 +42,7 @@ Where Stewpot differs or the standard leaves a choice:
 
 ### Starting other agents
 
-Stewpot as the client: [outside-agents.md](outside-agents.md). The tests are in `stewpot-adapters`, file `outside_agents`, with a
+Stewpot as the client: [external-agents.md](external-agents.md). The tests are in `stewpot-adapters`, file `external_agents`, with a
 made-up agent. Of published agents, only Claude Code has been run, once, on 27 December 2026.
 
 | Part | State | Test |
@@ -83,7 +83,7 @@ Where Stewpot differs or the standard leaves a choice:
 
 ### Calling other agents
 
-Stewpot as the client, version 1.0 only: [outside-agents.md](outside-agents.md#remote-agents). The tests are in
+Stewpot as the client, version 1.0 only: [external-agents.md](external-agents.md#remote-agents). The tests are in
 `stewpot-adapters`, file `a2a_client`, with a made-up agent and with Stewpot's own server side. No published agent has been
 tried.
 

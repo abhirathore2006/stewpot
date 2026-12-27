@@ -562,7 +562,7 @@ pub struct ConfigFile {
     pub plugins: crate::plugins::PluginsToml,
     /// Other agents that may work here (ADP-13). In the user's and the administrator's config only.
     #[serde(default)]
-    pub outside_agents: BTreeMap<String, crate::outside_agents::OutsideAgentToml>,
+    pub external_agents: BTreeMap<String, crate::external_agents::ExternalAgentToml>,
     /// Where telemetry goes. Not in a project's file.
     #[serde(default)]
     pub telemetry: TelemetryToml,
@@ -728,7 +728,7 @@ pub struct LoadedConfig {
     /// Subagents.
     pub agents: BTreeMap<String, AgentDef>,
     /// Other agents that may be started.
-    pub outside_agents: crate::outside_agents::Setup,
+    pub external_agents: crate::external_agents::Setup,
     /// Loaded items, for config/explain.
     pub items: Vec<ConfigItem>,
     /// Skipped items and why.
@@ -910,7 +910,7 @@ impl Loader<'_> {
         self.admin.hold_loaded(&mut out);
         // Where the model is locked, no other one may work here either.
         if !self.admin.locked("model") {
-            crate::outside_agents::subagents(&mut out);
+            crate::external_agents::subagents(&mut out);
         }
         out
     }
@@ -1156,18 +1156,18 @@ impl Loader<'_> {
             out.agents.insert(name, a);
         }
         if weak {
-            for (name, a) in cfg.outside_agents {
+            for (name, a) in cfg.external_agents {
                 // It can do without one, but not bring one, nor change how one is started.
                 match a.enabled {
-                    Some(false) => drop(out.outside_agents.agents.remove(&name)),
-                    _ => out.skipped.push(item("outside_agent", &name, origin, Some("project config cannot say which other agents may be started".into()))),
+                    Some(false) => drop(out.external_agents.agents.remove(&name)),
+                    _ => out.skipped.push(item("external_agent", &name, origin, Some("project config cannot say which other agents may be started".into()))),
                 }
             }
         } else {
-            for (name, made) in crate::outside_agents::collect(&mut out.outside_agents, cfg.outside_agents, &self.env.home, layer == policy::Layer::System) {
+            for (name, made) in crate::external_agents::collect(&mut out.external_agents, cfg.external_agents, &self.env.home, layer == policy::Layer::System) {
                 match made {
-                    Ok(()) => out.items.push(item("outside_agent", &name, origin, None)),
-                    Err(why) => out.skipped.push(item("outside_agent", &name, origin, Some(why))),
+                    Ok(()) => out.items.push(item("external_agent", &name, origin, None)),
+                    Err(why) => out.skipped.push(item("external_agent", &name, origin, Some(why))),
                 }
             }
         }
@@ -1518,21 +1518,21 @@ mod tests {
 
     /// Other agents are held like every setting, and a locked model leaves no way around it by one.
     #[test]
-    fn outside_agents_can_be_locked() {
+    fn external_agents_can_be_locked() {
         let dir = tempfile::tempdir().unwrap();
         let system = dir.path().join("system.toml");
-        std::fs::write(dir.path().join("config.toml"), "[outside_agents.mine]\ncommand = \"true\"\n").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[external_agents.mine]\ncommand = \"true\"\n").unwrap();
         let e = env(dir.path());
-        let ours = "[outside_agents.ours]\ncommand = \"true\"\n";
+        let ours = "[external_agents.ours]\ncommand = \"true\"\n";
         for (admin, agents, subagents) in [
             (ours.to_string(), &["mine", "ours"][..], &["mine", "ours"][..]),
-            (format!("{ours}[admin]\nlocked = [\"outside_agents\"]\n"), &["ours"], &["ours"]),
-            ("[admin]\nlocked = [\"outside_agents.mine\"]\n".into(), &[], &[]),
+            (format!("{ours}[admin]\nlocked = [\"external_agents\"]\n"), &["ours"], &["ours"]),
+            ("[admin]\nlocked = [\"external_agents.mine\"]\n".into(), &[], &[]),
             (format!("model = \"x/y\"\n{ours}[admin]\nlocked = [\"model\"]\n"), &["mine", "ours"], &[]),
         ] {
             std::fs::write(&system, &admin).unwrap();
             let out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(&[ConfigSource::User]);
-            assert_eq!(out.outside_agents.agents.keys().collect::<Vec<_>>(), agents, "{admin}");
+            assert_eq!(out.external_agents.agents.keys().collect::<Vec<_>>(), agents, "{admin}");
             assert_eq!(out.agents.keys().collect::<Vec<_>>(), subagents, "{admin}");
         }
     }

@@ -24,7 +24,7 @@ use crate::detect::KINDS;
 use crate::engine::ClientCtx;
 use crate::guardrails::{Guards, Source, SETS};
 use crate::masking::{Layer, Rules};
-use crate::outside_agents::Setup;
+use crate::external_agents::Setup;
 use crate::runtime::Runtime;
 use crate::tool::PlanEnv;
 use crate::user_config::{edit_plain, plain, put, table};
@@ -78,7 +78,7 @@ enum Setting {
     Guardrails(String, bool),
     Only(Option<Vec<String>>),
     Block(Vec<String>),
-    Outside(String, bool),
+    ExternalAgent(String, bool),
 }
 
 impl Setting {
@@ -92,8 +92,8 @@ impl Setting {
                 if !whole || m.len() > MAX_MODEL || m.contains(|c: char| c.is_whitespace() || c.is_control()) {
                     return Err(wrong("write provider/model"));
                 }
-                if crate::outside_agents::name_in(m).is_some() {
-                    return Err(wrong("an outside agent is chosen for one session or agent, and not for all"));
+                if crate::external_agents::name_in(m).is_some() {
+                    return Err(wrong("an external agent is chosen for one session or agent, and not for all"));
                 }
                 Ok(Some(m.to_string()))
             }
@@ -136,8 +136,8 @@ impl Setting {
         if let Some(set) = key.strip_prefix("guardrails.use.").filter(|k| SETS.iter().any(|s| s.0 == *k)) {
             return Ok(Setting::Guardrails(set.into(), on()?));
         }
-        if let Some(name) = key.strip_prefix("outside_agents.").and_then(|k| k.strip_suffix(".enabled")).filter(|n| well_named(n)) {
-            return Ok(Setting::Outside(name.into(), on()?));
+        if let Some(name) = key.strip_prefix("external_agents.").and_then(|k| k.strip_suffix(".enabled")).filter(|n| well_named(n)) {
+            return Ok(Setting::ExternalAgent(name.into(), on()?));
         }
         Err(Refused::Wrong(format!("{key:?} cannot be changed here. Change it in config.toml, on the computer that runs Stewpot")))
     }
@@ -172,13 +172,13 @@ impl Setting {
             Setting::Only(Some(hosts)) => sync(entry_list(table(doc, "network")?, "only")?, hosts),
             Setting::Block(hosts) if hosts.is_empty() && doc.get("network").and_then(|n| n.get("block")).is_none() => {}
             Setting::Block(hosts) => sync(entry_list(table(doc, "network")?, "block")?, hosts),
-            Setting::Outside(name, on) => {
-                let there = doc.get("outside_agents").and_then(|o| o.get(name)).is_some();
-                if !there && !crate::outside_agents::known().any(|k| k.0 == name) {
-                    return Err(Refused::Wrong(format!("there is no outside agent {name}. Set it up in config.toml, on the computer that runs Stewpot")));
+            Setting::ExternalAgent(name, on) => {
+                let there = doc.get("external_agents").and_then(|o| o.get(name)).is_some();
+                if !there && !crate::external_agents::known().any(|k| k.0 == name) {
+                    return Err(Refused::Wrong(format!("there is no external agent {name}. Set it up in config.toml, on the computer that runs Stewpot")));
                 }
                 if there || *on {
-                    put(below(doc, "outside_agents", name)?, "enabled", Some(value(*on)));
+                    put(below(doc, "external_agents", name)?, "enabled", Some(value(*on)));
                 }
             }
         }
@@ -254,8 +254,8 @@ fn judge(admin: &Admin, text: &str, home: &Path) -> Result<Judged, String> {
     guards.add(&admin.cfg.guardrails, Source::Administrator)?;
     guards.add(&cfg.guardrails, Source::User).map_err(|e| format!("config.toml: {e}"))?;
     let mut agents = Setup::default();
-    crate::outside_agents::collect(&mut agents, admin.cfg.outside_agents.clone(), home, true);
-    let outside = crate::outside_agents::collect(&mut agents, cfg.outside_agents.clone(), home, false);
+    crate::external_agents::collect(&mut agents, admin.cfg.external_agents.clone(), home, true);
+    let outside = crate::external_agents::collect(&mut agents, cfg.external_agents.clone(), home, false);
     let outside = outside.into_iter().filter_map(|(n, r)| Some((n, r.err()?))).collect();
     Ok(Judged { cfg, held, masking, masked, agents, outside })
 }
@@ -358,7 +358,7 @@ fn withheld(admin: &Admin, s: &Setting, old: &Judged, new: &Judged) -> Option<St
             Some(format!("{kind}: the administrator set a stricter rule"))
         }
         Setting::Guardrails(set, false) if admin.cfg.guardrails.sets.contains(set) => Some(format!("{set}: the administrator uses this set for everybody")),
-        Setting::Outside(name, on) if *on != new.agents.agents.contains_key(name) => Some(format!("{name}: {}", new.outside.get(name).map_or("the administrator decides about this one", String::as_str))),
+        Setting::ExternalAgent(name, on) if *on != new.agents.agents.contains_key(name) => Some(format!("{name}: {}", new.outside.get(name).map_or("the administrator decides about this one", String::as_str))),
         _ => None,
     };
     let fresh = |now: &[(String, String)], before: &[(String, String)]| now.iter().find(|h| !before.contains(h)).map(|(k, why)| format!("{k}: {why}"));
@@ -456,8 +456,8 @@ fn says_too_much(key: &str) -> bool {
 fn choices(admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
     let mut out = vec![];
     let mut add = |key: String, kind, options: &[&str], now: Value, own: bool, admins: bool, about: Option<String>, counts| {
-        // About an outside agent that the administrator names, only the administrator decides.
-        let held = if admin.locked(&key) || admins && key.starts_with("outside_agents.") { "locked" } else if admins && admin.limited(&key) { "limited" } else { "" };
+        // About an external agent that the administrator names, only the administrator decides.
+        let held = if admin.locked(&key) || admins && key.starts_with("external_agents.") { "locked" } else if admins && admin.limited(&key) { "limited" } else { "" };
         let from = if own { "user" } else if admins { "administrator" } else { "built-in" };
         out.push(SettingChoice { key, kind, options: options.iter().map(|o| o.to_string()).collect(), now, own, from: from.into(), held: held.into(), about, counts });
     };
@@ -479,15 +479,15 @@ fn choices(admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
     }
     add("network.only".into(), SettingKind::Hosts, &[], json!(c.network.only), c.network.only.is_some(), a.network.only.is_some(), None, AtOnce);
     add("network.block".into(), SettingKind::Hosts, &[], json!(c.network.block), !c.network.block.is_empty(), !a.network.block.is_empty(), None, AtOnce);
-    let mut agents: BTreeMap<String, Option<String>> = crate::outside_agents::known().map(|(n, about)| (n.to_string(), Some(about.to_string()))).collect();
-    for n in c.outside_agents.keys().chain(a.outside_agents.keys()).filter(|n| well_named(n)) {
+    let mut agents: BTreeMap<String, Option<String>> = crate::external_agents::known().map(|(n, about)| (n.to_string(), Some(about.to_string()))).collect();
+    for n in c.external_agents.keys().chain(a.external_agents.keys()).filter(|n| well_named(n)) {
         agents.entry(n.clone()).or_default();
     }
     for (name, about) in agents {
         let on = j.agents.agents.get(&name);
         let why = j.outside.get(&name).map(|w| format!("Does not count: {w}"));
         let about = why.or_else(|| on.map(|a| a.description.clone())).or(about);
-        add(format!("outside_agents.{name}.enabled"), SettingKind::Switch, &[], json!(on.is_some()), c.outside_agents.contains_key(&name), a.outside_agents.contains_key(&name), about, OpenedSessions);
+        add(format!("external_agents.{name}.enabled"), SettingKind::Switch, &[], json!(on.is_some()), c.external_agents.contains_key(&name), a.external_agents.contains_key(&name), about, OpenedSessions);
     }
     out
 }

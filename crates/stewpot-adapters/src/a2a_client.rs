@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use reqwest::Url;
 use serde_json::{json, Value};
-use stewpot_core::outside_agents::{OutsideAnswer, OutsideDriver, OutsideEnd, OutsideHost, OutsideRemote, OutsideStart, OutsideTalk, DEPTH_HEADER};
+use stewpot_core::external_agents::{ExternalAnswer, ExternalDriver, ExternalEnd, ExternalHost, ExternalRemote, ExternalStart, ExternalTalk, DEPTH_HEADER};
 use stewpot_core::questions::tidy;
 use tokio_util::sync::CancellationToken;
 
@@ -62,9 +62,9 @@ impl Default for A2aDriver {
     }
 }
 
-/// Both kinds of outside agents: programs over ACP and remote ones over A2A.
+/// Both kinds of external agents: programs over ACP and remote ones over A2A.
 #[derive(Default)]
-pub struct Outside {
+pub struct ExternalAgents {
     /// Programs on this computer.
     pub acp: AcpDriver,
     /// Agents on others.
@@ -72,12 +72,12 @@ pub struct Outside {
 }
 
 #[async_trait]
-impl OutsideDriver for Outside {
-    async fn open(&self, start: OutsideStart) -> Result<Arc<dyn OutsideTalk>, String> {
+impl ExternalDriver for ExternalAgents {
+    async fn open(&self, start: ExternalStart) -> Result<Arc<dyn ExternalTalk>, String> {
         self.acp.open(start).await
     }
 
-    fn reach(&self, to: OutsideRemote) -> Result<Arc<dyn OutsideTalk>, String> {
+    fn reach(&self, to: ExternalRemote) -> Result<Arc<dyn ExternalTalk>, String> {
         Ok(Arc::new(Talk { to, times: self.a2a, card: tokio::sync::OnceCell::new(), at: Mutex::default(), open: AtomicBool::new(true), next: AtomicU64::new(1) }))
     }
 }
@@ -93,7 +93,7 @@ struct At {
 }
 
 struct Talk {
-    to: OutsideRemote,
+    to: ExternalRemote,
     times: A2aDriver,
     card: tokio::sync::OnceCell<Card>,
     at: Mutex<At>,
@@ -207,14 +207,14 @@ fn words(parts: &Value) -> String {
 }
 
 impl Heard {
-    fn say(&mut self, host: &dyn OutsideHost, text: &str) {
+    fn say(&mut self, host: &dyn ExternalHost, text: &str) {
         if !text.is_empty() {
             self.spoke = true;
             host.text(text, false);
         }
     }
 
-    fn artifact(&mut self, host: &dyn OutsideHost, a: &Value, append: bool) -> Result<(), Fault> {
+    fn artifact(&mut self, host: &dyn ExternalHost, a: &Value, append: bool) -> Result<(), Fault> {
         let id = a["artifactId"].as_str().unwrap_or_default().to_string();
         if !self.artifacts.contains_key(&id) && self.artifacts.len() >= MAX_ARTIFACTS {
             return Err(Fault::Final(format!("it made more than {MAX_ARTIFACTS} artifacts in one turn")));
@@ -240,7 +240,7 @@ impl Heard {
     }
 
     /// The state of a task. `asked`: the question that was answered already.
-    fn status(&mut self, host: &dyn OutsideHost, s: &Value, asked: Option<&str>) -> Option<Rest> {
+    fn status(&mut self, host: &dyn ExternalHost, s: &Value, asked: Option<&str>) -> Option<Rest> {
         let text = words(&s["message"]["parts"]);
         let mark = mark(s);
         let new = self.status.as_ref() != Some(&mark);
@@ -292,7 +292,7 @@ async fn limited(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, Fault>
 impl Talk {
     /// One request to the user's server. `stream`: the answer may go on for long.
     async fn send(&self, url: &Url, body: Option<Value>, trace: Option<&str>, stream: bool, time: Duration) -> Result<reqwest::Response, Fault> {
-        let ours = |e: String| Fault::Final(e.replace("--allow-internal", &format!("allow_internal = true in [outside_agents.{}]", self.to.name)));
+        let ours = |e: String| Fault::Final(e.replace("--allow-internal", &format!("allow_internal = true in [external_agents.{}]", self.to.name)));
         let (url, http) = match stream {
             true => stewpot_net::guarded_long(url.as_str(), self.to.allow_internal, time),
             false => stewpot_net::guarded(url.as_str(), self.to.allow_internal, time),
@@ -328,7 +328,7 @@ impl Talk {
         }
     }
 
-    async fn card(&self, host: Option<&dyn OutsideHost>) -> Result<&Card, Fault> {
+    async fn card(&self, host: Option<&dyn ExternalHost>) -> Result<&Card, Fault> {
         self.card
             .get_or_try_init(|| async {
                 let mut url = Url::parse(&self.to.url).map_err(|_| Fault::Final("url is not a web address".into()))?;
@@ -377,7 +377,7 @@ impl Talk {
     }
 
     /// A task, message or update. Returns how it stands when it goes no further.
-    fn take(&self, v: &Value, heard: &mut Heard, host: &dyn OutsideHost) -> Result<Option<Rest>, Fault> {
+    fn take(&self, v: &Value, heard: &mut Heard, host: &dyn ExternalHost) -> Result<Option<Rest>, Fault> {
         heard.events += 1;
         if heard.events > MAX_EVENTS {
             return Err(Fault::Final(format!("it sent more than {MAX_EVENTS} events in one turn")));
@@ -408,7 +408,7 @@ impl Talk {
         })
     }
 
-    fn stands(&self, heard: &mut Heard, host: &dyn OutsideHost, status: &Value) -> Option<Rest> {
+    fn stands(&self, heard: &mut Heard, host: &dyn ExternalHost, status: &Value) -> Option<Rest> {
         let mut at = lock(&self.at);
         let rest = heard.status(host, status, at.asked.as_deref());
         match &rest {
@@ -436,7 +436,7 @@ impl Talk {
     }
 
     /// Follow a stream until the task rests, or the stream ends.
-    async fn stream(&self, card: &Card, method: &str, params: Value, trace: Option<&str>, heard: &mut Heard, host: &dyn OutsideHost) -> Result<Option<Rest>, Fault> {
+    async fn stream(&self, card: &Card, method: &str, params: Value, trace: Option<&str>, heard: &mut Heard, host: &dyn ExternalHost) -> Result<Option<Rest>, Fault> {
         let (id, body) = self.request(card, method, params);
         let mut r = self.send(&card.url, Some(body), trace, true, self.times.request).await?;
         let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
@@ -457,7 +457,7 @@ impl Talk {
     }
 
     /// Say something to it, and follow what it does until it rests.
-    async fn exchange(&self, card: &Card, text: &str, trace: Option<&str>, heard: &mut Heard, host: &dyn OutsideHost) -> Result<Rest, Fault> {
+    async fn exchange(&self, card: &Card, text: &str, trace: Option<&str>, heard: &mut Heard, host: &dyn ExternalHost) -> Result<Rest, Fault> {
         let at = lock(&self.at).clone();
         let mut message = json!({"messageId": stewpot_core::ids::new_id("msg"), "role": "ROLE_USER", "parts": [{"text": text}]});
         for (k, v) in [("taskId", &at.task), ("contextId", &at.context)] {
@@ -531,7 +531,7 @@ impl Talk {
         }
     }
 
-    async fn work(&self, text: String, host: &dyn OutsideHost) -> Result<OutsideEnd, String> {
+    async fn work(&self, text: String, host: &dyn ExternalHost) -> Result<ExternalEnd, String> {
         let card = self.card(Some(host)).await?;
         let trace = host.trace();
         let mut heard = Heard::default();
@@ -539,25 +539,25 @@ impl Talk {
         for _ in 0..MAX_QUESTIONS {
             let rest = self.exchange(card, &text, trace.as_deref(), &mut heard, host).await?;
             let (question, elsewhere) = match rest {
-                Rest::Done => return Ok(OutsideEnd::Done),
-                Rest::Canceled => return Ok(OutsideEnd::Stopped),
+                Rest::Done => return Ok(ExternalEnd::Done),
+                Rest::Canceled => return Ok(ExternalEnd::Stopped),
                 Rest::Failed(why) => return Err(why),
                 Rest::Rejected(why) => {
                     heard.say(host, &why);
-                    return Ok(OutsideEnd::Declined);
+                    return Ok(ExternalEnd::Declined);
                 }
                 Rest::Asks(q, elsewhere) => (q, elsewhere),
             };
             text = match host.ask(&question, elsewhere).await {
-                OutsideAnswer::Said(t) => t,
-                OutsideAnswer::No => return Err("you did not want to give what it asked for, so it was told to stop".into()),
-                OutsideAnswer::Stopped => return Ok(OutsideEnd::Stopped),
-                OutsideAnswer::Nobody => {
+                ExternalAnswer::Said(t) => t,
+                ExternalAnswer::No => return Err("you did not want to give what it asked for, so it was told to stop".into()),
+                ExternalAnswer::Stopped => return Ok(ExternalEnd::Stopped),
+                ExternalAnswer::Nobody => {
                     if heard.spoke {
                         host.text("\n\n", false);
                     }
                     heard.say(host, &format!("{} It says: {question}", if elsewhere { "It waits for a permission that it has to get elsewhere." } else { "It cannot go on without an answer." }));
-                    return Ok(OutsideEnd::Done);
+                    return Ok(ExternalEnd::Done);
                 }
             };
             // The state may come again. Then it is not a new question.
@@ -577,11 +577,11 @@ impl Talk {
 }
 
 #[async_trait]
-impl OutsideTalk for Talk {
-    async fn say(&self, text: String, host: Arc<dyn OutsideHost>, cancel: CancellationToken) -> Result<OutsideEnd, String> {
+impl ExternalTalk for Talk {
+    async fn say(&self, text: String, host: Arc<dyn ExternalHost>, cancel: CancellationToken) -> Result<ExternalEnd, String> {
         let r = tokio::select! {
             r = self.work(text, &*host) => r,
-            _ = cancel.cancelled() => Ok(OutsideEnd::Stopped),
+            _ = cancel.cancelled() => Ok(ExternalEnd::Stopped),
         };
         if cancel.is_cancelled() || r.is_err() {
             self.cancel().await;

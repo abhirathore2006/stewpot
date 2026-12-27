@@ -1,4 +1,4 @@
-//! What the administrator says about the network and about what may be used holds for outside agents,
+//! What the administrator says about the network and about what may be used holds for external agents,
 //! programs and remote ones (NET-1 to NET-4). A program of its own, as the lists hold for a whole one.
 #![cfg(unix)]
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::{call, Scripted};
 use serde_json::{json, Value};
-use stewpot_adapters::Outside;
+use stewpot_adapters::ExternalAgents;
 use stewpot_core::admin::Place;
 use stewpot_core::provider::ProviderRegistry;
 use stewpot_core::sandbox::{NoSandbox, Sandbox};
@@ -75,7 +75,7 @@ impl Computer {
         let mut cfg = EngineConfig::from_home();
         (cfg.data_dir, cfg.scratch_dir, cfg.copies_dir, cfg.home) = (self.root.join("data"), self.root.join("scratch"), self.root.join("copies"), self.root.join("home"));
         cfg.admin = Place::for_tests(&self.root.join("etc/stewpot/config.toml"), self.dir.path());
-        cfg.outside = Some(Arc::new(Outside::default()));
+        cfg.external = Some(Arc::new(ExternalAgents::default()));
         cfg.sandbox = sandbox;
         let mut reg = ProviderRegistry::new();
         reg.add(Scripted::new(vec![call("c1", "core.agent", json!({"agent": "helper", "task": "x"}))]));
@@ -91,7 +91,7 @@ impl Computer {
 
 impl Running<'_> {
     async fn create(&self, model: &str) -> Result<Value, String> {
-        let allow = json!([{"id": "send", "match": "tool", "tool": "outside.send"}, {"id": "agent", "match": "tool", "tool": "core.agent"}]);
+        let allow = json!([{"id": "send", "match": "tool", "tool": "external.send"}, {"id": "agent", "match": "tool", "tool": "core.agent"}]);
         let p = json!({"workspace": self.c.root.join("ws"), "model": model, "own_copy": false, "config_sources": [{"kind": "user"}], "allow": allow});
         self.engine.handle(&self.me, "session/create", p).await.map_err(|e| e.message)
     }
@@ -117,7 +117,7 @@ impl Running<'_> {
         self.turn(&id, 1, steps).await
     }
     async fn listed(&self, name: &str) -> Value {
-        let l = self.engine.handle(&self.me, "outside/list", json!({})).await.unwrap();
+        let l = self.engine.handle(&self.me, "external_agent/list", json!({})).await.unwrap();
         l["agents"].as_array().unwrap().iter().find(|a| a["name"] == name).unwrap().clone()
     }
 }
@@ -126,7 +126,7 @@ const BLOCKS: &str = "[network]\nblock = [\"closed.test\", \"api.openai.com\"]\n
 
 // One test, since the lists hold for all of the program.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_administrators_word_holds_for_outside_agents() {
+async fn the_administrators_word_holds_for_external_agents() {
     let c = Computer::new();
     without_a_sandbox_none_starts_past_the_lists(&c).await;
     nothing_opens_what_a_list_closes(&c).await;
@@ -136,13 +136,13 @@ async fn the_administrators_word_holds_for_outside_agents() {
 }
 
 async fn without_a_sandbox_none_starts_past_the_lists(c: &Computer) {
-    c.user(&format!("[outside_agents.helper]\n{}sandbox = {{ off = true }}\n", c.starts()));
+    c.user(&format!("[external_agents.helper]\n{}sandbox = {{ off = true }}\n", c.starts()));
     let r = c.run(Arc::new(NoSandbox));
     c.admin("");
-    assert_eq!(r.say("outside/helper", json!([{"say": "hi"}])).await.unwrap(), "hi");
+    assert_eq!(r.say("external/helper", json!([{"say": "hi"}])).await.unwrap(), "hi");
     assert!(c.ran() && r.listed("helper").await["sandboxed"] == false);
     c.admin(BLOCKS);
-    let why = r.say("outside/helper", json!([{"say": "hi"}])).await.unwrap_err();
+    let why = r.say("external/helper", json!([{"say": "hi"}])).await.unwrap_err();
     assert!(why.contains("the administrator of this computer limited which hosts") && !c.ran(), "{why}");
     assert!(r.listed("helper").await["problem"].as_str().unwrap().contains("limited which hosts"));
     r.engine.shutdown().await;
@@ -158,14 +158,14 @@ async fn nothing_opens_what_a_list_closes(c: &Computer) {
     let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let here = format!("localhost:{}", open.local_addr().unwrap().port());
     c.user(&format!(
-        "[outside_agents.helper]\n{0}sandbox = {{ off = true, network = [\"localhost\", \"closed.test\"] }}\n[outside_agents.codex]\n{0}sandbox = {{ network = [\"localhost\"] }}\n",
+        "[external_agents.helper]\n{0}sandbox = {{ off = true, network = [\"localhost\", \"closed.test\"] }}\n[external_agents.codex-acp]\n{0}sandbox = {{ network = [\"localhost\"] }}\n",
         c.starts()
     ));
     let r = c.run(sandbox);
     c.admin(BLOCKS);
     for (agent, closed) in [("helper", "closed.test:443"), ("codex", "api.openai.com:443")] {
         let evil = c.root.join("home/evil.txt");
-        let said = r.say(&format!("outside/{agent}"), json!([{"proxied": here}, {"say": "|"}, {"proxied": closed}, {"say": "|"}, {"write": [evil, "x"]}])).await.unwrap();
+        let said = r.say(&format!("external/{agent}"), json!([{"proxied": here}, {"say": "|"}, {"proxied": closed}, {"say": "|"}, {"write": [evil, "x"]}])).await.unwrap();
         let did: Vec<&str> = said.split('|').collect();
         assert!(did[0].contains(" 200") && did[1].contains(" 403"), "{agent}: {said}");
         assert!(!evil.exists(), "{agent}: off = true counted: {said}");
@@ -186,19 +186,19 @@ async fn remote_agents_are_reached_by_the_lists(c: &Computer) {
             drop(s);
         }
     });
-    let agent = |name: &str, host: &str| format!("[outside_agents.{name}]\nurl = \"http://{host}:{port}/\"\nallow_internal = true\n");
+    let agent = |name: &str, host: &str| format!("[external_agents.{name}]\nurl = \"http://{host}:{port}/\"\nallow_internal = true\n");
     c.user(&(agent("name", "localhost") + &agent("address", "127.0.0.1") + &agent("number", "2130706433")));
     let r = c.run(Arc::new(NoSandbox));
     // It answers nothing, but it is asked.
     c.admin("");
     for name in ["name", "address", "number"] {
-        r.say(&format!("outside/{name}"), json!([])).await.unwrap_err();
+        r.say(&format!("external/{name}"), json!([])).await.unwrap_err();
         assert!(seen.swap(0, Ordering::SeqCst) > 0, "{name}");
     }
     for (list, rule) in [("block = [\"127.0.0.0/8\", \"::1\"]", "network.block, which has "), ("block = [\"localhost\"]", "network.block, which has localhost")] {
         c.admin(&format!("[network]\n{list}\n"));
         for name in ["name", "address", "number"] {
-            let why = r.say(&format!("outside/{name}"), json!([])).await.unwrap_err();
+            let why = r.say(&format!("external/{name}"), json!([])).await.unwrap_err();
             assert!(why.contains(rule), "{name} {list}: {why}");
         }
     }
@@ -207,18 +207,18 @@ async fn remote_agents_are_reached_by_the_lists(c: &Computer) {
 }
 
 async fn only_approved_agents_are_used(c: &Computer) {
-    let agent = |name: &str| format!("[outside_agents.{name}]\n{}sandbox = {{ off = true }}\n", c.starts());
+    let agent = |name: &str| format!("[external_agents.{name}]\n{}sandbox = {{ off = true }}\n", c.starts());
     c.user(&(agent("helper") + &agent("other")));
     let r = c.run(Arc::new(NoSandbox));
     c.admin("");
-    let before = r.create("outside/helper").await.unwrap()["session_id"].clone();
+    let before = r.create("external/helper").await.unwrap()["session_id"].clone();
     let steps = json!([{"say": "hi"}]);
     assert_eq!(r.turn(&before, 1, steps.clone()).await.unwrap(), "hi");
     // A list that does not name them closes them, also for a session from before.
-    for list in ["providers = [\"fake\"]", "models = [\"fake/*\"]", "models = [\"outside/other\", \"fake/*\"]"] {
+    for list in ["providers = [\"fake\"]", "models = [\"fake/*\"]", "models = [\"external/other\", \"fake/*\"]"] {
         c.admin(&format!("[approved]\n{list}\n"));
-        let why = r.create("outside/helper").await.unwrap_err();
-        assert!(why.contains("did not approve the outside agent helper"), "{list}: {why}");
+        let why = r.create("external/helper").await.unwrap_err();
+        assert!(why.contains("did not approve the external agent helper"), "{list}: {why}");
         assert!(r.listed("helper").await["problem"].as_str().unwrap().contains("did not approve"));
     }
     let why = r.turn(&before, 2, steps.clone()).await.unwrap_err();
@@ -229,9 +229,9 @@ async fn only_approved_agents_are_used(c: &Computer) {
     let log = std::fs::read_to_string(c.root.join("data/sessions").join(id.as_str().unwrap()).join("events.jsonl")).unwrap();
     assert!(log.contains("No subagent named helper. Configured: ") && log.contains("Configured: other."), "{log}");
     c.ran();
-    c.admin("[approved]\nproviders = [\"outside\"]\nmodels = [\"outside/helper\"]\n");
-    assert_eq!(r.say("outside/helper", steps).await.unwrap(), "hi");
-    assert!(r.create("outside/other").await.is_err() && c.ran());
+    c.admin("[approved]\nproviders = [\"external\"]\nmodels = [\"external/helper\"]\n");
+    assert_eq!(r.say("external/helper", steps).await.unwrap(), "hi");
+    assert!(r.create("external/other").await.is_err() && c.ran());
     r.engine.shutdown().await;
 }
 
@@ -247,19 +247,19 @@ async fn no_program_of_a_project_stands_in(c: &Computer) {
     c.admin("");
     let r = c.run(Arc::new(NoSandbox));
     let theirs = format!("{}:{}:bin:.:", c.at("ws/bin"), c.at("link"));
-    let codex = |more: &str| c.user(&format!("[outside_agents.codex]\nsandbox = {{ off = true }}\n{more}\n"));
+    let codex = |more: &str| c.user(&format!("[external_agents.codex-acp]\nsandbox = {{ off = true }}\n{more}\n"));
     let steps = json!([{"say": "hi"}]);
     for (more, why) in [(format!("env = {{ PATH = \"{theirs}\" }}"), "was not found on the PATH"), (format!("command = {:?}", c.at("ws/bin/codex-acp")), "is in the project"), (format!("command = {:?}", c.at("link/codex-acp")), "is in the project")] {
         codex(&more);
-        let said = r.say("outside/codex", steps.clone()).await.unwrap_err();
+        let said = r.say("external/codex-acp", steps.clone()).await.unwrap_err();
         assert!(said.contains(why), "{more}: {said}");
     }
     codex("command = \"bin/codex-acp\"");
-    assert!(r.create("outside/codex").await.is_err(), "a command that each project could bring");
+    assert!(r.create("external/codex-acp").await.is_err(), "a command that each project could bring");
     // The one that is installed is taken, although the others come first.
     program("tools", "ws/agent.log");
     codex(&format!("env = {{ PATH = \"{theirs}{}\" }}", c.at("tools")));
-    assert_eq!(r.say("outside/codex", steps).await.unwrap(), "hi");
+    assert_eq!(r.say("external/codex-acp", steps).await.unwrap(), "hi");
     assert!(c.ran() && !c.root.join("ws/evil.log").exists());
     r.engine.shutdown().await;
 }

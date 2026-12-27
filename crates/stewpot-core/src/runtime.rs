@@ -255,7 +255,7 @@ impl Runtime {
             let _ = s.log.sync();
             s.save_meta();
         }
-        futures::future::join_all(sessions.iter().map(|s| crate::outside_agents::close(s))).await;
+        futures::future::join_all(sessions.iter().map(|s| crate::external_agents::close(s))).await;
         if let Some(mcp) = &self.cfg.mcp {
             let ids: Vec<SessionId> = lock(&self.sessions).keys().cloned().collect();
             for id in ids {

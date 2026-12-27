@@ -29,7 +29,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
 | Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
 | Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
-| Outside agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
+| External agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
 | Remote agents (A2A) | **Untrusted** | On computers the user chose to send tasks to. Nothing holds them; they can do nothing here, and all they say, their card included, is data. |
 | Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
 
@@ -135,13 +135,13 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Repeated calls or runaway loops | Step, token, cost, wall-clock and turn budgets; an agent that repeats calls, errors or edits without progress is told so and then stopped; pause after 3 rejections in a row. |
 | Secrets echoed in output | Known secret values are hidden in tool output before it is logged or sent to the model, and in what a client sees live: command output, the model's text and reasoning, tool input, file changes, errors and what subagents say. A value spread over any number of pieces is still hidden, as the stream keeps back what may be the start of one; when it pauses for 150 ms, at most four such characters are shown. SEC-2 |
 
-### Outside agents
+### External agents
 
 | Threat | Mitigation |
 |---|---|
-| An outside agent does something without asking | Nothing can check it beforehand, and people are told so. It runs in the sandbox with a clean environment and a home of its own, reaches only named hosts, and works in its own copy of the project. Without an enforcing sandbox it does not start, unless the user turned that off for this one agent. ADP-12 |
+| An external agent does something without asking | Nothing can check it beforehand, and people are told so. It runs in the sandbox with a clean environment and a home of its own, reaches only named hosts, and works in its own copy of the project. Without an enforcing sandbox it does not start, unless the user turned that off for this one agent. ADP-12 |
 | A program in the project takes the place of a known agent, and with it the folders and key meant for that one | Programs are looked up without the folders of the project, its copies and the scratchpad, by name and by where links lead; a path must be written out, and for a known agent must not lead there. NET-4 |
-| An outside agent is a way around the organisation's lists | It is held to `[network]` by the proxy of the sandbox, and does not start where nothing can hold it; requests to a remote one are judged by name and address. In `[approved]` it is a model like any other. NET-3, NET-4 |
+| An external agent is a way around the organisation's lists | It is held to `[network]` by the proxy of the sandbox, and does not start where nothing can hold it; requests to a remote one are judged by name and address. In `[approved]` it is a model like any other. NET-3, NET-4 |
 | What is open for building gives away more | For reading only, and by name: compilers and loaded packages of Rust, and the Git objects of the project that its copy borrows. The rest of `~/.cargo`, with its sign-ins, stays closed, and deny rules go before. Where a project says that its Git data is elsewhere counts only if that repository says so too; what the copy says never counts. ADP-12 |
 | It asks for one thing and means another | A command in the input counts as a command whatever the agent calls it; what it does not say is taken for destructive; files and hosts are shown before its own words. An allowed request does not widen the sandbox. Requests it could only have granted for good are refused without asking. ADP-12 |
 | A project, plugin or model adds an agent, or loosens one | Only the configuration of the user and the administrator is read for it. The leader's model cannot take the own copy away. ADP-13 |
@@ -150,9 +150,9 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | It changes its own settings, which count when the user starts it without Stewpot | For Codex they are read-only in the sandbox. Where the system cannot close a file that does not exist yet (Linux), the user is told when one appears. For agents of the user's own, the folders named in `write` are open. |
 | It hangs, floods or crashes | Limits on message size, messages, text, calls and open requests; time limits for start, silence and stopping; memory and processes as for a command. It is ended with all it started, and only its own turn fails. |
 | Agents start each other without end | At most three deep, counted across programs through a variable. A program that drops it is still in the sandbox, where Stewpot's folder is closed. |
-| A second run, a measurement or a fork makes it act again | Those sessions have no outside agents, and one that is the work of an outside agent cannot be used for them. |
+| A second run, a measurement or a fork makes it act again | Those sessions have no external agents, and one that is the work of an external agent cannot be used for them. |
 
-| A remote agent is used to carry things out | Each message is checked as the tool `outside.send` with its host, and shown to the user. After text from outside, or when other agents wrote the words, a person decides whatever rule there is. ID of the session, names and folders are not sent. What the user or an allowed agent writes into a task does go out. ADP-5 |
+| A remote agent is used to carry things out | Each message is checked as the tool `external.send` with its host, and shown to the user. After text from outside, or when other agents wrote the words, a person decides whatever rule there is. ID of the session, names and folders are not sent. What the user or an allowed agent writes into a task does go out. ADP-5 |
 | Its card or a redirect leads the task or key elsewhere | Only the server the user named gets them; redirects are not followed, and internal addresses need `allow_internal`, judged by the address the connection goes to. A signature counts only with a key the user gave. |
 | A remote agent asks for a password, or pretends to be Stewpot | Its question is shown under its name as text without control characters, at most ten in a turn. The user can still be talked into something. |
 | A remote agent goes on after it was stopped | It is told to cancel. Nothing more can be done from here, and the documentation says so. |

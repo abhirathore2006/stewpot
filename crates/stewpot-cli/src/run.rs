@@ -68,6 +68,9 @@ pub struct RunArgs {
     /// Model, as provider/model or a bare model name.
     #[arg(long)]
     pub model: Option<String>,
+    /// Have an external agent do the work instead of a model, such as `claude-acp`. See `stewpot external-agents`
+    #[arg(long, value_name = "NAME", conflicts_with = "model")]
+    pub agent: Option<String>,
     /// Turn a feature flag on, such as `tools.code_mode`. May be repeated
     #[arg(long, value_name = "FLAG")]
     pub enable: Vec<String>,
@@ -693,7 +696,7 @@ impl Client {
             }
             EventKind::ToolRequested { tool, input, .. } => {
                 let what = match tool.as_str() {
-                    "outside.reported" | "outside.permission" => outside_call(input),
+                    "external.reported" | "external.permission" => external_call(input),
                     _ => clean(["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default()),
                 };
                 line(t.dim(&format!("→ {tool} {}", fit(&what, 160))));
@@ -842,9 +845,9 @@ pub fn not_reached(host: &str, rule: &str) -> String {
     format!("A command could not reach {}: closed by {}.", crate::tui::clean(host), crate::tui::clean(rule))
 }
 
-/// What an outside agent says that it did or wants to do: the command, or its own words and the files
+/// What an external agent says that it did or wants to do: the command, or its own words and the files
 /// that are not in them.
-pub fn outside_call(input: &Value) -> String {
+pub fn external_call(input: &Value) -> String {
     if let Some(c) = [&input["command"], &input["input"]["command"]].iter().find_map(|c| c.as_str()) {
         return clean(c);
     }
@@ -865,7 +868,10 @@ pub fn outside(source: &stewpot_protocol::OutsideSource, then: AfterUntrusted) -
 }
 
 /// `stewpot run`.
-pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
+pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
+    if let Some(name) = a.agent.take() {
+        a.model = Some(format!("{}{name}", stewpot_core::external_agents::PREFIX));
+    }
     let (backend, rx) = Backend::open(common, a.opts.patience()).await?;
     let workspace = backend.folder(a.workspace.as_deref())?;
     let mut sources: Vec<Value> = if a.no_config { vec![] } else { vec![json!({"kind": "user"}), json!({"kind": "project"})] };
@@ -1072,8 +1078,8 @@ pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, w
 
 /// Says who asks a question.
 pub(crate) fn asks(from: &str) -> String {
-    match from.strip_prefix("outside/") {
-        Some(agent) => format!("The outside agent {agent} asks you"),
+    match from.strip_prefix("external/") {
+        Some(agent) => format!("The external agent {agent} asks you"),
         None => format!("The MCP server {from} asks you"),
     }
 }

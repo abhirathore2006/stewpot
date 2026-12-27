@@ -3728,6 +3728,113 @@
       },
       "type": "object"
     },
+    "ExternalAgentInfo": {
+      "description": "An external agent in the configuration, or one that Stewpot knows how to start.",
+      "properties": {
+        "description": {
+          "description": "What it is.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "The user or the administrator set it up, so it can be started.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Name. The model of its sessions is `external/` and this.",
+          "type": "string"
+        },
+        "network": {
+          "description": "Hosts it may contact.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "What to know before using it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "own_copy": {
+          "description": "Works in an own copy of the project.",
+          "type": "boolean"
+        },
+        "problem": {
+          "description": "Why it would not start now, as far as that can be told without starting it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
+          "type": "string"
+        },
+        "sandboxed": {
+          "description": "It runs in Stewpot's sandbox. Never one on another computer.",
+          "type": "boolean"
+        },
+        "write": {
+          "description": "Folders outside the project that it may read and change.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "protocol",
+        "enabled",
+        "sandboxed",
+        "own_copy",
+        "network",
+        "write"
+      ],
+      "type": "object"
+    },
+    "ExternalAgentRef": {
+      "description": "Which external agent works in a session, and what holds it.",
+      "properties": {
+        "name": {
+          "description": "Its name in the configuration.",
+          "type": "string"
+        },
+        "protocol": {
+          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
+          "type": "string"
+        },
+        "sandboxed": {
+          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "protocol",
+        "sandboxed"
+      ],
+      "type": "object"
+    },
+    "ExternalListResult": {
+      "description": "`external_agent/list` result.",
+      "properties": {
+        "agents": {
+          "description": "Those in the user's and the administrator's configuration first, then the others Stewpot knows.",
+          "items": {
+            "$ref": "#/$defs/ExternalAgentInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "type": "object"
+    },
     "FieldKind": {
       "description": "Kinds of [`FormField`].",
       "oneOf": [
@@ -5605,97 +5712,6 @@
         }
       ]
     },
-    "OutsideAgentInfo": {
-      "description": "An outside agent in the configuration, or one that Stewpot knows how to start.",
-      "properties": {
-        "description": {
-          "description": "What it is.",
-          "type": "string"
-        },
-        "enabled": {
-          "description": "The user or the administrator set it up, so it can be started.",
-          "type": "boolean"
-        },
-        "name": {
-          "description": "Name. The model of its sessions is `outside/` and this.",
-          "type": "string"
-        },
-        "network": {
-          "description": "Hosts it may contact.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "note": {
-          "description": "What to know before using it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "own_copy": {
-          "description": "Works in an own copy of the project.",
-          "type": "boolean"
-        },
-        "problem": {
-          "description": "Why it would not start now, as far as that can be told without starting it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "protocol": {
-          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
-          "type": "string"
-        },
-        "sandboxed": {
-          "description": "It runs in Stewpot's sandbox. Never one on another computer.",
-          "type": "boolean"
-        },
-        "write": {
-          "description": "Folders outside the project that it may read and change.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "name",
-        "description",
-        "protocol",
-        "enabled",
-        "sandboxed",
-        "own_copy",
-        "network",
-        "write"
-      ],
-      "type": "object"
-    },
-    "OutsideAgentRef": {
-      "description": "Which outside agent works in a session, and what holds it.",
-      "properties": {
-        "name": {
-          "description": "Its name in the configuration.",
-          "type": "string"
-        },
-        "protocol": {
-          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
-          "type": "string"
-        },
-        "sandboxed": {
-          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "name",
-        "protocol",
-        "sandboxed"
-      ],
-      "type": "object"
-    },
     "OutsideKind": {
       "description": "How text from outside came into a session (SEC-5).",
       "oneOf": [
@@ -5761,26 +5777,10 @@
         },
         {
           "const": "agent",
-          "description": "All that an outside agent says and reports.",
+          "description": "All that an external agent says and reports.",
           "type": "string"
         }
       ]
-    },
-    "OutsideListResult": {
-      "description": "`outside/list` result.",
-      "properties": {
-        "agents": {
-          "description": "Those in the user's and the administrator's configuration first, then the others Stewpot knows.",
-          "items": {
-            "$ref": "#/$defs/OutsideAgentInfo"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "agents"
-      ],
-      "type": "object"
     },
     "OutsideSource": {
       "description": "One source of outside text in a session's context.",
@@ -7292,6 +7292,17 @@
           "description": "Creation time, RFC 3339.",
           "type": "string"
         },
+        "external_agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalAgentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The program that does the work of this session, when that is not a model but another agent (ADP-11)."
+        },
         "last_seq": {
           "description": "Sequence number of the latest durable event.",
           "format": "uint64",
@@ -7312,17 +7323,6 @@
             "string",
             "null"
           ]
-        },
-        "outside": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutsideAgentRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The program that does the work of this session, when that is not a model but another agent (ADP-11)."
         },
         "parent": {
           "anyOf": [
@@ -7702,7 +7702,7 @@
       "description": "One setting that can be changed in the web app.",
       "properties": {
         "about": {
-          "description": "What it is about, for guardrails and outside agents.",
+          "description": "What it is about, for guardrails and external agents.",
           "type": [
             "string",
             "null"
@@ -9218,6 +9218,16 @@
       },
       "scope": "read_events"
     },
+    "external_agent/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ExternalListResult"
+      },
+      "scope": "read_events"
+    },
     "flags/list": {
       "keyed": false,
       "params": {
@@ -9355,16 +9365,6 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "scope": "read_events"
-    },
-    "outside/list": {
-      "keyed": false,
-      "params": {
-        "$ref": "#/$defs/Empty"
-      },
-      "result": {
-        "$ref": "#/$defs/OutsideListResult"
       },
       "scope": "read_events"
     },

@@ -541,7 +541,7 @@ const Code = (() => {
     const only = (...names) => Object.keys(input).every((k) => names.includes(k));
     if (tool === 'core.edit' && only('path', 'old_string', 'new_string', 'replace_all') && text(input.path) && text(input.new_string)
       && ['undefined', 'string'].includes(typeof input.old_string) && ['undefined', 'boolean'].includes(typeof input.replace_all)) return { path: input.path, old: input.old_string, now: input.new_string, all: input.replace_all };
-    if (tool === 'outside.write' && only('path', 'content') && text(input.path) && text(input.content)) return { path: input.path, now: input.content, whole: true };
+    if (tool === 'external.write' && only('path', 'content') && text(input.path) && text(input.content)) return { path: input.path, now: input.content, whole: true };
     return null;
   }
 

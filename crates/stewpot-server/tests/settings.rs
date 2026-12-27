@@ -130,13 +130,13 @@ fn only_an_administering_client_without_limits_changes_a_setting() {
 
 #[test]
 fn nothing_that_runs_a_program_or_names_a_file_can_be_changed() {
-    let h = Home::new("", "[outside_agents.mine]\ncommand = \"mine\"\nenabled = false\n");
+    let h = Home::new("", "[external_agents.mine]\ncommand = \"mine\"\nenabled = false\n");
     let before = h.text();
     let roots = SETTINGS.iter().map(|s| s.0.to_string());
     let more = [
         "", "hooks", "mcp_servers", "mcp_servers.x.command", "tools", "plugins", "admin", "admin.locked", "approved.models", "sandbox.write", "sandbox.network", "sandbox.allow", "storage.postgres", "telemetry.otlp",
-        "outside_agents", "outside_agents.mine", "outside_agents.mine.command", "outside_agents.mine.args", "outside_agents.mine.env", "outside_agents.mine.key_file", "outside_agents.mine.sandbox", "outside_agents.*.enabled",
-        "outside_agents.a.b.enabled", "masking", "masking.kinds", "masking.kinds.other", "masking.patterns", "guardrails.use", "guardrails.use.other", "guardrails.rule", "network", "model.x", "deny", "allow",
+        "external_agents", "external_agents.mine", "external_agents.mine.command", "external_agents.mine.args", "external_agents.mine.env", "external_agents.mine.key_file", "external_agents.mine.sandbox", "external_agents.*.enabled",
+        "external_agents.a.b.enabled", "masking", "masking.kinds", "masking.kinds.other", "masking.patterns", "guardrails.use", "guardrails.use.other", "guardrails.rule", "network", "model.x", "deny", "allow",
     ];
     let can = |k: &str| ["model", "reviewer_model", "mode", "network.only", "network.block"].contains(&k);
     for key in roots.chain(more.map(String::from)).filter(|k| !can(k)) {
@@ -147,13 +147,13 @@ fn nothing_that_runs_a_program_or_names_a_file_can_be_changed() {
     for (key, v) in [
         ("mode", json!("dangerous")), ("mode", json!("other")), ("model", json!("idle")), ("model", json!("idle/a b")), ("model", json!("nobody/m")), ("model", json!({})),
         ("network.block", json!("x.example")), ("network.block", json!([1])), ("network.only", json!(vec!["a.example"; 501])),
-        ("masking.kinds.email", json!({"action": "off"})), ("masking.kinds.email", json!("none")), ("guardrails.use.publishing", json!("yes")), ("outside_agents.unknown.enabled", json!(true)),
+        ("masking.kinds.email", json!({"action": "off"})), ("masking.kinds.email", json!("none")), ("guardrails.use.publishing", json!("yes")), ("external_agents.unknown.enabled", json!(true)),
     ] {
         assert!(matches!(h.set(key, v.clone()), Err(Refused::Wrong(_))), "{key} = {v}");
     }
     assert_eq!(h.text(), before);
     // What is offered is what is taken: nothing is set yet, so this changes nothing.
-    for c in h.list().changeable.iter().filter(|c| c.key != "outside_agents.mine.enabled") {
+    for c in h.list().changeable.iter().filter(|c| c.key != "external_agents.mine.enabled") {
         h.set(&c.key, Value::Null).unwrap_or_else(|e| panic!("{}: {e:?}", c.key));
     }
     assert_eq!(h.text(), before);
@@ -163,13 +163,13 @@ fn nothing_that_runs_a_program_or_names_a_file_can_be_changed() {
 #[test]
 fn what_the_administrator_holds_is_refused_here_and_not_only_in_the_page() {
     let h = Home::new(
-        "mode = \"plan\"\nmodel = \"idle/one\"\n[masking.kinds]\nemail = \"hide\"\n[guardrails]\nuse = [\"publishing\"]\n[outside_agents.goose]\nenabled = false\n[network]\nonly = [\"a.example\"]\n[approved]\nmodels = [\"idle/*\"]\n[admin]\nlocked = [\"model\", \"network\"]\nlimited = [\"mode\"]\n",
+        "mode = \"plan\"\nmodel = \"idle/one\"\n[masking.kinds]\nemail = \"hide\"\n[guardrails]\nuse = [\"publishing\"]\n[external_agents.goose]\nenabled = false\n[network]\nonly = [\"a.example\"]\n[approved]\nmodels = [\"idle/*\"]\n[admin]\nlocked = [\"model\", \"network\"]\nlimited = [\"mode\"]\n",
         "",
     );
     let c = |k: &str| h.choice(k);
     assert_eq!((c("model").held.as_str(), c("model").now, c("model").from.as_str()), ("locked", json!("idle/one"), "administrator"));
     assert_eq!((c("network.only").held.as_str(), c("network.block").held.as_str(), c("mode").held.as_str()), ("locked", "locked", "limited"));
-    assert_eq!((c("outside_agents.goose.enabled").held.as_str(), h.list().left_out), ("locked", vec![]));
+    assert_eq!((c("external_agents.goose.enabled").held.as_str(), h.list().left_out), ("locked", vec![]));
     h.forbidden("model", json!("idle/two"), "locked");
     h.forbidden("model", Value::Null, "locked");
     h.forbidden("network.block", json!(["b.example"]), "locked");
@@ -177,7 +177,7 @@ fn what_the_administrator_holds_is_refused_here_and_not_only_in_the_page() {
     h.forbidden("mode", json!("auto"), "mode");
     h.forbidden("masking.kinds.email", json!("off"), "email: the administrator set a stricter rule");
     h.forbidden("guardrails.use.publishing", json!(false), "administrator");
-    h.forbidden("outside_agents.goose.enabled", json!(true), "administrator");
+    h.forbidden("external_agents.goose.enabled", json!(true), "administrator");
     // Stricter is the user's to choose.
     h.set("masking.kinds.email", json!("refuse")).unwrap();
     assert!(h.text().contains("email = \"refuse\""));
@@ -215,11 +215,11 @@ fn less_protection_needs_a_yes_to_exactly_what_is_lost() {
     said("network.block", json!(["worse.example"]), &["bad.example"]);
     said("network.only", json!(["a.example", "b.example"]), &["b.example"]);
     said("network.only", Value::Null, &["a.example"]);
-    said("outside_agents.codex.enabled", json!(true), &["codex", "sandbox"]);
+    said("external_agents.codex-acp.enabled", json!(true), &["codex", "sandbox"]);
     // More protection, or none lost, needs no question.
     for (key, v) in [
         ("mode", json!("plan")), ("model", json!("idle/m")), ("masking.kinds.email", json!("refuse")), ("guardrails.use.publishing", json!(true)),
-        ("network.block", json!(["worse.example", "c.example"])), ("network.only", json!(["a.example"])), ("network.only", json!([])), ("outside_agents.codex.enabled", json!(false)),
+        ("network.block", json!(["worse.example", "c.example"])), ("network.only", json!(["a.example"])), ("network.only", json!([])), ("external_agents.codex-acp.enabled", json!(false)),
     ] {
         h.set(key, v).unwrap_or_else(|e| panic!("{key}: {e:?}"));
     }
@@ -294,7 +294,7 @@ fn a_link_is_not_followed_out_of_the_folder() {
 fn what_is_shown_has_names_and_no_words_commands_or_keys() {
     let h = Home::new(
         "[telemetry]\nendpoint = \"https://hush-otlp.example\"\n[admin]\nlocked = [\"hooks\"]\n",
-        "mode = \"plan\"\n[masking]\n[[masking.patterns]]\nname = \"projects\"\nwords = [\"hush-word\"]\naction = \"hide\"\n[[hooks]]\nname = \"h\"\nevent = \"post_tool\"\ncommand = \"echo hush-command\"\n[mcp_servers.tickets]\ncommand = \"hush-server\"\nenv = { KEY = \"hush-key\" }\n[outside_agents.mine]\ncommand = \"hush-agent\"\nargs = [\"hush-arg\"]\n",
+        "mode = \"plan\"\n[masking]\n[[masking.patterns]]\nname = \"projects\"\nwords = [\"hush-word\"]\naction = \"hide\"\n[[hooks]]\nname = \"h\"\nevent = \"post_tool\"\ncommand = \"echo hush-command\"\n[mcp_servers.tickets]\ncommand = \"hush-server\"\nenv = { KEY = \"hush-key\" }\n[external_agents.mine]\ncommand = \"hush-agent\"\nargs = [\"hush-arg\"]\n",
     );
     let l = h.list();
     assert_eq!(l.problem, None);

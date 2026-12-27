@@ -63,10 +63,10 @@ words = ["Blue Heron", "Night Owl"]
 
 | Place | What it covers |
 | --- | --- |
-| `model` | Every request to a model provider: the conversation, summaries, and what the reviewer sees. Also what an [outside agent](outside-agents.md) gets from Stewpot |
+| `model` | Every request to a model provider: the conversation, summaries, and what the reviewer sees. Also what an [external agent](external-agents.md) gets from Stewpot |
 | `stored` | The session's log, what clients see, and with it what the model reads later. It includes `model` |
 | `telemetry` | What goes to [telemetry](telemetry.md), which is taken from the log |
-| `outside` | What a call gives to MCP servers, tools of clients, and other tools with network access, and what is sent to [remote agents](outside-agents.md#remote-agents) |
+| `outside` | What a call gives to MCP servers, tools of clients, and other tools with network access, and what is sent to [remote agents](external-agents.md#remote-agents) |
 
 Your own patterns are looked for in each line by itself, and hidden unless they say otherwise. They use the
 [syntax of Rust's `regex`](https://docs.rs/regex/latest/regex/#syntax), which is always linear in time.
@@ -162,7 +162,7 @@ These parts are not looked at:
   [own copies](copies.md) are as the files were.
 - **What a command does.** It works with the real values. Only its output is masked.
 - **Hooks** on this computer get a call as the agent made it.
-- **What an outside agent does by itself.** It reads files as they are and may send them where it can reach.
+- **What an external agent does by itself.** It reads files as they are and may send them where it can reach.
 - **Images** and other files that are not text.
 - **Descriptions of tools** that an MCP server gives.
 - **Sessions from before.** Their logs stay as they are, or their chain of hashes would break, and clients see what is in them. What

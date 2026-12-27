@@ -35,7 +35,7 @@ pub const MCP_REVISION: &str = "2026-07-28";
 pub const MCP_OLDER: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// The Tasks extension.
 pub const TASKS: &str = "io.modelcontextprotocol/tasks";
-pub use stewpot_core::outside_agents::DEPTH_HEADER;
+pub use stewpot_core::external_agents::DEPTH_HEADER;
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -618,7 +618,7 @@ impl McpServer {
         let ours = |i: &SessionInfo| i.untrusted.iter().any(|s| s.kind == OutsideKind::Input);
         match tool.name {
             "start" => {
-                if c.depth >= stewpot_core::outside_agents::MAX_DEPTH {
+                if c.depth >= stewpot_core::external_agents::MAX_DEPTH {
                     return Err("agents have started each other too many times; do this task yourself".into());
                 }
                 let folder = self.folder(a)?;
@@ -742,7 +742,7 @@ impl McpServer {
             }
             out.push(json!({
                 "name": m.name, "session": m.session_id, "state": snake(m.state), "leader": m.leader, "doing": snake(m.activity),
-                "detail": cut(&m.detail, MAX_ENTRY), "tasks": m.tasks, "folder": info.workspace, "other_agent": info.outside.map(|o| o.name),
+                "detail": cut(&m.detail, MAX_ENTRY), "tasks": m.tasks, "folder": info.workspace, "other_agent": info.external_agent.map(|o| o.name),
             }));
         }
         Ok(out)

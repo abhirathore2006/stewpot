@@ -83,7 +83,7 @@ The **audit log** is sent only if asked for. Each record is an event of the sess
 `policy.decided`, `approval.requested` and `resolved`, `mode.changed`, `config.loaded` and `changed`, `credential.used`,
 `network.refused`, `context.untrusted`, `sensitive.found`, and `guardrail.checked` when a guardrail found something. It has the
 tool, the rule or guardrail and what it decided, the mode, the client that asked, and `stewpot.event.seq`, its number in the log,
-where the rest is. In a session of an [outside agent](outside-agents.md), each record names it as `stewpot.outside.agent`; how it was
+where the rest is. In a session of an [external agent](external-agents.md), each record names it as `stewpot.external.agent`; how it was
 started, what it says and what it asks for are content. Refusals, a session without a sandbox and dangerous mode have the
 severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content.
 
@@ -95,7 +95,7 @@ recognise is sent as it is.
 ## The trace goes along
 
 Calls to MCP servers carry `traceparent` in `_meta`, so a server that sends traces to the same place shows up under the tool
-call. [Remote agents](outside-agents.md#remote-agents) get it as an HTTP header. Without telemetry nothing is added. The trace a client or an A2A caller sends is not taken over.
+call. [Remote agents](external-agents.md#remote-agents) get it as an HTTP header. Without telemetry nothing is added. The trace a client or an A2A caller sends is not taken over.
 
 ## When the collector is slow or gone
 

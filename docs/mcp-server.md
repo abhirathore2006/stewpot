@@ -52,7 +52,7 @@ program has, with a real model.
 | --- | --- |
 | `--folder` | A project folder in which work may be done; repeat it for more. Usually the current folder, but not your home folder or a folder above it |
 | `--mode` | `plan`, `manual` or `auto` for new sessions. Usually `manual`, whatever your config says. Never `dangerous` |
-| `--model` | The model for new sessions, also `outside/NAME` for one of your [outside agents](outside-agents.md) |
+| `--model` | The model for new sessions, also `external/NAME` for one of your [external agents](external-agents.md) |
 | `--approval-wait` | How long a request waits for you before it counts as refused. Usually an hour |
 | `--remote` | Use the Stewpot on another computer that you [signed in to](../README.md#from-another-computer) |
 

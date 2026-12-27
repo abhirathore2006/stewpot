@@ -101,6 +101,6 @@ administrator's count. Locked ones run in every session, and a session that asks
 | Subagents | One with its own copy checks there. One in the same folder does not: its changes are checked when the agent that started it is done |
 | Teams, webhooks, messages | Like any session. The one that gave the work gets the line with the answer |
 | [Stewpot as an MCP server](mcp-server.md) | Like any session. The line is in `checks` of the answer |
-| [Outside agents](outside-agents.md) | At the end of their answer, and what fails is sent to them. Not after each edit, which Stewpot does not see. Their text counts as text from outside, so there is no network |
+| [External agents](external-agents.md) | At the end of their answer, and what fails is sent to them. Not after each edit, which Stewpot does not see. Their text counts as text from outside, so there is no network |
 | Schedules, [`stewpot eval`](evaluation.md), sessions started over ACP, A2A or AG-UI, clients that name no configuration | Only what the administrator locked. These sessions get none of your settings but the limits. The line with the answer then says that nothing was checked |
 | Plan mode, [replays](replay.md) | None |

@@ -74,7 +74,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("checks", Kind::Plain),
     ("mcp_servers", Kind::Plain),
     ("agents", Kind::Plain),
-    ("outside_agents", Kind::Plain),
+    ("external_agents", Kind::Plain),
     ("tools", Kind::Plain),
     ("skills.disabled", Kind::Always),
     ("plugins.disabled", Kind::Always),
@@ -141,7 +141,7 @@ impl Admin {
             let one_of = |group: &str, names: &[&str]| names.iter().any(|n| key == format!("{group}.{n}"));
             SETTINGS.iter().any(|(n, _)| within(n, key))
                 // Users choose these names.
-                || ["mcp_servers", "agents", "outside_agents", "tools", "checks"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
+                || ["mcp_servers", "agents", "external_agents", "tools", "checks"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
                 || flags.iter().any(|f| within(&format!("flags.{}", f.name), key))
                 || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns"])
                 || one_of("limits", &["memory", "cpu", "processes"])
