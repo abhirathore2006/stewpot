@@ -13,6 +13,9 @@
 //! | `terminal/*`                        | [`run`](ExternalHost::run)                          |
 //! | `token_usage`, `usage_update` and the `usage` of an answer | [`used`](ExternalHost::used) |
 //!
+//! It gets Stewpot's own tools as an MCP server, `tool_bridge`, whose command joins two pipes. The
+//! protocol has every agent support servers that are commands.
+//!
 //! It is not trusted. What it sends is limited in size and number, a request outside a turn is
 //! refused, and one that hangs or breaks the protocol is ended with all it started.
 
@@ -74,11 +77,14 @@ pub struct AcpDriver {
     pub silence: Duration,
     /// Longest time for it to stop when told to.
     pub stopping: Duration,
+    /// How long a call of one of Stewpot's tools is waited for before it is answered with an ID. Programs
+    /// give up on a tool after a time of their own, some after a minute.
+    pub patience: Duration,
 }
 
 impl Default for AcpDriver {
     fn default() -> Self {
-        AcpDriver { handshake: Duration::from_secs(60), opening: Duration::from_secs(120), silence: Duration::from_secs(1800), stopping: Duration::from_secs(8) }
+        AcpDriver { handshake: Duration::from_secs(60), opening: Duration::from_secs(120), silence: Duration::from_secs(1800), stopping: Duration::from_secs(8), patience: Duration::from_secs(45) }
     }
 }
 
@@ -131,6 +137,33 @@ struct Peer {
     slots: Arc<Semaphore>,
     heard: Mutex<Instant>,
     closed: watch::Sender<Option<String>>,
+    /// Cancelled with that.
+    gone: CancellationToken,
+}
+
+#[cfg(unix)]
+struct Speaks(Arc<Peer>);
+
+#[cfg(unix)]
+impl crate::tool_bridge::Conversation for Speaks {
+    fn running(&self) -> Option<crate::tool_bridge::Running> {
+        let turn = lock(&self.0.turn);
+        let t = turn.as_ref().filter(|t| !t.over.is_cancelled())?;
+        self.0.asked.fetch_add(1, Ordering::SeqCst);
+        Some(crate::tool_bridge::Running { host: t.host.clone(), over: t.over.clone(), open: Box::new(Asked(self.0.asked.clone())) })
+    }
+    fn heard(&self) -> bool {
+        *lock(&self.0.heard) = Instant::now();
+        let most = if lock(&self.0.turn).is_some() { MAX_MESSAGES } else { MAX_IDLE_MESSAGES };
+        let few = self.0.messages.fetch_add(1, Ordering::SeqCst) <= most;
+        if !few {
+            self.0.end("it sent too many messages".into());
+        }
+        few
+    }
+    fn ended(&self) -> CancellationToken {
+        self.0.gone.clone()
+    }
 }
 
 /// Counts a request as open until it is answered.
@@ -149,6 +182,7 @@ impl Peer {
             c.get_or_insert(why);
             first
         });
+        self.gone.cancel();
         lock(&self.pending).clear();
     }
 
@@ -699,7 +733,17 @@ fn hello(can: ExternalCan) -> Value {
 #[async_trait]
 impl ExternalDriver for AcpDriver {
     async fn open(&self, start: ExternalStart) -> Result<Arc<dyn ExternalTalk>, String> {
-        let ExternalStart { name, command, own_env, run, mode, can } = start;
+        let ExternalStart { name, command, own_env, run, mode, can, tools } = start;
+        // Before the program starts, which could put something else in the place of the pipes.
+        #[cfg(unix)]
+        let door = tools.map(|t| stewpot_core::door::Door::open(&t.door).map(|d| (d, t)).map_err(|e| format!("the way to its tools could not be made: {e}"))).transpose()?;
+        #[cfg(unix)]
+        let servers = match &door {
+            Some((_, t)) => json!([{"name": "stewpot", "command": "/bin/sh", "args": ["-c", stewpot_core::door::SCRIPT, "stewpot", t.door], "env": []}]),
+            None => json!([]),
+        };
+        #[cfg(not(unix))]
+        let servers = { drop(tools); json!([]) };
         let program = command.program.clone();
         let cwd = command.cwd.display().to_string();
         let command = match run.sandbox.clone() {
@@ -736,7 +780,12 @@ impl ExternalDriver for AcpDriver {
             slots: Arc::new(Semaphore::new(ACTIVE)),
             heard: Mutex::new(Instant::now()),
             closed: watch::Sender::new(None),
+            gone: CancellationToken::new(),
         });
+        #[cfg(unix)]
+        if let Some((door, tools)) = door {
+            tokio::spawn(crate::tool_bridge::serve(door, tools, Arc::new(Speaks(peer.clone())), self.patience));
+        }
         let talk = Talk { peer: peer.clone(), child: tokio::sync::Mutex::new(Some(child)), pid, hang_up: hang_up.clone(), driver: *self };
 
         tokio::spawn(async move {
@@ -813,7 +862,7 @@ impl ExternalDriver for AcpDriver {
             if r["protocolVersion"] != ACP_PROTOCOL_VERSION {
                 return Err(format!("it speaks ACP version {}, and Stewpot version {ACP_PROTOCOL_VERSION}", cut(&r["protocolVersion"].to_string(), 40)));
             }
-            let r = peer.call(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}), self.opening).await?;
+            let r = peer.call(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": servers}), self.opening).await?;
             if !peer.ours(&r) {
                 return Err("it opened a session without an ID".into());
             }

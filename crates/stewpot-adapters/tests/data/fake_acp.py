@@ -113,6 +113,55 @@ def proxied(to):
     return s.recv(200).decode().split("\r\n")[0]
 
 
+# The MCP servers it was given, and the definitions it started them from.
+servers = {}
+given = []
+
+
+class Server:
+    """An MCP server on standard input and output, started as the protocol says."""
+
+    def __init__(self, d):
+        # Like some agents, with a small environment of its own.
+        env = {"PATH": os.environ.get("PATH", ""), **{e["name"]: e["value"] for e in d["env"]}}
+        self.p = subprocess.Popen([d["command"], *d["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        self.n = 0
+        self.hello = self.ask("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "fake", "version": "1"}})
+        self.tell("notifications/initialized", {})
+
+    def put(self, m):
+        note("mcp_sent", m)
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n")
+        self.p.stdin.flush()
+
+    def tell(self, method, params):
+        self.put({"method": method, "params": params})
+
+    def start(self, method, params):
+        self.n += 1
+        self.put({"id": self.n, "method": method, "params": params})
+        return self.n
+
+    def answer(self, n):
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                return None
+            m = json.loads(line)
+            note("mcp_got", m)
+            if m.get("id") == n:
+                return m.get("result", m.get("error"))
+
+    def ask(self, method, params):
+        return self.answer(self.start(method, params))
+
+    def tool(self, name, args):
+        r = self.ask("tools/call", {"name": name, "arguments": args})
+        if r is None:
+            return "(gone)"
+        return r["content"][0]["text"] if "content" in r else "(error) " + r["message"]
+
+
 def do(step):
     """Returns a stop reason to end the turn with, or None."""
     global cancelled
@@ -184,6 +233,32 @@ def do(step):
         sys.exit(arg)
     elif what == "after":
         later.append(arg)
+    elif what == "tool":
+        say("<" + servers["stewpot"].tool(*arg) + ">")
+    elif what == "tool_to_the_end":
+        # As it is told to when a call takes long.
+        t = servers["stewpot"].tool(*arg)
+        waits = 0
+        while t.startswith("Not done yet. This is "):
+            t = servers["stewpot"].tool("wait", {"call": t.split("This is ")[1].split(":")[0]})
+            waits += 1
+        say("<%s after waiting: %s>" % ("late" if waits else "at once", t))
+    elif what == "tool_begin":
+        servers["stewpot"].start("tools/call", {"name": arg[0], "arguments": arg[1]})
+    elif what == "tools":
+        say(",".join(t["name"] for t in servers["stewpot"].ask("tools/list", {})["tools"]) if servers else "(none)")
+    elif what == "again":
+        servers["stewpot"].p.stdin.close()
+        servers["stewpot"].p.wait()
+        servers["stewpot"] = Server(given[0])
+    elif what == "another":
+        # What another program in the sandbox could do.
+        r = subprocess.run([given[0]["command"], *given[0]["args"]], input="{}\n", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        say("[%s%s]" % ("in" if r.returncode == 0 else "refused", r.stdout))
+    elif what == "door":
+        say(given[0]["args"][-1])
+    elif what == "tool_after":
+        later.append(("tool", arg))
     elif what == "stop":
         return arg
     return "cancelled" if cancelled else None
@@ -208,7 +283,11 @@ def prompt(m):
             break
     reply(m, {"stopReason": reason or "end_turn", **answer})
     while later:
-        update(later.pop(0))
+        u = later.pop(0)
+        if isinstance(u, tuple):
+            servers["stewpot"].tool(*u[1])
+        else:
+            update(u)
 
 
 if HOW == "dies":
@@ -224,6 +303,9 @@ while True:
         if HOW == "signed-out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Authentication required"}})
         else:
+            given = m["params"]["mcpServers"]
+            for d in given:
+                servers[d["name"]] = Server(d)
             mode = HOW if HOW and HOW != "switches" else "external-sandbox"
             offers = [mode]
             if HOW.startswith("claude"):

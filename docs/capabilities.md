@@ -24,7 +24,7 @@ code and its tests on 27 December 2026.
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
-| [Adapters](#adapters) | 12 | 0 | 2 | 0 |
+| [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 13 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
@@ -46,7 +46,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 442** | **306** | **15** | **88** | **33** |
+| **All 447** | **311** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -75,7 +75,7 @@ differently.
 | --- | --- | --- |
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
-| External agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
+| External agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, and Stewpot's tools for them | A made-up agent, and the published schemas of ACP and MCP | Any of these agents |
 | Remote agents (A2A) | A made-up agent, the published A2A schema, and Stewpot's own A2A side | Any published agent |
 | Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
@@ -467,6 +467,11 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
 | ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-config::the_administrators_word_stands` |
 | ADP-14 | Built | `external-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `external-agents::it_gets_nothing_of_ours`, `external-config::entries_that_need_a_key_take_nothing_else` |
+| ADP-15 | Built | `external-agents::it_gets_some_of_our_tools_and_calls_go_through_the_rules`, `external-agents::in_plan_mode_its_tools_change_nothing`, `external-agents::guardrails_and_masking_hold_for_its_calls`, `external-agents::the_tools_can_be_narrowed_and_taken_away`, `config::external_agents_can_be_locked`, `external_agents::remote_agents_are_named_whole`. Not on Windows. No real agent has been tried |
+| ADP-16 | Built | `external-agents::only_the_program_of_the_session_comes_in`, `external-agents::the_sandbox_has_only_the_door_of_its_session`, `external-agents::a_call_ends_with_its_turn_and_none_is_taken_between_turns`, `external-agents::calls_that_are_open_are_limited_and_those_of_an_old_turn_do_not_count`, `external-agents::it_may_be_silent_while_a_call_runs`, `door::one_at_a_time_comes_in_and_both_sides_end_together`, `door::links_in_the_place_of_the_folder_lead_nowhere` |
+| ADP-17 | Built | `external-agents::an_external_lead_does_not_answer_for_the_user`, `external-agents::it_leads_agents_with_other_models_in_their_own_copies` |
+| ADP-18 | Built | `external-agents::what_it_saves_is_found_by_others_and_says_who_it_is_from`, `external-agents::it_leads_agents_with_other_models_in_their_own_copies` |
+| ADP-19 | Built | `external-agents::somebody_who_is_away_is_told_that_it_waits`, `external-agents::it_cannot_ask_without_end` |
 
 ## Settings
 
@@ -831,6 +836,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | store | [crates/stewpot-core/src/store/mod.rs](../crates/stewpot-core/src/store/mod.rs) |
 | context | [crates/stewpot-core/src/context.rs](../crates/stewpot-core/src/context.rs) |
 | declarative | [crates/stewpot-core/src/declarative.rs](../crates/stewpot-core/src/declarative.rs) |
+| door | [crates/stewpot-core/src/door.rs](../crates/stewpot-core/src/door.rs) |
 | eventlog | [crates/stewpot-core/src/eventlog.rs](../crates/stewpot-core/src/eventlog.rs) |
 | file-store | [crates/stewpot-core/src/store/file.rs](../crates/stewpot-core/src/store/file.rs) |
 | import | [crates/stewpot-core/src/import.rs](../crates/stewpot-core/src/import.rs) |

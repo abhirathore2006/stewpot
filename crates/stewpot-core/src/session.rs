@@ -971,7 +971,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, &mut cfg).await;
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));

@@ -1996,6 +1996,9 @@ class _ExternalAgentInfoOptional(TypedDict, total=False):
     #: Why it would not start now, as far as that can be told without starting it.
     problem: Optional[str]
 
+    #: Tools of Stewpot that it gets.
+    tools: List[str]
+
 
 class ExternalAgentInfo(_ExternalAgentInfoOptional):
     """An external agent in the configuration, or one that Stewpot knows how to start."""

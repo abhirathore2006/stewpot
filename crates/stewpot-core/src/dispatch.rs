@@ -1015,6 +1015,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
         mcp.detach(id).await;
     }
     crate::external_agents::close(&s).await;
+    crate::external_agents::shut(rt, &s);
     crate::lsp::close(&s).await;
     crate::extras::on_close(rt, id);
     lock(&rt.sessions).remove(id);

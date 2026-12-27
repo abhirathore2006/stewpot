@@ -545,6 +545,11 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-12 |What such an agent asks for over the protocol (permissions, files, terminals) MUST go through the policy pipeline. What it does by itself MUST be held by the sandbox and its own copy of the project, and the user MUST be told which of the two applies. |
 |ADP-13 |Only the user and the administrator MAY say which external agents can be started or called. A project, a plugin or a model MUST NOT add one. |
 |ADP-14 |The harness MUST NOT read, copy or send the sign-in of another agent's program. That program signs in by itself, by the rules of its maker. |
+|ADP-15 |An external agent on this computer SHOULD get a small set of the harness's own tools: memory, subagents, messages, shared tasks and questions to the user. Each call MUST pass the same checks as a call of the harness's own agent. Tools that approve, commit or change settings, rules, mode or sign-ins MUST NOT be among them. The user and the administrator MAY take tools away for each agent; a project MAY only take them away; remote agents MUST get none. |
+|ADP-16 |Such a call MUST belong to one session, end with it, and carry no more rights than it. The way to the tools MUST NOT need a network or a secret in the sandbox, and MUST be closed to other sessions. |
+|ADP-17 |An external agent MUST NOT approve a request, also not of an agent it leads. Subagents it starts MUST work in their own copies. |
+|ADP-18 |Memory that an external agent saves, or an agent that works for one, MUST name it, MUST be marked as untrusted and MUST NOT be put into the prompt of a session. Such an agent MUST NOT change entries of others or write to the user scope, and reads that scope only if the user says so. |
+|ADP-19 |Questions of an external agent MUST be shown as its own, MUST be limited in number, and MUST NOT ask for passwords or keys. Its questions and approval requests MUST reach the notifications. |
 
 ## Settings
 One file for the user and one for the administrator. The program that people run enforces them; a program they built themselves does not.

@@ -32,7 +32,7 @@ does it" when you start a session, or as the model of a new agent.
 
 **Settings** in the web app [turns one on or off](settings.md#in-the-web-app); how it is started is only changed in the file.
 
-Only you and the administrator can add one. A project can turn one off, and nothing else; plugins and models cannot do either.
+Only you and the administrator can add one. A project can turn one off or take tools of Stewpot from it, and nothing else; plugins and models cannot do either.
 The administrator's file (`/etc/stewpot/config.toml`) wins: an entry there cannot be changed by yours, and
 
 ```toml
@@ -83,9 +83,114 @@ it. Some agents report a call as soon as their model begins to write it. Such a 
 when it ends. Its changes to files are found by comparing the project before and after, so [going back](rewind.md) covers them.
 
 Everything it says counts as [untrusted content](untrusted-content.md). It gets none of Stewpot's keys, and of your environment only
-`PATH`, `HOME`, the locale and the like, and what `env` says. The project's folder and your words are all it is told.
+`PATH`, `HOME`, the locale and the like, and what `env` says. The project's folder, your words and [what Stewpot's tools say](#stewpots-tools) are all it is told.
 
-### What its commands can read
+## Stewpot's tools
+
+A program on your computer also gets some of Stewpot's own tools, so that agents of several makers work as one. One saves what
+it learned and another finds it; one leads, and gives work to agents with other models.
+
+| Tool | For | In Stewpot's rules |
+| --- | --- | --- |
+| `memory_read`, `memory_write` | [Memory](#what-it-remembers) | `core.memory_read`, `core.memory_write` |
+| `agent`, `team` | Start one of your subagents by name, or several, and get the results | `core.agent`, `core.team` |
+| `copy` | Look at what a subagent changed in its own copy, and bring it back | `core.copy` |
+| `message` | Write to another agent, and wait for its answer | `core.message` |
+| `shared_tasks` | The task list. Only for an agent with a name | `core.shared_tasks` |
+| `ask_user` | Ask you something | `external.ask` |
+| `wait` | Wait for a call that takes long | |
+
+Never among them: a shell, files and search, which it has itself; approving a request; the mode, rules, settings, schedules
+and sign-ins; commits; and reading other sessions. To give it fewer, or none:
+
+```toml
+[external_agents.claude-acp]
+tools = ["memory_read", "message"]     # [] for none
+
+[external_agents."*"]                  # the most that any agent gets
+tools = ["memory_read", "memory_write", "ask_user"]
+```
+
+In the administrator's file, `"*"` holds for the agents of all users. A project can only take tools away. Remote agents get none.
+
+**Each call goes the way of every other call**: deny rules, hooks, guardrails, allow rules, the mode with its reviewer or you,
+limits, masking, and the log. That the program asked its own permission first, or not, changes nothing. When it asks Stewpot
+whether it may use one of these tools, the answer is yes unless a deny rule names `external.own_tool`, as that opens nothing:
+the call is checked when it comes, and you are asked once and not twice.
+
+- **Its subagents work in their own copies**, whatever it says, and never with more rights than its session. To use another
+  model, name an agent for it with [`[agents.NAME]`](settings.md) and `model`. One without a name is a second one of itself.
+- **It cannot approve anything.** An external agent that leads others is not asked about their requests, so you are, and no
+  setting changes that. To be asked less, write an allow rule, use auto mode with a `reviewer_model`, or have an agent with a model
+  of Stewpot's own lead.
+- **Its questions carry its name**, as text. Ten in a turn at most, none for a password or key, and none after you said no. When
+  you are away, its questions and approvals reach you as [notifications](notifications.md).
+- **Calls that take long** are answered after 45 seconds with an ID, and `wait` waits for the rest, as programs give up on a tool
+  after a time of their own (60 seconds at the least of those that were read). Calls end with the turn.
+
+When it starts, it is told in a few lines what it has, which subagents there are, and what memory holds for it.
+
+### What it remembers
+
+Anybody could have misled the agent, and memory reaches further than its session. So for an external agent, and for the
+subagents that work for one:
+
+- An entry says who saved it, such as `agent external/claude-acp`, and that untrusted content was read. A session that reads it
+  counts as having read [untrusted content](untrusted-content.md).
+- **Such entries are not put into the prompt of any session.** They are found by an agent that searches memory.
+- It can add entries for the project, the session and itself. It can change and delete only entries that it saved.
+- **It cannot write to your memory for all projects, and does not see it.** `user_memory = true` lets it read it.
+
+### How the program reaches them
+
+ACP has every agent support MCP servers that are commands, given in `session/new`; HTTP is optional, and MCP over ACP itself is a
+draft that two of the agents below know. Editors such as Zed pass their servers on in the same way. So Stewpot names one server,
+`stewpot`. Its command is a line for `/bin/sh` that joins two named pipes in a folder of this session. This needs no network, no
+socket and no program of Stewpot in the sandbox, and there is no key that something could read there.
+
+A call belongs to the session whose pipes it came through. Only the sandbox of that session has the folder open. Once the agent's
+server has connected, the names of the pipes are gone, so nothing else gets in until that one ends; then it can be started again.
+Calls are taken only while a turn runs, and the folder goes with the session.
+
+**All that runs in the agent's sandbox counts as the agent.** A program of the project that it runs could connect first, or on
+Linux take over the connection. It gets no more than the agent has: each call is checked outside the sandbox, by the rules
+of the session. With `off = true`, any program of yours can do that, as it can do everything else.
+
+On Windows, external agents get none of these tools.
+
+### Trying it: one leads, others work
+
+```toml
+# Examples, after `stewpot login openai --base-url https://openrouter.ai/api/v1`, which has models of many
+# makers. The part before the first / is the provider.
+reviewer_model = "openai/openai/gpt-5-mini"     # judges calls in auto mode
+
+[external_agents.claude-acp]
+key_file = "~/.keys/anthropic"
+
+[agents.developer]
+description = "Writes code and tests"
+prompt = "You write code. Run the tests before you report."
+model = "openai/z-ai/glm-4.6"
+tools = ["*"]
+
+[agents.code-reviewer]
+description = "Reads a change and says what is wrong"
+prompt = "You review code. Look at the files; do not take the report's word for it."
+model = "openai/google/gemini-2.5-pro"
+```
+
+```sh
+stewpot run --agent claude-acp --mode auto "You lead. Search memory for how this project is tested. Give the developer agent the
+task to add a --version flag with a test. Bring its work back with copy, have the code-reviewer agent check it, have what it
+finds repaired, and save to memory what the next one should know."
+```
+
+The reviewer sees the folder of the one that starts it, so the work has to be back there before.
+
+Then `stewpot memory list` shows the entry and who it is from, and a session with another model finds it when it searches.
+
+## What its commands can read
 
 Commands of Stewpot's own `core.shell` can read every file that no rule closes. Those of an external agent get less, all of it
 only for reading:
@@ -209,6 +314,8 @@ extension is refused. **No published agent has been tried**: the tests use a mad
 | `env` | Variables for it |
 | `key_file`, `key_env` | A file with a key, and the variable to give it in |
 | `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) |
+| `tools` | Which of [Stewpot's tools](#stewpots-tools) it gets. Usually all; `[]` is none |
+| `user_memory` | `true` lets it read your memory for all projects |
 | `own_copy` | `false` lets it work in the project itself |
 | `mode` | The mode it has to work in, by its own name for that, such as one in which it asks before it acts. It is ended when it leaves it |
 | `url` | A remote agent, instead of `command`. Of the settings above only `enabled`, `description` and `key_file` go with it |
@@ -223,8 +330,8 @@ Limits on steps, time, tokens and cost hold as for any session. Each call it rep
 the agent reports them; if it does not, they are shown as not known, and Stewpot says so when you have set a limit on them. An
 agent with a daily limit in dollars stops after the first turn whose cost is not known.
 
-A turn ends when the agent says nothing for 30 minutes without waiting for you, sends more than 2 MB of text or 1000 calls, or
-does not stop within ten seconds when told to. Then it is ended with everything it started. After ten minutes without work it
+A turn ends when the agent says nothing for 30 minutes without waiting for you, sends more than 2 MB of text or 1000 calls,
+those of Stewpot's tools among them, or does not stop within ten seconds when told to. Then it is ended with everything it started. After ten minutes without work it
 is ended too, and told the conversation when it is needed again.
 
 For a remote agent there are also limits on the size of a card (1 MB) and an answer (12 MB), and at most ten questions in a turn.
@@ -234,9 +341,10 @@ the count in the header `stewpot-depth`, which only another Stewpot understands.
 
 ## What does not work
 
-- An external agent has none of Stewpot's tools: no memory, artifacts, skills or MCP servers. It cannot write to other agents
-  by itself; whoever writes to it and waits gets its answer. A task from the shared list is claimed for it, and its last words
-  in that turn are the result.
+- An external agent has none of Stewpot's artifacts, skills and MCP servers. A task from the shared list that is meant for it is
+  claimed for it, and its last words in that turn are the result, unless it finished it itself.
+- No real agent has been seen to use Stewpot's tools yet. Some load tools only when they search for them, so it can help to name
+  them in the task.
 - Its session cannot be forked, run again or measured, and its model cannot be changed: that would make it act once more. Going
   back restores files only.
 - Pictures and its own questions (ACP elicitation) are not passed on.

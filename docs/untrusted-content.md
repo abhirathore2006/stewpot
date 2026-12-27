@@ -110,7 +110,8 @@ The words can travel, so the mark does too:
   `stewpot schedules` and the web app show it. Each run is marked before it reads its instructions, and is at least as strict as
   the session was: `ask` stays `ask`, and `off` does not carry over. Nothing takes the mark off the schedule, also when you
   change its words, pause it or restart Stewpot. To be rid of it, remove the schedule and make it yourself.
-- **Memory:** an entry saved by a marked session marks every session that gets it.
+- **Memory:** an entry saved by a marked session marks every session that gets it. One that an
+  [external agent](external-agents.md#what-it-remembers) saved is in no prompt, so it marks only a session that searches for it.
 
 For a session nothing ends it. It holds after a restart, after a long session was summarised, and in a fork that contains the
 text. A fork from before the text starts clean, and so does a new session. No tool of the agent can change any of this.

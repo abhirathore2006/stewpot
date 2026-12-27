@@ -1498,6 +1498,8 @@ export interface ExternalAgentInfo {
   note?: string | null;
   /** Why it would not start now, as far as that can be told without starting it. */
   problem?: string | null;
+  /** Tools of Stewpot that it gets. */
+  tools?: string[];
 }
 
 /** Which external agent works in a session, and what holds it. */

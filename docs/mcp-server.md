@@ -104,6 +104,8 @@ load only your deny rules and limits, not your allow rules or MCP servers.
 - Agents that call each other come to an end: Stewpot passes on how deep a call is, in `STEWPOT_DEPTH` to programs it starts and as
   the header `Stewpot-Depth` to servers, and refuses the fourth level. If a program in between drops it, the limit of 8 sessions
   still holds.
+- It gets no tool for [memory](external-agents.md#stewpots-tools). Every call here is one of a client, and memory is written only
+  by a call in a session, which knows what was read before. The agent that it gives work to has memory, and can be told to use it.
 - Questions that MCP servers of such a session ask find nobody over stdio, and are closed at once.
 
 Not guarded against: a program that runs as you, without a sandbox, can do anything you can. This includes reading Stewpot's files

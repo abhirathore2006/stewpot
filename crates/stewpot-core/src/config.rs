@@ -1186,10 +1186,9 @@ impl Loader<'_> {
         }
         if weak {
             for (name, a) in cfg.external_agents {
-                // It can do without one, but not bring one, nor change how one is started.
-                match a.enabled {
-                    Some(false) => drop(out.external_agents.agents.remove(&name)),
-                    _ => out.skipped.push(item("external_agent", &name, origin, Some("project config cannot say which other agents may be started".into()))),
+                // It can do without one, or without tools of one, but not bring one, nor change how one is started.
+                if let Err(why) = out.external_agents.narrow(&name, &a) {
+                    out.skipped.push(item("external_agent", &name, origin, Some(why)));
                 }
             }
         } else {
@@ -1563,6 +1562,13 @@ mod tests {
             let out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(&[ConfigSource::User]);
             assert_eq!(out.external_agents.agents.keys().collect::<Vec<_>>(), agents, "{admin}");
             assert_eq!(out.agents.keys().collect::<Vec<_>>(), subagents, "{admin}");
+        }
+        // The administrator says for all what they get at most (ADP-15).
+        std::fs::write(dir.path().join("config.toml"), "[external_agents.mine]\ncommand = \"true\"\ntools = [\"message\", \"agent\"]\n[external_agents.\"*\"]\ntools = [\"agent\", \"message\", \"copy\"]\n").unwrap();
+        for (admin, tools) in [("", &["agent", "message"][..]), ("[external_agents.\"*\"]\ntools = [\"memory_read\", \"message\"]\n", &["message"]), ("[external_agents.\"*\"]\ntools = [\"mistake\"]\n", &[])] {
+            std::fs::write(&system, admin).unwrap();
+            let out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(&[ConfigSource::User]);
+            assert_eq!(out.external_agents.agents["mine"].tools, tools, "{admin}");
         }
     }
 

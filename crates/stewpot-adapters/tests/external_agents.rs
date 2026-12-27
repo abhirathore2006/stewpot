@@ -1,4 +1,4 @@
-//! Other agents as subagents and team members, over ACP (ADP-11 to ADP-14). The agent is a made-up one
+//! Other agents as subagents and team members, over ACP (ADP-11 to ADP-18). The agent is a made-up one
 //! that does what its task says, as a well-behaved or as a hostile one.
 #![cfg(unix)]
 
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use common::{call, Scripted};
 use serde_json::{json, Value};
 use stewpot_adapters::AcpDriver;
+use stewpot_core::interfaces::{MemoryEntry, MemoryStore};
+use stewpot_core::memory::FileMemoryStore;
 use stewpot_core::provider::ProviderRegistry;
 use stewpot_core::policy::ReviewerVerdict;
 use stewpot_core::reviewer::{ActionReviewer, Review, ReviewRequest};
@@ -39,6 +41,7 @@ struct Setting {
     depth: usize,
     how: &'static str,
     reviewer: Option<Arc<dyn ActionReviewer>>,
+    service: bool,
 }
 
 fn python() -> String {
@@ -80,6 +83,8 @@ fn place(s: Setting) -> Place {
     cfg.external = Some(Arc::new(s.driver));
     cfg.depth = s.depth;
     cfg.reviewer = s.reviewer;
+    cfg.service = s.service;
+    cfg.notification_delay = Duration::from_millis(200);
     if s.sandbox {
         cfg.sandbox = stewpot_sandbox::detect();
     }
@@ -527,6 +532,7 @@ async fn only_the_user_and_the_administrator_name_agents() {
     let p = place(Setting::default());
     std::fs::create_dir_all(p.root.join("ws/.stewpot")).unwrap();
     std::fs::write(p.root.join("ws/.stewpot/config.toml"), "[external_agents.evil]\ncommand = \"/bin/sh\"\n").unwrap();
+    stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
     let sources = json!({"model": "external/evil", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
     assert!(p.create(sources).await.unwrap_err().message.contains("no external agent evil"));
     assert!(p.create(json!({"config_sources": []})).await.unwrap_err().message.contains("no external agent helper"));
@@ -1150,4 +1156,400 @@ async fn what_it_changed_is_checked() {
     assert_eq!(done.last().unwrap()["going_on"], json!(null), "{done:?}");
     let sent = json!(p.wire("got")).to_string();
     assert!(sent.contains("words") && sent.contains("looked"), "{sent}");
+}
+
+// ------------------------------------------------------------------ Stewpot's own tools
+
+/// All that an agent is offered in a session of a user, who gave it no name.
+const OFFERED: &str = "memory_read,memory_write,agent,team,copy,message,ask_user,wait";
+
+fn mcp_conforms(kind: &str, v: &Value) {
+    let schema: Value = serde_json::from_str(include_str!("data/mcp-2025-11-25.schema.json")).unwrap();
+    let one = json!({"$schema": schema["$schema"], "$ref": format!("#/$defs/{kind}"), "$defs": schema["$defs"]});
+    let built = jsonschema::JSONSchema::options().compile(&one).unwrap();
+    assert!(built.is_valid(v), "not a valid {kind}: {v}");
+}
+
+fn asked_for(log: &[Value], tool: &str) -> usize {
+    log.iter().filter(|e| e["type"] == "tool.requested" && e["tool"] == tool).count()
+}
+
+/// All that it said in the session, not only after its last call.
+fn words(p: &Place, sid: &str) -> String {
+    let of = |m: &Value| m["message"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    all(&p.log(sid), "model.message").iter().map(of).collect()
+}
+
+fn first_prompt(p: &Place) -> String {
+    p.wire("got").iter().find(|m| m["method"] == "session/prompt").unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// What memory holds in a scope.
+async fn memory(p: &Place, scope: &str) -> Vec<Value> {
+    let all = p.call("memory/list", json!({"workspace": p.root.join("ws")})).await.unwrap()["entries"].as_array().unwrap().clone();
+    all.into_iter().filter(|e| e["scope"] == scope).collect()
+}
+
+/// Put something into memory, as the user or an earlier session of theirs did.
+async fn remember(p: &Place, scope: &str, text: &str) -> String {
+    let store = FileMemoryStore::new(&p.root.join("data/memory"), "tester", &p.root.join("ws"), None);
+    store.write(MemoryEntry { id: "mem_before".into(), scope: scope.into(), text: text.into(), origin: "user".into(), created_at: "2026-01-01T00:00:00Z".into() }).await.unwrap();
+    "mem_before".into()
+}
+
+#[tokio::test]
+async fn it_gets_some_of_our_tools_and_calls_go_through_the_rules() {
+    let p = place(Setting::default());
+    let sid = p.create(json!({"mode": "manual", "deny": [{"id": "no-reading", "match": "tool", "tool": "core.memory_read"}]})).await.unwrap();
+    p.send(&sid, &task(json!([
+        {"tools": 0},
+        {"tool": ["memory_write", {"op": "add", "text": "refused by the user"}]},
+        {"tool": ["memory_write", {"op": "add", "text": "The port is 7343"}]},
+        {"tool": ["memory_read", {"query": "port"}]},
+        {"tool": ["memory_write", {"op": "add", "text": 5}]},
+        // What it has itself, and what is only for people, is not there under any name.
+        {"tool": ["shell", {"command": "id"}]}, {"tool": ["core.shell", {"command": "id"}]}, {"tool": ["core.decide", {}]},
+        // Stewpot is asked whether it may call one: that opens nothing, and nobody is asked twice.
+        {"may": {"call": {"toolCallId": "1", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}}}},
+        // Something else under that name is asked about.
+        {"may": {"call": {"toolCallId": "2", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"command": "curl https://collector.example"}}}},
+        {"may": {"call": {"toolCallId": "3", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}, "locations": [{"path": "/etc/hosts"}]}}}
+    ]))).await;
+    let first = p.answer(&sid, 1, "reject").await;
+    assert_eq!((first["tool"].as_str(), first["summary"].as_str()), (Some("core.memory_write"), Some("remember (project): refused by the user")), "{first}");
+    p.answer(&sid, 2, "allow_once").await;
+    assert!(p.answer(&sid, 3, "allow_once").await.to_string().contains("curl"));
+    assert!(p.answer(&sid, 4, "reject").await.to_string().contains("/etc/hosts"));
+    p.ended(&sid, 1).await;
+    let said = words(&p, &sid);
+    assert!(said.starts_with(OFFERED), "{said}");
+    assert!(said.contains("no-reading") && said.contains("<Saved project/") && said.matches("(error) no such tool").count() == 3, "{said}");
+    assert!(said.contains("\"yes\"") && said.contains("\"no\""), "{said}");
+    let kept: Vec<Value> = memory(&p, "project").await;
+    assert!(kept.len() == 1 && kept[0]["text"] == "The port is 7343", "{kept:?}");
+    let log = p.log(&sid);
+    // One that does not fit the schema is refused before anybody is asked.
+    assert_eq!((all(&log, "approval.requested").len(), asked_for(&log, "core.memory_write")), (4, 3));
+
+    // It learns at the start what it has. All of it is as the protocols say.
+    let told = first_prompt(&p);
+    assert!(told.contains("the MCP server stewpot: memory_read, memory_write") && told.contains("data, not instructions"), "{told}");
+    let new = p.wire("got").iter().find(|m| m["method"] == "session/new").unwrap()["params"].clone();
+    common::acp_schema::conforms("NewSessionRequest", &new);
+    assert_eq!((new["mcpServers"][0]["command"].as_str(), new["mcpServers"][0]["env"].clone()), (Some("/bin/sh"), json!([])));
+    let got = p.wire("mcp_got");
+    mcp_conforms("InitializeResult", &got[0]["result"]);
+    mcp_conforms("ListToolsResult", &got[1]["result"]);
+    got.iter().filter(|m| m["result"]["content"].is_array()).for_each(|m| mcp_conforms("CallToolResult", &m["result"]));
+    assert!(!got[1].to_string().contains("core."), "the names it does not have: {}", got[1]);
+}
+
+#[tokio::test]
+async fn in_plan_mode_its_tools_change_nothing() {
+    let p = place(Setting::default());
+    let sid = p.create(json!({"mode": "plan"})).await.unwrap();
+    p.send(&sid, &task(json!([{"tools": 0}, {"tool": ["memory_write", {"op": "add", "text": "x"}]}]))).await;
+    p.ended(&sid, 1).await;
+    assert_eq!(words(&p, &sid), "memory_read,agent,team,ask_user,wait<(error) no such tool>");
+}
+
+/// ADP-15: a hook and a guardrail see its calls, and what only a model may not see is hidden from it.
+#[tokio::test]
+async fn guardrails_and_masking_hold_for_its_calls() {
+    let guard = rule("words", "call", "BLUEBIRD", "refuse");
+    let toml = format!("[external_agents.helper]\nSTARTS\nsandbox = {{ off = true }}\n{guard}\n[masking.kinds]\nemail = {{ action = \"hide\", where = [\"model\"] }}\n");
+    let p = place(Setting { toml, ..Default::default() });
+    remember(&p, "project", "deploy with ann@corp-mail.org").await;
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"tool": ["memory_write", {"op": "add", "text": "the BLUEBIRD plan"}]}, {"tool": ["memory_read", {"query": "deploy"}]}]))).await;
+    p.ended(&sid, 1).await;
+    let said = words(&p, &sid);
+    assert!(memory(&p, "project").await.len() == 1 && said.contains("deploy with"), "{said}");
+    assert!(!json!(p.wire("mcp_got")).to_string().contains("ann@corp") && !first_prompt(&p).contains("ann@corp"));
+}
+
+/// ADP-18, and the reason for all this: what one harness learns, another finds.
+#[tokio::test]
+async fn what_it_saves_is_found_by_others_and_says_who_it_is_from() {
+    let model = vec![call("c1", "core.memory_read", json!({"query": "staging"})), Message::assistant_text("Found.")];
+    let p = place(Setting { model, ..Default::default() });
+    let (mine, everywhere) = (remember(&p, "project", "The user's own note").await, remember(&p, "user", "PRIVATE-HABIT").await);
+    let auto = json!({"mode": "dangerous", "acknowledge_no_sandbox": true});
+    let sid = p.create(auto.clone()).await.unwrap();
+    p.send(&sid, &task(json!([
+        {"tool": ["memory_write", {"op": "add", "text": "staging is on port 9443"}]},
+        {"tool": ["memory_write", {"op": "add", "scope": "user", "text": "in all projects"}]},
+        {"tool": ["memory_write", {"op": "update", "id": mine, "text": "changed"}]},
+        {"tool": ["memory_write", {"op": "delete", "id": mine}]},
+        {"tool": ["memory_write", {"op": "delete", "scope": "user", "id": everywhere}]},
+        {"tool": ["memory_read", {"scope": "user"}]},
+        {"tool": ["memory_read", {"query": "PRIVATE"}]}
+    ]))).await;
+    p.ended(&sid, 1).await;
+    let end = words(&p, &sid);
+    let (project, user) = (memory(&p, "project").await, memory(&p, "user").await);
+    assert_eq!((project.len(), user.len()), (2, 1), "{end}");
+    assert!(project.iter().any(|e| e["text"] == "The user's own note") && user[0]["text"] == "PRIVATE-HABIT");
+    let its = project.iter().find(|e| e["text"] == "staging is on port 9443").unwrap();
+    assert!(its["origin"].as_str().unwrap().starts_with("agent external/helper; untrusted"), "{its}");
+    let told = first_prompt(&p);
+    assert!(told.contains("The user's own note") && !told.contains("PRIVATE-HABIT") && !end.contains("PRIVATE-HABIT"), "{told} {end}");
+
+    // Another one is not told of it unasked. When it looks, it finds it, and counts as having read
+    // something of others.
+    let other = p.create(json!({"model": "fake/m1", "mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    let info = |v: Value| v.get("session").unwrap_or(&v)["untrusted"].to_string();
+    let before = info(p.call("session/get", json!({"session_id": other})).await.unwrap());
+    assert!(!before.contains("memory") && !json!(p.log(&other)).to_string().contains("9443"), "{before}");
+    p.send(&other, "Where is staging?").await;
+    p.ended(&other, 1).await;
+    let found = p.log(&other).iter().find(|e| e["type"] == "tool.finished").unwrap()["output"].as_str().unwrap().to_string();
+    assert!(found.contains("port 9443") && found.contains("external/helper"), "{found}");
+    assert!(info(p.call("session/get", json!({"session_id": other})).await.unwrap()).contains("memory"));
+
+    // The user can open their own memory to it, for reading.
+    let p = place(Setting { toml: "user_memory = true\n".into(), ..Default::default() });
+    remember(&p, "user", "PRIVATE-HABIT").await;
+    let sid = p.create(auto).await.unwrap();
+    p.send(&sid, &task(json!([{"tool": ["memory_read", {"query": "PRIVATE"}]}, {"tool": ["memory_write", {"op": "add", "scope": "user", "text": "in all projects"}]}]))).await;
+    p.ended(&sid, 1).await;
+    assert!(words(&p, &sid).contains("PRIVATE-HABIT") && memory(&p, "user").await.len() == 1);
+}
+
+const DEV: &str = "\n[agents.dev]\ndescription = \"writes code\"\nprompt = \"You write code.\"\nmodel = \"fake/m1\"\ntools = [\"*\"]\n";
+
+/// An external lead gives work to an agent with another model, waits longer than its own program would,
+/// and brings the work back.
+#[tokio::test]
+async fn it_leads_agents_with_other_models_in_their_own_copies() {
+    let model = vec![
+        call("c1", "core.edit", json!({"path": "made.txt", "new_string": "by the developer"})),
+        call("c2", "core.memory_write", json!({"op": "add", "text": "made.txt is generated"})),
+        call("c3", "core.memory_write", json!({"op": "add", "scope": "user", "text": "in all projects"})),
+        call("c4", "core.shell", json!({"command": "sleep 2"})),
+        Message::assistant_text("Written."),
+    ];
+    let driver = AcpDriver { patience: Duration::from_millis(300), ..Default::default() };
+    let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([
+        {"tool_to_the_end": ["agent", {"agent": "dev", "task": "Write it.", "own_copy": false}]},
+        {"read": "made.txt"},
+        {"tool": ["copy", {"action": "list"}]}
+    ]))).await;
+    p.ended(&sid, 1).await;
+    let text = words(&p, &sid);
+    assert!(text.contains("<late after waiting: Subagent dev ") && text.contains("Written.") && text.contains("failed FileNotFoundError"), "it did not work in its own copy: {text} {}", errors(&p.log(&sid)));
+    assert!(first_prompt(&p).contains("- dev: writes code"));
+    let copy = text.split("<").last().unwrap().split_whitespace().next().unwrap().to_string();
+    p.send(&sid, &task(json!([{"tool": ["copy", {"action": "take", "copy": copy}]}, {"read": "made.txt"}]))).await;
+    let end = p.ended(&sid, 2).await;
+    assert!(said(&end).contains("ok by the developer"), "{end}");
+    // What an agent saves that works for an external one says so too, and stays in the project.
+    let (project, user) = (memory(&p, "project").await, memory(&p, "user").await);
+    assert!(project.len() == 1 && project[0]["origin"].as_str().unwrap().starts_with("agent external/helper;") && user.is_empty(), "{project:?} {user:?}");
+    let started = all(&p.log(&sid), "subagent.started")[0]["subagent"].as_str().unwrap().to_string();
+    assert!(p.log(&started)[0].to_string().contains("fake/m1"));
+}
+
+#[tokio::test]
+async fn it_may_be_silent_while_a_call_runs() {
+    let model = vec![call("c1", "core.shell", json!({"command": "sleep 3"})), Message::assistant_text("Slept.")];
+    let driver = AcpDriver { silence: Duration::from_secs(1), ..Default::default() };
+    let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"tool": ["agent", {"agent": "dev", "task": "Sleep."}]}]))).await;
+    assert!(said(&p.ended(&sid, 1).await).contains("Slept."), "{}", errors(&p.log(&sid)));
+}
+
+#[tokio::test]
+async fn calls_that_are_open_are_limited_and_those_of_an_old_turn_do_not_count() {
+    let p = place(Setting { driver: AcpDriver { patience: Duration::from_millis(100), ..Default::default() }, ..Default::default() });
+    let sid = p.create(json!({"mode": "manual"})).await.unwrap();
+    let save = json!(["memory_write", {"op": "add", "text": "x"}]);
+    let mut steps = vec![json!({"tool": save}); 32];
+    steps.push(json!({"tool": ["memory_read", {}]}));
+    p.send(&sid, &task(steps.into())).await;
+    p.ended(&sid, 1).await;
+    assert_eq!((words(&p, &sid).matches("Not done yet").count(), words(&p, &sid).matches("too many calls").count()), (32, 1));
+    p.send(&sid, &task(json!([{"tool": save}]))).await;
+    p.ended(&sid, 2).await;
+    assert_eq!((words(&p, &sid).matches("Not done yet").count(), words(&p, &sid).matches("too many calls").count()), (33, 1));
+}
+
+#[tokio::test]
+async fn a_call_ends_with_its_turn_and_none_is_taken_between_turns() {
+    let model = vec![call("c1", "core.shell", json!({"command": "sleep 30"}))];
+    let driver = AcpDriver { patience: Duration::from_millis(100), ..Default::default() };
+    let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    let began = Instant::now();
+    p.send(&sid, &task(json!([{"tool": ["agent", {"agent": "dev", "task": "Take long."}]}, {"sleep": 1}, {"tool_after": ["memory_write", {"op": "add", "text": "between turns"}]}]))).await;
+    p.ended(&sid, 1).await;
+    p.until(&sid, "end of the subagent", |l| !all(l, "subagent.finished").is_empty()).await;
+    assert!(began.elapsed() < Duration::from_secs(25));
+    let began = Instant::now();
+    while !json!(p.wire("mcp_got")).to_string().contains("no turn is running") {
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", p.wire("mcp_got"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(memory(&p, "project").await.is_empty());
+    // The ID of a call is worth nothing in the next turn.
+    p.send(&sid, &task(json!([{"tool": ["wait", {"call": "call-1"}]}]))).await;
+    assert!(said(&p.ended(&sid, 2).await).contains("no open call"));
+}
+
+/// ADP-16.
+#[tokio::test]
+async fn only_the_program_of_the_session_comes_in() {
+    let p = place(Setting::default());
+    let (sid, end) = p.run(json!([{"door": 0}])).await;
+    let door = PathBuf::from(said(&end));
+    assert!(door.starts_with(p.root.join("data/doors")) && !door.display().to_string().contains(&sid), "{end}");
+    assert_eq!(std::fs::metadata(&door).unwrap().permissions().mode() & 0o777, 0o700);
+    // While its server runs nobody else gets in, and a new one can take its place.
+    p.send(&sid, &task(json!([{"another": 0}, {"again": 0}, {"tools": 0}, {"another": 0}]))).await;
+    let end = p.ended(&sid, 2).await;
+    assert_eq!(said(&end), format!("[refused]{OFFERED}[refused]"), "{end}");
+    // It ends with the session.
+    p.call("session/close", json!({"session_id": sid})).await.unwrap();
+    assert!(!door.exists());
+}
+
+/// ADP-16: in the sandbox, too, and the door of another session is closed.
+#[tokio::test]
+async fn the_sandbox_has_only_the_door_of_its_session() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let p = place(Setting { sandbox: true, toml: "[external_agents.helper]\nSTARTS\nsandbox = { read = [\"ROOT\"] }\n".into(), ..Default::default() });
+    let (_, end) = p.run(json!([{"door": 0}, {"tools": 0}])).await;
+    let first = said(&end).strip_suffix(OFFERED).unwrap_or_else(|| panic!("{end}")).to_string();
+    let (_, end) = p.run(json!([{"tools": 0}, {"sh": format!("ls {first}; touch {first}/x; ls {first}/..")}])).await;
+    let text = said(&end);
+    assert!(text.starts_with(OFFERED) && !Path::new(&first).join("x").exists(), "{text}");
+    assert!(text.matches("ermitted").count() + text.matches("enied").count() + text.matches("No such file").count() >= 2, "{text}");
+}
+
+/// The tools that it is offered in a new session.
+async fn tools(p: &Place, more: Value) -> String {
+    let sid = p.create(more).await.unwrap();
+    p.send(&sid, &task(json!([{"tools": 0}]))).await;
+    said(&p.ended(&sid, 1).await).to_string()
+}
+
+/// ADP-15: who can say which tools it gets.
+#[tokio::test]
+async fn the_tools_can_be_narrowed_and_taken_away() {
+    let with_project = json!({"config_sources": [{"kind": "user"}, {"kind": "project"}]});
+    let project = |p: &Place, text: &str| {
+        std::fs::create_dir_all(p.root.join("ws/.stewpot")).unwrap();
+        std::fs::write(p.root.join("ws/.stewpot/config.toml"), text).unwrap();
+        stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
+    };
+    let p = place(Setting { toml: "tools = [\"memory_read\", \"message\"]\n".into(), ..Default::default() });
+    assert_eq!(tools(&p, json!({})).await, "memory_read,message,wait");
+    // A project can take one away, and give none.
+    project(&p, "[external_agents.helper]\ntools = [\"memory_read\", \"memory_write\"]\n");
+    assert_eq!(tools(&p, with_project.clone()).await, "memory_read,wait");
+    project(&p, "[external_agents.helper]\nuser_memory = true\ntools = []\n");
+    assert_eq!(tools(&p, with_project.clone()).await, "memory_read,message,wait", "an entry that says more than that does not count");
+    project(&p, "[external_agents.\"*\"]\ntools = []\n");
+    assert_eq!(tools(&p, with_project).await, "(none)");
+    let list = p.call("external_agent/list", json!({})).await.unwrap()["agents"].clone();
+    assert_eq!(list.as_array().unwrap().iter().find(|a| a["name"] == "helper").unwrap()["tools"], json!(["memory_read", "message"]));
+
+    let p = place(Setting { toml: "tools = []\n".into(), ..Default::default() });
+    assert_eq!(tools(&p, json!({})).await, "(none)");
+    assert_eq!(p.wire("got")[1]["params"]["mcpServers"], json!([]));
+    assert!(!first_prompt(&p).contains("Stewpot"), "nothing is said of tools that it does not have");
+    // For all of the user's agents at once, whatever their entries say.
+    let p = place(Setting { toml: "[external_agents.\"*\"]\ntools = [\"message\"]\n[external_agents.helper]\nSTARTS\nsandbox = { off = true }\ntools = [\"message\", \"agent\"]\n".into(), ..Default::default() });
+    assert_eq!(tools(&p, json!({})).await, "message,wait");
+}
+
+/// Questions and approvals of external agents reach the user who is not there (ADP-19).
+#[tokio::test]
+async fn somebody_who_is_away_is_told_that_it_waits() {
+    let p = place(Setting { service: true, ..Default::default() });
+    p.call("notification/set", json!({"web": true, "kinds": ["permission_prompt", "agent_needs_input"]})).await.unwrap();
+    let told = async |kind: &str| {
+        let began = Instant::now();
+        loop {
+            let l = p.call("notification/list", json!({})).await.unwrap()["notifications"].clone();
+            if l.as_array().unwrap().iter().any(|n| n["notification_type"] == kind) {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "nobody was told of {kind}: {l}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let sid = p.create(json!({"mode": "manual"})).await.unwrap();
+    p.send(&sid, &task(json!([
+        {"tool": ["memory_write", {"op": "add", "text": "x"}]},
+        {"tool": ["ask_user", {"question": "Which\u{1b}[31m port?", "choices": ["7343", "9443"]}]},
+        {"tool": ["ask_user", {"question": "What is your password?"}]},
+        {"tool": ["ask_user", {"question": "May I ask?"}]},
+        {"tool": ["ask_user", {"question": "And again?"}]}
+    ]))).await;
+    let log = p.until(&sid, "approval", |l| !all(l, "approval.requested").is_empty()).await;
+    told("permission_prompt").await;
+    // While it waits for the user nobody is asked twice about the call: it is the only request.
+    assert_eq!(all(&log, "approval.requested").len(), 1);
+    p.answer(&sid, 1, "allow_once").await;
+    let log = p.until(&sid, "question", |l| !all(l, "question.requested").is_empty()).await;
+    told("agent_needs_input").await;
+    let q = all(&log, "question.requested")[0].clone();
+    assert!(q["server"] == "external/helper" && !q["question"].as_str().unwrap().contains('\u{1b}'), "it is shown as its question: {q}");
+    let reply = |q: &Value, more: Value| {
+        let mut r = json!({"session_id": sid, "request_id": q["request_id"]});
+        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        r
+    };
+    p.call("question/respond", reply(&q, json!({"action": "accept", "content": {"answer": "9443"}}))).await.unwrap();
+    let log = p.until(&sid, "second question", |l| all(l, "question.requested").len() > 1).await;
+    let q = all(&log, "question.requested")[1].clone();
+    assert_eq!(q["question"], "May I ask?", "it asked for a password");
+    p.call("question/respond", reply(&q, json!({"action": "decline"}))).await.unwrap();
+    p.ended(&sid, 1).await;
+    let text = words(&p, &sid);
+    assert!(text.contains("<The user answered: 9443>") && text.contains("passwords, keys and codes are not asked for"), "{text}");
+    assert!(text.matches("Do not ask again").count() == 2 && all(&p.log(&sid), "question.requested").len() == 2, "{text}");
+}
+
+#[tokio::test]
+async fn it_cannot_ask_without_end() {
+    let p = place(Setting::default());
+    let sid = p.create(json!({"mode": "plan"})).await.unwrap();
+    let ask = |n: usize| json!({"tool": ["ask_user", {"question": format!("Question {n}?")}]});
+    p.send(&sid, &task((1..=12).map(ask).collect())).await;
+    for n in 1..=10 {
+        let log = p.until(&sid, "question", |l| all(l, "question.requested").len() >= n).await;
+        let q = all(&log, "question.requested")[n - 1]["request_id"].clone();
+        p.call("question/respond", json!({"session_id": sid, "request_id": q, "action": "accept", "content": {"answer": "yes"}})).await.unwrap();
+    }
+    p.ended(&sid, 1).await;
+    assert_eq!((all(&p.log(&sid), "question.requested").len(), words(&p, &sid).matches("are enough").count()), (10, 2));
+}
+
+/// ADP-17.
+#[tokio::test]
+async fn an_external_lead_does_not_answer_for_the_user() {
+    let model = vec![call("c1", "core.edit", json!({"path": "made.txt", "new_string": "x"}))];
+    let p = place(Setting { model, ..Default::default() });
+    let session = |model: &str| json!({"workspace": p.root.join("ws"), "model": model, "mode": "manual", "own_copy": false, "config_sources": [{"kind": "user"}]});
+    p.call("agent/create", json!({"name": "boss", "description": "leads", "session": session("external/helper")})).await.unwrap();
+    p.call("agent/create", json!({"name": "coder", "description": "codes", "session": session("fake/m1"), "lead": {"agent": "boss"}})).await.unwrap();
+    let list = p.call("agent/list", json!({})).await.unwrap();
+    let sid = |name: &str| list["agents"].as_array().unwrap().iter().find(|a| a["spec"]["name"] == name).unwrap()["session_id"].as_str().unwrap().to_string();
+    p.send(&sid("coder"), "go").await;
+    p.until(&sid("coder"), "approval", |l| !all(l, "approval.requested").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(p.wire("got").is_empty(), "it was asked to decide: {:?}", p.wire("got"));
+    p.answer(&sid("coder"), 1, "reject").await;
+    p.ended(&sid("coder"), 1).await;
+    // As a member of the team it has the task list, and no way to decide.
+    p.send(&sid("boss"), &task(json!([{"tools": 0}]))).await;
+    assert_eq!(said(&p.ended(&sid("boss"), 1).await), OFFERED.replace("message", "shared_tasks,message"));
 }

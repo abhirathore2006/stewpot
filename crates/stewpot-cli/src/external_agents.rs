@@ -41,6 +41,9 @@ pub async fn list(common: &Common, json: bool) -> Result<()> {
         };
         list("may contact", &a.network);
         list("may change besides the project", &a.write);
+        if a.enabled && !a.tools.is_empty() {
+            println!("  gets these tools of Stewpot: {}", clean(&a.tools.join(", ")));
+        }
         if let Some(n) = &a.note {
             println!("  {}", clean(n));
         }

@@ -45,6 +45,8 @@ pub mod ag_ui;
 mod common;
 mod http;
 pub mod mcp_server;
+#[cfg(unix)]
+mod tool_bridge;
 
 pub use a2a::A2aOptions;
 pub use a2a_client::{A2aDriver, ExternalAgents};

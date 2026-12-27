@@ -332,6 +332,9 @@ pub struct ExternalAgentInfo {
     pub network: Vec<String>,
     /// Folders outside the project that it may read and change.
     pub write: Vec<String>,
+    /// Tools of Stewpot that it gets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
     /// What to know before using it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

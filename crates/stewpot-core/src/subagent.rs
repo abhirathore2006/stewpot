@@ -72,7 +72,8 @@ pub(crate) fn wants_copy(s: &Session, input: &Value) -> bool {
     // Nobody sees what an external agent does before it happens, so only the user lets it work in the
     // project itself (ADP-12).
     let external = def.and_then(|d| d.model.as_deref()).and_then(crate::external_agents::name_in).and_then(|n| s.cfg.external_agents.agents.get(n));
-    if external.is_some_and(|a| a.own_copy) {
+    // What one that is external starts works beside it, and it could change the files under its hands.
+    if external.is_some_and(|a| a.own_copy) || crate::external_agents::name_in(&lock(&s.meta).model).is_some() {
         return true;
     }
     let configured = || def.is_some_and(|a| a.own_copy);
