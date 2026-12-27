@@ -418,9 +418,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     let (spec, from) = (&server.spec, &server.from);
     let limits = ResourceLimits { cpu_secs: None, ..around.limits.clone() };
     let grant = granted(allow, from, Some(&spec.name), None, spec.sandbox.as_ref());
-    // Outside the sandbox nothing holds a program to the administrator's lists.
-    let free = grant.off && !crate::reach::network().administered();
-    if free || !around.sandbox.is_enforcing() {
+    if outside(&grant, around) {
         return ServerRun { sandbox: None, limits };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
@@ -493,11 +491,18 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     }
 }
 
+/// Whether a program runs outside the sandbox: it was let out, or there is none. Never while the
+/// administrator limits the network, as nothing else holds a program to that. Without a sandbox the
+/// attempt to put it into one then fails, and says why.
+fn outside(grant: &SandboxGrant, around: &Around) -> bool {
+    (grant.off || !around.sandbox.is_enforcing()) && !crate::reach::network().administered()
+}
+
 /// How a hook runs, given what a command of the agent may do. `None`: outside the sandbox.
 pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile) -> Option<Confined> {
     let from = &h.extra.from;
     let grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
-    if grant.off && !crate::reach::network().administered() || !around.sandbox.is_enforcing() {
+    if outside(&grant, around) {
         return None;
     }
     let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());

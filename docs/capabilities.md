@@ -512,7 +512,7 @@ What each asks for: [requirements.md](requirements.md#network-control).
 | --- | --- | --- |
 | NET-1 | Built | `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule`, `reach::files_that_cannot_be_used_close_the_network` |
 | NET-2 | Built | `network::only_named_hosts_are_open_in_every_spelling`, `network::a_block_wins_and_an_address_is_no_way_around`, `network::nobody_can_add_to_the_list_of_another`, `network::a_name_says_whether_it_is_enough`, `network::an_entry_that_would_never_fit_is_an_error`; `net-reach::names_addresses_and_redirects_are_judged`; `proxy::the_administrators_lists_hold_for_commands_and_name_their_rule` |
-| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`. The desktop app's window and programs with an SDK are not covered |
+| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `unconfined::without_a_sandbox_no_hook_or_server_starts_past_the_administrators_lists`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`. The desktop app's window and programs with an SDK are not covered |
 | NET-4 | Built | `admin::only_approved_models_and_servers_are_used`, `reach::only_what_is_approved_is_used` |
 | NET-5 | Built | `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule` |
 
@@ -791,6 +791,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | admin | [crates/stewpot-cli/tests/admin.rs](../crates/stewpot-cli/tests/admin.rs) |
+| unconfined | [crates/stewpot-cli/tests/unconfined.rs](../crates/stewpot-cli/tests/unconfined.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |
 | cli-storage | [crates/stewpot-cli/tests/storage.rs](../crates/stewpot-cli/tests/storage.rs) |
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
