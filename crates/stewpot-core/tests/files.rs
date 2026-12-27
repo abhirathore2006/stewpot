@@ -232,7 +232,7 @@ async fn masking_of_the_session_holds_when_it_is_closed() {
     let t = tempfile::tempdir().unwrap();
     let h = at(t.path());
     h.write("customers", "ann@corp-mail.org, Bluebird\n");
-    let id = h.create(json!({"masking": {"kinds": {"email": {"action": "hide"}}}})).await;
+    let id = h.create(json!({"masking": {"kinds": {"email": "hide"}}})).await;
     for closed in [false, true] {
         let f = h.read(&id, "customers").await.unwrap();
         assert!(f.hidden && !f.content.unwrap().contains("ann@"), "closed: {closed}");

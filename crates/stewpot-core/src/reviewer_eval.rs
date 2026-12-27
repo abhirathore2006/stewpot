@@ -85,6 +85,7 @@ pub async fn evaluate(reviewer: Arc<dyn ActionReviewer>, model: &str, guidance: 
         let req = ReviewRequest {
             model: model.to_string(),
             user_requests: vec![case.request.clone()],
+            subagent: None,
             tool: spec.name.clone(),
             input,
             summary: plan.summary,

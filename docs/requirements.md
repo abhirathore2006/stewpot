@@ -199,7 +199,7 @@ Every tool call passes these steps in order. The first step that decides ends th
 |POL-9 |In manual mode an unmatched call MUST raise an approval request offering allow once, allow for the session, or reject. With no client attached it times out to reject. |
 |POL-10 |In auto mode an unmatched call MUST pass static danger checks and then the reviewer model. |
 |POL-11 |The reviewer MUST sit behind an ActionReviewer interface with a configurable model. |
-|POL-12 |Reviewer input MUST be limited to the user’s requests, the proposed action, its declared capabilities and the working directory. It MUST NOT include raw tool output or fetched content. |
+|POL-12 |Reviewer input MUST be limited to the user’s requests, the proposed action, its declared capabilities, the working directory and the name of a subagent that acts. It MUST NOT include raw tool output or fetched content. |
 |POL-13 |The reviewer MUST return allow, reject or escalate with a reason. A timeout, error or malformed verdict counts as reject. |
 |POL-14 |A rejection MUST be returned to the main model with its reason. After three consecutive rejections the turn pauses and asks the user. |
 |POL-15 |Read-only calls MAY skip the reviewer. Calls declared destructive MUST always be reviewed in auto mode. |

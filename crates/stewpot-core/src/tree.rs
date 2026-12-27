@@ -133,12 +133,12 @@ mod imp {
         }
 
         /// The names in a folder; `None` for one that is not text. `""` is the root.
-        pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+        pub fn list(&self, rel: &str) -> io::Result<super::Names> {
             Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
         }
 
         /// The same; `None` for a folder that holds more than `most`.
-        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<super::Names>> {
             let dir = if rel.is_empty() { self.dir(&[])? } else { self.dir(&parts(rel)?)? };
             let mut out = vec![];
             for e in fs::Dir::read_from(&dir)? {
@@ -348,6 +348,9 @@ mod imp {
     }
 }
 
+/// What a folder holds: names, `None` for one that is not text, and what is there.
+pub(crate) type Names = Vec<(Option<String>, Meta)>;
+
 /// Without open folders: the parents are looked at just before each step.
 #[cfg(not(unix))]
 mod imp {
@@ -392,12 +395,12 @@ mod imp {
             Ok(p)
         }
 
-        pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+        pub fn list(&self, rel: &str) -> io::Result<super::Names> {
             Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
         }
 
         /// The same; `None` for a folder that holds more than `most`.
-        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<super::Names>> {
             let dir = if rel.is_empty() { self.path.clone() } else { self.at(rel)? };
             let mut out = vec![];
             for e in std::fs::read_dir(dir)? {

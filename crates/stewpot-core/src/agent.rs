@@ -1457,6 +1457,10 @@ async fn handle_call(
                             let req = ReviewRequest {
                                 model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::external_agents::reviewer(rt, s)),
                                 user_requests: requests_for_review(rt, s).iter().map(|r| for_model.text(r).into_owned()).collect(),
+                                subagent: {
+                                    let m = lock(&s.meta);
+                                    m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent).map(|_| m.agent.clone().unwrap_or_else(|| "subagent".into()))
+                                },
                                 tool: spec.name.clone(),
                                 input: shown,
                                 summary: for_model.text(&plan.summary).into_owned(),

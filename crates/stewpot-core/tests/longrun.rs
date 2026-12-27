@@ -309,6 +309,8 @@ async fn the_reviewer_does_not_take_a_parents_task_for_the_users_request() {
         .collect();
     assert_eq!(reviews.len(), 1);
     assert_eq!(reviews[0]["user_requests"], json!(["summarize the readme"]));
+    // Or it would take what the user said to the lead for a word to the subagent.
+    assert_eq!(reviews[0]["acting_subagent"], "subagent");
 }
 
 #[tokio::test]
