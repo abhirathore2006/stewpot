@@ -413,6 +413,45 @@ pub(crate) fn for_session(spec: &mut McpServerSpec, workspace: &Path) {
     }
 }
 
+/// The folder of a server. Of its own, so that servers cannot change each other's downloads. What it
+/// is called and where it is from decide which: the next version finds its files again.
+fn own_home(around: &Around, server: &Loaded) -> PathBuf {
+    let name = &server.spec.name;
+    let id = crate::ids::sha256_hex(format!("{}\0{}\0{name}", around.owner, server.from.written()).as_bytes());
+    let label: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
+    crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
+}
+
+/// See to it that an approved server is the program that is installed on this computer, and not one
+/// that a project, a plugin or the agent put there (NET-4): those folders are not on its `PATH`, and it
+/// starts in one of its own. In a project, `npx` would take what is in `node_modules`.
+pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> Result<(), String> {
+    let Some(command) = server.spec.command.clone() else { return Ok(()) };
+    let mut theirs = vec![around.workspace.to_path_buf(), scratch.to_path_buf()];
+    theirs.extend(server.own.iter().map(|o| o.0.clone()));
+    if let Whose::Folder(f) = &server.from {
+        theirs.push(f.clone());
+    }
+    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
+    let theirs: Vec<PathBuf> = theirs.iter().flat_map(|t| both(t)).collect();
+    let in_theirs = |p: &Path| both(p).iter().any(|p| theirs.iter().any(|t| p.starts_with(t)));
+    if Path::new(&command).is_absolute() && in_theirs(Path::new(&command)) {
+        return Err("the administrator of this computer did not approve this server: its program is in the project, or came with a plugin".into());
+    }
+    let path = server.spec.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let mut kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && !in_theirs(d)).collect();
+    if kept.is_empty() {
+        // An empty one would mean the working folder.
+        kept = vec!["/usr/bin".into(), "/bin".into()];
+    }
+    let kept = std::env::join_paths(kept).map_err(|e| e.to_string())?;
+    server.spec.env.insert("PATH".into(), kept.to_string_lossy().into_owned());
+    let own = own_home(around, server);
+    make_private(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    server.spec.cwd = Some(own.display().to_string());
+    Ok(())
+}
+
 /// How to start `server`, a program on this computer.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
     let (spec, from) = (&server.spec, &server.from);
@@ -424,11 +463,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
     // say in `sandbox.read` what it needs; what else it passes on may come from a project.
     let user = matches!(from, Whose::User);
-    // Of its own, so that servers cannot change each other's downloads. What it is called and where it
-    // is from decide which: the next version finds its files again.
-    let id = crate::ids::sha256_hex(format!("{}\0{}\0{}", around.owner, from.written(), spec.name).as_bytes());
-    let label: String = spec.name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
-    let own_home = crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]));
+    let own_home = own_home(around, server);
 
     let cwd = match (&spec.cwd, from) {
         (Some(d), Whose::Folder(f)) => f.join(d),

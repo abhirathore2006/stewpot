@@ -82,14 +82,33 @@ In the administrator's file only:
 [approved]
 providers = ["anthropic", "openai"]
 models = ["anthropic/*", "openai/gpt-5*"]
-mcp_servers = ["https://mcp.corp.example/*", "npx -y @corp/*"]
+mcp_servers = [
+  "https://mcp.corp.example/*",
+  "npx -y @corp/files@2.1.0",
+  { run = "npx -y @corp/tickets@1.4.2", env = ["TICKETS_TOKEN"] },
+]
 ```
 
 A list that is missing allows everything, an empty one nothing. A model is checked when a session starts or changes to it and
-again at each request, which covers subagents, reviewers, summaries and fallbacks. A server is compared by its address, or its
-command with the arguments; one that is not approved is left out, and the session says so. Those in the administrator's own
-`[mcp_servers]` need no entry. In an address the host has to be written out. A `*` in a command also fits spaces, so
-`npx -y @corp/*` lets further arguments follow.
+again at each request, which covers subagents, reviewers, summaries and fallbacks.
+
+A server is compared by its address, or its command with the arguments. One that is not approved is left out, and the session says
+so. Those in the administrator's own `[mcp_servers]` need no entry. What users, projects, plugins and clients bring along cannot
+turn an approved server into another one:
+
+- **Variables.** A server with anything in `env` is left out, unless the entry names it as above. `NODE_OPTIONS`, `LD_PRELOAD` or
+  `npm_config_registry` would make an approved command start something else. The reason lists the names. `PATH` cannot be named.
+- **Its program** is the one that is installed. It is looked up on the `PATH` of Stewpot without the folders of the project, the
+  scratchpad and the plugin. A path has to be written out, without `..`, and not lead into those folders.
+- **Its working folder** is one of its own, whatever its configuration says. In a project, `npx` would take what is in
+  `node_modules` and read `.npmrc`.
+- **Headers and what the sandbox opens** do not matter: neither changes which server it is, and a `Host` header is never sent.
+
+Write commands out in full where you can. A `*` also fits spaces and `@`, so `npx -y @corp/*` lets arguments follow, and lets a
+package name go on with an address of its own (`@corp/x@https://…`). In an address the host has to be written out.
+
+The programs of the user are the user's: who can install programs or change `~/.npmrc` can change what an approved name starts.
+That is up to the rights they have on the computer.
 
 ## What it does not do
 

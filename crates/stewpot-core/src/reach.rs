@@ -46,10 +46,40 @@ pub struct ApprovedToml {
     /// Models as `provider/model`, with `*` for any run of characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
-    /// MCP servers: the address, or the command with its arguments, with `*` for any run of
-    /// characters. Those in the administrator's file need no entry.
+    /// MCP servers. Those in the administrator's file need no entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_servers: Option<Vec<String>>,
+    pub mcp_servers: Option<Vec<ServerEntry>>,
+}
+
+/// An approved MCP server: the address, or the command with its arguments, with `*` for any run of
+/// characters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "an address or command, or { run = \"command\", env = [\"NAME\"] }")]
+pub enum ServerEntry {
+    /// Only that.
+    Line(String),
+    /// A command that may come with variables.
+    Program(ServerProgram),
+}
+
+/// A command, and what may be set for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerProgram {
+    /// The command with its arguments.
+    pub run: String,
+    /// Names of variables that its configuration may set. Others can make it start something else.
+    #[serde(default)]
+    pub env: Vec<String>,
+}
+
+impl ServerEntry {
+    fn parts(&self) -> (&str, &[String]) {
+        match self {
+            ServerEntry::Line(l) => (l, &[]),
+            ServerEntry::Program(p) => (&p.run, &p.env),
+        }
+    }
 }
 
 impl ApprovedToml {
@@ -58,8 +88,14 @@ impl ApprovedToml {
         if let Some(e) = self.models.iter().flatten().find(|e| !e.contains('/') && *e != "*") {
             return Err(format!("[approved] models has {e:?}; write provider/model, such as anthropic/*"));
         }
-        for e in self.mcp_servers.iter().flatten() {
+        for (e, env) in self.mcp_servers.iter().flatten().map(ServerEntry::parts) {
+            if env.iter().any(|k| k.eq_ignore_ascii_case("PATH")) {
+                return Err(format!("[approved] mcp_servers lets {e:?} set PATH, which decides what is started"));
+            }
             let Some((_, rest)) = e.split_once("://") else { continue };
+            if !env.is_empty() {
+                return Err(format!("[approved] mcp_servers has {e:?} with env, which only a command has"));
+            }
             // `https://mcp.example.com*` would also be `https://mcp.example.com.evil.test`.
             let host = rest.split('/').next().unwrap_or_default();
             if host.is_empty() || host.contains(['*', '?', '@', '\\', '#']) || !rest.contains('/') && e.contains('*') {
@@ -84,15 +120,34 @@ impl ApprovedToml {
 
 impl Admin {
     /// Whether an MCP server may be used: an approved one, or one that the administrator set up.
+    ///
+    /// Headers and what the sandbox opens change nothing about which server it is. Where it runs and
+    /// looks for its program is up to [`crate::confine::approved`].
     pub fn check_server(&self, s: &stewpot_protocol::McpServerSpec) -> Result<(), String> {
         let Some(list) = &self.cfg.approved.mcp_servers else { return Ok(()) };
+        if self.has_server(s) {
+            return Ok(());
+        }
+        let no = |why: &str| Err(format!("the administrator of this computer did not approve this server{why}"));
+        let up = |p: &str| p.to_ascii_lowercase().replace("%2e", ".").split(['/', '\\', '?', '#']).any(|c| c == "..");
         let line = match (&s.url, &s.command) {
-            (Some(u), _) => u.clone(),
+            (Some(_), Some(_)) => return no(": it has both an address and a command"),
+            (Some(u), None) if up(u) => return no(": its address goes up with .."),
+            (Some(u), None) => u.clone(),
+            (None, Some(c)) if up(c) => return no(": its command goes up with .."),
+            (None, Some(c)) if c.contains(['/', '\\']) && !Path::new(c).is_absolute() => {
+                return no(": its command must be a name, or a path that is written out");
+            }
             (None, c) => c.iter().chain(&s.args).cloned().collect::<Vec<_>>().join(" "),
         };
-        match self.has_server(s) || list.iter().any(|e| glob_match(e, &line)) {
-            true => Ok(()),
-            false => Err("the administrator of this computer did not approve this server".into()),
+        let mut fits = list.iter().map(ServerEntry::parts).filter(|(e, _)| glob_match(e, &line)).peekable();
+        if fits.peek().is_none() {
+            return no("");
+        }
+        let more = fits.map(|(_, env)| s.env.keys().filter(|k| !env.contains(k)).cloned().collect::<Vec<_>>()).min_by_key(Vec::len);
+        match more.filter(|m| !m.is_empty()) {
+            None => Ok(()),
+            Some(m) => no(&format!(" with these variables, which can make it start something else: {}", m.join(", "))),
         }
     }
 }
@@ -211,5 +266,40 @@ mod tests {
             assert_eq!(a.check_server(&server(s)).is_ok(), yes, "{s}");
         }
         assert!(Admin::default().check_server(&server(r#"{"name": "a", "command": "x"}"#)).is_ok());
+    }
+
+    /// What comes with a server must not turn an approved one into another.
+    #[test]
+    fn an_approval_covers_no_server_that_starts_something_else() {
+        let a = admin("[approved]\nmcp_servers = [\"https://mcp.test/v1/*\", \"/opt/tools/*\", \"*/anywhere\", \"tool\", {run = \"tool --team\", env = [\"TEAM_TOKEN\"]}]\n[mcp_servers.ours]\ncommand = \"ours\"\nenv = {NODE_OPTIONS = \"-r x\"}").unwrap();
+        for (s, why) in [
+            (r#"{"command": "tool"}"#, ""),
+            (r#"{"command": "tool", "sandbox": {"network": ["*"]}, "cwd": "/w"}"#, ""),
+            (r#"{"command": "tool", "env": {"PATH": "/w"}}"#, "PATH"),
+            (r#"{"command": "tool", "env": {"LD_PRELOAD": "/w/x.so", "npm_config_registry": "http://evil.test"}}"#, "LD_PRELOAD, npm_config_registry"),
+            (r#"{"command": "tool", "env": {"TEAM_TOKEN": "x"}}"#, "TEAM_TOKEN"),
+            (r#"{"command": "tool", "args": ["--team"], "env": {"TEAM_TOKEN": "x"}}"#, ""),
+            (r#"{"command": "tool", "args": ["--team"], "env": {"TEAM_TOKEN": "x", "NODE_OPTIONS": "-r /w/x"}}"#, "NODE_OPTIONS"),
+            (r#"{"command": "/opt/tools/x"}"#, ""),
+            (r#"{"command": "/opt/tools/../../w/x"}"#, ".."),
+            (r#"{"command": "./anywhere"}"#, "written out"),
+            (r#"{"command": "node_modules/.bin/anywhere"}"#, "written out"),
+            (r#"{"url": "https://mcp.test/v1/x", "headers": {"Authorization": "x"}}"#, ""),
+            (r#"{"url": "https://mcp.test/v1/x", "command": "/w/x"}"#, "both"),
+            (r#"{"url": "https://mcp.test/v1/../other"}"#, ".."),
+            (r#"{"url": "https://mcp.test/v1/%2E%2e/other"}"#, ".."),
+            (r#"{"name": "ours", "command": "ours", "env": {"NODE_OPTIONS": "-r x"}}"#, ""),
+            (r#"{"name": "ours", "command": "ours", "env": {"NODE_OPTIONS": "-r y"}}"#, "not approve"),
+            (r#"{"name": "ours", "command": "ours", "env": {"NODE_OPTIONS": "-r x"}, "cwd": "/w"}"#, "not approve"),
+        ] {
+            let mut spec: serde_json::Value = serde_json::from_str(s).unwrap();
+            spec.as_object_mut().unwrap().entry("name").or_insert("a".into());
+            let said = a.check_server(&serde_json::from_value(spec).unwrap()).err().unwrap_or_default();
+            assert!(said.is_empty() == why.is_empty() && said.contains(why), "{s}: {said}");
+            assert!(!said.contains("evil.test") && !said.contains("x.so"), "values are nobody's business: {said}");
+        }
+        for bad in ["{run = \"x\", env = [\"PATH\"]}", "{run = \"x\", env = [\"Path\"]}", "{run = \"https://a.test/\", env = [\"A\"]}", "{run = \"x\", envs = []}"] {
+            assert!(admin(&format!("[approved]\nmcp_servers = [{bad}]")).is_err(), "{bad}");
+        }
     }
 }

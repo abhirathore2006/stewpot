@@ -294,7 +294,7 @@ impl Admin {
 
     /// Whether this server is one that the administrator set up, and not another with its name.
     pub(crate) fn has_server(&self, s: &stewpot_protocol::McpServerSpec) -> bool {
-        self.cfg.mcp_servers.get(&s.name).is_some_and(|m| m.command == s.command && m.args == s.args && m.url == s.url && m.env == s.env && m.sandbox == s.sandbox)
+        self.cfg.mcp_servers.get(&s.name).is_some_and(|m| m.command == s.command && m.args == s.args && m.url == s.url && m.env == s.env && m.sandbox == s.sandbox && s.cwd.is_none() && s.headers.is_empty())
     }
 
     /// Hooks, servers, tools and rules can also come from plugins, imports and projects. Where the

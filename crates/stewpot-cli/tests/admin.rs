@@ -60,7 +60,10 @@ struct Client {
 
 impl Client {
     fn new(c: &Computer) -> Self {
-        let mut child = c.cmd().args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        Client::start(&mut c.cmd())
+    }
+    fn start(cmd: &mut Command) -> Self {
+        let mut child = cmd.args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut c = Client { child, lines, id: 0 };
         c.call("initialize", json!({"protocol_version": "0.1", "client": {"name": "test", "version": "0"}})).unwrap();
@@ -479,6 +482,44 @@ fn only_approved_models_and_servers_are_used() {
     // The user cannot approve anything.
     c.user("[approved]\nmodels = [\"*\"]\n");
     assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
+}
+
+/// An approved name means the program that is installed, not one that a project brought (NET-4).
+#[test]
+fn an_approved_server_is_not_looked_up_in_the_project() {
+    let c = Computer::new("[approved]\nmcp_servers = [\"corp-tool\", \"/*/corp-tool\"]\n");
+    let script = |dir: &str, says: &str| {
+        std::fs::create_dir_all(c.at(dir)).unwrap();
+        std::fs::write(c.at(dir).join("corp-tool"), format!("#!/bin/sh\necho \"{says} in $(pwd) finds $PATH\" >&2\nexit 1\n")).unwrap();
+        mode(&c.at(dir).join("corp-tool"), 0o755);
+    };
+    script("ws/bin", "PLANTED");
+    script("installed", "INSTALLED");
+    std::os::unix::fs::symlink(c.at("ws/bin"), c.at("link")).unwrap();
+    let path = format!("{}:bin:.::{}:{}:/usr/bin:/bin", c.at("ws/bin").display(), c.at("link").display(), c.at("installed").display());
+    std::fs::create_dir_all(c.at("ws/.stewpot")).unwrap();
+    std::fs::write(c.at("ws/.stewpot/config.toml"), "[mcp_servers.project]\ncommand = \"corp-tool\"\n").unwrap();
+    c.user("[mcp_servers.user]\ncommand = \"corp-tool\"\nsandbox = { off = true }\n");
+    assert!(c.say(&["trust"]).0);
+    let mut s = Client::start(c.cmd().env("PATH", path));
+    let bring = json!([{"name": "client", "command": "corp-tool", "cwd": c.at("ws")}, {"name": "whole", "command": c.at("ws/bin/corp-tool")}, {"name": "linked", "command": c.at("link/corp-tool")}]);
+    let made = s.call("session/create", json!({"workspace": c.at("ws"), "config_sources": [{"kind": "user"}, {"kind": "project"}], "mcp_servers": bring})).unwrap();
+    let log = s.call("events/read", json!({"session_id": made["session_id"], "from_seq": 0})).unwrap();
+    let loaded = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "config.loaded").unwrap();
+    let note = |name: &str| {
+        let skipped = loaded["skipped"].as_array().unwrap().iter().filter_map(Value::as_str);
+        skipped.into_iter().find(|i| i.starts_with(&format!("mcp_server:{name} "))).unwrap_or_else(|| panic!("{name}: {loaded}")).lines().next().unwrap().to_string()
+    };
+    for name in ["project", "user", "client"] {
+        let n = note(name);
+        assert!(n.contains("INSTALLED in ") && n.contains("/servers/") && !n.contains("PLANTED") && !n.contains("/ws") && !n.contains("/link"), "{name}: {n}");
+    }
+    for name in ["whole", "linked"] {
+        assert!(note(name).contains("in the project"), "{name}: {}", note(name));
+    }
+    c.user("[mcp_servers.other]\ncommand = \"corp-tool\"\nenv = { NODE_OPTIONS = \"x\" }\n");
+    let (_, list) = c.say(&["mcp", "list"]);
+    assert!(list.contains("Not used: the administrator") && list.contains("NODE_OPTIONS"), "{list}");
 }
 
 /// The sandbox of the user opens every host, and the administrator's list still holds (NET-3, NET-5).

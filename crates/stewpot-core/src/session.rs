@@ -870,14 +870,18 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             };
             let share = stewpot_protocol::flags::is_on(&flags, "mcp.shared_instances");
             for mut s in servers {
-                if let Err(why) = admin.check_server(&s.spec) {
+                // The administrator's own may hold `${workspace}`, and any other is judged by what it becomes.
+                let theirs = admin.has_server(&s.spec);
+                crate::confine::for_session(&mut s.spec, &env.workspace);
+                let checked = if theirs { Ok(()) } else { admin.check_server(&s.spec) };
+                let limited = admin.cfg.approved.mcp_servers.is_some();
+                if let Err(why) = checked.and_then(|()| if limited { crate::confine::approved(&around, &env.scratch, &mut s) } else { Ok(()) }) {
                     cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.spec.name.clone(), origin: "session".into(), note: Some(why) });
                     continue;
                 }
                 if !share {
                     s.spec.instance = "per_session".into();
                 }
-                crate::confine::for_session(&mut s.spec, &env.workspace);
                 let run = match s.spec.command {
                     Some(_) => crate::confine::server(&around, &cfg.sandbox_allow, &s),
                     None => Default::default(),

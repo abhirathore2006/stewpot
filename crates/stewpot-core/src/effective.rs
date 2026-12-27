@@ -46,7 +46,7 @@ fn at<'a>(t: &'a toml::Table, key: &str) -> Option<&'a Value> {
 fn names(v: &Value) -> String {
     match v {
         Value::Array(a) => a.iter().map(names).collect::<Vec<_>>().join(", "),
-        Value::Table(t) => ["id", "name", "event", "server", "plugin"].iter().find_map(|k| t.get(*k).map(names)).unwrap_or_else(|| "1 entry".into()),
+        Value::Table(t) => ["id", "name", "event", "server", "plugin", "run"].iter().find_map(|k| t.get(*k).map(names)).unwrap_or_else(|| "1 entry".into()),
         Value::String(s) => s.clone(),
         v => v.to_string(),
     }
