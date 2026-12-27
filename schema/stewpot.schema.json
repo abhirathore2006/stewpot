@@ -3836,6 +3836,177 @@
       ],
       "type": "object"
     },
+    "FileEntry": {
+      "description": "An entry of a folder.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FileKind",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "Name, without the folder.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes of a file.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "FileFindParams": {
+      "description": "`file/find` parameters.",
+      "properties": {
+        "query": {
+          "description": "Letters of the path, in order.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "query"
+      ],
+      "type": "object"
+    },
+    "FileFindResult": {
+      "description": "`file/find` result.",
+      "properties": {
+        "complete": {
+          "description": "All folders were looked at. Not so in very large projects.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Paths of files, the best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths",
+        "complete"
+      ],
+      "type": "object"
+    },
+    "FileKind": {
+      "description": "What an entry of a folder is.",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "A file.",
+          "type": "string"
+        },
+        {
+          "const": "folder",
+          "description": "A folder.",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "A link. It is not followed.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Something else, such as a socket.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileListResult": {
+      "description": "`file/list` result. What a deny rule closes is not in it.",
+      "properties": {
+        "entries": {
+          "description": "Folders first, then the rest, by name.",
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "Absolute path of the folder of the session.",
+          "type": "string"
+        },
+        "more": {
+          "description": "Entries that did not fit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "folder",
+        "entries",
+        "more"
+      ],
+      "type": "object"
+    },
+    "FileReadResult": {
+      "description": "`file/read` result.",
+      "properties": {
+        "content": {
+          "description": "The text. Not there when it cannot be shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hidden": {
+          "description": "Something in it is hidden.",
+          "type": "boolean"
+        },
+        "size": {
+          "description": "Bytes of the file.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "why": {
+          "description": "Why there is no text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "size",
+        "hidden"
+      ],
+      "type": "object"
+    },
+    "FileRef": {
+      "description": "A file or folder of the project, for `file/list` and `file/read`.",
+      "properties": {
+        "path": {
+          "default": "",
+          "description": "Path relative to the folder of the session, with `/` between names. Empty for the folder itself.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session. Its copy is looked at when it works in one."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
     "FlagDef": {
       "description": "A flag definition.",
       "properties": {
@@ -5364,6 +5535,65 @@
       "required": [
         "session_id",
         "mode"
+      ],
+      "type": "object"
+    },
+    "ModelInfo": {
+      "description": "A model that can be chosen.",
+      "properties": {
+        "context": {
+          "description": "Tokens its context holds, if the provider says it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "As `provider/model`, for `session/set_model`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name for people, as the provider says it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "ModelListResult": {
+      "description": "`model/list` result.",
+      "properties": {
+        "default": {
+          "description": "The model used when none is named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "description": "What the providers say they have.",
+          "items": {
+            "$ref": "#/$defs/ModelInfo"
+          },
+          "type": "array"
+        },
+        "unlisted": {
+          "description": "Providers that gave no list, and why. Their models still work by name.",
+          "items": {
+            "$ref": "#/$defs/UnlistedProvider"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models"
       ],
       "type": "object"
     },
@@ -8961,6 +9191,24 @@
       ],
       "type": "object"
     },
+    "UnlistedProvider": {
+      "description": "A provider without a list.",
+      "properties": {
+        "provider": {
+          "description": "Provider.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "why"
+      ],
+      "type": "object"
+    },
     "UntrustedForgetParams": {
       "description": "`untrusted/forget` parameters.",
       "properties": {
@@ -9711,6 +9959,36 @@
       },
       "scope": "read_events"
     },
+    "file/find": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/FileFindParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileFindResult"
+      },
+      "scope": "send_turns"
+    },
+    "file/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/FileRef"
+      },
+      "result": {
+        "$ref": "#/$defs/FileListResult"
+      },
+      "scope": "send_turns"
+    },
+    "file/read": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/FileRef"
+      },
+      "result": {
+        "$ref": "#/$defs/FileReadResult"
+      },
+      "scope": "send_turns"
+    },
     "flags/list": {
       "keyed": false,
       "params": {
@@ -9808,6 +10086,16 @@
       },
       "result": {
         "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "send_turns"
+    },
+    "model/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelListResult"
       },
       "scope": "send_turns"
     },

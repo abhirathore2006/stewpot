@@ -10,6 +10,7 @@ use stewpot_protocol::{ContentBlock, DecisionKind, DecisionSource, Event, EventK
 use super::form::{Form, Reply};
 use super::input::Input;
 use super::text::*;
+use crate::look::{self, Look};
 use crate::run::external_call;
 
 /// Keys that decide something are ignored for this long after a question appears or a key is
@@ -24,6 +25,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "Keys and commands"),
     ("mode", "Choose how much Stewpot may do without asking"),
     ("model", "Show the model, or change it: /model provider/name"),
+    ("theme", "Choose light, dark or high contrast"),
+    ("vision", "Choose colors for color blindness"),
     ("sessions", "Switch to another session in this folder"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
@@ -42,6 +45,8 @@ pub enum Action {
     SetMode(Mode),
     /// `provider/name`, as typed; the engine checks it.
     SetModel(String),
+    /// How the terminal looks from now on.
+    SetLook(Look),
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
     Answer { session: String, request: String, reply: Reply },
@@ -188,6 +193,7 @@ pub struct App {
     /// The request answered last, until the answer has arrived.
     answered: Option<Answered>,
     pick: Option<Pick>,
+    pub look: Look,
     palette: usize,
     subagents: HashMap<String, String>,
     queued: Vec<String>,
@@ -325,6 +331,7 @@ impl App {
             questions: VecDeque::new(),
             answered: None,
             pick: None,
+            look: Look::default(),
             palette: 0,
             subagents: HashMap::new(),
             queued: vec![],
@@ -833,7 +840,7 @@ impl App {
             None => ("◌", Color::Ember),
             Some(ToolOutcome::Ok) => ("●", Color::Herb),
             Some(ToolOutcome::Rejected) => ("✗", Color::Red),
-            Some(_) => ("●", Color::Red),
+            Some(_) => ("!", Color::Red),
         };
         let title = step_title_of(self, s);
         // On the right: who allowed it, and how long it took.
@@ -1422,6 +1429,21 @@ impl App {
         Some(Action::Send(text))
     }
 
+    /// Choose one of a few looks: the one that was typed, or from a list.
+    fn choose<T: clap::ValueEnum + Copy + PartialEq>(&mut self, title: &'static str, typed: &str, now: T, with: impl Fn(T, Look) -> Look) -> Option<Action> {
+        let all = T::value_variants();
+        if typed.is_empty() {
+            let items = all.iter().map(|v| (look::name(*v), look::help(*v), Action::SetLook(with(*v, self.look)))).collect();
+            self.pick = Some(Pick { title, items, sel: all.iter().position(|v| *v == now).unwrap_or(0) });
+            return None;
+        }
+        let found = T::from_str(typed, true).ok();
+        if found.is_none() {
+            self.error(&format!("There are {}.", all.iter().map(|v| look::name(*v)).collect::<Vec<_>>().join(", ")));
+        }
+        found.map(|v| Action::SetLook(with(v, self.look)))
+    }
+
     fn command(&mut self, name: &'static str, arg: &str) -> Option<Action> {
         let modes = [Mode::Plan, Mode::Manual, Mode::Auto, Mode::Dangerous];
         match name {
@@ -1450,6 +1472,8 @@ impl App {
                 let sel = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
                 self.pick = Some(Pick { title: "How much may Stewpot do without asking?", items, sel });
             }
+            "theme" => return self.choose("Theme", arg, self.look.theme, |theme, l| Look { theme, ..l }),
+            "vision" => return self.choose("Colors for", arg, self.look.color_vision, |color_vision, l| Look { color_vision, ..l }),
             "model" if !arg.is_empty() => return Some(Action::SetModel(arg.to_string())),
             "model" => self.note(&format!("Model: {}. Change it with /model provider/name", self.info.model)),
             n => return Some(Action::Command(n)),

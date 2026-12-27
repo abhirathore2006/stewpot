@@ -425,7 +425,8 @@ work as usual.
 - `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous, and `/model provider/name` changes the model. `/` lists the
   commands, among them `/sessions` to switch sessions and `/output` for a step's full output.
 
-Colours follow a light or dark background and `NO_COLOR`. `--plain` prints simple lines, which is
+Colours follow a light or dark background and `NO_COLOR`. `/theme` has light, dark and high contrast, and `/vision` has colours
+for red-green and blue-yellow colour blindness and for none at all; `stewpot theme` shows and sets both. `--plain` prints simple lines, which is
 also what you get in pipes and scripts. Log messages go to `stewpot.log` in the state directory.
 
 ## Where things are kept, and resuming

@@ -51,6 +51,8 @@ pub struct Runtime {
     pub(crate) calls: crate::repeat::Calls,
     /// This computer's key for stand-ins (MSK-4).
     pub(crate) mask_key: [u8; 32],
+    /// The models of the providers, as they listed them last.
+    pub(crate) models: crate::models::Listed,
 }
 
 impl Runtime {
@@ -109,6 +111,7 @@ impl Runtime {
             longrun: Default::default(),
             calls: Default::default(),
             mask_key,
+            models: Default::default(),
         });
         // Before anything connects. If it cannot be used, nothing does, and a session says why.
         if let Err(e) = rt.admin() {

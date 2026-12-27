@@ -1339,6 +1339,121 @@ pub struct ScratchReadParams {
     pub path: String,
 }
 
+/// A file or folder of the project, for `file/list` and `file/read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileRef {
+    /// Session. Its copy is looked at when it works in one.
+    pub session_id: SessionId,
+    /// Path relative to the folder of the session, with `/` between names. Empty for the folder itself.
+    #[serde(default)]
+    pub path: String,
+}
+
+/// What an entry of a folder is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    /// A file.
+    File,
+    /// A folder.
+    Folder,
+    /// A link. It is not followed.
+    Link,
+    /// Something else, such as a socket.
+    Other,
+}
+
+/// An entry of a folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileEntry {
+    /// Name, without the folder.
+    pub name: String,
+    /// What it is.
+    pub kind: FileKind,
+    /// Bytes of a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// `file/list` result. What a deny rule closes is not in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileListResult {
+    /// Absolute path of the folder of the session.
+    pub folder: String,
+    /// Folders first, then the rest, by name.
+    pub entries: Vec<FileEntry>,
+    /// Entries that did not fit.
+    pub more: u64,
+}
+
+/// `file/read` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileReadResult {
+    /// The text. Not there when it cannot be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Bytes of the file.
+    pub size: u64,
+    /// Something in it is hidden.
+    pub hidden: bool,
+    /// Why there is no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// `file/find` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileFindParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Letters of the path, in order.
+    pub query: String,
+}
+
+/// `file/find` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileFindResult {
+    /// Paths of files, the best first.
+    pub paths: Vec<String>,
+    /// All folders were looked at. Not so in very large projects.
+    pub complete: bool,
+}
+
+/// `model/list` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelListResult {
+    /// The model used when none is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// What the providers say they have.
+    pub models: Vec<ModelInfo>,
+    /// Providers that gave no list, and why. Their models still work by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedProvider>,
+}
+
+/// A model that can be chosen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelInfo {
+    /// As `provider/model`, for `session/set_model`.
+    pub model: String,
+    /// Name for people, as the provider says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Tokens its context holds, if the provider says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+}
+
+/// A provider without a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnlistedProvider {
+    /// Provider.
+    pub provider: String,
+    /// Why.
+    pub why: String,
+}
+
 /// `scratch/read` result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScratchReadResult {
@@ -2360,6 +2475,10 @@ methods! {
     TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;
     TaskCancel = "task/cancel", Some(Scope::SendTurns), TaskRef => Empty;
     MessageSend = "message/send", Some(Scope::SendTurns), MessageSendParams => MessageSendResult;
+    FileList = "file/list", Some(Scope::SendTurns), FileRef => FileListResult;
+    FileRead = "file/read", Some(Scope::SendTurns), FileRef => FileReadResult;
+    FileFind = "file/find", Some(Scope::SendTurns), FileFindParams => FileFindResult;
+    ModelList = "model/list", Some(Scope::SendTurns), Empty => ModelListResult;
     ScratchList = "scratch/list", Some(Scope::ReadEvents), SessionRef => ScratchListResult;
     ScratchRead = "scratch/read", Some(Scope::ReadEvents), ScratchReadParams => ScratchReadResult;
     TimerList = "timer/list", Some(Scope::ReadEvents), SessionRef => TimerListResult;

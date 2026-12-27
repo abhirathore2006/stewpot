@@ -16,7 +16,8 @@ use tokio::sync::mpsc;
 use crate::remote::LINK;
 use crate::setup::{Backend, Patience};
 use crate::tui::form::{host_of, in_words, option_name, Reply, NO_SECRETS};
-use crate::tui::{self, clean, fit, reveal};
+use crate::look::{self, Look};
+use crate::tui::{self, clean, fit, reveal, text::Theme};
 use crate::Common;
 
 /// The last lines of what a command printed.
@@ -140,11 +141,21 @@ pub struct RunArgs {
 
 struct Term {
     color: bool,
+    /// The colours that were chosen. Without a choice, those that do on a light and a dark background.
+    theme: Option<Theme>,
 }
 
 impl Term {
-    fn new() -> Self {
-        Term { color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() }
+    fn new(common: &Common) -> Self {
+        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let chosen = Some(Look::load(&look::folder(common))).filter(|l| color && *l != Look::default());
+        Term { color, theme: chosen.map(|l| l.theme(l.theme == look::ThemeName::Auto && tui::is_light_terminal())) }
+    }
+    fn shade(&self, c: tui::text::Color, usual: &str, s: &str) -> String {
+        match self.theme {
+            Some(t) => t.paint(&[tui::text::colored(s, c)]),
+            None => self.paint(usual, s),
+        }
     }
     fn paint(&self, code: &str, s: &str) -> String {
         if self.color {
@@ -157,13 +168,13 @@ impl Term {
         self.paint("2", s)
     }
     fn ember(&self, s: &str) -> String {
-        self.paint("38;5;208", s)
+        self.shade(tui::text::Color::Ember, "38;5;208", s)
     }
     fn herb(&self, s: &str) -> String {
-        self.paint("38;5;72", s)
+        self.shade(tui::text::Color::Herb, "38;5;72", s)
     }
     fn red(&self, s: &str) -> String {
-        self.paint("31", s)
+        self.shade(tui::text::Color::Red, "31", s)
     }
 }
 
@@ -933,7 +944,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     if a.own_copy {
         p["own_copy"] = json!(true);
     }
-    let term = Term::new();
+    let term = Term::new(common);
     let info = backend.call("session/create", p).await.map_err(|e| {
         if let Some(r) = backend.remote() {
             anyhow!("{}: {}", r.name(), e.message)
@@ -948,7 +959,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
     let copy = Told::new(&info);
     if a.opts.full() {
-        return copy.after(full(backend, rx, info, prompt, a.opts, false).await);
+        return copy.after(full(common, backend, rx, info, prompt, a.opts, false).await);
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     let mut c = Client { backend, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
@@ -961,10 +972,10 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
 }
 
 /// The full interface: for one turn when there is a prompt, else until the user leaves.
-async fn full(backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
+async fn full(common: &Common, backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool) -> Result<ExitCode> {
     let session = serde_json::from_value(info)?;
     let output_schema = opts.schema()?;
-    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed }).await
+    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, approve_all: opts.approve_all, output_schema, resumed, data_dir: look::folder(common) }).await
 }
 
 async fn drain_startup(c: &mut Client) {
@@ -1038,7 +1049,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     };
     let copy = Told::new(&info);
     if opts.full() {
-        return copy.after(full(backend, rx, info, prompt, opts, true).await);
+        return copy.after(full(common, backend, rx, info, prompt, opts, true).await);
     }
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
     let log = call("events/read", json!({"session_id": id})).await?;
@@ -1054,7 +1065,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     // A turn that is still running there is shown from its beginning.
     let running = backend.remote().and_then(|_| open_turn(&events)).filter(|_| prompt.is_none());
     let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
-    let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
     copy.after(drive(c, prompt, running.map(|r| r.0), opts).await)
 }
@@ -1063,7 +1074,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
 pub async fn send_review(common: &Common, session: String, text: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let id = find(&backend, session).await?;
-    let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: id.clone() };
     let info = c.call("session/resume", json!({"session_id": id})).await?;
     let log = c.call("events/read", json!({"session_id": id})).await?;
     let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
@@ -1073,7 +1084,7 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
         eprintln!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len));
     }
     if opts.full() {
-        return Told::new(&info).after(full(c.backend, c.rx, info, None, opts, true).await);
+        return Told::new(&info).after(full(common, c.backend, c.rx, info, None, opts, true).await);
     }
     c.call("events/subscribe", json!({"session_id": id, "from_seq": events.last().map_or(0, |e| e.seq) + 1})).await?;
     let turn = match running {

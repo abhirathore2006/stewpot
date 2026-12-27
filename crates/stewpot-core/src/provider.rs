@@ -128,6 +128,17 @@ impl ProviderError {
     }
 }
 
+/// A model in a provider's own list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelEntry {
+    /// ID, without the provider.
+    pub id: String,
+    /// Name for people.
+    pub name: Option<String>,
+    /// Tokens of context.
+    pub context: Option<u64>,
+}
+
 /// A model API.
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
@@ -137,6 +148,11 @@ pub trait ModelProvider: Send + Sync {
     /// The keys it holds, so that they can be hidden wherever they turn up.
     fn secrets(&self) -> Vec<String> {
         vec![]
+    }
+
+    /// The models it has, where it can say so: ID, name for people, and tokens of context.
+    async fn models(&self) -> Result<Vec<ModelEntry>, ProviderError> {
+        Err(ProviderError::new(ProviderErrorKind::Other, "this provider has no list"))
     }
 
     /// Run one request, streaming fragments to `deltas`, and return the full reply.
@@ -198,6 +214,11 @@ impl ProviderRegistry {
     /// The keys the providers hold.
     pub fn secrets(&self) -> Vec<String> {
         self.providers.values().flat_map(|p| p.secrets()).collect()
+    }
+
+    /// All providers.
+    pub fn all(&self) -> Vec<Arc<dyn ModelProvider>> {
+        self.ids().iter().filter_map(|i| self.providers.get(i).cloned()).collect()
     }
 
     /// Provider IDs.

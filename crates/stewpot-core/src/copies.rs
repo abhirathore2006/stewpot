@@ -1154,6 +1154,11 @@ pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSo
     }
 }
 
+/// The deny rules in a copy.
+pub(crate) fn rules_in(rt: &Runtime, id: &str) -> io::Result<Vec<policy::Rule>> {
+    rules_of(rt, &rt.copies.record(id)?.filter(|r| r.ready && !r.discarded).ok_or_else(|| say("the copy this session worked in is gone"))?)
+}
+
 fn rules_of(rt: &Runtime, r: &Record) -> io::Result<Vec<policy::Rule>> {
     let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.deny).map_err(io::Error::other)?;
     Ok(rules(of_project, &r.place, Path::new(&r.project)))
