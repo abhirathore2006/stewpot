@@ -400,14 +400,19 @@ fn named(s: &Session, files: &Files, words: &[Vec<String>], text: &str) -> Optio
         .map(|(_, name)| name.clone())
 }
 
-/// The first of these files of the session's folder that is on the list.
-pub(crate) fn first_held<'a>(s: &Session, mut paths: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+/// A file of the session's folder, or of the project it is a copy of, that is on the list.
+pub(crate) fn held_here(s: &Session) -> Option<String> {
     let files = Files::load(&*s.store);
-    if files.all.is_empty() && !files.lost {
-        return None;
+    if files.lost {
+        return Some("a file, as the list of them cannot be read,".into());
     }
     let roots = roots(s);
-    paths.find(|p| roots.iter().any(|r| files.holds(&format!("{r}/{}", p.to_lowercase()))))
+    if roots.iter().any(|r| files.holds(r)) {
+        return Some("a file of the project".into());
+    }
+    // One that is gone does no harm.
+    let mut here = files.all.iter().filter(|(k, p)| roots.iter().any(|r| under(k, r)) && Path::new(p).symlink_metadata().is_ok());
+    here.find_map(|(k, p)| roots.iter().find(|r| under(k, r)).map(|r| p.get(r.len() + 1..).unwrap_or(p)).map(stewpot_protocol::file_shown))
 }
 
 /// The file on the list that an output refers to by its path, as a search or a diff does.

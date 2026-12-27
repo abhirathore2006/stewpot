@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn a_setup_is_an_event() {
         use stewpot_protocol::{SetupOutcome, SetupResult};
-        let out = AgUiMapper::new("th", "r1", "s").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }] }));
+        let out = AgUiMapper::new("th", "r1", "s").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }], changed: vec![], changed_more: 0 }));
         let got = out.iter().find(|e| e["name"] == "stewpot.setup_finished").unwrap();
         assert!(got["value"]["text"].as_str().unwrap().contains("npm failed (1 s)") && got["value"]["results"][0]["output"] == "no such package", "{got}");
     }

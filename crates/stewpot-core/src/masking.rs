@@ -467,10 +467,13 @@ impl Masker {
                 texts.extend([&mut r.command, &mut r.output]);
                 texts.extend(&mut r.note);
             }),
-            SetupFinished { results } => results.iter_mut().for_each(|r| {
-                texts.extend([&mut r.command, &mut r.output]);
-                texts.extend(&mut r.note);
-            }),
+            SetupFinished { results, changed, .. } => {
+                texts.extend(changed);
+                results.iter_mut().for_each(|r| {
+                    texts.extend([&mut r.command, &mut r.output]);
+                    texts.extend(&mut r.note);
+                });
+            }
             FileChanged { change } => texts.push(&mut change.diff),
             TaskUpdated { task } => {
                 texts.push(&mut task.title);

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::checks::time;
+use crate::checks::{files_shown, time};
 use crate::EventKind;
 
 /// How a setup command ended.
@@ -52,17 +52,32 @@ impl SetupResult {
         self.outcome == SetupOutcome::Succeeded
     }
 
-    /// In a few words, such as `npm failed (12 s)`.
-    pub fn told(&self) -> String {
+    /// Whether it ended by itself, and not as it should. One that was interrupted runs again.
+    pub fn broke(&self) -> bool {
+        !matches!(self.outcome, SetupOutcome::Succeeded | SetupOutcome::Cancelled)
+    }
+
+    /// In a few words, such as `npm failed (12 s)`. Nothing in it is from the project or the command, so
+    /// an agent may get it as Stewpot's own words.
+    pub fn how(&self) -> String {
         let took = time(self.duration_ms);
-        let why = |or: &str| self.note.as_deref().map(|n| format!(": {n}")).unwrap_or_else(|| or.into());
         match self.outcome {
             SetupOutcome::Succeeded => format!("{} succeeded ({took})", self.name),
-            SetupOutcome::Failed => format!("{} failed ({took}){}", self.name, why("")),
-            SetupOutcome::Timeout => format!("{} did not end in time ({took}){}", self.name, why("")),
-            SetupOutcome::Refused => format!("{} not run{}", self.name, why(": a rule closes it")),
+            SetupOutcome::Failed => format!("{} failed ({took})", self.name),
+            SetupOutcome::Timeout => format!("{} did not end in time ({took})", self.name),
+            SetupOutcome::Refused => format!("{} not run", self.name),
             SetupOutcome::Cancelled => format!("{} interrupted", self.name),
-            SetupOutcome::Error => format!("{} could not run{}", self.name, why("")),
+            SetupOutcome::Error => format!("{} could not run", self.name),
+        }
+    }
+
+    /// The same with the reason, for people.
+    pub fn told(&self) -> String {
+        let how = self.how();
+        match &self.note {
+            Some(n) if !self.succeeded() => format!("{how}: {n}"),
+            None if self.outcome == SetupOutcome::Refused => format!("{how}: a rule closes it"),
+            _ => how,
         }
     }
 }
@@ -70,12 +85,14 @@ impl SetupResult {
 /// What to show people when the setup of a copy ended. The second part says whether something is
 /// not as it should be. What the commands printed is in the results.
 pub fn setup_shown(kind: &EventKind) -> Option<(String, bool)> {
-    let EventKind::SetupFinished { results } = kind else { return None };
+    let EventKind::SetupFinished { results, changed, changed_more } = kind else { return None };
     let all = results.iter().map(SetupResult::told).collect::<Vec<_>>().join(", ");
     // After an interrupt nothing starts.
     let cut = results.iter().any(|r| r.outcome == SetupOutcome::Cancelled);
     let bad = results.iter().any(|r| !r.succeeded());
-    Some((format!("Setup of the copy: {all}{}", if bad && !cut { ". The agent starts all the same, and was told" } else { "" }), bad))
+    let goes_on = if bad && !cut { ". The agent starts all the same, and was told" } else { "" };
+    let files = if changed.is_empty() { String::new() } else { format!(". It changed files of the project in the copy: {}", files_shown(changed, *changed_more as usize)) };
+    Some((format!("Setup of the copy: {all}{files}{goes_on}"), bad))
 }
 
 #[cfg(test)]
@@ -85,7 +102,10 @@ mod tests {
     #[test]
     fn in_words() {
         let r = |outcome, note: Option<&str>| SetupResult { name: "npm".into(), command: "npm ci".into(), outcome, duration_ms: 12_900, exit_code: None, output: String::new(), note: note.map(String::from) };
-        let said = |r: SetupResult| setup_shown(&EventKind::SetupFinished { results: vec![r] }).unwrap();
+        let said = |r: SetupResult| setup_shown(&EventKind::SetupFinished { results: vec![r], changed: vec![], changed_more: 0 }).unwrap();
+        let changed: Vec<String> = ["package-lock.json", "a\nb", "c", "d", "e", "f"].map(String::from).into();
+        let (line, _) = setup_shown(&EventKind::SetupFinished { results: vec![r(SetupOutcome::Succeeded, None)], changed, changed_more: 3 }).unwrap();
+        assert!(line.ends_with(r#"in the copy: package-lock.json, "a\nb", c, d, e and 4 more"#), "{line}");
         assert_eq!(said(r(SetupOutcome::Succeeded, None)), ("Setup of the copy: npm succeeded (12 s)".into(), false));
         assert_eq!(said(r(SetupOutcome::Failed, Some("it had no network"))), ("Setup of the copy: npm failed (12 s): it had no network. The agent starts all the same, and was told".into(), true));
         assert_eq!(said(r(SetupOutcome::Cancelled, None)), ("Setup of the copy: npm interrupted".into(), true));

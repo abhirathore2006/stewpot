@@ -282,12 +282,14 @@ function setupText(e) {
   const told = (r) => {
     const took = `(${r.duration_ms < 1000 ? 'under 1 s' : r.duration_ms < 120000 ? `${Math.floor(r.duration_ms / 1000)} s` : `${Math.floor(r.duration_ms / 60000)} min`})`;
     const why = r.note ? `: ${r.note}` : '';
-    return `${r.name} ${{ succeeded: `succeeded ${took}`, failed: `failed ${took}${why}`, timeout: `did not end in time ${took}${why}`, refused: `not run${why || ': a rule closes it'}`, cancelled: 'interrupted' }[r.outcome] || `could not run${why}`}`;
+    return `${r.name} ${{ succeeded: `succeeded ${took}`, failed: `failed ${took}${why}`, timeout: `did not end in time ${took}${why}`, refused: `not run${why || ': a rule closes it'}`, cancelled: `interrupted${why}` }[r.outcome] || `could not run${why}`}`;
   };
   const cut = e.results.some((r) => r.outcome === 'cancelled');
   const goesOn = !cut && e.results.some((r) => r.outcome !== 'succeeded') ? '. The agent starts all the same, and was told' : '';
   const printed = e.results.filter((r) => r.output).map((r) => `\n${r.output.split('\n').slice(-10).join('\n')}`);
-  return `Setup of the copy: ${e.results.map(told).join(', ')}${goesOn}${printed.join('')}`;
+  const changed = e.changed || [], more = changed.length - 5 + (e.changed_more || 0);
+  const files = changed.length ? `. It changed files of the project in the copy: ${changed.slice(0, 5).map((f) => (/^[\w./@+-]+$/.test(f) ? f : JSON.stringify(f))).join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '';
+  return `Setup of the copy: ${e.results.map(told).join(', ')}${files}${goesOn}${printed.join('')}`;
 }
 /** What a language server says about files that changed, in the words that the terminal uses too. */
 function lspText(e) {
@@ -1121,6 +1123,7 @@ const copy = (id) => {
         group('Created', go.filter((c) => c.action === 'create')),
         group('Replaced', go.filter((c) => c.action === 'replace' && !over.has(c.path))),
         group('Removed', go.filter((c) => c.action === 'remove' && !over.has(c.path))),
+        group('Also changed by the setup of the copy, and that comes along', go.filter((c) => c.by_setup)),
         stay.length > 0 && el('div', null, el('h3', null, 'Stays as it is'), pathList(stay.map((c) => `${c.path} (${c.conflict})`), 'Stays as it is')),
         lost.length > 0 && el('div', null, el('h3', { class: 'bad' }, `Loses the changes made in the project: ${plural(lost.length, 'file')}`), pathList(lost.map((c) => c.path), 'Loses the changes made in the project')),
       ],
@@ -1165,7 +1168,7 @@ const copy = (id) => {
         // Drawn when somebody looks: there can be thousands.
         const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(Code.diff({ path: x.path, text: x.diff })); };
         return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
-          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), inside));
+          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.by_setup && el('span', { class: 'small bad wrap' }, ' The setup of the copy changed it too, and that comes along'), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), inside));
       };
       const held = d.changes.filter((x) => x.conflict).length;
       return [

@@ -96,12 +96,17 @@ and deleted with it, because it cannot write to the cache in your home. So every
 with name, command, outcome, time, end code and output of each. If one fails, you see the end of its output.
 
 **If it fails, the agent starts all the same.** Many tasks need nothing installed, and an agent can often go on. It gets the end of the output as data and is told to say what
-it could not check. Whoever started a subagent hears it with the answer. A setup that failed or took too long is not tried again in that copy. One that was
-interrupted, by you or by a crash, runs again before the next turn.
+it could not check. Whoever started a subagent hears it with the answer. A command that failed or took longer than its `timeout` is not tried again in that copy. One that was
+interrupted, by you or by a crash, runs again before the next turn. So does one that the time limit of the turn cut short or never let start; when that limit
+cuts it short a second time, it counts as failed. Commands that are over do not run again.
 
 **What it changes is not the agent's work.** Installed files, a changed lock file or new files that Git does not ignore are not in
-`stewpot copies diff`, do not come back with `apply`, and call for no checks. If the agent then edits such a file, it is a change like any other,
-and the whole file comes back, with what the setup did to it. What was changed in the copy by hand or by a hook before the setup is kept apart from it. What you change by hand while it runs is not.
+`stewpot copies diff`, do not come back with `apply`, and call for no checks. Changes and commits from before the setup, by hand or by a hook, still count. What you change by hand while it runs does not.
+After a crash of Stewpot nobody can tell the two apart, so everything that is different by then counts as work and shows in the diff.
+
+**If the agent then edits such a file, the whole file comes back**, with what the setup did to it, which can be the work of a script in some package. So
+the line about the setup names the files of the project that it changed. `stewpot copies diff` and the web app compare with the file in the project, so they show both parts, and say so at the
+file. So does the list that `stewpot copies apply` shows before it asks, and the question when an agent wants to take it.
 
 **What holds it**
 
@@ -115,8 +120,9 @@ and the whole file comes back, with what the setup did to it. What was changed i
   network = ["registry.npmjs.org"]
   ```
 - It runs in the sandbox, with your deny rules, the network rules and the limits, and what it prints is [masked](masking.md).
-- After [text from outside](outside-text.md) it gets no network, and without a sandbox it does not run. This is so when the session has read such text, and when a
-  file that decides what is installed, such as `package.json` or a lock file, was written by a session that had. The line then says why. Most sessions
+- After [text from outside](outside-text.md) it gets no network, and without a sandbox it does not run. This is so when the session has read such text, and when any
+  file of the project may hold some, because a session that had read some wrote it. An install can run every file of a project, so none is left out. The line then says which file. Look at it, and
+  `stewpot untrusted forget` it. Most sessions
   have read nothing before their first turn, but a subagent counts as having read what its parent had. With `after_untrusted = true` under its name you say beforehand that it may; at the level `ask` that does not count either.
 - An administrator can lock one with `locked = ["setup.npm"]`, or all with `"setup"`. Those run in every new copy.
 - `setup = false` under `[flags]` turns it off, also for one session.
