@@ -102,6 +102,14 @@ function sessionScreen(id) {
   async function send(text, attachments) {
     if (info?.state === 'closed') info = await call('session/resume', { session_id: id });
     await listen(id);
+    const aside = text.match(/^\/btw\s+([^]+)$/);
+    if (aside) {
+      if (attachments?.length) throw new Error('A side question takes no files');
+      // Nobody waits for it: the answer comes with the events.
+      call('session/ask', { session_id: id, question: aside[1] }).catch((e) => toast(e.message));
+      toast('Asked on the side');
+      return;
+    }
     try {
       await call(busy ? 'turn/steer' : 'turn/send', { session_id: id, text, attachments });
     } catch (e) {
@@ -118,6 +126,7 @@ function sessionScreen(id) {
       { name: 'new', label: 'Start a new session', icon: 'new', on: () => { location.hash = '#/new'; } },
       ...STRICT.filter((m) => m !== info?.mode).map((m) => ({ name: m, label: `Mode: ${MODES[m][1]}`, icon: m, on: async () => { if (m !== 'dangerous' || await sureDangerous()) await change('mode/set', { mode: m }); } })),
       ...(external() ? [] : [{ name: 'model', label: 'Choose another model', icon: 'model', on: () => write.node.querySelector('.pick-button.model').click() }]),
+      ...(external() ? [] : [{ name: 'btw', label: 'Ask something on the side; the agent does not see it', icon: 'send', on: () => { write.box.value = '/btw '; write.box.dispatchEvent(new Event('input')); write.box.focus(); } }]),
       ...(busy ? [{ name: 'stop', label: 'Stop what it does now', icon: 'stop', on: () => call('turn/interrupt', { session_id: id }) }] : []),
       tab('changes', 'Review what changed, comment and commit'), tab('files', 'Look through the files'), tab('calls', 'Every call, with times and cost'), tab('agents', 'Subagents of this session'), tab('details', 'Folder, rules, tasks and options'),
       { name: 'rewind', label: 'Go back to before a change', icon: 'again', on: () => { location.hash = `#/rewind/${encodeURIComponent(id)}`; } },

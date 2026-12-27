@@ -371,6 +371,10 @@ pub struct Session {
     pub(crate) external: tokio::sync::Mutex<Option<crate::external_agents::Open>>,
     /// Its language servers.
     pub(crate) lsp: crate::lsp::Lsp,
+    /// Files the calls of this step read or changed, for the instructions of their folders.
+    pub(crate) touched: Mutex<std::collections::BTreeSet<PathBuf>>,
+    /// Stops the side question that is being answered.
+    pub(crate) aside: Mutex<Option<CancellationToken>>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -479,7 +483,7 @@ impl Session {
     /// Append an event, logging failures instead of failing the caller.
     pub fn emit(&self, mut kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
         // The other texts were counted where they came in.
-        if matches!(kind, EventKind::ModelMessage { .. }) {
+        if matches!(kind, EventKind::ModelMessage { .. } | EventKind::SideQuestionAnswered { .. }) {
             self.mask.count_event(&kind, &mut lock(&self.found));
         }
         self.mask.event(&mut kind, MaskPlace::Stored);
@@ -1096,6 +1100,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         system_prompt: prompt.clone(),
         external: Default::default(),
         lsp: crate::lsp::Lsp::new(lsp_servers),
+        touched: Default::default(),
+        aside: Default::default(),
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         client_calls: Mutex::new(HashMap::new()),

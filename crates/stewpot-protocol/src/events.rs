@@ -86,6 +86,8 @@ pub enum ModelCallPurpose {
     Review,
     /// A question of a guardrail.
     Guardrail,
+    /// A side question of the user (SID-13).
+    SideQuestion,
 }
 
 /// Telemetry that the administrator set and the user cannot turn off.
@@ -668,6 +670,34 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// The agent came to a folder of the project that has instructions of its own, and has them from here
+    /// on (CTX-7).
+    #[serde(rename = "instructions.loaded")]
+    InstructionsLoaded {
+        /// The file, relative to the project.
+        path: String,
+        /// What the agent is told.
+        text: String,
+        /// The file changed, and this is instead of what the agent was told before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+        /// It is longer than what is read of one, and the rest is left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
+    },
+    /// The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+    /// sees it.
+    #[serde(rename = "side_question.answered")]
+    SideQuestionAnswered {
+        /// What the user asked.
+        question: String,
+        /// The answer, if there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        /// Why there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
     /// Checks of the project start to run (CHK-4).
     #[serde(rename = "checks.started")]
     ChecksStarted {
@@ -875,6 +905,8 @@ impl EventKind {
             EventKind::SensitiveFound { .. } => "sensitive.found",
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
             EventKind::LspDiagnostics { .. } => "lsp.diagnostics",
+            EventKind::InstructionsLoaded { .. } => "instructions.loaded",
+            EventKind::SideQuestionAnswered { .. } => "side_question.answered",
             EventKind::ChecksStarted { .. } => "checks.started",
             EventKind::ChecksFinished { .. } => "checks.finished",
             EventKind::SetupStarted { .. } => "setup.started",
@@ -955,6 +987,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",

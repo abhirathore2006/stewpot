@@ -391,7 +391,7 @@ impl Masker {
                     }
                 }
             }
-            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } | EventKind::ToolFinished { output: text, .. } | EventKind::ContextCompacted { summary: text, .. } => self.count(text, into),
+            EventKind::SideQuestionAnswered { answer: Some(text), .. } | EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } | EventKind::ToolFinished { output: text, .. } | EventKind::ContextCompacted { summary: text, .. } => self.count(text, into),
             _ => {}
         }
     }
@@ -465,7 +465,9 @@ impl Masker {
             | SubagentStarted { task: text, .. }
             | SubagentFinished { summary: text, .. }
             | TimerFired { note: text, .. }
-            | TimerSet { note: text, .. } => texts.push(text),
+            | TimerSet { note: text, .. }
+            | InstructionsLoaded { text, .. } => texts.push(text),
+            SideQuestionAnswered { question, answer, problem } => texts.extend([question].into_iter().chain(answer).chain(problem)),
             LspDiagnostics { errors, note, .. } => {
                 texts.extend(errors.iter_mut().map(|e| &mut e.message));
                 texts.extend(note);

@@ -70,6 +70,9 @@ fn refused(events: &[Event]) -> std::collections::HashSet<&str> {
     out
 }
 
+/// The result of a call that was cut off.
+pub(crate) const STOPPED: &str = "Outcome unknown: the harness stopped before this call finished. It may or may not have run.";
+
 /// Fold a session's events into a model context.
 pub fn assemble(events: &[Event]) -> Assembled {
     let refused = refused(events);
@@ -84,8 +87,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 msgs,
                 ContentBlock::ToolResult {
                     tool_use_id: id,
-                    content: "Outcome unknown: the harness stopped before this call finished. It may or may not have run."
-                        .into(),
+                    content: STOPPED.into(),
                     is_error: true,
                 },
             );
@@ -161,7 +163,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 push_user(&mut msgs, ContentBlock::text(format!("[{text}]")));
             }
             k => {
-                if let Some(t) = crate::checks::for_context(k) {
+                if let Some(t) = crate::checks::for_context(k).or_else(|| crate::instructions::for_context(k)) {
                     close_open(&mut msgs, &mut open_calls);
                     push_user(&mut msgs, ContentBlock::text(t));
                 }

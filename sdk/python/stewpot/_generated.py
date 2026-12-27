@@ -1742,6 +1742,47 @@ class EventLspDiagnostics(EventBase, _EventLspDiagnosticsOptional):
     server: str
 
 
+class _EventInstructionsLoadedOptional(TypedDict, total=False):
+    #: The file changed, and this is instead of what the agent was told before.
+    again: bool
+
+    #: It is longer than what is read of one, and the rest is left out.
+    cut: bool
+
+
+class EventInstructionsLoaded(EventBase, _EventInstructionsLoadedOptional):
+    """The agent came to a folder of the project that has instructions of its own, and has them from here
+    on (CTX-7).
+    """
+
+    type: Literal["instructions.loaded"]
+
+    #: The file, relative to the project.
+    path: str
+
+    #: What the agent is told.
+    text: str
+
+
+class _EventSideQuestionAnsweredOptional(TypedDict, total=False):
+    #: The answer, if there is one.
+    answer: Optional[str]
+
+    #: Why there is none.
+    problem: Optional[str]
+
+
+class EventSideQuestionAnswered(EventBase, _EventSideQuestionAnsweredOptional):
+    """The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+    sees it.
+    """
+
+    type: Literal["side_question.answered"]
+
+    #: What the user asked.
+    question: str
+
+
 class EventChecksStarted(EventBase):
     """Checks of the project start to run (CHK-4)."""
 
@@ -2017,6 +2058,8 @@ Event = Union[
     "EventSensitiveFound",
     "EventGuardrailChecked",
     "EventLspDiagnostics",
+    "EventInstructionsLoaded",
+    "EventSideQuestionAnswered",
     "EventChecksStarted",
     "EventChecksFinished",
     "EventSetupStarted",
@@ -3035,6 +3078,7 @@ ModelCallPurpose = Literal[
     "compaction",  # Summarising the conversation.
     "review",  # Judging a tool call in auto mode.
     "guardrail",  # A question of a guardrail.
+    "side_question",  # A side question of the user (SID-13).
 ]
 
 
@@ -3992,6 +4036,24 @@ class ServerInfo(TypedDict):
 
     #: Release channel: `stable`, `beta` or `nightly` (FLG-11).
     channel: str
+
+
+class SessionAskParams(TypedDict):
+    """`session/ask` parameters: a side question (SID-13)."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: What to ask. The session's model answers from what the session knows, without tools. A running
+    #: turn goes on meanwhile, and the agent sees neither the question nor the answer.
+    question: str
+
+
+class SessionAskResult(TypedDict):
+    """`session/ask` result."""
+
+    #: The answer, as Markdown.
+    answer: str
 
 
 class _SessionCreateParamsOptional(TypedDict, total=False):
@@ -5068,6 +5130,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -5122,6 +5186,8 @@ EventType = Literal[
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -5215,6 +5281,7 @@ METHODS: Dict[str, MethodSpec] = {
     "schedule/update": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
     "scratch/list": MethodSpec("SessionRef", "ScratchListResult", "read_events"),
     "scratch/read": MethodSpec("ScratchReadParams", "ScratchReadResult", "read_events"),
+    "session/ask": MethodSpec("SessionAskParams", "SessionAskResult", "send_turns"),
     "session/close": MethodSpec("SessionRef", "Empty", "send_turns"),
     "session/create": MethodSpec("SessionCreateParams", "SessionInfo", "send_turns"),
     "session/delete": MethodSpec("SessionRef", "Empty", "manage_config"),
@@ -5577,6 +5644,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["scratch/read"], params: ScratchReadParams
     ) -> ScratchReadResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/ask"], params: SessionAskParams
+    ) -> SessionAskResult: ...
 
     @overload
     async def request(

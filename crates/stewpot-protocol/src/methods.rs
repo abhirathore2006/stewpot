@@ -490,6 +490,23 @@ pub struct SessionSetModelParams {
     pub model: String,
 }
 
+/// `session/ask` parameters: a side question (SID-13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAskParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// What to ask. The session's model answers from what the session knows, without tools. A running
+    /// turn goes on meanwhile, and the agent sees neither the question nor the answer.
+    pub question: String,
+}
+
+/// `session/ask` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAskResult {
+    /// The answer, as Markdown.
+    pub answer: String,
+}
+
 /// `session/rewind` parameters (STB-3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRewindParams {
@@ -2486,6 +2503,7 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
+    SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;

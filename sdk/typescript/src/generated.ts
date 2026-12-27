@@ -1285,6 +1285,36 @@ export interface EventLspDiagnostics extends EventBase {
   unsure?: boolean;
 }
 
+/**
+ * The agent came to a folder of the project that has instructions of its own, and has them from here
+ * on (CTX-7).
+ */
+export interface EventInstructionsLoaded extends EventBase {
+  type: "instructions.loaded";
+  /** The file, relative to the project. */
+  path: string;
+  /** What the agent is told. */
+  text: string;
+  /** The file changed, and this is instead of what the agent was told before. */
+  again?: boolean;
+  /** It is longer than what is read of one, and the rest is left out. */
+  cut?: boolean;
+}
+
+/**
+ * The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+ * sees it.
+ */
+export interface EventSideQuestionAnswered extends EventBase {
+  type: "side_question.answered";
+  /** What the user asked. */
+  question: string;
+  /** The answer, if there is one. */
+  answer?: string | null;
+  /** Why there is none. */
+  problem?: string | null;
+}
+
 /** Checks of the project start to run (CHK-4). */
 export interface EventChecksStarted extends EventBase {
   type: "checks.started";
@@ -1493,6 +1523,8 @@ export type Event =
   | EventSensitiveFound
   | EventGuardrailChecked
   | EventLspDiagnostics
+  | EventInstructionsLoaded
+  | EventSideQuestionAnswered
   | EventChecksStarted
   | EventChecksFinished
   | EventSetupStarted
@@ -2249,7 +2281,8 @@ export type ModelCallPurpose =
   | "turn" // The next step of a turn.
   | "compaction" // Summarising the conversation.
   | "review" // Judging a tool call in auto mode.
-  | "guardrail"; // A question of a guardrail.
+  | "guardrail" // A question of a guardrail.
+  | "side_question"; // A side question of the user (SID-13).
 
 /** A model that can be chosen. */
 export interface ModelInfo {
@@ -2952,6 +2985,23 @@ export interface ServerInfo {
   version: string;
   /** Release channel: `stable`, `beta` or `nightly` (FLG-11). */
   channel: string;
+}
+
+/** `session/ask` parameters: a side question (SID-13). */
+export interface SessionAskParams {
+  /** Session. */
+  session_id: SessionId;
+  /**
+   * What to ask. The session's model answers from what the session knows, without tools. A running
+   * turn goes on meanwhile, and the agent sees neither the question nor the answer.
+   */
+  question: string;
+}
+
+/** `session/ask` result. */
+export interface SessionAskResult {
+  /** The answer, as Markdown. */
+  answer: string;
 }
 
 /** `session/create` parameters. */
@@ -3786,6 +3836,8 @@ export const EVENT_TYPES = [
   "sensitive.found",
   "guardrail.checked",
   "lsp.diagnostics",
+  "instructions.loaded",
+  "side_question.answered",
   "checks.started",
   "checks.finished",
   "setup.started",
@@ -3878,6 +3930,7 @@ export interface Methods {
   "schedule/update": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "scratch/list": { params: SessionRef; result: ScratchListResult };
   "scratch/read": { params: ScratchReadParams; result: ScratchReadResult };
+  "session/ask": { params: SessionAskParams; result: SessionAskResult };
   "session/close": { params: SessionRef; result: Empty };
   "session/create": { params: SessionCreateParams; result: SessionInfo };
   "session/delete": { params: SessionRef & IdempotencyKey; result: Empty };
@@ -3978,6 +4031,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "schedule/update": "manage_schedules",
   "scratch/list": "read_events",
   "scratch/read": "read_events",
+  "session/ask": "send_turns",
   "session/close": "send_turns",
   "session/create": "send_turns",
   "session/delete": "manage_config",
