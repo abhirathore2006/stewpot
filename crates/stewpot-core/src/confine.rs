@@ -193,6 +193,7 @@ fn denied(rules: &[policy::Rule]) -> Vec<(PathBuf, bool)> {
                 policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => {
                     Some((PathBuf::from(d), r.layer == policy::Layer::System && r.id.starts_with("default.") && !own(&r.id)))
                 }
+                // In `Denied`, with the hosts.
                 policy::PathPattern::Glob(_) => None,
             },
             _ => None,
@@ -467,7 +468,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     let system = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix", "/System", "/Library", "/private/etc", "/dev"];
     let opened = |p: &PathBuf| profile.read_roots.iter().any(|r| p.starts_with(r)) || profile.deny_paths.iter().any(|d| p.starts_with(d)) || system.iter().any(|d| p.starts_with(d));
     let closed = closed.into_iter().filter(|p| !opened(p)).collect();
-    if cfg!(target_os = "linux") && profile.network == NetworkAccess::Any {
+    if cfg!(target_os = "linux") && profile.open_network() {
         // Often a link to a place that is not shown otherwise.
         profile.read_roots.extend(std::fs::canonicalize("/etc/resolv.conf"));
     }
@@ -562,6 +563,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
         read_roots,
         write_roots,
         deny_paths: deny.into_iter().map(|d| d.0).collect(),
+        denied: crate::denied::Denied::new(around.deny),
         exceptions,
         network,
         credentials: None,
@@ -605,6 +607,7 @@ const SIGNS: &[&str] = &[
     "nodename nor servname",
     "network is unreachable",
     "not in sandbox allowlist",
+    "on the deny list",
     "fetch failed",
     "connection error",
     "connection refused",
@@ -626,7 +629,7 @@ impl Confined {
             for k in ["TMPDIR", "TMP", "TEMP"] {
                 set(k, tmp.display().to_string());
             }
-            if self.profile.network != NetworkAccess::Any {
+            if !self.profile.open_network() {
                 // Without it, Node's `fetch` does not know about proxies.
                 set("NODE_USE_ENV_PROXY", "1".into());
             }
@@ -665,6 +668,8 @@ impl Confined {
 
     fn say(&self, text: &str, closed: &[PathBuf]) -> String {
         let hosts = self.profile.refused.as_ref().map(Refused::hosts).unwrap_or_default();
+        // No grant opens those.
+        let (denied, hosts): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|h| self.profile.denied.host(h));
         let mut files = self.refused_files(text);
         // What it named itself says more than what it complained about, which is inside.
         files.retain(|f| !closed.iter().any(|c| Path::new(f).starts_with(c)));
@@ -680,6 +685,9 @@ impl Confined {
             false => format!(", which refused: {}.", list.join(", ")),
         };
         out += &format!(" {}", self.reach());
+        if !denied.is_empty() {
+            out += &format!(" Your deny rules close {}, and nothing below opens that.", denied.join(", "));
+        }
         if !self.astray.is_empty() {
             out += &format!(" You gave it {}, but a link that you may not have made leads elsewhere from there. Name the place itself.", self.astray.join(", "));
         }
@@ -700,7 +708,8 @@ impl Confined {
     /// What it may use, in a sentence.
     pub fn reach(&self) -> String {
         let network = match &self.profile.network {
-            NetworkAccess::Any => "the whole network".to_string(),
+            NetworkAccess::Any if self.profile.open_network() => "the whole network".to_string(),
+            NetworkAccess::Any => "every host but those you deny, by HTTP and HTTPS".to_string(),
             NetworkAccess::Hosts(h) if !h.is_empty() => h.join(", "),
             _ => "no host".into(),
         };

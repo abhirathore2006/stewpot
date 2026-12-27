@@ -261,6 +261,8 @@ pub struct Session {
     pub secrets: Arc<dyn crate::secrets::SecretsBroker>,
     /// Planning environment.
     pub env: PlanEnv,
+    /// Its scratchpad, with the limits on that.
+    pub pad: crate::scratch::Pad,
     /// Persisted meta.
     pub meta: Mutex<SessionMeta>,
     /// Mutable state.
@@ -410,6 +412,7 @@ impl Session {
             if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
                 match p {
                     policy::PathPattern::Under(d) | policy::PathPattern::Exact(d) => deny_paths.push(PathBuf::from(d)),
+                    // In `denied`, with the hosts.
                     policy::PathPattern::Glob(_) => {}
                 }
             }
@@ -446,6 +449,7 @@ impl Session {
             read_roots: vec![],
             write_roots,
             deny_paths,
+            denied: crate::denied::Denied::new(&live.deny_rules),
             network,
             credentials: None,
             exceptions: vec![],
@@ -454,6 +458,7 @@ impl Session {
             limits: ResourceLimits {
                 wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
+                scratch: Some(self.pad.clone()),
                 ..self.cfg.command_limits()
             },
         };
@@ -561,7 +566,7 @@ impl Session {
 
     /// Keep a copy of the scratchpad's notes with the session, in case the scratchpad is lost.
     pub fn save_notes(&self) {
-        let Ok(notes) = std::fs::read(self.env.scratch.join(crate::scratch::NOTES_FILE)) else { return };
+        let Ok(notes) = crate::scratch::notes(&self.env.scratch) else { return };
         if notes.len() > MAX_SAVED_NOTES {
             return;
         }
@@ -863,6 +868,7 @@ pub async fn open_session(
         (EventKind::CopyCreated { copy_id: e.place.id.clone(), path: e.place.path.clone(), source, left_out }, e.new)
     });
     let session = Arc::new(Session {
+        pad: crate::scratch::Pad { root: env.scratch.clone(), quota: rt.scratch.clone() },
         id: meta.session_id.clone(),
         store: rt.store.clone(),
         telemetry: rt.cfg.telemetry.clone(),

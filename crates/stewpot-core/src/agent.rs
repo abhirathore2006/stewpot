@@ -978,7 +978,8 @@ async fn compact(
     if !changed.is_empty() {
         summary.push_str(&format!("\nFiles changed so far: {}\n", changed.join(", ")));
     }
-    if let Ok(notes) = std::fs::read_to_string(s.env.scratch.join(crate::scratch::NOTES_FILE)) {
+    if let Ok(notes) = crate::scratch::notes(&s.env.scratch) {
+        let notes = String::from_utf8_lossy(&notes);
         summary.push_str(&format!("\nScratchpad notes (scratch:notes.md):\n{notes}\n"));
     }
     let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
@@ -1653,10 +1654,7 @@ fn truncate_output(s: &Session, text: &str, cap: usize, call_id: &str) -> (Strin
     if text.len() <= cap {
         return (text.to_string(), None);
     }
-    let dir = s.env.scratch.join(".outputs");
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("{call_id}.txt"));
-    let stored = std::fs::write(&file, text).is_ok();
+    let stored = s.pad.store(".outputs", &format!("{call_id}.txt"), text.as_bytes());
     let mut cut = cap.min(text.len());
     while !text.is_char_boundary(cut) {
         cut -= 1;

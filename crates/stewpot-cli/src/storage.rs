@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use stewpot_core::config::{Destination, LargeIn, StateIn};
+use stewpot_core::limits::size;
 use stewpot_core::store::{self, Store};
 
 use crate::tui::clean;
@@ -91,6 +92,12 @@ fn show(common: &Common) -> Result<ExitCode> {
     println!("sessions, records and artifacts: {}", clean(&store.place()));
     println!("memory:        {}", cfg.memory_root().display());
     println!("scratchpads:   {}", cfg.scratch_dir.display());
+    let pads = stewpot_core::scratch::Quota::new(&cfg.scratch_dir, cfg.scratch_limits).all(None);
+    let most = |m: Option<u64>| m.map_or("no limit".into(), |m| format!("limit {}", size(m)));
+    println!("               {} in {} of them ({}; each {})", size(pads.iter().map(|p| p.1.bytes).sum()), pads.len(), most(cfg.scratch_limits.total), most(cfg.scratch_limits.bytes));
+    for (p, u) in pads.iter().take(5).filter(|p| p.1.bytes >= 1 << 20) {
+        println!("               {:>9}  {:>7} files  {}", size(u.bytes), u.files, clean(&p.file_name().unwrap_or_default().to_string_lossy()));
+    }
     println!("own copies:    {}", cfg.copies_dir.display());
     println!("settings and sign-ins: {}", cfg.data_dir.display());
     let start = std::time::Instant::now();
