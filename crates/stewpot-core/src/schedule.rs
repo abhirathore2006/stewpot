@@ -428,6 +428,15 @@ fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[U
     }
 }
 
+/// The next times of a schedule that is not saved yet, so that people see what they wrote.
+pub(crate) fn preview(p: &stewpot_protocol::SchedulePreviewParams) -> Result<stewpot_protocol::SchedulePreviewResult, RpcError> {
+    let when = parse_when(&p.when).map_err(RpcError::invalid_params)?;
+    let tz = parse_tz(&p.time_zone).map_err(RpcError::invalid_params)?;
+    let now_t = OffsetDateTime::now_utc();
+    let next = std::iter::successors(when.next_after(now_t, &tz, now_t), |t| when.next_after(*t, &tz, now_t));
+    Ok(stewpot_protocol::SchedulePreviewResult { next: next.take(5).map(fmt_time).collect() })
+}
+
 /// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the untrusted content that may be
 /// behind it. What a schedule already has of that stays, whoever changes it (SEC-5).
 pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<UntrustedSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
@@ -1103,6 +1112,20 @@ mod tests {
 
     fn t(s: &str) -> OffsetDateTime {
         parse_time(s).unwrap()
+    }
+
+    /// What people see before they save is what the schedule would do, in its time zone.
+    #[test]
+    fn a_time_that_is_not_saved_yet_can_be_looked_at() {
+        let see = |when: &str, tz: &str| preview(&stewpot_protocol::SchedulePreviewParams { when: when.into(), time_zone: tz.into() });
+        let next = see("cron:0 9 * * 1-5", "+05:30").unwrap().next;
+        assert_eq!(next.len(), 5);
+        assert!(next.iter().all(|n| n.contains("T03:30:00")), "{next:?}");
+        assert!(next.windows(2).all(|w| t(&w[0]) < t(&w[1])), "{next:?}");
+        assert_eq!(see("once:2000-01-01T00:00:00Z", "UTC").unwrap().next, Vec::<String>::new(), "that is over");
+        assert!(see("cron:61 * * * *", "UTC").is_err() && see("every:9h", "Nowhere/Town").is_err());
+        let every: Vec<_> = see("every:6h", "UTC").unwrap().next.iter().map(|n| t(n)).collect();
+        assert!(every.len() == 5 && every.windows(2).all(|w| w[1] - w[0] == time::Duration::hours(6)), "{every:?}");
     }
 
     #[test]

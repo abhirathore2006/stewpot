@@ -1337,3 +1337,32 @@ async fn a_preview_opens_no_file() {
     h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
     h.collect(&id, None).await;
 }
+
+/// What a list of sessions shows, and what a trace needs, is in the log and in what the service answers.
+#[tokio::test]
+async fn a_session_says_what_it_is_about_and_when_the_model_was_asked() {
+    let mut h = harness(Scripted::new(vec![]));
+    let id = h.create(json!({"allow": [{"id": "mine", "match": "tool", "tool": "core.read"}]})).await;
+    let long = format!("\n  Sort the tins {}\nand more", "x".repeat(500));
+    let events = h.turn(&id, &long, None).await;
+    let made: Vec<ModelCallInfo> = events.iter().filter_map(|e| match &e.kind { EventKind::UsageUpdated { model_call, .. } => model_call.clone(), _ => None }).collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].purpose, made[0].provider.is_empty()), (ModelCallPurpose::Turn, false));
+    assert!(made[0].started <= events.last().unwrap().ts && made[0].started.ends_with('Z'), "{made:?}");
+    let info = h.engine.handle(&h.client, "session/get", json!({"session_id": id})).await.unwrap();
+    let title = info["title"].as_str().unwrap();
+    assert!(title.starts_with("Sort the tins x") && title.chars().count() <= 101 && !title.contains('\n'), "{title}");
+    assert!(info["active_at"].as_str().unwrap() >= info["created_at"].as_str().unwrap());
+    // Rules that a client brought for this session count too, so they are shown.
+    let policy = h.engine.handle(&h.client, "policy/get", json!({"session_id": id})).await.unwrap();
+    assert!(policy["allow"].as_array().unwrap().contains(&json!("mine (Session)")), "{policy}");
+}
+
+/// Logs from before the time of a model call was written are still read.
+#[test]
+fn an_older_log_without_model_calls_is_read() {
+    let usage = json!({"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0});
+    let e: EventKind = serde_json::from_value(json!({"type": "usage.updated", "call": usage, "total": usage})).unwrap();
+    assert!(matches!(&e, EventKind::UsageUpdated { model_call: None, .. }));
+    assert!(serde_json::to_value(&e).unwrap().get("model_call").is_none());
+}

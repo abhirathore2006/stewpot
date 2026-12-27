@@ -1155,6 +1155,10 @@ class _EventUsageUpdatedOptional(TypedDict, total=False):
     #: reviewer or a subagent used, or for providers that do not report cache use.
     cache_broken: bool
 
+    #: The one model call this is about. Absent for what a subagent or an external agent used, and
+    #: in logs written before it was kept.
+    model_call: Optional[ModelCallInfo]
+
 
 class EventUsageUpdated(EventBase, _EventUsageUpdatedOptional):
     """Usage after a model call."""
@@ -2899,6 +2903,34 @@ class ModeSetParams(TypedDict):
     mode: Mode
 
 
+class ModelCallInfo(TypedDict):
+    """Which model was asked, when, and what for."""
+
+    #: Why it was made.
+    purpose: ModelCallPurpose
+
+    #: Provider that was asked last.
+    provider: str
+
+    #: Model that was asked last.
+    model: str
+
+    #: When it started, RFC 3339.
+    started: str
+
+    #: How long it took, with its retries.
+    duration_ms: int
+
+
+# What a model call was for.
+ModelCallPurpose = Literal[
+    "turn",  # The next step of a turn.
+    "compaction",  # Summarising the conversation.
+    "review",  # Judging a tool call in auto mode.
+    "guardrail",  # A question of a guardrail.
+]
+
+
 class _ModelInfoOptional(TypedDict, total=False):
     #: Tokens its context holds, if the provider says it.
     context: Optional[int]
@@ -3682,6 +3714,23 @@ class ScheduleListResult(TypedDict):
     schedules: List[ScheduleInfo]
 
 
+class SchedulePreviewParams(TypedDict):
+    """`schedule/preview` parameters: a time as a schedule has it."""
+
+    #: `once:`, `every:` or `cron:`, as in a schedule.
+    when: str
+
+    #: Time zone, as in a schedule.
+    time_zone: str
+
+
+class SchedulePreviewResult(TypedDict):
+    """`schedule/preview` result."""
+
+    #: The next times, RFC 3339, if it was saved now. At most five; none when it would never run.
+    next: List[str]
+
+
 class ScheduleRef(TypedDict):
     """Parameters naming one schedule."""
 
@@ -3961,6 +4010,9 @@ SessionId = str
 
 
 class _SessionInfoOptional(TypedDict, total=False):
+    #: When its last turn started or ended, RFC 3339.
+    active_at: Optional[str]
+
     #: Agent this session belongs to, if any.
     agent: Optional[str]
 
@@ -3975,6 +4027,9 @@ class _SessionInfoOptional(TypedDict, total=False):
 
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
+
+    #: The first line of the first thing it was asked, cut short. A model or somebody else can have written it.
+    title: Optional[str]
 
     #: Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).
     untrusted: List[UntrustedSource]
@@ -4564,6 +4619,31 @@ class TeamSubagent(_TeamSubagentOptional):
     subagents: List[TeamSubagent]
 
 
+class TelemetryGetResult(TypedDict):
+    """`telemetry/get` result: where telemetry of this Stewpot goes. Only names of hosts: the rest of an
+    address and the headers can hold a key.
+    """
+
+    #: Each receiver. None: nothing is sent.
+    to: List[TelemetryTarget]
+
+
+class TelemetryTarget(TypedDict):
+    """One receiver of telemetry."""
+
+    #: Host, with its port if it has one of its own.
+    host: str
+
+    #: The administrator set it, so the user cannot turn it off.
+    managed: bool
+
+    #: Prompts, answers, and what tools read and write are sent as well.
+    content: bool
+
+    #: What is sent: `traces`, `metrics`, `logs`.
+    signals: List[str]
+
+
 class TimerCancelParams(TypedDict):
     """`timer/cancel` parameters."""
 
@@ -5012,6 +5092,7 @@ METHODS: Dict[str, MethodSpec] = {
     "schedule/delete": MethodSpec("ScheduleRef", "Empty", "manage_schedules"),
     "schedule/list": MethodSpec("Empty", "ScheduleListResult", "read_events"),
     "schedule/pause": MethodSpec("ScheduleRef", "ScheduleInfo", "manage_schedules"),
+    "schedule/preview": MethodSpec("SchedulePreviewParams", "SchedulePreviewResult", "read_events"),
     "schedule/resume": MethodSpec("ScheduleRef", "ScheduleInfo", "manage_schedules"),
     "schedule/run": MethodSpec("ScheduleRef", "SessionInfo", "manage_schedules"),
     "schedule/update": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
@@ -5035,6 +5116,7 @@ METHODS: Dict[str, MethodSpec] = {
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
+    "telemetry/get": MethodSpec("Empty", "TelemetryGetResult", "manage_config"),
     "timer/cancel": MethodSpec("TimerCancelParams", "Empty", "manage_schedules"),
     "timer/list": MethodSpec("SessionRef", "TimerListResult", "read_events"),
     "tool/list": MethodSpec("SessionRef", "ToolListResult", "read_events"),
@@ -5346,6 +5428,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["schedule/preview"], params: SchedulePreviewParams
+    ) -> SchedulePreviewResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["schedule/resume"], params: ScheduleRef
     ) -> ScheduleInfo: ...
 
@@ -5458,6 +5545,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["task/list"], params: SessionRef
     ) -> TaskListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["telemetry/get"], params: Optional[Empty] = None
+    ) -> TelemetryGetResult: ...
 
     @overload
     async def request(

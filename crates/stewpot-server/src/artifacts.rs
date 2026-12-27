@@ -134,6 +134,7 @@ async fn answer(mut stream: TcpStream, engine: Engine) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{download}content-security-policy: {POLICY}\r\n\
          x-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\
+         permissions-policy: camera=(), microphone=(), geolocation=()\r\n\
          cross-origin-resource-policy: same-origin\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
         r.status,
         r.media_type,

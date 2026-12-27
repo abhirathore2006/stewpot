@@ -1448,7 +1448,7 @@ impl ExternalHost for Host {
         };
         // Tokens and cost come apart, so whether the cost is known shows at the end.
         crate::agents::charge(&self.rt, &lock(&self.s.meta).clone(), &u, false);
-        self.s.emit(EventKind::UsageUpdated { call: u, total, cache_broken: false }, self.meta.clone());
+        self.s.emit(EventKind::UsageUpdated { call: u, total, cache_broken: false, model_call: None }, self.meta.clone());
     }
 
     async fn may(&self, ask: ExternalAsk) -> bool {

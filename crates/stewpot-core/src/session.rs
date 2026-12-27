@@ -93,9 +93,27 @@ pub struct SessionMeta {
     /// The external agent that works in it.
     #[serde(default, alias = "outside", skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<stewpot_protocol::ExternalAgentRef>,
+    /// The first line of its first request, for lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// When its last turn started or ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<String>,
 }
 
+/// Longest title of a session, in characters.
+const TITLE: usize = 100;
+
 impl SessionMeta {
+    /// A turn began with these words.
+    pub(crate) fn began(&mut self, text: &str) {
+        self.active_at = Some(crate::ids::now());
+        if self.title.is_none() {
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+            self.title = (!line.is_empty()).then(|| if line.chars().count() > TITLE { line.chars().take(TITLE - 1).chain(['…']).collect() } else { line.into() });
+        }
+    }
+
     /// Load a session's meta.
     pub fn load(store: &dyn Store, id: &SessionId) -> Option<SessionMeta> {
         store::get_json(store, &record_key(id, "meta.json"))
@@ -122,6 +140,8 @@ impl SessionMeta {
             copy: self.copy.as_ref().map(InCopy::for_clients),
             untrusted: self.untrusted.clone(),
             external_agent: self.external_agent.clone(),
+            title: self.title.clone(),
+            active_at: self.active_at.clone(),
         }
     }
 }

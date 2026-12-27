@@ -59,6 +59,35 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Which model was asked, when, and what for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelCallInfo {
+    /// Why it was made.
+    pub purpose: ModelCallPurpose,
+    /// Provider that was asked last.
+    pub provider: String,
+    /// Model that was asked last.
+    pub model: String,
+    /// When it started, RFC 3339.
+    pub started: String,
+    /// How long it took, with its retries.
+    pub duration_ms: u64,
+}
+
+/// What a model call was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCallPurpose {
+    /// The next step of a turn.
+    Turn,
+    /// Summarising the conversation.
+    Compaction,
+    /// Judging a tool call in auto mode.
+    Review,
+    /// A question of a guardrail.
+    Guardrail,
+}
+
 /// Telemetry that the administrator set and the user cannot turn off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ManagedTelemetry {
@@ -304,6 +333,10 @@ pub enum EventKind {
         /// reviewer or a subagent used, or for providers that do not report cache use.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cache_broken: bool,
+        /// The one model call this is about. Absent for what a subagent or an external agent used, and
+        /// in logs written before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_call: Option<ModelCallInfo>,
     },
 
     // ---- Tools ----

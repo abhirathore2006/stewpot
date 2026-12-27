@@ -602,6 +602,7 @@ impl Live<'_> {
             let clock = CallClock::start();
             let time = g.rule.timeout_ms.map_or(QUESTION_TIME, Duration::from_millis);
             let answered = tokio::time::timeout(time, chain.complete(&req, &tx, self.cancel)).await.map_err(|_| format!("the model gave no answer within {} s", time.as_secs_f32()))?;
+            let took = clock.at.elapsed();
             let resp = answered.map_err(|e| format!("the model could not be asked: {}", e.message))?;
             let (provider, model) = chain.asked();
             clock.tell(s, self.meta, |c| ModelCall { purpose: CallPurpose::Guardrail, provider, model, usage: Some(resp.usage), stop_reason: Some(resp.stop_reason), answered_by: Some(&resp.model), ..c });
@@ -613,7 +614,7 @@ impl Live<'_> {
             };
             lock(&s.guard_usage).add(&resp.usage);
             crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
-            s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, self.meta.clone());
+            s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Guardrail, chain.asked(), took)) }, self.meta.clone());
             match (resp.stop_reason, found(&resp.message.text())) {
                 (StopReason::MaxTokens, _) => return Err("the model's answer was cut off".into()),
                 (StopReason::Refusal, _) => return Err("the model declined to judge it".into()),

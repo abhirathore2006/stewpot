@@ -173,6 +173,8 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         replay: None,
         untrusted: vec![],
         external_agent: None,
+        title: None,
+        active_at: None,
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;
@@ -247,7 +249,7 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: Stri
         live.usage.add(&spent);
         live.usage
     };
-    parent.emit(EventKind::UsageUpdated { call: spent, total, cache_broken: false }, meta.clone());
+    parent.emit(EventKind::UsageUpdated { call: spent, total, cache_broken: false, model_call: None }, meta.clone());
     parent.emit(EventKind::SubagentFinished { subagent: c.id.clone(), summary: summary.clone(), ok }, meta);
     let owner = lock(&c.meta).owner.clone();
     let client = crate::extras::system_client(&owner, "subagent", vec![Scope::SendTurns]);
