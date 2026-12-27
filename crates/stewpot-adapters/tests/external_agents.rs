@@ -754,6 +754,21 @@ async fn its_commands_find_build_tools_and_no_sign_ins() {
         }
     };
     let shell = |p: &Place, f: &str| format!("cat {}", p.root.join("home").join(f).display());
+    // A Python on the `PATH` comes with its library, and with nothing else that is there.
+    let toml = "[external_agents.helper]\nSTARTS\nenv = { PATH = \"ROOT/home/py/bin:ROOT/home/other/bin:/usr/bin:/bin\" }\n";
+    let p = place(Setting { sandbox: true, toml: toml.into(), ..Default::default() });
+    let there = ["py/bin/python3", "py/lib/os.py", "py/conf/token", "other/bin/tool", "other/lib/x"];
+    for f in there {
+        let f = p.root.join("home").join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "HERE").unwrap();
+    }
+    let sid = p.create(json!({})).await.unwrap();
+    let reads: Vec<Value> = there.iter().flat_map(|f| [json!({"read": p.root.join("home").join(f)}), json!({"say": "|"})]).collect();
+    p.send(&sid, &task(json!(reads))).await;
+    let end = p.ended(&sid, 1).await;
+    let did: Vec<bool> = said(&end).split('|').map(|s| s.contains("HERE")).collect();
+    assert_eq!(did[..there.len()], [true, true, false, true, false], "{end} {}", errors(&p.log(&sid)));
     // What a command of Stewpot's own can read.
     let p = place(Setting { sandbox: true, model: vec![call("c1", "core.shell", json!({"command": "true"}))], ..Default::default() });
     fill(&p);
@@ -1160,6 +1175,45 @@ async fn it_makes_an_attempt_next_to_a_model() {
     assert_eq!((&a["model"], &a["session"]["external_agent"]["name"], &a["result"]["figures"]["answer"]), (&json!("external/helper"), &json!("helper"), &json!("Done.")), "{now}");
     assert_eq!((&a["result"]["files"][0]["path"], &b["result"]["changed"]), (&json!("agent.log"), &json!(0)), "{now}");
     assert_eq!(b["result"]["figures"]["answer"], "Nothing to do.");
+}
+
+/// OpenCode changes a file itself and then has Stewpot write the same. Nobody else was there.
+#[tokio::test]
+async fn what_it_wrote_twice_is_no_change_by_somebody_else() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    let p = place(Setting { sandbox: true, ..Default::default() });
+    let file = p.root.join("ws/README.md");
+    let sid = p.create(json!({})).await.unwrap();
+    let twice = |text: &str| task(json!([{"write": [file, text]}, {"ask": ["fs/write_text_file", {"path": file, "content": text}]}]));
+    for (n, text) in [(1, "first"), (2, "second")] {
+        p.send(&sid, &twice(text)).await;
+        p.answer(&sid, n, "allow_once").await;
+        p.ended(&sid, n).await;
+        let log = p.log(&sid);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{}", errors(&log));
+        // Before the second turn the user changes it. That is told.
+        let told = all(&log, "workspace.conflict");
+        assert_eq!(told.len(), n - 1, "{told:?}");
+        std::fs::write(&file, "mine").unwrap();
+    }
+}
+
+/// Goose does not answer when it cannot make its folders, and in the sandbox it cannot.
+#[tokio::test]
+async fn a_known_agent_finds_its_folders_at_its_first_start() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    let p = place(Setting { sandbox: true, toml: "[external_agents.goose]\nSTARTS\n".into(), ..Default::default() });
+    let home = p.root.join("home");
+    let made = [".local/share/goose", ".local/state/goose"].map(|d| home.join(d));
+    let sid = p.create(json!({"model": "external/goose"})).await.unwrap();
+    p.send(&sid, &task(json!([{"write": [made[0].join("db"), "x"]}, {"say": "|"}, {"write": [made[1].join("log"), "x"]}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(made[0].join("db").exists() && made[1].join("log").exists(), "{end} {}", errors(&p.log(&sid)));
+    assert!(!home.join(".config").exists(), "its settings are its own business");
 }
 
 /// What an external agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).

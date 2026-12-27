@@ -1,0 +1,2 @@
+# The same lines everywhere: tests compare files, and Git for Windows would change their ends.
+* -text

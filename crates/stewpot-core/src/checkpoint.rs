@@ -9,7 +9,7 @@
 //! A rewind undoes a checkpoint and every later one. It only touches a file that is still as the
 //! agent left it; anything else is a conflict, which it reports and leaves alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -240,6 +240,8 @@ async fn aside<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Opt
 pub(crate) struct Around {
     running: Running,
     before: Arc<Picture>,
+    /// What the session knew of the files then.
+    seen: HashMap<String, State>,
     overlaps: Option<SessionId>,
     meta: EventMeta,
 }
@@ -277,7 +279,7 @@ fn look_before(rt: &Runtime, s: &Session, meta: &EventMeta, what: &str, waits: b
         }
     };
     shared.from(&mut running, &name)?;
-    Ok(Around { running, before, overlaps: shared.other_at_work(&s.id, &family), meta: meta.clone() })
+    Ok(Around { running, before, seen: lock(&s.seen).clone(), overlaps: shared.other_at_work(&s.id, &family), meta: meta.clone() })
 }
 
 /// As [`look_before`], for something that is not a tool call.
@@ -320,7 +322,7 @@ fn look_after(rt: &Runtime, s: &Session, a: Around) -> io::Result<()> {
     let (now, _) = shared.picture(&Root::open(&s.env.workspace)?, &closed(s))?;
     let overlaps = a.overlaps.clone().or_else(|| shared.other_at_work(&s.id, &a.running.mark.family));
     let unsure = overlaps.map(|o| format!("session {} ran a command at the same time, so this may be its change", name(rt, &o)));
-    record(rt, s, &shared, &a.running.mark, &a.before, &now, unsure, &a.meta)?;
+    record(rt, s, &shared, &a.running.mark, (&a.before, &a.seen), &now, unsure, &a.meta)?;
     a.running.done();
     Ok(())
 }
@@ -334,7 +336,7 @@ fn name(rt: &Runtime, id: &SessionId) -> String {
 
 /// Make a checkpoint of what changed between two looks, without what others are known to have done.
 #[allow(clippy::too_many_arguments)]
-fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Picture, now: &Picture, unsure: Option<String>, meta: &EventMeta) -> io::Result<()> {
+fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, (before, known): (&Picture, &HashMap<String, State>), now: &Picture, unsure: Option<String>, meta: &EventMeta) -> io::Result<()> {
     let root = &s.env.workspace;
     let found = before.changes(now);
     if found.is_empty() {
@@ -345,10 +347,13 @@ fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Pict
     for n in notes.iter().filter(|n| !n.family.contains(&s.id)) {
         last.insert(&n.path, n);
     }
-    let seen = lock(&s.seen).clone();
+    let learned = lock(&s.seen).clone();
     let (mut changes, mut not_kept, mut lost) = (vec![], vec![], vec![]);
     for (path, mut was, is) in found {
         let mut unsure = unsure.clone();
+        // What it learned since says nothing about the version from before: an external agent can change a file and
+        // then have Stewpot write the same.
+        let mut seen = known;
         // Someone wrote it down during the call: that part is theirs, or recorded already.
         if let Some(n) = last.get(path.as_str()).filter(|n| n.at_least(mark.started)) {
             if !n.unsure || n.session == s.id {
@@ -356,6 +361,7 @@ fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Pict
                     continue;
                 }
                 was = n.state.clone();
+                seen = &learned;
             } else {
                 unsure.get_or_insert_with(|| format!("session {} ran a command at the same time, so this may be its change", name(rt, &n.session)));
             }
@@ -429,7 +435,7 @@ fn who(rt: &Runtime, other: Option<&SessionId>) -> String {
 
 /// Get ready for an approved call: hold the files it names, stop it when someone else changed them
 /// since this session saw them, and keep what it is about to change. An error is for the model.
-pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, effect: Effect) -> Result<Guard, String> {
+pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &ToolSpec, input: &serde_json::Value, plan: &CallPlan, effect: Effect) -> Result<Guard, String> {
     let builtin = spec.kind == ToolKind::Builtin;
     let waits = builtin && matches!(spec.name.as_str(), "core.agent" | "core.team" | "core.answer");
     // Servers and clients say themselves whether a tool only reads.
@@ -438,9 +444,11 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     if plan.writes.is_empty() && !open && !reads {
         return Ok(Guard::default());
     }
+    // An external agent often has the file changed already when it hands over the same content. That loses nothing.
+    let same = input["content"].as_str().filter(|_| spec.name == crate::external_agents::WRITE).map(|c| crate::ids::sha256_hex(c.as_bytes()));
     let (rt, s, meta, spec, plan) = (rt.clone(), s.clone(), meta.clone(), spec.clone(), plan.clone());
     let (s2, meta2) = (s.clone(), meta.clone());
-    let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, open, waits, reads)).await;
+    let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, same, open, waits, reads)).await;
     done.unwrap_or_else(|| {
         failed(&s2, &meta2, &io::Error::other("an internal error"));
         Ok(Guard::default())
@@ -448,7 +456,7 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
 }
 
 #[allow(clippy::too_many_arguments)]
-fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, open: bool, waits: bool, reads: bool) -> Result<Guard, String> {
+fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, same: Option<String>, open: bool, waits: bool, reads: bool) -> Result<Guard, String> {
     let ws = &s.env.workspace;
     let mut g = Guard::default();
     let opened = Root::open(ws).and_then(|r| Ok((r, rt.shared(ws)?)));
@@ -474,7 +482,8 @@ fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan
     g.writes = writes.iter().filter_map(|p| relative(ws, p)).collect();
     let mut not_kept: Vec<LeftOut> = writes
         .iter()
-        .filter(|p| relative(ws, p).is_none() && !p.starts_with("/dev"))
+        // The folder itself is only where something runs.
+        .filter(|p| relative(ws, p).is_none() && **p != ws && !p.starts_with("/dev"))
         .map(|p| LeftOut { path: crate::paths::to_policy_path(p), why: "outside the project folder".into() })
         .collect();
     if !g.writes.is_empty() {
@@ -495,7 +504,8 @@ fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan
                 // An edit quotes what it replaces, so it knows the file. Anything else is told.
                 None => other.is_some() && spec.name != "core.edit" && now != State::Absent,
             };
-            if changed {
+            let same = matches!(&now, State::File { hash, .. } if same.as_ref() == Some(hash));
+            if changed && !same {
                 // Told once; whoever then goes on does so knowingly.
                 lock(&s.seen).insert(p.clone(), now);
                 let why = format!("{} changed it since you last looked. Nothing was written. Read it again with core.read, then decide.", who(rt, other.as_ref()));
@@ -664,7 +674,7 @@ pub(crate) async fn recover(rt: &Arc<Runtime>, s: &Arc<Session>) {
             let Some(before) = picture else { continue };
             let why = Some("Stewpot stopped while a command ran, so nobody saw who changed this".to_string());
             let now = Root::open(&s.env.workspace).and_then(|r| shared.picture(&r, &closed(&s)));
-            let done = now.and_then(|(now, _)| record(&rt, &s, &shared, &mark, &before, &now, why, &EventMeta::default()));
+            let done = now.and_then(|(now, _)| record(&rt, &s, &shared, &mark, (&before, &HashMap::new()), &now, why, &EventMeta::default()));
             if let Err(e) = done {
                 failed(&s, &EventMeta::default(), &e);
             }

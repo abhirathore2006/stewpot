@@ -79,7 +79,7 @@ const MAX_FILE: usize = 10 * 1024 * 1024;
 
 pub(crate) const PERMISSION: &str = "external.permission";
 const READ: &str = "external.read";
-const WRITE: &str = "external.write";
+pub(crate) const WRITE: &str = "external.write";
 /// What a program says it did by itself. Nobody was asked, and nothing checks it.
 const REPORTED: &str = "external.reported";
 /// Words that leave for a remote agent.
@@ -315,7 +315,7 @@ const KNOWN: &[Known] = &[
         write: &["~/.local/share/opencode", "~/.local/state/opencode"],
         read: &["~/.config/opencode"],
         loopback: true,
-        note: "Speaks to its own service over the loopback network, which the sandbox of macOS closes: there it needs sandbox.network = [\"*\"], or sandbox.off = true. Name the host of its model provider in sandbox.network.",
+        note: "Start it once by itself, or it stops when it cannot write a .gitignore into its settings folder. Speaks to its own service over the loopback network, which the sandbox of macOS closes: there it needs sandbox.network = [\"*\"], or sandbox.off = true. Name the host of its model provider in sandbox.network.",
         ..NONE
     },
     Known {
@@ -1907,6 +1907,13 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     }
     // No grant opens these: the names do not start as those of the defaults do.
     deny.extend(a.known.closed.iter().enumerate().map(|(i, p)| under(format!("external.closed{i}"), &at_home(p, home))));
+    // On its first start it could not make these itself: Goose then never answers.
+    for w in a.known.write.iter().filter(|w| !a.is_off() && w.starts_with("~/.local/")) {
+        let folder = at_home(w, home);
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            tracing::warn!("{} could not be made: {e}", folder.display());
+        }
+    }
     let ws = s.env.workspace.display().to_string();
     if changes { &mut grant.write } else { &mut grant.read }.push(ws.clone());
 
