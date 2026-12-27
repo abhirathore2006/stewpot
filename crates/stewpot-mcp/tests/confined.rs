@@ -71,7 +71,7 @@ impl Place {
 
     fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
         let env = PlanEnv { workspace: self.root.join("ws"), scratch: self.root.join("scratch"), home: self.root.join("home") };
-        Loader { data_dir: &self.root.join("data"), system_path: None, env: &env }.load(sources)
+        Loader { data_dir: &self.root.join("data"), admin: &Default::default(), env: &env }.load(sources)
     }
 
     fn run_of(&self, cfg: &LoadedConfig, s: &Loaded) -> stewpot_core::confine::ServerRun {

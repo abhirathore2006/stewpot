@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use stewpot_core::denied::{ClosedPattern, Denied};
@@ -27,7 +29,7 @@ impl Default for Budget {
 }
 
 /// What a search found.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Found {
     /// Files and folders that match, and whether they are closed for writing only. What lies in a
     /// folder that is closed altogether is not listed.
@@ -58,7 +60,7 @@ pub(crate) fn find(denied: &Denied, roots: &[PathBuf], skip: &[&str], budget: Bu
         }
     }
     let end = Instant::now() + budget.time;
-    let mut left = budget.entries;
+    let left = AtomicIsize::new(isize::try_from(budget.entries).unwrap_or(isize::MAX));
     for (start, patterns) in starts {
         // A root can lie in a folder that matches, and is a match then.
         if let Some(only_writing) = closed(&patterns, &start, ClosedPattern::covers) {
@@ -67,45 +69,121 @@ pub(crate) fn find(denied: &Denied, roots: &[PathBuf], skip: &[&str], budget: Bu
                 continue;
             }
         }
-        let mut stack = vec![start];
-        while let Some(dir) = stack.pop() {
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(e) => e,
-                Err(e) => {
-                    // A command could make a folder of the user readable again.
-                    if e.kind() == std::io::ErrorKind::PermissionDenied && is_own(&dir) {
-                        found.unfinished = Some(patterns[0].glob.clone());
-                    }
-                    continue;
-                }
-            };
-            for e in entries.flatten() {
-                if left == 0 || left.is_multiple_of(1024) && Instant::now() > end {
-                    found.unfinished = Some(patterns[0].glob.clone());
-                    return Ok(found);
-                }
-                left -= 1;
-                let Ok(kind) = e.file_type() else { continue };
-                if kind.is_symlink() {
-                    continue;
-                }
-                let path = e.path();
-                if kind.is_dir() && skip.iter().any(|s| path == Path::new(s)) {
-                    continue;
-                }
-                let how = closed(&patterns, &path, ClosedPattern::fits);
-                if let Some(only_writing) = how {
-                    // Of two patterns, the one that closes more.
-                    let now = found.matches.entry(path.clone()).or_insert(only_writing);
-                    *now &= only_writing;
-                }
-                if kind.is_dir() && how != Some(false) {
-                    stack.push(path);
-                }
+        let walk = Walk { patterns: &patterns, skip, end, left: &left, todo: Mutex::new((vec![start], 0)), more: Condvar::new(), stop: AtomicBool::new(false) };
+        // Most of the time goes into asking the system for names, which it answers side by side.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let parts: Vec<Found> = std::thread::scope(|s| {
+            // A thread that cannot be started is one less. The first is this one.
+            let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, || walk.work()).ok()).collect();
+            let mine = walk.work();
+            let lost = Found { unfinished: Some(patterns[0].glob.clone()), ..Default::default() };
+            others.into_iter().map(|t| t.join().unwrap_or_else(|_| lost.clone())).chain([mine]).collect()
+        });
+        for part in parts {
+            for (path, only_writing) in part.matches {
+                // Of two patterns, the one that closes more.
+                *found.matches.entry(path).or_insert(only_writing) &= only_writing;
             }
+            found.unfinished = found.unfinished.or(part.unfinished);
+        }
+        if left.load(Ordering::Relaxed) <= 0 || Instant::now() > end && found.unfinished.is_some() {
+            break;
         }
     }
     Ok(found)
+}
+
+/// One walk that several threads make together.
+struct Walk<'a> {
+    patterns: &'a [&'a ClosedPattern],
+    skip: &'a [&'a str],
+    end: Instant,
+    left: &'a AtomicIsize,
+    /// Folders still to look through, and how many threads look through one now and may add more.
+    todo: Mutex<(Vec<PathBuf>, usize)>,
+    more: Condvar,
+    stop: AtomicBool,
+}
+
+impl Walk<'_> {
+    fn next(&self) -> Option<PathBuf> {
+        let mut todo = self.todo.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(dir) = todo.0.pop() {
+                todo.1 += 1;
+                return Some(dir);
+            }
+            if todo.1 == 0 {
+                return None;
+            }
+            todo = self.more.wait(todo).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn done(&self, below: Vec<PathBuf>) {
+        let mut todo = self.todo.lock().unwrap_or_else(PoisonError::into_inner);
+        todo.1 -= 1;
+        todo.0.extend(below);
+        self.more.notify_all();
+    }
+
+    fn work(&self) -> Found {
+        /// Whatever happens to this thread, the others do not wait for it.
+        struct Busy<'a, 'b>(&'a Walk<'b>, Vec<PathBuf>);
+        impl Drop for Busy<'_, '_> {
+            fn drop(&mut self) {
+                self.0.done(std::mem::take(&mut self.1));
+            }
+        }
+        let mut found = Found::default();
+        while let Some(dir) = self.next() {
+            let mut busy = Busy(self, vec![]);
+            if !self.look(&dir, &mut found, &mut busy.1) {
+                found.unfinished = Some(self.patterns[0].glob.clone());
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        found
+    }
+
+    /// Look through one folder. False when there is no time or budget left.
+    fn look(&self, dir: &Path, found: &mut Found, below: &mut Vec<PathBuf>) -> bool {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                // A command could make a folder of the user readable again.
+                if e.kind() == std::io::ErrorKind::PermissionDenied && is_own(dir) {
+                    found.unfinished = Some(self.patterns[0].glob.clone());
+                }
+                return true;
+            }
+        };
+        for (n, e) in entries.flatten().enumerate() {
+            // Several threads take from it, so it can go a little below zero.
+            if self.left.fetch_sub(1, Ordering::Relaxed) <= 0 || n.is_multiple_of(256) && Instant::now() > self.end {
+                return false;
+            }
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = e.path();
+            if kind.is_dir() && self.skip.iter().any(|s| path == Path::new(s)) {
+                continue;
+            }
+            let how = closed(self.patterns, &path, ClosedPattern::fits);
+            if kind.is_dir() && how != Some(false) {
+                below.push(path.clone());
+            }
+            if let Some(only_writing) = how {
+                found.matches.insert(path, only_writing);
+            }
+        }
+        true
+    }
 }
 
 /// Whether a pattern closes `path`, and then whether only for writing.
@@ -174,5 +252,41 @@ mod tests {
         let readable = std::fs::read_dir(at.join("a/b")).is_ok();
         shut(0o755);
         assert!(readable || hidden.unfinished.is_some(), "a command could open that folder again");
+    }
+
+    /// Several threads share the walk. None of them may stop while another can still add folders.
+    #[test]
+    fn many_folders_are_all_looked_through() {
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        let mut want = std::collections::BTreeSet::new();
+        for i in 0..40 {
+            // One long chain, and many short ones.
+            let dir = if i == 0 { at.join("d/".repeat(60)) } else { at.join(format!("p{i}/q/r")) };
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in ["k.pem", "other"] {
+                std::fs::write(dir.join(name), "").unwrap();
+            }
+            want.insert(dir.join("k.pem").components().collect::<PathBuf>());
+        }
+        let d = denied(&[("*.pem", false)], &at);
+        for _ in 0..200 {
+            let f = find(&d, std::slice::from_ref(&at), &[], Budget::default()).unwrap();
+            assert_eq!((f.matches.into_keys().collect::<std::collections::BTreeSet<_>>(), f.unfinished), (want.clone(), None));
+        }
+    }
+
+    /// For measuring by hand, in a release build, with a folder in `STEWPOT_MEASURE`:
+    /// `cargo test --release -p stewpot-sandbox --lib -- --ignored --nocapture how_long`
+    #[test]
+    #[ignore = "a measurement, and it needs a large folder"]
+    fn how_long_a_search_takes() {
+        let at = std::fs::canonicalize(std::env::var("STEWPOT_MEASURE").unwrap()).unwrap();
+        let d = denied(&[("*.pem", false), ("*/.env", false), ("*secret*", false)], &at);
+        for _ in 0..5 {
+            let from = Instant::now();
+            let f = find(&d, std::slice::from_ref(&at), &[], Budget { entries: usize::MAX, time: Duration::from_secs(60) }).unwrap();
+            println!("{:?}, {} matches", from.elapsed(), f.matches.len());
+        }
     }
 }

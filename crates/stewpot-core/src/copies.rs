@@ -947,7 +947,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
     let mut out = Prepared { rt: rt.clone(), id: None };
     if let Some(place) = &m.copy {
         let (rt2, m2) = (rt.clone(), m.clone());
-        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &m2.params.deny)).await?;
+        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &m2.params.deny)).await??;
         let e = enter(rt, m, place, rules).await?;
         out.id = e.new.then(|| place.id.clone());
     }
@@ -955,18 +955,28 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
 }
 
 /// The deny rules of a session in the project itself.
-fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Vec<policy::Rule> {
+fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
+    let admin = rt.admin()?;
     let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
-    let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
-    crate::session::deny_rules(rt, &loader.load(sources), deny, &env)
+    let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
+    let cfg = loader.load(sources);
+    match &cfg.broken {
+        Some(why) => Err(why.clone()),
+        None => Ok(crate::session::deny_rules(rt, &cfg, deny, &env)),
+    }
 }
 
-fn rules_of(rt: &Runtime, r: &Record) -> Vec<policy::Rule> {
-    rules(rules_for_project(rt, &r.project, &r.config_sources, &r.deny), &r.place, Path::new(&r.project))
+fn rules_of(rt: &Runtime, r: &Record) -> io::Result<Vec<policy::Rule>> {
+    let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.deny).map_err(io::Error::other)?;
+    Ok(rules(of_project, &r.place, Path::new(&r.project)))
+}
+
+fn compared(rt: &Runtime, r: &Record) -> io::Result<Compared> {
+    rt.copies.compare(r, &rules_of(rt, r)?)
 }
 
 fn info(rt: &Runtime, r: &Record) -> CopyInfo {
-    describe(r, &rt.copies.compare(r, &rules_of(rt, r)))
+    describe(r, &compared(rt, r))
 }
 
 fn describe(r: &Record, now: &io::Result<Compared>) -> CopyInfo {
@@ -992,7 +1002,7 @@ fn tidy(rt: &Runtime, id: &str, patience: Duration) -> bool {
     let c = &rt.copies;
     let Ok(Some(_alone)) = c.hold(id, true, patience) else { return false };
     let Ok(Some(r)) = c.record(id) else { return false };
-    if !r.ready || c.made_from(&r) || c.compare(&r, &rules_of(rt, &r)).map_or(true, |n| n.unmerged()) {
+    if !r.ready || c.made_from(&r) || compared(rt, &r).map_or(true, |n| n.unmerged()) {
         return false;
     }
     c.remove(r).inspect_err(|e| tracing::error!("could not remove {id}: {e}")).is_ok()
@@ -1042,7 +1052,7 @@ pub(crate) async fn report(rt: &Arc<Runtime>, place: &InCopy) -> String {
             return "It worked in its own copy of the project and changed no files.".to_string();
         }
         let Ok(Some(r)) = rt.copies.record(&id) else { return "Its copy of the project is gone.".into() };
-        match rt.copies.compare(&r, &rules_of(&rt, &r)) {
+        match compared(&rt, &r) {
             Ok(c) => {
                 let commits = if c.commits { " It made commits there; only files can be brought back." } else { "" };
                 format!(
@@ -1134,7 +1144,7 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
     let r = visible(rt, client, id)?;
     let rt = rt.clone();
     let done = aside(move || {
-        let now = rt.copies.compare(&r, &rules_of(&rt, &r));
+        let now = compared(&rt, &r);
         let copy = describe(&r, &now);
         let now = now?;
         let items = Wanted { files, overwrite: vec![] }.pick(now.items, r.source())?;
@@ -1182,7 +1192,7 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
     let rt = rt.clone();
     let done = aside(move || -> io::Result<CopyApplyResult> {
         let want = Wanted { files: p.files, overwrite: p.overwrite };
-        let rules = rules_of(&rt, &r);
+        let rules = rules_of(&rt, &r)?;
         let mask = rt.mask();
         let now = rt.copies.compare(&r, &rules)?;
         let items = want.pick(now.items, r.source())?;
@@ -1243,7 +1253,7 @@ fn may_go(rt: &Runtime, r: &Record, unmerged: bool) -> io::Result<bool> {
     if rt.copies.made_from(r) {
         return Err(say("a subagent has a copy of this copy; bring its changes back or discard it first"));
     }
-    match refusal(&rt.copies.compare(r, &rules_of(rt, r))) {
+    match refusal(&compared(rt, r)) {
         Some(why) if !unmerged => Err(say(why)),
         why => Ok(why.is_some()),
     }
@@ -1357,7 +1367,7 @@ impl Tool for CopyTool {
             }
             "take" => {
                 let (rt, r) = self.one(input, env)?;
-                let items = wanted(input).pick(rt.copies.compare(&r, &rules_of(&rt, &r)).map_err(bad)?.items, r.source()).map_err(bad)?;
+                let items = wanted(input).pick(compared(&rt, &r).map_err(bad)?.items, r.source()).map_err(bad)?;
                 let (keep, take): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.conflict.is_some());
                 let left = if keep.is_empty() { String::new() } else { format!(" {}", names("Left as they are", &keep)) };
                 Ok(CallPlan {
@@ -1407,7 +1417,7 @@ impl Tool for CopyTool {
         let want = wanted(&input);
         let unmerged = input["unmerged"] == true;
         let done = aside(move || -> io::Result<ToolResult> {
-            let rules = rules_of(&rt, &r);
+            let rules = rules_of(&rt, &r)?;
             match act.as_str() {
                 "diff" => {
                     let now = rt.copies.compare(&r, &rules)?;

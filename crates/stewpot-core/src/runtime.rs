@@ -110,6 +110,7 @@ impl Runtime {
             calls: Default::default(),
             mask_key,
         });
+        crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
         let weak = Arc::downgrade(&rt);
@@ -138,13 +139,9 @@ impl Runtime {
         }
     }
 
-    /// The system config file, if any.
-    pub fn system_config_path(&self) -> Option<PathBuf> {
-        if cfg!(unix) {
-            Some(PathBuf::from("/etc/stewpot/config.toml"))
-        } else {
-            std::env::var_os("PROGRAMDATA").map(|p| PathBuf::from(p).join("stewpot").join("config.toml"))
-        }
+    /// What the administrator decided, as the file is now. An error means that no session may start.
+    pub fn admin(&self) -> Result<crate::admin::Admin, String> {
+        self.cfg.admin.read()
     }
 
     /// A live session.
@@ -187,12 +184,20 @@ impl Runtime {
         let at = workspace.map_or_else(|| self.cfg.data_dir.clone(), |w| crate::paths::normalize(std::path::Path::new(w)));
         let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), home: self.cfg.home.clone() };
         let sources = [vec![ConfigSource::User], workspace.map(|_| ConfigSource::Project).into_iter().collect()].concat();
-        crate::config::Loader { data_dir: &self.cfg.data_dir, system_path: self.system_config_path(), env: &env }.load(&sources)
+        let (admin, broken) = self.admin().map_or_else(|why| (Default::default(), Some(why)), |a| (a, None));
+        let mut cfg = crate::config::Loader { data_dir: &self.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
+        cfg.broken = broken.or(cfg.broken);
+        cfg
     }
 
     /// Masking for what is shown outside a session.
     pub(crate) fn mask(&self) -> crate::masking::Masker {
-        crate::masking::Masker::new(self.cfg.secrets.clone(), self.config_for(None).masking, self.mask_key)
+        let mut cfg = self.config_for(None);
+        if cfg.broken.is_some() || cfg.unsafe_config.is_some() {
+            // What it should be is not known, so it is no less than without any file.
+            cfg.masking.join(&Default::default());
+        }
+        crate::masking::Masker::new(self.cfg.secrets.clone(), cfg.masking, self.mask_key)
     }
 
     /// The provider chain for a model and its fallbacks (MDL-3).

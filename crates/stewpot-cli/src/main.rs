@@ -6,6 +6,7 @@ mod agents;
 mod approvals;
 mod artifacts;
 mod backup;
+mod config;
 mod connect;
 mod credentials;
 mod eval;
@@ -178,6 +179,11 @@ enum Cmd {
     Webhook {
         #[command(subcommand)]
         cmd: webhook::WebhookCmd,
+    },
+    /// See which settings count and where they come from, and check a file for mistakes.
+    Config {
+        #[command(subcommand)]
+        cmd: config::ConfigCmd,
     },
     /// Keep keys that agents' commands can use without ever having them.
     Credentials {
@@ -748,6 +754,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Explain { tool, input, mode, workspace } => run::explain(&common, tool, input, mode, workspace).await,
+        Cmd::Config { cmd } => config::main(&common, cmd),
         Cmd::Token { cmd } => token(&common, cmd),
         Cmd::Plugin { cmd } => plugin(&common, cmd),
         Cmd::Acp { mode, model, offer_model, allow_delete, acknowledge_no_sandbox } => {
