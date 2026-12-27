@@ -28,8 +28,8 @@ code and its tests on 27 December 2026.
 | [Settings](#settings) | 9 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
-| [Network control](#network-control) | 0 | 0 | 1 | 4 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 6 | 0 | 4 | 2 |
+| [Network control](#network-control) | 5 | 0 | 0 | 0 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 403** | **258** | **15** | **91** | **39** |
+| **All 403** | **267** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -59,7 +59,6 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
-| 2 | **No common control of the network for an organisation:** one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), and denied files that appear while a command runs on Linux (POL-5).
 
@@ -461,7 +460,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
 | ADP-11 | Built | `outside-agents::a_leader_uses_it_like_any_subagent`, `outside-agents::it_can_be_a_member_of_a_team`, `outside-agents::both_sides_keep_to_the_schema`. With a made-up agent only: none of the named ones has been run |
-| ADP-12 | Built | `outside-agents::what_it_asks_for_goes_through_the_rules`, `outside-agents::the_sandbox_holds_what_it_does_by_itself`, `outside-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
+| ADP-12 | Built | `outside-agents::what_it_asks_for_goes_through_the_rules`, `outside-agents::the_sandbox_holds_what_it_does_by_itself`, `outside-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `outside-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
 | ADP-13 | Built | `outside-agents::only_the_user_and_the_administrator_name_agents`, `outside-config::the_administrators_word_stands` |
 | ADP-14 | Built | `outside-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `outside-agents::it_gets_nothing_of_ours`, `outside-config::entries_that_need_a_key_take_nothing_else` |
 
@@ -512,11 +511,11 @@ What each asks for: [requirements.md](requirements.md#network-control).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| NET-1 | Missing | There is a list of allowed hosts, and every user can add to it |
-| NET-2 | Partial | The policy checks blocked hosts when a call names them: `pattern::hosts`. Commands in the sandbox cannot reach them either: `denied::a_denied_host_is_out_of_reach_however_it_is_asked_for`. Stewpot's own connections are not covered |
-| NET-3 | Missing |  |
-| NET-4 | Missing |  |
-| NET-5 | Missing | `stewpot explain` does this for calls, not for addresses |
+| NET-1 | Built | `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule`, `reach::files_that_cannot_be_used_close_the_network` |
+| NET-2 | Built | `network::only_named_hosts_are_open_in_every_spelling`, `network::a_block_wins_and_an_address_is_no_way_around`, `network::nobody_can_add_to_the_list_of_another`, `network::a_name_says_whether_it_is_enough`, `network::an_entry_that_would_never_fit_is_an_error`; `net-reach::names_addresses_and_redirects_are_judged`; `proxy::the_administrators_lists_hold_for_commands_and_name_their_rule` |
+| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `unconfined::without_a_sandbox_no_program_starts_past_the_administrators_lists`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`; outside agents: `outside-limits::the_administrators_word_holds_for_outside_agents`. The desktop app's window and programs with an SDK are not covered |
+| NET-4 | Built | `admin::only_approved_models_and_servers_are_used`, `reach::only_what_is_approved_is_used`, `reach::an_approval_covers_no_server_that_starts_something_else`, `admin::an_approved_server_is_not_looked_up_in_the_project`; outside agents: `outside-limits::the_administrators_word_holds_for_outside_agents` |
+| NET-5 | Built | `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule` |
 
 ## Telemetry, audit and replay
 
@@ -524,7 +523,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| TEL-1 | Partial | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. No logs |
+| TEL-1 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`, `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content` |
 | TEL-2 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
 | TEL-3 | Built | `cli::telemetry_goes_where_the_user_says_and_without_content`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | TEL-4 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
@@ -533,9 +532,9 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
 | TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets and recognised ones are taken out when the log is written; there is no step for it at export, and logs have no retention period |
-| TEL-10 | Partial | Each user can send to an address of their own: `cli::telemetry_goes_where_the_user_says_and_without_content`. The administrator cannot set one |
-| TEL-11 | Missing |  |
-| TEL-12 | Missing | Traces and metrics are sent, as JSON |
+| TEL-10 | Built | `admin::the_administrators_telemetry_cannot_be_changed_and_people_are_told`, `cli::telemetry_goes_where_the_user_says_and_without_content` |
+| TEL-11 | Built | `admin::the_administrator_can_forbid_telemetry_addresses_and_content` |
+| TEL-12 | Built | `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`, `protobuf::requests_are_what_the_official_definitions_say`. Installing a plugin and approving a hook are not in the trail (TEL-5) |
 
 ## Stability
 
@@ -745,6 +744,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | memory | [crates/stewpot-core/src/memory.rs](../crates/stewpot-core/src/memory.rs) |
 | plugins | [crates/stewpot-core/src/plugins.rs](../crates/stewpot-core/src/plugins.rs) |
 | provider | [crates/stewpot-core/src/provider.rs](../crates/stewpot-core/src/provider.rs) |
+| reach | [crates/stewpot-core/src/reach.rs](../crates/stewpot-core/src/reach.rs) |
+| net-reach | [crates/stewpot-net/tests/reach.rs](../crates/stewpot-net/tests/reach.rs) |
+| network | [crates/stewpot-policy/src/network.rs](../crates/stewpot-policy/src/network.rs) |
 | reviewer | [crates/stewpot-core/src/reviewer.rs](../crates/stewpot-core/src/reviewer.rs) |
 | sandbox | [crates/stewpot-core/src/sandbox.rs](../crates/stewpot-core/src/sandbox.rs) |
 | command-limits | [crates/stewpot-core/src/limits.rs](../crates/stewpot-core/src/limits.rs) |
@@ -789,14 +791,17 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web | [crates/stewpot-server/tests/web.rs](../crates/stewpot-server/tests/web.rs) |
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
+| protobuf | [crates/stewpot-server/src/protobuf.rs](../crates/stewpot-server/src/protobuf.rs) |
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
 | a2a-client | [crates/stewpot-adapters/tests/a2a_client.rs](../crates/stewpot-adapters/tests/a2a_client.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | outside-agents | [crates/stewpot-adapters/tests/outside_agents.rs](../crates/stewpot-adapters/tests/outside_agents.rs) |
+| outside-limits | [crates/stewpot-adapters/tests/outside_limits.rs](../crates/stewpot-adapters/tests/outside_limits.rs) |
 | mcp-server | [crates/stewpot-adapters/tests/mcp_server.rs](../crates/stewpot-adapters/tests/mcp_server.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | admin | [crates/stewpot-cli/tests/admin.rs](../crates/stewpot-cli/tests/admin.rs) |
+| unconfined | [crates/stewpot-cli/tests/unconfined.rs](../crates/stewpot-cli/tests/unconfined.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |
 | cli-storage | [crates/stewpot-cli/tests/storage.rs](../crates/stewpot-cli/tests/storage.rs) |
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |

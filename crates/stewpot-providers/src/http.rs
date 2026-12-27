@@ -17,10 +17,9 @@ const MAX_PENDING_LINE: usize = 16 * 1024 * 1024;
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) fn build_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    // Making one fails only when the system has no safe source of randomness or the like. A client
+    // that asks nobody whether it may connect is no way out of that.
+    stewpot_net::follow(reqwest::Client::builder().connect_timeout(Duration::from_secs(30))).build().expect("an HTTP client")
 }
 
 /// Replace every occurrence of `secret` in `s`.
@@ -47,6 +46,14 @@ fn truncate(s: &str) -> String {
 pub(crate) fn network_error(e: reqwest::Error) -> ProviderError {
     let kind = if e.is_builder() { ProviderErrorKind::InvalidRequest } else { ProviderErrorKind::Transient };
     ProviderError::new(kind, format!("network error: {}", e.without_url()))
+}
+
+/// Send it, if the host may be reached.
+pub(crate) async fn reach(req: reqwest::RequestBuilder) -> Result<reqwest::Response, ProviderError> {
+    stewpot_net::send(req).await.map_err(|e| match e {
+        stewpot_net::Failed::Refused(r) => ProviderError::new(ProviderErrorKind::Other, r.why),
+        stewpot_net::Failed::Http(e) => network_error(e),
+    })
 }
 
 /// Parse a `retry-after` header given in seconds (integer or decimal).
@@ -137,7 +144,7 @@ pub(crate) async fn send(
     req: reqwest::RequestBuilder,
     secret: Option<&str>,
 ) -> Result<reqwest::Response, ProviderError> {
-    let resp = req.send().await.map_err(network_error)?;
+    let resp = reach(req).await?;
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);

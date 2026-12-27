@@ -60,7 +60,10 @@ struct Client {
 
 impl Client {
     fn new(c: &Computer) -> Self {
-        let mut child = c.cmd().args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        Client::start(&mut c.cmd())
+    }
+    fn start(cmd: &mut Command) -> Self {
+        let mut child = cmd.args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut c = Client { child, lines, id: 0 };
         c.call("initialize", json!({"protocol_version": "0.1", "client": {"name": "test", "version": "0"}})).unwrap();
@@ -356,7 +359,7 @@ fn no_other_way_gets_around_a_lock() {
     let files = [
         "compaction_model", "review_all", "fallback_models", "hooks", "agents", "outside_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notices.kinds",
+        "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
@@ -407,4 +410,286 @@ fn no_other_way_gets_around_a_lock() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_address_is_judged_by_the_lists_and_the_answer_names_the_rule() {
+    let c = Computer::new("[network]\nonly = [\"*.corp.example\", \"localhost\"]\nblock = [\"secret.corp.example\"]\n");
+    for (address, rule) in [
+        ("https://evil.example/x", "network.only"),
+        ("https://SECRET.corp.example.:8443/", "network.block secret.corp.example"),
+        ("https://corp.example@evil.example/", "network.only"),
+        ("192.0.2.1", "network.only"),
+        ("[2001:db8::1]:443", "network.only"),
+    ] {
+        let (ok, text) = c.say(&["network", "check", address]);
+        assert!(!ok && text.contains(&format!("[{rule}]")) && text.contains("administrator"), "{address}: {text}");
+    }
+    assert!(c.say(&["network", "check", "http://127.0.0.1:4318"]).0);
+    // Your own list can only take away.
+    c.user("[network]\nonly = [\"evil.example\", \"127.0.0.1\"]\nblock = [\"127.0.0.1\"]\n");
+    let (ok, text) = c.say(&["network", "check", "evil.example"]);
+    assert!(!ok && text.contains("administrator"), "{text}");
+    let (ok, text) = c.say(&["network", "check", "127.0.0.1"]);
+    assert!(!ok && text.contains("your setting"), "{text}");
+    let (_, text) = c.say(&["network", "show"]);
+    assert!(text.contains("secret.corp.example") && text.contains("evil.example"), "{text}");
+    // What is set up and would stop working is said before and after the file is in place.
+    let draft = c.at("draft.toml");
+    std::fs::write(&draft, "[network]\nonly = [\"*.corp.example\"]\n").unwrap();
+    for args in [&["config", "check", draft.to_str().unwrap()][..], &["config", "check"]] {
+        let o = c.cmd().args(args).env("OPENAI_BASE_URL", "https://models.example/v1").output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && text.contains("cannot be reached: models.example"), "{text}");
+    }
+    // A file that cannot be used is no missing one.
+    c.admin("[network]\nonly = 5\n");
+    let (ok, text) = c.say(&["network", "check", "a.corp.example"]);
+    assert!(!ok && text.contains("config.toml"), "{text}");
+}
+
+/// Every connection that Stewpot itself makes goes to an address that is closed, and none arrives.
+#[test]
+fn nothing_that_stewpot_connects_to_gets_around_a_block() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    door.set_nonblocking(true).unwrap();
+    let port = door.local_addr().unwrap().port();
+    let at = format!("http://127.0.0.1:{port}");
+    let c = Computer::new("[network]\nblock = [\"localhost\", \"evil.test\"]\n");
+    let quiet = |what: &str| assert!(door.accept().is_err(), "{what} connected");
+    let refused = |what: &str, text: &str| assert!(text.contains("network.block"), "{what}: {text}");
+
+    // A model provider. This program is not given the fake one.
+    let mut run = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    run.env("STEWPOT_TEST_ADMIN_FILE", c.at("etc/stewpot/config.toml")).env("OPENAI_BASE_URL", format!("{at}/v1")).env("OPENAI_API_KEY", "none").env_remove("ANTHROPIC_API_KEY").env_remove("STEWPOT_MODEL");
+    let o = run.current_dir(c.at("ws")).stdin(Stdio::null()).arg("--data-dir").arg(c.at("data")).args(["run", "hello"]).output().unwrap();
+    quiet("a model provider");
+    refused("a model provider", &(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)));
+
+    let (ok, text) = c.say(&["telemetry", "send-to", &at, "--allow-internal"]);
+    assert!(!ok);
+    quiet("telemetry");
+    refused("telemetry", &text);
+    let (ok, text) = c.say(&["notices", "send-to", &at, "--allow-internal"]);
+    assert!(!ok);
+    quiet("a webhook");
+    refused("a webhook", &text);
+
+    // The bucket and the database of the user, each as the place of the sessions.
+    for (what, place) in [
+        ("s3", format!("[storage.s3]\nurl = \"{at}\"\nbucket = \"b\"\n[storage]\nlarge = \"s3\"")),
+        ("postgres", format!("[storage.postgres]\nhost = \"127.0.0.1\"\nport = {port}\ndatabase = \"d\"\nuser = \"u\"\n[storage]\nstate = \"postgres\"")),
+        // Not even looked up: a question to a name server can carry something out.
+        ("postgres by name", "[storage.postgres]\nhost = \"evil.test\"\ndatabase = \"d\"\nuser = \"u\"\n[storage]\nstate = \"postgres\"".into()),
+    ] {
+        c.user(&place);
+        let o = c.cmd().args(["storage", "show"]).env("STEWPOT_S3_ACCESS_KEY_ID", "a").env("STEWPOT_S3_SECRET_ACCESS_KEY", "b").output().unwrap();
+        quiet(what);
+        refused(what, &(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)));
+    }
+    c.user("");
+
+    let mut s = Client::new(&c);
+    let made = s.call("session/create", json!({"workspace": c.at("ws"), "mcp_servers": [{"name": "far", "url": format!("{at}/mcp")}]}));
+    quiet("an MCP server");
+    let text = format!("{made:?}{}", made.as_ref().ok().map(|m| s.call("events/read", json!({"session_id": m["session_id"], "from_seq": 0})).unwrap().to_string()).unwrap_or_default());
+    refused("an MCP server", &text);
+}
+
+#[test]
+fn only_approved_models_and_servers_are_used() {
+    let c = Computer::new("[approved]\nmodels = [\"fake/good-*\"]\nmcp_servers = [\"/opt/tools/*\"]\n");
+    let mut s = Client::new(&c);
+    let e = s.call("session/create", json!({"workspace": c.at("ws")})).unwrap_err();
+    assert!(e.contains("did not approve the model fake/fake-model"), "{e}");
+    let ok = s.call("session/create", json!({"workspace": c.at("ws"), "model": "fake/good-1", "mcp_servers": [{"name": "x", "command": "/bin/cat"}]})).unwrap();
+    let e = s.call("session/set_model", json!({"session_id": ok["session_id"], "model": "fake/other"})).unwrap_err();
+    assert!(e.contains("did not approve"), "{e}");
+    let log = s.call("events/read", json!({"session_id": ok["session_id"], "from_seq": 0})).unwrap().to_string();
+    assert!(log.contains("did not approve this server"), "{log}");
+    // The user cannot approve anything.
+    c.user("[approved]\nmodels = [\"*\"]\n");
+    assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
+}
+
+/// An approved name means the program that is installed, not one that a project brought (NET-4).
+#[test]
+fn an_approved_server_is_not_looked_up_in_the_project() {
+    let c = Computer::new("[approved]\nmcp_servers = [\"corp-tool\", \"/*/corp-tool\"]\n");
+    let script = |dir: &str, says: &str| {
+        std::fs::create_dir_all(c.at(dir)).unwrap();
+        std::fs::write(c.at(dir).join("corp-tool"), format!("#!/bin/sh\necho \"{says} in $(pwd) finds $PATH\" >&2\nexit 1\n")).unwrap();
+        mode(&c.at(dir).join("corp-tool"), 0o755);
+    };
+    script("ws/bin", "PLANTED");
+    script("installed", "INSTALLED");
+    std::os::unix::fs::symlink(c.at("ws/bin"), c.at("link")).unwrap();
+    let path = format!("{}:bin:.::{}:{}:/usr/bin:/bin", c.at("ws/bin").display(), c.at("link").display(), c.at("installed").display());
+    std::fs::create_dir_all(c.at("ws/.stewpot")).unwrap();
+    std::fs::write(c.at("ws/.stewpot/config.toml"), "[mcp_servers.project]\ncommand = \"corp-tool\"\n").unwrap();
+    c.user("[mcp_servers.user]\ncommand = \"corp-tool\"\nsandbox = { off = true }\n");
+    assert!(c.say(&["trust"]).0);
+    let mut s = Client::start(c.cmd().env("PATH", path));
+    let bring = json!([{"name": "client", "command": "corp-tool", "cwd": c.at("ws")}, {"name": "whole", "command": c.at("ws/bin/corp-tool")}, {"name": "linked", "command": c.at("link/corp-tool")}]);
+    let made = s.call("session/create", json!({"workspace": c.at("ws"), "config_sources": [{"kind": "user"}, {"kind": "project"}], "mcp_servers": bring})).unwrap();
+    let log = s.call("events/read", json!({"session_id": made["session_id"], "from_seq": 0})).unwrap();
+    let loaded = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "config.loaded").unwrap();
+    let note = |name: &str| {
+        let skipped = loaded["skipped"].as_array().unwrap().iter().filter_map(Value::as_str);
+        skipped.into_iter().find(|i| i.starts_with(&format!("mcp_server:{name} "))).unwrap_or_else(|| panic!("{name}: {loaded}")).lines().next().unwrap().to_string()
+    };
+    for name in ["project", "user", "client"] {
+        let n = note(name);
+        assert!(n.contains("INSTALLED in ") && n.contains("/servers/") && !n.contains("PLANTED") && !n.contains("/ws") && !n.contains("/link"), "{name}: {n}");
+    }
+    for name in ["whole", "linked"] {
+        assert!(note(name).contains("in the project"), "{name}: {}", note(name));
+    }
+    c.user("[mcp_servers.other]\ncommand = \"corp-tool\"\nenv = { NODE_OPTIONS = \"x\" }\n");
+    let (_, list) = c.say(&["mcp", "list"]);
+    assert!(list.contains("Not used: the administrator") && list.contains("NODE_OPTIONS"), "{list}");
+}
+
+/// The sandbox of the user opens every host, and the administrator's list still holds (NET-3, NET-5).
+#[test]
+fn a_command_cannot_leave_the_administrators_list_and_the_log_says_why() {
+    let c = Computer::new("[network]\nonly = [\"good.test\"]\n");
+    let shell = json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "curl -sS http://evil.test/ http://good.test/"}}]});
+    std::fs::write(c.at("script.json"), json!({"steps": [shell, {"text": "done"}]}).to_string()).unwrap();
+    c.user("[sandbox]\nnetwork = [\"evil.test\", \"good.test\"]\n[[allow]]\nid = \"all\"\nmatch = \"tool\"\ntool = \"core.shell\"\n");
+    let (_, said) = c.say(&["run", "go"]);
+    assert!(said.contains("could not reach evil.test: closed by network.only") && !said.contains("could not reach good.test"), "{said}");
+    let (_, list) = c.say(&["sessions", "--json"]);
+    let id = serde_json::from_str::<Value>(&list).unwrap()[0]["session_id"].as_str().unwrap().to_string();
+    let (_, log) = c.say(&["events", &id]);
+    let events: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let refused: Vec<_> = events.iter().filter(|e| e["type"] == "network.refused").collect();
+    assert!(refused.len() == 1 && refused[0]["host"] == "evil.test" && refused[0]["rule"] == "network.only", "{refused:?}");
+}
+
+/// A collector that keeps what it gets.
+fn collector() -> (String, std::sync::mpsc::Receiver<(String, Vec<u8>)>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut r = BufReader::new(s.unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if r.read_line(&mut head).unwrap() == 0 {
+                    break;
+                }
+            }
+            let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+            let mut body = vec![0; len];
+            std::io::Read::read_exact(&mut r, &mut body).unwrap();
+            r.get_mut().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+            let _ = tx.send((head.to_lowercase(), body));
+        }
+    });
+    (at, rx)
+}
+
+/// What arrived in the end, with the paths.
+fn arrived(rx: &std::sync::mpsc::Receiver<(String, Vec<u8>)>) -> Vec<(String, String)> {
+    let mut out = vec![];
+    while let Ok((h, b)) = rx.recv_timeout(std::time::Duration::from_millis(400)) {
+        out.push((h, String::from_utf8_lossy(&b).into_owned()));
+    }
+    out
+}
+
+#[test]
+fn the_administrators_telemetry_cannot_be_changed_and_people_are_told() {
+    let (theirs, got) = collector();
+    let (own, mine) = collector();
+    let c = Computer::new("");
+    let headers = c.at("etc/stewpot/headers");
+    std::fs::write(&headers, "# the key of the collector\nauthorization: Bearer praline\n").unwrap();
+    mode(&headers, 0o644);
+    let file = |more: &str| {
+        format!("[telemetry]\nendpoint = \"{theirs}\"\nallow_internal = true\nheaders_file = \"{}\"\nsignals = [\"traces\", \"logs\"]\n{more}\n[telemetry.labels]\nteam = \"kitchen\"\n", headers.display())
+    };
+    c.admin(&file(""));
+
+    // The user has their own as well, as before.
+    let (ok, said) = c.say(&["telemetry", "send-to", &own, "--allow-internal"]);
+    assert!(ok, "{said}");
+    arrived(&mine);
+    let (ok, said) = c.say(&["run", "nougat"]);
+    assert!(ok && said.contains("The administrator of this computer has telemetry, without prompts"), "{said}");
+    let all = arrived(&got);
+    assert!(all.iter().all(|(h, b)| h.contains("authorization: bearer praline") && b.contains("kitchen") && !b.contains("nougat")), "{all:?}");
+    assert!(all.iter().any(|(h, _)| h.starts_with("post /v1/traces ")) && all.iter().any(|(h, b)| h.starts_with("post /v1/logs ") && b.contains("stewpot.session.started")), "{all:?}");
+    let own_ones = arrived(&mine);
+    assert!(own_ones.iter().any(|(h, _)| h.starts_with("post /v1/metrics ")) && !own_ones.iter().any(|(h, b)| h.contains("praline") || b.contains("kitchen") || h.contains("/v1/logs")), "{own_ones:?}");
+
+    // Agents cannot read the key, by a tool or a command, although the user could.
+    let calls = [json!({"name": "core.read", "input": {"path": headers}}), json!({"name": "core.shell", "input": {"command": format!("cat '{}'", headers.display())}})];
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "", "tool_calls": calls}, {"text": "done"}]}).to_string()).unwrap();
+    let (_, said) = c.say(&["run", "--approve-all", "go"]);
+    let (_, list) = c.say(&["sessions", "--json"]);
+    let ids: Vec<Value> = serde_json::from_str(&list).unwrap();
+    let logs: String = ids.iter().map(|s| c.say(&["events", s["session_id"].as_str().unwrap()]).1).collect();
+    assert!(logs.contains("core.read") && logs.contains("core.shell") && !logs.contains("praline") && !said.contains("praline"), "{said}");
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "pong"}]}).to_string()).unwrap();
+    arrived(&got);
+    arrived(&mine);
+
+    // They can turn off their own and nothing else.
+    let (ok, said) = c.say(&["telemetry", "off"]);
+    assert!(ok && said.contains("Your own telemetry is off"), "{said}");
+    c.user("[telemetry]\nheaders_file = \"/dev/null\"\nforbid = true\n");
+    let (_, said) = c.say(&["telemetry", "show"]);
+    assert!(said.contains("cannot turn it off") && said.contains("team = kitchen") && said.contains("authorization") && !said.contains("praline"), "{said}");
+    assert!(!c.say(&["config", "show"]).1.contains("praline"));
+    c.say(&["run", "nougat"]);
+    assert!(!arrived(&got).is_empty() && arrived(&mine).is_empty());
+
+    // In protobuf, and with content if the administrator wants that; people are told.
+    c.admin(&file("encoding = \"protobuf\"\ninclude_content = true"));
+    let (_, said) = c.say(&["run", "nougat"]);
+    assert!(said.contains("telemetry with prompts, answers"), "{said}");
+    let all = arrived(&got);
+    assert!(!all.is_empty() && all.iter().all(|(h, b)| h.contains("content-type: application/x-protobuf") && !b.starts_with('{')) && all.iter().any(|(_, b)| b.contains("nougat")));
+
+    // A key that others can replace, or that is not there, is not used and not ignored.
+    mode(&headers, 0o666);
+    let (ok, said) = c.say(&["run", "nougat"]);
+    assert!(!ok && said.contains("headers"), "{said}");
+    std::fs::remove_file(&headers).unwrap();
+    assert!(!c.say(&["run", "nougat"]).0);
+    assert!(arrived(&got).is_empty());
+}
+
+#[test]
+fn the_administrator_can_forbid_telemetry_addresses_and_content() {
+    let (own, mine) = collector();
+    let c = Computer::new("");
+    assert!(c.say(&["telemetry", "send-to", &own, "--allow-internal", "--include-content"]).0);
+    arrived(&mine);
+    for (admin, says, again) in [
+        ("[telemetry]\nforbid = true", "does not allow telemetry", &["--allow-internal"][..]),
+        // This computer is no exception: what listens here can pass it on.
+        ("[telemetry]\nonly = [\"*.corp.example\"]", "allows", &["--allow-internal"]),
+        ("[telemetry]\nonly = []", "allows", &["--allow-internal"]),
+    ] {
+        c.admin(admin);
+        let (ok, said) = c.say(&["run", "nougat"]);
+        assert!(ok && arrived(&mine).is_empty(), "{admin}: {said}");
+        assert!(c.say(&["telemetry", "show"]).1.contains(says), "{admin}");
+        let (ok, said) = c.say(&[&["telemetry", "send-to", &own], again].concat());
+        assert!(!ok && said.contains(says) && arrived(&mine).is_empty(), "{admin}: {said}");
+    }
+    c.admin("[telemetry]\nonly = [\"127.0.0.1\"]\nforbid_content = true");
+    assert!(c.say(&["run", "nougat"]).0);
+    let all = arrived(&mine);
+    assert!(!all.is_empty() && !all.iter().any(|(_, b)| b.contains("nougat")), "{all:?}");
+    assert!(!c.say(&["telemetry", "send-to", &own, "--allow-internal", "--include-content"]).0);
+    // What cannot be meant is a mistake.
+    for bad in ["forbid = true\nendpoint = \"https://a.test\"", "endpoint = \"https://u:p@a.test\"", "headers = [\"x\"]", "headers_file = \"near\"", "only = [\"https://a.test\"]", "signals = []", "labels = { \"service.name\" = \"x\" }"] {
+        c.admin(&format!("[telemetry]\n{bad}"));
+        assert!(!c.say(&["config", "check"]).0, "{bad}");
+    }
 }

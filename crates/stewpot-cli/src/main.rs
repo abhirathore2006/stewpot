@@ -16,6 +16,7 @@ mod memory;
 mod guardrails;
 mod masking;
 mod untrusted;
+mod network;
 mod notices;
 mod outside;
 mod remote;
@@ -185,6 +186,11 @@ enum Cmd {
     Config {
         #[command(subcommand)]
         cmd: config::ConfigCmd,
+    },
+    /// See which hosts may be reached, and why one may not.
+    Network {
+        #[command(subcommand)]
+        cmd: network::NetworkCmd,
     },
     /// Keep keys that agents' commands can use without ever having them.
     Credentials {
@@ -688,6 +694,11 @@ fn start() -> std::process::ExitCode {
 }
 
 async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
+    // Before anything connects. If the settings cannot be used, nothing outside is reached, and what
+    // reads them next says so.
+    if let Ok(dir) = common.data_dir.as_ref().map_or_else(|| Ok(stewpot_core::EngineConfig::from_home().data_dir), std::path::absolute) {
+        let _ = stewpot_core::reach::follow(&dir, &stewpot_core::EngineConfig::from_home().admin);
+    }
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
@@ -765,6 +776,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Explain { tool, input, mode, workspace } => run::explain(&common, tool, input, mode, workspace).await,
         Cmd::Config { cmd } => config::main(&common, cmd),
+        Cmd::Network { cmd } => network::main(cmd).await,
         Cmd::Token { cmd } => token(&common, cmd),
         Cmd::Plugin { cmd } => plugin(&common, cmd),
         Cmd::Acp { mode, model, offer_model, allow_delete, acknowledge_no_sandbox } => {

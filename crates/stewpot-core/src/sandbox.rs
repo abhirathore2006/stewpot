@@ -86,7 +86,7 @@ impl SandboxProfile {
     /// Whether the network is open without a proxy between. With a denied host it never is: only the
     /// proxy can tell which host a command asks for.
     pub fn open_network(&self) -> bool {
-        self.network == NetworkAccess::Any && self.denied.hosts.is_empty()
+        self.network == NetworkAccess::Any && !self.denied.any_host()
     }
 }
 
@@ -97,6 +97,7 @@ pub struct Refused(std::sync::Arc<std::sync::Mutex<RefusedInner>>);
 #[derive(Default)]
 struct RefusedInner {
     hosts: std::collections::BTreeSet<String>,
+    by: std::collections::BTreeSet<(String, String)>,
     kept: Option<Box<dyn std::any::Any + Send>>,
 }
 
@@ -122,6 +123,19 @@ impl Refused {
         if before == self.hosts().len() && !self.hosts().iter().any(|h| h == host) {
             self.inner().hosts.insert("another host".into());
         }
+    }
+
+    /// Write down that a host was refused, and the rule that did it.
+    pub fn refused(&self, host: &str, rule: &str) {
+        let mut i = self.inner();
+        if i.by.len() < 10 {
+            i.by.insert((host.chars().filter(|c| !c.is_control()).take(253).collect(), rule.to_string()));
+        }
+    }
+
+    /// What [`Self::refused`] wrote down.
+    pub fn refusals(&self) -> Vec<(String, String)> {
+        self.inner().by.iter().cloned().collect()
     }
 
     /// The hosts so far.
@@ -192,6 +206,9 @@ pub trait Sandbox: Send + Sync {
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError>;
 }
 
+/// Why nothing runs outside a sandbox when the administrator limited the network.
+pub const UNHELD: &str = "the administrator of this computer limited which hosts may be reached, and only a sandbox can hold a program to that; there is none here, so it was not started";
+
 /// The `none` backend: runs commands as they are and says so (SBX-7).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoSandbox;
@@ -203,7 +220,10 @@ impl Sandbox for NoSandbox {
     fn is_enforcing(&self) -> bool {
         false
     }
-    fn wrap(&self, cmd: CommandSpec, _profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+    fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
+        if profile.denied.network.administered() {
+            return Err(SandboxError(UNHELD.into()));
+        }
         Ok(cmd)
     }
 }
@@ -527,6 +547,32 @@ mod tests {
             env: allowlisted_env(&[]),
             stdin: None,
         }
+    }
+
+    /// Nothing would hold it to the lists (NET-3).
+    #[test]
+    fn without_a_sandbox_nothing_runs_past_the_administrators_lists() {
+        use crate::reach::{By, Network};
+        let blocks = |by| Network::default().with(by, None, &["evil.test".into()]).unwrap();
+        let mut p = SandboxProfile {
+            read_roots: vec![],
+            write_roots: vec![],
+            deny_paths: vec![],
+            denied: Default::default(),
+            exceptions: vec![],
+            network: NetworkAccess::Any,
+            credentials: None,
+            refused: None,
+            reached: None,
+            limits: Default::default(),
+        };
+        assert!(NoSandbox.wrap(sh("true"), &p).is_ok());
+        p.denied.network = blocks(By::Administrator);
+        assert!(NoSandbox.wrap(sh("true"), &p).unwrap_err().to_string().contains("administrator"));
+        p.denied.network = Network::shut("line 2");
+        assert!(NoSandbox.wrap(sh("true"), &p).is_err());
+        p.denied.network = blocks(By::User);
+        assert!(NoSandbox.wrap(sh("true"), &p).is_ok());
     }
 
     #[tokio::test]

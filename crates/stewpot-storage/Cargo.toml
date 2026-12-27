@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 stewpot-core.workspace = true
+stewpot-net.workspace = true
 stewpot-protocol.workspace = true
 hex.workspace = true
 hmac.workspace = true

@@ -440,7 +440,10 @@ impl App {
         }
         let call = e.call_id.as_deref();
         match &e.kind {
-            EventKind::SessionStarted { sandbox, model, mode, .. } => {
+            EventKind::SessionStarted { sandbox, model, mode, telemetry, .. } => {
+                if let Some(t) = telemetry.as_ref().filter(|_| live) {
+                    self.note(&crate::run::managed(t));
+                }
                 self.info.sandbox = sandbox.clone();
                 self.info.model = model.clone();
                 self.mode = *mode;
@@ -588,6 +591,7 @@ impl App {
             }
             EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
             EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::outside(source, *after_untrusted)),
+            EventKind::NetworkRefused { host, rule } => self.note(&crate::run::not_reached(host, rule)),
             EventKind::GuardrailChecked { at, tool, results, .. } => {
                 if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
                     self.note(&format!("Guardrail, {told}."));

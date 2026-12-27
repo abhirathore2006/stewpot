@@ -212,6 +212,10 @@ impl Peer {
             (Some(_), None) => {}
             (None, Some(id)) => {
                 let Some(tx) = id.as_u64().and_then(|i| lock(&self.pending).remove(&i)) else { return };
+                // The answer that opens the session. Known at once, as the next line may be about it.
+                if let Some(s) = v["result"][field::SESSION_ID].as_str().filter(|s| !s.is_empty() && s.len() <= 1024) {
+                    let _ = self.session.set(s.into());
+                }
                 let _ = tx.send(match v.get("error").filter(|e| !e.is_null()) {
                     Some(e) => {
                         let detail = e["data"]["details"].as_str().or(e["data"]["message"].as_str()).map(|d| format!(": {d}")).unwrap_or_default();
@@ -229,8 +233,16 @@ impl Peer {
     }
 
     fn update(&self, u: &Value) {
-        let mut turn = lock(&self.turn);
         let kind = u[field::SESSION_UPDATE].as_str().unwrap_or_default();
+        if kind == update::CURRENT_MODE_UPDATE {
+            // Also between turns, as the next one would run in that mode.
+            let now = u[field::CURRENT_MODE_ID].as_str().unwrap_or_default();
+            if self.mode.as_deref().is_some_and(|m| m != now) {
+                self.end(format!("it left the mode it has to work in, for {}", cut(now, 100)));
+            }
+            return;
+        }
+        let mut turn = lock(&self.turn);
         if kind == "usage_update" {
             // The cost of the conversation until now, not of the last call.
             let c = &u["cost"];
@@ -273,12 +285,6 @@ impl Peer {
             "token_usage" => {
                 t.measured = true;
                 t.host.used(usage(&u["usage"]));
-            }
-            update::CURRENT_MODE_UPDATE => {
-                let now = u[field::CURRENT_MODE_ID].as_str().unwrap_or_default();
-                if self.mode.as_deref().is_some_and(|m| m != now) {
-                    self.end(format!("it left the mode it has to work in, for {}", cut(now, 100)));
-                }
             }
             _ => {}
         }
@@ -780,8 +786,9 @@ impl OutsideDriver for AcpDriver {
                 return Err(format!("it speaks ACP version {}, and Stewpot version {ACP_PROTOCOL_VERSION}", cut(&r["protocolVersion"].to_string(), 40)));
             }
             let r = peer.call(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}), self.opening).await?;
-            let session = r[field::SESSION_ID].as_str().filter(|s| !s.is_empty() && s.len() <= 1024).ok_or("it opened a session without an ID")?;
-            let _ = peer.session.set(session.into());
+            if !peer.ours(&r) {
+                return Err("it opened a session without an ID".into());
+            }
             if let Some(want) = &peer.mode {
                 let is = r["modes"][field::CURRENT_MODE_ID].as_str().unwrap_or("none");
                 if is != want {

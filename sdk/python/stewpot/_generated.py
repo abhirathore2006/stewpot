@@ -1009,6 +1009,9 @@ class _EventSessionStartedOptional(TypedDict, total=False):
     #: True when this event records a resume rather than a creation.
     resumed: bool
 
+    #: The administrator has telemetry of this session sent (TEL-10).
+    telemetry: Optional[ManagedTelemetry]
+
 
 class EventSessionStarted(EventBase, _EventSessionStartedOptional):
     """The session was created or resumed."""
@@ -1554,6 +1557,18 @@ class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
     source: OutsideSource
 
 
+class EventNetworkRefused(EventBase):
+    """A command asked for a host that it may not reach (NET-5)."""
+
+    type: Literal["network.refused"]
+
+    #: The host.
+    host: str
+
+    #: The setting that refused it, such as `network.only` or `sandbox.network`.
+    rule: str
+
+
 class EventSensitiveFound(EventBase):
     """Something sensitive was found in a text that came in (MSK-6). It follows the event with that
     text, and says how often and what was done, never what it was.
@@ -1793,6 +1808,7 @@ Event = Union[
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
     "EventContextUntrusted",
+    "EventNetworkRefused",
     "EventSensitiveFound",
     "EventGuardrailChecked",
     "EventCopyCreated",
@@ -2268,6 +2284,16 @@ class LeftOut(TypedDict):
 
     #: Why.
     why: str
+
+
+class ManagedTelemetry(TypedDict):
+    """Telemetry that the administrator set and the user cannot turn off."""
+
+    #: Where it goes.
+    host: str
+
+    #: Prompts, answers, and what tools read and write are sent as well.
+    content: bool
 
 
 # What happens to something sensitive. The later ones are stricter.
@@ -4201,6 +4227,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "sensitive.found",
     "guardrail.checked",
     "copy.created",
@@ -4249,6 +4276,7 @@ EventType = Literal[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "sensitive.found",
     "guardrail.checked",
     "copy.created",

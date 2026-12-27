@@ -767,6 +767,8 @@ export interface EventSessionStarted extends EventBase {
   parent?: ParentRef | null;
   /** True when this event records a resume rather than a creation. */
   resumed?: boolean;
+  /** The administrator has telemetry of this session sent (TEL-10). */
+  telemetry?: ManagedTelemetry | null;
 }
 
 /** A turn started with a user message. */
@@ -1138,6 +1140,15 @@ export interface EventContextUntrusted extends EventBase {
   after_untrusted?: AfterUntrusted;
 }
 
+/** A command asked for a host that it may not reach (NET-5). */
+export interface EventNetworkRefused extends EventBase {
+  type: "network.refused";
+  /** The host. */
+  host: string;
+  /** The setting that refused it, such as `network.only` or `sandbox.network`. */
+  rule: string;
+}
+
 /**
  * Something sensitive was found in a text that came in (MSK-6). It follows the event with that
  * text, and says how often and what was done, never what it was.
@@ -1320,6 +1331,7 @@ export type Event =
   | EventCheckpointRestored
   | EventWorkspaceConflict
   | EventContextUntrusted
+  | EventNetworkRefused
   | EventSensitiveFound
   | EventGuardrailChecked
   | EventCopyCreated
@@ -1676,6 +1688,14 @@ export interface LeftOut {
   path: string;
   /** Why. */
   why: string;
+}
+
+/** Telemetry that the administrator set and the user cannot turn off. */
+export interface ManagedTelemetry {
+  /** Where it goes. */
+  host: string;
+  /** Prompts, answers, and what tools read and write are sent as well. */
+  content: boolean;
 }
 
 /** What happens to something sensitive. The later ones are stricter. */
@@ -3137,6 +3157,7 @@ export const EVENT_TYPES = [
   "checkpoint.restored",
   "workspace.conflict",
   "context.untrusted",
+  "network.refused",
   "sensitive.found",
   "guardrail.checked",
   "copy.created",

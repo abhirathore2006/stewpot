@@ -586,6 +586,40 @@ async fn known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_
     assert!(!json!(p.log(&sid)).to_string().contains("made-up-key-for-a-test"), "the key is in the log");
 }
 
+/// The mode has to hold at all times, also when no turn is running.
+#[tokio::test]
+async fn one_that_leaves_its_mode_between_turns_does_not_work_in_the_next() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let toml = || "[outside_agents.codex]\nSTARTS\n".to_string();
+    let p = place(Setting { sandbox: true, toml: toml(), ..Default::default() });
+    std::fs::create_dir_all(p.root.join("home/.codex")).unwrap();
+    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "one"}, {"after": {"sessionUpdate": "current_mode_update", "currentModeId": "full-access"}}]))).await;
+    assert_eq!(said(&p.ended(&sid, 1).await), "one");
+    let began = Instant::now();
+    while !json!(p.wire("sent")).to_string().contains("full-access") {
+        assert!(began.elapsed() < Duration::from_secs(10), "it did not change its mode");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    p.send(&sid, &task(json!([{"say": "two"}]))).await;
+    assert_eq!(said(&p.ended(&sid, 2).await), "two");
+    // It was started again, in the right mode, and the one in the wrong mode got no more work.
+    let got: Vec<Value> = p.wire("got").iter().map(|m| m["method"].clone()).filter(|m| *m == "initialize" || *m == "session/prompt").collect();
+    assert_eq!(json!(got), json!(["initialize", "session/prompt", "initialize", "session/prompt"]));
+
+    // Right after it opened its session, before anything else is said.
+    let p = place(Setting { sandbox: true, how: "switches", toml: toml(), ..Default::default() });
+    std::fs::create_dir_all(p.root.join("home/.codex")).unwrap();
+    let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
+    p.send(&sid, &task(json!([{"sleep": 5}, {"say": "done"}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(end["reason"] == "error" && json!([end, p.log(&sid)]).to_string().contains("it left the mode it has to work in"), "{end}");
+}
+
 /// What it does by itself, in a real sandbox.
 #[tokio::test]
 async fn the_sandbox_holds_what_it_does_by_itself() {

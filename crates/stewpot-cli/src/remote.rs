@@ -72,7 +72,15 @@ impl Address {
     }
 
     async fn dial(&self, ca: Option<&str>) -> Result<Box<dyn Stream>> {
-        let tcp = TcpStream::connect((self.host.as_str(), self.port)).await.with_context(|| format!("cannot reach {}", self.authority))?;
+        let away = || format!("cannot reach {}", self.authority);
+        let network = stewpot_core::reach::network();
+        network.name(&self.host)?;
+        let found: Vec<_> = tokio::net::lookup_host((self.host.as_str(), self.port)).await.with_context(away)?.collect();
+        // The connection goes to these addresses and no others.
+        for a in &found {
+            network.address(&self.host, a.ip())?;
+        }
+        let tcp = TcpStream::connect(&found[..]).await.with_context(away)?;
         let _ = tcp.set_nodelay(true);
         if !self.tls {
             // `localhost` can be made to point elsewhere.

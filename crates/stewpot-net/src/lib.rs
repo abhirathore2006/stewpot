@@ -4,6 +4,9 @@
 //! A name can point anywhere, and an answer can be a redirect. So redirects are not followed, and
 //! the addresses a name stands for are filtered in the resolver the connection itself uses. There is
 //! no second lookup that could answer differently.
+//!
+//! What the administrator and the user say about hosts ([`stewpot_core::reach`]) is asked in the
+//! same places, also for addresses that the user chose: [`follow`] and [`send`].
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -14,6 +17,7 @@ use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Url;
+use stewpot_core::reach::{self, Refusal};
 
 /// The kinds of address there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,10 +81,11 @@ impl Rule {
             _ => return Err("the address must be a web address that starts with https://".into()),
         };
         // An address in numbers is not looked up, so the resolver below never sees it.
-        let host = url.host_str().unwrap_or_default();
-        if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        let host = bare_host(&url);
+        if let Ok(ip) = host.parse::<IpAddr>() {
             rule.check(ip)?;
         }
+        reach::network().name(host).map_err(|r| noted(r).to_string())?;
         Ok((url, rule))
     }
 
@@ -98,24 +103,136 @@ impl Rule {
 /// Looks names up, and leaves out what the rule does not allow.
 struct Guard(Rule);
 
-async fn look_up(rule: Rule, name: &str) -> Result<Vec<SocketAddr>, String> {
-    let found: Vec<SocketAddr> = tokio::net::lookup_host((name, 0)).await.map_err(|_| "the host was not found".to_string())?.collect();
-    let mut why = "the host has no address".to_string();
+type Why = Box<dyn std::error::Error + Send + Sync>;
+
+async fn look_up(rule: Option<Rule>, name: &str) -> Result<Vec<SocketAddr>, Why> {
+    let network = reach::network();
+    network.name(name).map_err(noted)?;
+    let found: Vec<SocketAddr> = tokio::net::lookup_host((name, 0)).await.map_err(|_| "the host was not found")?.collect();
+    let mut why: Why = "the host has no address".into();
     let mut ok = vec![];
     for a in found {
-        match rule.check(a.ip()) {
+        let listed = network.address(name, a.ip()).map_err(Why::from);
+        match listed.and_then(|()| rule.map_or(Ok(()), |r| r.check(a.ip())).map_err(Why::from)) {
             Ok(()) => ok.push(a),
             Err(e) => why = e,
         }
     }
-    if ok.is_empty() { Err(why) } else { Ok(ok) }
+    if !ok.is_empty() {
+        return Ok(ok);
+    }
+    if let Some(r) = why.downcast_ref::<Refusal>() {
+        reach::log(r, "Stewpot");
+    }
+    Err(why)
+}
+
+/// Written down in the log of the program.
+fn noted(r: Refusal) -> Refusal {
+    reach::log(&r, "Stewpot");
+    r
+}
+
+/// Looks names up for addresses that the user chose: only what is said about hosts counts.
+struct Listed;
+
+impl Resolve for Listed {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move { Ok(Box::new(look_up(None, name.as_str()).await?.into_iter()) as Addrs) })
+    }
+}
+
+/// A client that connects only to hosts that may be reached, also after a redirect. Requests go
+/// through [`send`], as an address in numbers is not looked up.
+pub fn follow(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let hops = reqwest::redirect::Policy::custom(|a| {
+        if a.previous().len() >= 10 {
+            return a.error("too many redirects");
+        }
+        match named(a.url()) {
+            Ok(()) => a.follow(),
+            Err(r) => a.error(noted(r)),
+        }
+    });
+    b.redirect(hops).dns_resolver(Arc::new(Listed))
+}
+
+/// What can be said before a lookup. A proxy looks names up itself, so then the name must be enough.
+fn named(url: &Url) -> Result<(), Refusal> {
+    let network = reach::network();
+    let host = bare_host(url);
+    if network.is_open() {
+        return Ok(());
+    }
+    let by_name = network.name(host)?;
+    if is_loopback(url) {
+        return Ok(());
+    }
+    for (var, proxy) in proxies() {
+        // One that is written as an address is not looked up either.
+        network.name(bare_host(&proxy)).map_err(|r| Refusal { why: format!("the proxy in {var} may not be used: {}", r.why), ..r })?;
+        if !by_name {
+            let why = format!("{host} is allowed or blocked by its address, which only the proxy in {var} would see; name it in network.only");
+            return Err(Refusal { host: host.into(), rule: "network.only".into(), why });
+        }
+    }
+    Ok(())
+}
+
+/// The proxies that requests may go through.
+fn proxies() -> Vec<(&'static str, Url)> {
+    let set = |k: &'static str| {
+        let v = std::env::var(k).ok().filter(|v| !v.trim().is_empty())?;
+        let v = if v.contains("://") { v } else { format!("http://{v}") };
+        Some((k, Url::parse(&v).ok()?))
+    };
+    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].into_iter().filter_map(set).collect()
+}
+
+/// Why a request was not answered.
+#[derive(Debug)]
+pub enum Failed {
+    /// The host may not be reached.
+    Refused(Refusal),
+    /// Everything else.
+    Http(reqwest::Error),
+}
+
+impl From<reqwest::Error> for Failed {
+    fn from(e: reqwest::Error) -> Self {
+        let mut at: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+        while let Some(x) = at {
+            if let Some(r) = x.downcast_ref::<Refusal>() {
+                return Failed::Refused(r.clone());
+            }
+            at = x.source();
+        }
+        Failed::Http(e)
+    }
+}
+
+/// Send a request with a client from [`follow`].
+pub async fn send(req: reqwest::RequestBuilder) -> Result<reqwest::Response, Failed> {
+    ask(req, named).await
+}
+
+/// The same for a client that was made to use no proxy, so that each address is seen here.
+pub async fn send_directly(req: reqwest::RequestBuilder) -> Result<reqwest::Response, Failed> {
+    ask(req, |url| reach::network().name(bare_host(url)).map(|_| ())).await
+}
+
+async fn ask(req: reqwest::RequestBuilder, may: impl FnOnce(&Url) -> Result<(), Refusal>) -> Result<reqwest::Response, Failed> {
+    let (client, req) = req.build_split();
+    let req = req?;
+    may(req.url()).map_err(|r| Failed::Refused(noted(r)))?;
+    Ok(client.execute(req).await?)
 }
 
 impl Resolve for Guard {
     fn resolve(&self, name: Name) -> Resolving {
         let rule = self.0;
         Box::pin(async move {
-            let found = look_up(rule, name.as_str()).await?;
+            let found = look_up(Some(rule), name.as_str()).await?;
             Ok(Box::new(found.into_iter()) as Addrs)
         })
     }
@@ -197,7 +314,7 @@ pub fn check_authorities(pem: &str) -> Result<(), String> {
 /// Look `url` up, and say why it may not be used.
 pub async fn check(url: &str, allow_internal: bool) -> Result<(), String> {
     let (url, rule) = Rule::of(url, allow_internal)?;
-    look_up(rule, bare_host(&url)).await.map(|_| ())
+    look_up(Some(rule), bare_host(&url)).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The host, without the brackets of an IPv6 address.

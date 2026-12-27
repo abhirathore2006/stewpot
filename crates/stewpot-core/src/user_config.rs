@@ -134,7 +134,34 @@ fn without_keys(address: &str, headers: &mut BTreeMap<String, String>) -> Result
     Ok(if u.as_str().trim_end_matches('/') == address.trim().trim_end_matches('/') { address.trim().into() } else { u.to_string() })
 }
 
+/// Whether an address holds nothing that may be a key.
+pub(crate) fn no_keys(address: &str) -> Result<(), String> {
+    let mut found = BTreeMap::new();
+    without_keys(address, &mut found)?;
+    if found.is_empty() { Ok(()) } else { Err("endpoint has a password; put it into the headers_file".into()) }
+}
+
 impl Telemetry {
+    /// What the administrator set for everybody (TEL-10). An error means that it cannot be sent as
+    /// they want, and nothing starts.
+    pub fn administrators(admin: &Admin, place: &crate::admin::Place) -> Result<Option<Telemetry>, String> {
+        let mut set = admin.cfg.telemetry.clone();
+        if set.endpoint.is_none() {
+            return Ok(None);
+        }
+        let mut values = BTreeMap::new();
+        if let Some(f) = &set.headers_file {
+            let text = place.beside(f).map_err(|e| format!("the headers that the administrator set for telemetry cannot be used: {e}"))?;
+            // A mistake is told by its line and not by what is there.
+            for (i, l) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+                let (k, v) = l.split_once(':').ok_or_else(|| format!("{}: line {}: write name: value", f.display(), i + 1))?;
+                values.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+        set.headers = values.keys().cloned().collect();
+        Ok(Some(Telemetry { set, values }))
+    }
+
     /// What the user set, if anything. Settings of an earlier version are taken over first; as long
     /// as that is not possible they are used where they are.
     pub fn load(data_dir: &Path, admin: &Admin) -> io::Result<Option<Telemetry>> {
@@ -145,8 +172,8 @@ impl Telemetry {
         let set = user_file(data_dir, admin).map_err(bad)?.telemetry;
         if set.endpoint.is_none() {
             let old: Option<OldTelemetry> = auth.get(OLD_TELEMETRY)?.map(|b| serde_json::from_slice(&b)).transpose()?;
-            return Ok(old.filter(|_| !admin.locked("telemetry")).map(|o| Telemetry {
-                set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content, headers: o.headers.keys().cloned().collect() },
+            return Ok(old.filter(|o| admin.check_telemetry(&o.endpoint).is_ok()).map(|o| Telemetry {
+                set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content && !admin.cfg.telemetry.forbid_content, headers: o.headers.keys().cloned().collect(), ..Default::default() },
                 values: o.headers,
             }));
         }
@@ -161,8 +188,12 @@ impl Telemetry {
 
     /// Put it into `config.toml`, and the values of headers into the `auth` folder.
     pub fn save(mut self, data_dir: &Path, admin: &Admin) -> io::Result<()> {
-        may_change(admin, "telemetry")?;
         let address = self.set.endpoint.take().ok_or_else(|| bad("no address"))?;
+        let no = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, why);
+        admin.check_telemetry(&address).map_err(|e| no(&e))?;
+        if self.set.include_content && admin.cfg.telemetry.forbid_content {
+            return Err(no("the administrator of this computer does not allow sending content"));
+        }
         self.set.endpoint = Some(without_keys(&address, &mut self.values).map_err(bad)?);
         self.set.headers = self.values.keys().cloned().collect();
         let auth = FileStore::new(data_dir.join("auth"));
@@ -178,6 +209,13 @@ impl Telemetry {
             put(t, "allow_internal", set.allow_internal.then(|| value(true)));
             put(t, "include_content", set.include_content.then(|| value(true)));
             put(t, "headers", (!set.headers.is_empty()).then(|| list(set.headers.iter().map(String::as_str))));
+            let names = |s: &Vec<crate::config::Signal>| s.iter().map(|s| match s {
+                crate::config::Signal::Traces => "traces",
+                crate::config::Signal::Metrics => "metrics",
+                crate::config::Signal::Logs => "logs",
+            }).collect::<Vec<_>>();
+            put(t, "signals", set.signals.as_ref().map(|s| list(names(s))));
+            put(t, "encoding", (set.encoding == Some(crate::config::Encoding::Protobuf)).then(|| value("protobuf")));
             Ok(())
         })?;
         auth.delete(OLD_TELEMETRY)?;
@@ -192,7 +230,7 @@ impl Telemetry {
         if had {
             edit(data_dir, |doc| {
                 let t = table(doc, "telemetry")?;
-                for k in ["endpoint", "allow_internal", "include_content", "headers"] {
+                for k in ["endpoint", "allow_internal", "include_content", "headers", "signals", "encoding"] {
                     t.remove(k);
                 }
                 if t.is_empty() {
@@ -220,7 +258,7 @@ fn take_over_telemetry(data_dir: &Path) -> io::Result<()> {
     let mut values = old.headers;
     let endpoint = without_keys(&old.endpoint, &mut values).map_err(bad)?;
     let new = Telemetry {
-        set: TelemetryToml { endpoint: Some(endpoint), allow_internal: old.allow_internal, include_content: old.include_content, headers: values.keys().cloned().collect() },
+        set: TelemetryToml { endpoint: Some(endpoint), allow_internal: old.allow_internal, include_content: old.include_content, headers: values.keys().cloned().collect(), ..Default::default() },
         values,
     };
     auth.put(HEADERS, &serde_json::to_vec_pretty(&new.values)?)?;

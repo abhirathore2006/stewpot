@@ -46,14 +46,14 @@ fn at<'a>(t: &'a toml::Table, key: &str) -> Option<&'a Value> {
 fn names(v: &Value) -> String {
     match v {
         Value::Array(a) => a.iter().map(names).collect::<Vec<_>>().join(", "),
-        Value::Table(t) => ["id", "name", "event", "server", "plugin"].iter().find_map(|k| t.get(*k).map(names)).unwrap_or_else(|| "1 entry".into()),
+        Value::Table(t) => ["id", "name", "event", "server", "plugin", "run"].iter().find_map(|k| t.get(*k).map(names)).unwrap_or_else(|| "1 entry".into()),
         Value::String(s) => s.clone(),
         v => v.to_string(),
     }
 }
 
 /// Settings that every file adds to.
-const ADDED: [&str; 14] = ["masking", "guardrails", "deny", "allow", "hooks", "mcp_servers", "agents", "outside_agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+const ADDED: [&str; 16] = ["masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "outside_agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
 
 /// Look at the files as a session in `env.workspace` would.
 pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
@@ -154,7 +154,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             };
             let mine = *who == "administrator" || !admin.locked(key);
             // A project has no say in these.
-            let counts = *who != "project" || !key.starts_with("sandbox") && key != "outside_agents";
+            let counts = *who != "project" || !key.starts_with("sandbox") && !key.starts_with("network") && key != "outside_agents";
             if !list.is_empty() && mine && counts {
                 push(key, Some(list), who);
             }
@@ -181,7 +181,8 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
     // The rest have one value from the user, or else from the administrator.
     for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
-        let (user, set) = (at(&files[1].1, key).filter(|_| !admin.locked(key)), at(&files[2].1, key));
+        let only_theirs = key.starts_with("approved.") || key.starts_with("telemetry.");
+        let (user, set) = (at(&files[1].1, key).filter(|_| !admin.locked(key) && !only_theirs), at(&files[2].1, key));
         let empty = |v: &&Value| !matches!(v, Value::Table(t) if t.is_empty());
         match (user.filter(empty), set.filter(empty)) {
             (Some(v), _) => push(key, Some(text(v)), "user"),

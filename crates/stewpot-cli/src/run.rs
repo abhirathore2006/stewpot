@@ -706,6 +706,7 @@ impl Client {
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
             EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
             EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", outside(source, *after_untrusted)))),
+            EventKind::NetworkRefused { host, rule } => line(t.dim(&format!("  {}", not_reached(host, rule)))),
             EventKind::GuardrailChecked { at, tool, results, .. } => {
                 if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
                     line(t.dim(&format!("  Guardrail, {told}")));
@@ -816,6 +817,17 @@ impl Told {
     }
 }
 
+/// What people are told about telemetry they did not set themselves.
+pub fn managed(t: &stewpot_protocol::ManagedTelemetry) -> String {
+    let what = if t.content { "telemetry with prompts, answers and what tools read and write" } else { "telemetry, without prompts or answers," };
+    format!("The administrator of this computer has {what} sent to {}. See: stewpot telemetry show", crate::tui::clean(&t.host))
+}
+
+/// A host that a command asked for and did not get.
+pub fn not_reached(host: &str, rule: &str) -> String {
+    format!("A command could not reach {}: closed by {}.", crate::tui::clean(host), crate::tui::clean(rule))
+}
+
 /// That text from outside came into the context, and what it changes.
 pub fn outside(source: &stewpot_protocol::OutsideSource, then: AfterUntrusted) -> String {
     let then = match then {
@@ -917,8 +929,13 @@ async fn drain_startup(c: &mut Client) {
         wait = Duration::from_millis(50);
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { continue };
         match ev.event.kind {
-            EventKind::SessionStarted { sandbox, .. } if sandbox == "none" => {
-                eprintln!("{}", c.term.ember("warning: no sandbox; commands run with your full user permissions"));
+            EventKind::SessionStarted { sandbox, telemetry, .. } => {
+                if sandbox == "none" {
+                    eprintln!("{}", c.term.ember("warning: no sandbox; commands run with your full user permissions"));
+                }
+                if let Some(t) = telemetry {
+                    eprintln!("{}", c.term.dim(&managed(&t)));
+                }
             }
             EventKind::ConfigLoaded { skipped, .. } => {
                 for s in skipped {

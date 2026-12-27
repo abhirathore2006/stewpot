@@ -47,7 +47,7 @@ fn profile(write: &[&Path], globs: &[(String, bool)]) -> SandboxProfile {
         read_roots: vec![],
         write_roots: write.iter().map(|p| p.to_path_buf()).collect(),
         deny_paths: vec![],
-        denied: Denied { paths: globs.iter().map(|(g, w)| ClosedPattern { glob: g.clone(), only_writing: *w }).collect(), hosts: vec![] },
+        denied: Denied { paths: globs.iter().map(|(g, w)| ClosedPattern { glob: g.clone(), only_writing: *w }).collect(), hosts: vec![], ..Default::default() },
         network: NetworkAccess::None,
         limits: ResourceLimits { wall: Duration::from_secs(30), ..Default::default() },
     }

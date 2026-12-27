@@ -779,7 +779,12 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if let Some(name) = crate::outside_agents::name_in(&meta.model) {
         // A session that is only opened to read it may be of one that is set up no more.
         match cfg.outside_agents.agents.get(name) {
-            Some(a) => meta.outside = Some(a.as_ref()),
+            Some(a) => {
+                if let Some(why) = crate::outside_agents::refused(&cfg.outside_agents, &meta.model).filter(|_| matches!(kind, OpenKind::Create)) {
+                    return Err(RpcError::forbidden(why));
+                }
+                meta.outside = Some(a.as_ref());
+            }
             None if matches!(kind, OpenKind::Create) => return Err(RpcError::invalid_params(crate::outside_agents::refused(&cfg.outside_agents, &meta.model).unwrap_or_default())),
             None => {}
         }
@@ -891,10 +896,18 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             };
             let share = stewpot_protocol::flags::is_on(&flags, "mcp.shared_instances");
             for mut s in servers {
+                // The administrator's own may hold `${workspace}`, and any other is judged by what it becomes.
+                let theirs = admin.has_server(&s.spec);
+                crate::confine::for_session(&mut s.spec, &env.workspace);
+                let checked = if theirs { Ok(()) } else { admin.check_server(&s.spec) };
+                let limited = admin.cfg.approved.mcp_servers.is_some();
+                if let Err(why) = checked.and_then(|()| if limited { crate::confine::approved(&around, &env.scratch, &mut s) } else { Ok(()) }) {
+                    cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.spec.name.clone(), origin: "session".into(), note: Some(why) });
+                    continue;
+                }
                 if !share {
                     s.spec.instance = "per_session".into();
                 }
-                crate::confine::for_session(&mut s.spec, &env.workspace);
                 // One that starts Stewpot again passes this on, so there is no circle without an end.
                 let depth = (crate::subagent::depth(rt, &meta) + 1).to_string();
                 match s.spec.command {
@@ -1040,6 +1053,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             resumed,
             sandbox: sandbox_name,
             after_untrusted: Some(session.cfg.after_untrusted),
+            telemetry: session.telemetry.iter().find_map(|t| t.managed()),
         },
         EventMeta::default().with_provenance(Provenance::System).with_client(client_id.clone()),
     );

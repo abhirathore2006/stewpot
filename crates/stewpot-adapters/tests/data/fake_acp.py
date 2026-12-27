@@ -2,6 +2,7 @@
 well-behaved agent or as a hostile one. All it sends and gets is written to the file in its first
 argument; the second one makes it misbehave from the start."""
 
+import base64
 import json
 import os
 import socket
@@ -51,6 +52,8 @@ def say(text):
 
 
 cancelled = False
+# Updates to send when the turn is over.
+later = []
 
 
 def ask(method, params, wait=True):
@@ -98,6 +101,18 @@ def connect(to):
     return "connected"
 
 
+def proxied(to):
+    """Asks the proxy of the sandbox for a connection, as programs do."""
+    host, port = os.environ["https_proxy"].split("@")[-1].split("//")[-1].strip("/").rsplit(":", 1)
+    user = os.environ["https_proxy"].split("//")[-1].rpartition("@")[0]
+    head = "CONNECT " + to + " HTTP/1.1\r\nHost: " + to + "\r\n"
+    if user:
+        head += "Proxy-Authorization: Basic " + base64.b64encode(user.encode()).decode() + "\r\n"
+    s = socket.create_connection((host, int(port)), timeout=5)
+    s.sendall((head + "\r\n").encode())
+    return s.recv(200).decode().split("\r\n")[0]
+
+
 def do(step):
     """Returns a stop reason to end the turn with, or None."""
     global cancelled
@@ -136,6 +151,8 @@ def do(step):
         say(attempt(lambda: read(arg)))
     elif what == "connect":
         say(attempt(lambda: connect(arg)))
+    elif what == "proxied":
+        say(attempt(lambda: proxied(arg)))
     elif what == "child":
         subprocess.Popen(["/bin/sh", "-c", arg])
     elif what == "print":
@@ -161,6 +178,8 @@ def do(step):
         cancelled = True
     elif what == "exit":
         sys.exit(arg)
+    elif what == "after":
+        later.append(arg)
     elif what == "stop":
         return arg
     return "cancelled" if cancelled else None
@@ -184,6 +203,8 @@ def prompt(m):
         if reason:
             break
     reply(m, {"stopReason": reason or "end_turn", **answer})
+    while later:
+        update(later.pop(0))
 
 
 if HOW == "dies":
@@ -199,7 +220,9 @@ while True:
         if HOW == "signed-out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Authentication required"}})
         else:
-            modes = {"currentModeId": HOW or "external-sandbox", "availableModes": [{"id": HOW or "external-sandbox", "name": "Mode"}]}
-            reply(m, {"sessionId": SESSION, "modes": modes})
+            mode = HOW if HOW and HOW != "switches" else "external-sandbox"
+            reply(m, {"sessionId": SESSION, "modes": {"currentModeId": mode, "availableModes": [{"id": mode, "name": "Mode"}]}})
+            if HOW == "switches":
+                update({"sessionUpdate": "current_mode_update", "currentModeId": "full-access"})
     elif m.get("method") == "session/prompt":
         prompt(m)

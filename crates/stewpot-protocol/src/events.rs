@@ -59,6 +59,15 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Telemetry that the administrator set and the user cannot turn off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedTelemetry {
+    /// Where it goes.
+    pub host: String,
+    /// Prompts, answers, and what tools read and write are sent as well.
+    pub content: bool,
+}
+
 /// How a policy decision came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +215,9 @@ pub enum EventKind {
         /// True when this event records a resume rather than a creation.
         #[serde(default)]
         resumed: bool,
+        /// The administrator has telemetry of this session sent (TEL-10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        telemetry: Option<ManagedTelemetry>,
         /// Name of the active sandbox backend, or `none` (SBX-7).
         sandbox: String,
         /// What happens to risky calls after outside text is read. Absent in logs written before
@@ -569,6 +581,14 @@ pub enum EventKind {
         #[serde(default)]
         after_untrusted: AfterUntrusted,
     },
+    /// A command asked for a host that it may not reach (NET-5).
+    #[serde(rename = "network.refused")]
+    NetworkRefused {
+        /// The host.
+        host: String,
+        /// The setting that refused it, such as `network.only` or `sandbox.network`.
+        rule: String,
+    },
     /// Something sensitive was found in a text that came in (MSK-6). It follows the event with that
     /// text, and says how often and what was done, never what it was.
     #[serde(rename = "sensitive.found")]
@@ -746,6 +766,7 @@ impl EventKind {
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
             EventKind::ContextUntrusted { .. } => "context.untrusted",
+            EventKind::NetworkRefused { .. } => "network.refused",
             EventKind::SensitiveFound { .. } => "sensitive.found",
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
             EventKind::CopyCreated { .. } => "copy.created",
@@ -820,6 +841,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "sensitive.found",
     "guardrail.checked",
     "copy.created",

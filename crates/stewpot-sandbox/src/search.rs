@@ -218,7 +218,7 @@ mod tests {
 
     fn denied(globs: &[(&str, bool)], at: &Path) -> Denied {
         let paths = globs.iter().map(|(g, w)| ClosedPattern { glob: format!("{}/{g}", at.display()), only_writing: *w }).collect();
-        Denied { paths, hosts: vec![] }
+        Denied { paths, ..Default::default() }
     }
 
     #[test]

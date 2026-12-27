@@ -413,22 +413,67 @@ pub(crate) fn for_session(spec: &mut McpServerSpec, workspace: &Path) {
     }
 }
 
+/// The folder of a server. Of its own, so that servers cannot change each other's downloads. What it
+/// is called and where it is from decide which: the next version finds its files again.
+fn own_home(around: &Around, server: &Loaded) -> PathBuf {
+    let name = &server.spec.name;
+    let id = crate::ids::sha256_hex(format!("{}\0{}\0{name}", around.owner, server.from.written()).as_bytes());
+    let label: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
+    crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
+}
+
+/// Whether `p` is in one of the folders, as written or where links lead.
+pub(crate) fn inside(p: &Path, folders: &[PathBuf]) -> bool {
+    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
+    let folders: Vec<PathBuf> = folders.iter().flat_map(|t| both(t)).collect();
+    both(p).iter().any(|p| folders.iter().any(|t| p.starts_with(t)))
+}
+
+/// A `PATH`, that of Stewpot if none is given, without what is in `theirs` and without folders that
+/// are not written out, which would be looked for in the working folder.
+pub(crate) fn path_without(path: Option<&String>, theirs: &[PathBuf]) -> Result<String, String> {
+    let path = path.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let mut kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && !inside(d, theirs)).collect();
+    if kept.is_empty() {
+        // An empty one would mean the working folder.
+        kept = vec!["/usr/bin".into(), "/bin".into()];
+    }
+    Ok(std::env::join_paths(kept).map_err(|e| e.to_string())?.to_string_lossy().into_owned())
+}
+
+/// See to it that an approved server is the program that is installed on this computer, and not one
+/// that a project, a plugin or the agent put there (NET-4): those folders are not on its `PATH`, and it
+/// starts in one of its own. In a project, `npx` would take what is in `node_modules`.
+pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> Result<(), String> {
+    let Some(command) = server.spec.command.clone() else { return Ok(()) };
+    let mut theirs = vec![around.workspace.to_path_buf(), scratch.to_path_buf()];
+    theirs.extend(server.own.iter().map(|o| o.0.clone()));
+    if let Whose::Folder(f) = &server.from {
+        theirs.push(f.clone());
+    }
+    if Path::new(&command).is_absolute() && inside(Path::new(&command), &theirs) {
+        return Err("the administrator of this computer did not approve this server: its program is in the project, or came with a plugin".into());
+    }
+    let path = path_without(server.spec.env.get("PATH"), &theirs)?;
+    server.spec.env.insert("PATH".into(), path);
+    let own = own_home(around, server);
+    make_private(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    server.spec.cwd = Some(own.display().to_string());
+    Ok(())
+}
+
 /// How to start `server`, a program on this computer.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
     let (spec, from) = (&server.spec, &server.from);
     let limits = ResourceLimits { cpu_secs: None, ..around.limits.clone() };
     let grant = granted(allow, from, Some(&spec.name), None, spec.sandbox.as_ref());
-    if grant.off || !around.sandbox.is_enforcing() {
+    if outside(&grant, around) {
         return ServerRun { sandbox: None, limits };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
     // say in `sandbox.read` what it needs; what else it passes on may come from a project.
     let user = matches!(from, Whose::User);
-    // Of its own, so that servers cannot change each other's downloads. What it is called and where it
-    // is from decide which: the next version finds its files again.
-    let id = crate::ids::sha256_hex(format!("{}\0{}\0{}", around.owner, from.written(), spec.name).as_bytes());
-    let label: String = spec.name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
-    let own_home = crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]));
+    let own_home = own_home(around, server);
 
     let cwd = match (&spec.cwd, from) {
         (Some(d), Whose::Folder(f)) => f.join(d),
@@ -501,11 +546,18 @@ pub(crate) fn agent(around: &Around, a: &Loaded) -> ServerRun {
     run
 }
 
+/// Whether a program runs outside the sandbox: it was let out, or there is none. Never while the
+/// administrator limits the network, as nothing else holds a program to that. Without a sandbox the
+/// attempt to put it into one then fails, and says why.
+fn outside(grant: &SandboxGrant, around: &Around) -> bool {
+    (grant.off || !around.sandbox.is_enforcing()) && !crate::reach::network().administered()
+}
+
 /// How a hook runs, given what a command of the agent may do. `None`: outside the sandbox.
 pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile) -> Option<Confined> {
     let from = &h.extra.from;
     let grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
-    if grant.off || !around.sandbox.is_enforcing() {
+    if outside(&grant, around) {
         return None;
     }
     let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());
@@ -679,6 +731,7 @@ impl Confined {
     fn say(&self, text: &str, closed: &[PathBuf]) -> String {
         let hosts = self.profile.refused.as_ref().map(Refused::hosts).unwrap_or_default();
         // No grant opens those.
+        let (listed, hosts): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|h| self.profile.denied.network.name(h).is_err());
         let (denied, hosts): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|h| self.profile.denied.host(h));
         let mut files = self.refused_files(text);
         // What it named itself says more than what it complained about, which is inside.
@@ -697,6 +750,9 @@ impl Confined {
         out += &format!(" {}", self.reach());
         if !denied.is_empty() {
             out += &format!(" Your deny rules close {}, and nothing below opens that.", denied.join(", "));
+        }
+        if let Some(why) = listed.iter().find_map(|h| self.profile.denied.network.name(h).err()) {
+            out += &format!(" {why}. Nothing below opens that.");
         }
         if !self.astray.is_empty() {
             out += &format!(" You gave it {}, but a link that you may not have made leads elsewhere from there. Name the place itself.", self.astray.join(", "));
@@ -719,7 +775,7 @@ impl Confined {
     pub fn reach(&self) -> String {
         let network = match &self.profile.network {
             NetworkAccess::Any if self.profile.open_network() => "the whole network".to_string(),
-            NetworkAccess::Any => "every host but those you deny, by HTTP and HTTPS".to_string(),
+            NetworkAccess::Any => "every host that no rule closes, by HTTP and HTTPS".to_string(),
             NetworkAccess::Hosts(h) if !h.is_empty() => h.join(", "),
             _ => "no host".into(),
         };

@@ -110,6 +110,10 @@ impl Runtime {
             calls: Default::default(),
             mask_key,
         });
+        // Before anything connects. If it cannot be used, nothing does, and a session says why.
+        if let Err(e) = rt.admin() {
+            tracing::error!("nothing outside this computer can be reached, and no session starts: {e}");
+        }
         crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
@@ -140,8 +144,9 @@ impl Runtime {
     }
 
     /// What the administrator decided, as the file is now. An error means that no session may start.
+    /// What may be reached follows it from here on, in the whole program.
     pub fn admin(&self) -> Result<crate::admin::Admin, String> {
-        self.cfg.admin.read()
+        crate::reach::follow(&self.cfg.data_dir, &self.cfg.admin)
     }
 
     /// A live session.
@@ -270,6 +275,8 @@ impl Runtime {
     pub fn state_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = [self.store.local_paths(), self.store.private_files()].concat();
         dirs.extend(self.cfg.memory_dir.clone());
+        // The key of the administrator's collector.
+        dirs.extend(self.cfg.admin.read().ok().and_then(|a| a.cfg.telemetry.headers_file));
         dirs.iter().map(|d| crate::paths::normalize(d)).filter(|d| !d.starts_with(&self.cfg.data_dir)).collect()
     }
 

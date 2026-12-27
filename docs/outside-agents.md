@@ -41,6 +41,14 @@ enabled = false
 there allows no others. With `locked = ["outside_agents"]` under [`[admin]`](settings.md) only those in that file count. Where
 the administrator locks the model, outside agents are no subagents either.
 
+[Network control](network.md) holds for them too:
+
+- `[network]` closes hosts for every outside agent, also those in the table below and those you name. If the administrator set
+  such a list, an agent on this computer runs only in the sandbox: `off = true` does not count, and without a sandbox it does
+  not start. OpenCode then cannot run on macOS, as the sandbox closes its own service to it.
+- In `[approved]`, an agent is the model `outside/NAME` of the provider `outside`. If the administrator approved models or
+  providers and did not name it, it is closed.
+
 ## What holds it
 
 Two different things, and it matters which:
@@ -78,6 +86,11 @@ Everything it says counts as [text from outside](outside-text.md). It gets none 
 An outside agent signs in by itself. Stewpot never reads, copies or passes on its sign-in, and never starts one: do that
 yourself first, as its maker describes. The rules of its maker apply to how you use it, also for a command of your own.
 
+**Its program is the one you installed.** A command without a path is looked up on your `PATH`, or the one in `env`, without the
+folders of the project, its copies and the scratchpad, and without folders that are not written out in full. A path must be
+written out. For a known agent it must not lead into those folders either, because whatever starts there gets what is open for
+that agent, such as `~/.codex`.
+
 A key can come from `key_file`, with `key_env` as the name of the variable that gives it to the program. It is hidden in logs.
 Others must not be able to read the file (`chmod 600`).
 
@@ -97,7 +110,7 @@ made-up agent.
 What each asks for, and what its maker says about being started by other programs:
 
 - **Codex** cannot start its own sandbox inside another one. Stewpot starts it in the mode it has for that, in which it asks
-  before commands and changes, and refuses to go on in any other. It never uses Stewpot's file or terminal methods. Its
+  before commands and changes. If it leaves that mode, also between two turns, it is ended. It never uses Stewpot's file or terminal methods. Its
   settings, rules, hooks, skills and `AGENTS.md` can be read but not changed, because they count the next time you start Codex
   without Stewpot. OpenAI recommends an API key for programs:
   [Codex authentication](https://developers.openai.com/codex/auth).
@@ -161,7 +174,7 @@ extension is refused. **No published agent has been tried**: the tests use a mad
 | --- | --- |
 | `enabled` | `false` turns it off |
 | `description` | What it is good for |
-| `command`, `args` | The program. For a known agent, `command` only says where it is |
+| `command`, `args` | The program, by name or whole path. For a known agent, `command` only says where it is |
 | `env` | Variables for it |
 | `key_file`, `key_env` | A file with a key, and the variable to give it in |
 | `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) |

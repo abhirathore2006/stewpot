@@ -34,6 +34,7 @@ uuid.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+stewpot-core = { workspace = true, features = ["test-seam"] }
 stewpot-mcp.workspace = true
 jsonschema.workspace = true
 stewpot-sandbox.workspace = true

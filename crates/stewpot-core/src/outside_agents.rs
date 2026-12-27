@@ -82,6 +82,12 @@ pub fn name_in(model: &str) -> Option<&str> {
     model.strip_prefix(PREFIX).filter(|n| !n.is_empty())
 }
 
+/// Whether the administrator lets this agent be used. In `[approved]` it is the model `outside/NAME`
+/// of the provider `outside` (NET-4).
+pub(crate) fn approved(name: &str) -> Result<(), String> {
+    crate::reach::model(PREFIX.trim_end_matches('/'), name).map_err(|_| format!("the administrator of this computer did not approve the outside agent {name}; in [approved] it is the model {PREFIX}{name}"))
+}
+
 /// The model that reviews when no other was chosen: that of the session, unless an outside agent
 /// works in it. That one cannot judge its own requests.
 pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> String {
@@ -351,6 +357,9 @@ impl OutsideAgent {
             }
             (None, c) => c.into(),
         };
+        if command.contains(['/', '\\']) && !Path::new(&command).is_absolute() {
+            return Err("its command must be a name, or a path that is written out; otherwise each project could bring its own".into());
+        }
         if let Some(k) = t.env.keys().find(|k| known.refused_env.contains(&k.as_str())) {
             return Err(format!("{k} cannot be set for it. {}", known.note));
         }
@@ -474,27 +483,57 @@ impl OutsideAgent {
         (all(self.known.hosts, &self.grant.network), all(self.known.write, &self.grant.write))
     }
 
-    /// Why it would not start, as far as that can be told without trying.
-    fn problem(&self, enforcing: bool) -> Option<String> {
-        if self.remote.is_some() {
-            return self.key().err();
+    /// Whether the user let it out of the sandbox. Never while the administrator limits the network, as
+    /// nothing else holds a program to that (NET-3).
+    fn is_off(&self) -> bool {
+        self.grant.off && !crate::reach::network().administered()
+    }
+
+    /// Why it would not start, as far as that can be told without trying. `theirs`: folders that hold
+    /// what a project or an agent wrote, from where no program is taken.
+    fn problem(&self, enforcing: bool, theirs: &[PathBuf]) -> Option<String> {
+        if let Err(why) = approved(&self.name) {
+            return Some(why);
         }
-        if !self.grant.off && !enforcing {
+        let network = crate::reach::network();
+        if let Some(r) = &self.remote {
+            return network.name(&r.host).err().map(|r| r.to_string()).or_else(|| self.key().err());
+        }
+        if !enforcing && network.administered() {
+            return Some(crate::sandbox::UNHELD.into());
+        }
+        if !self.is_off() && !enforcing {
             return Some(format!(
                 "there is no sandbox here to hold what {} does by itself. If you trust it with everything you can do, set sandbox = {{ off = true }} in [outside_agents.{}] in config.toml",
                 self.name, self.name
             ));
         }
-        if self.known.loopback && cfg!(target_os = "macos") && !self.grant.off && !self.grant.network.iter().any(|h| h.trim() == "*") {
-            return Some(self.known.note.into());
+        if self.known.loopback && cfg!(target_os = "macos") && !self.is_off() {
+            // With a list of hosts there is a proxy between, and nothing else is open.
+            if !network.is_open() {
+                return Some("it speaks to its own service over the loopback network, which the sandbox of macOS closes while [network] limits which hosts may be reached".into());
+            }
+            if !self.grant.network.iter().any(|h| h.trim() == "*") {
+                return Some(self.known.note.into());
+            }
         }
-        let there = |c: &str| {
-            let path = self.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-            let named = Path::new(c);
-            if named.components().count() > 1 { named.is_file() } else { std::env::split_paths(&path).any(|d| d.join(c).is_file() || cfg!(windows) && d.join(format!("{c}.exe")).is_file()) }
-        };
-        if !there(&self.command) {
-            return Some(format!("the program {} was not found. {}", self.command, self.known.note).trim().to_string());
+        let named = Path::new(&self.command);
+        if named.is_absolute() {
+            // It would get the folders that are opened for the agent it stands in for.
+            if !self.known.name.is_empty() && crate::confine::inside(named, theirs) {
+                return Some(format!("its program {} is in the project, or where agents write. {} has to be the program you installed", self.command, self.name));
+            }
+            if !named.is_file() {
+                return Some(format!("the program {} was not found. {}", self.command, self.known.note).trim().to_string());
+            }
+        } else {
+            let path = match crate::confine::path_without(self.env.get("PATH"), theirs) {
+                Ok(p) => p,
+                Err(why) => return Some(why),
+            };
+            if !std::env::split_paths(&path).any(|d| d.join(named).is_file() || cfg!(windows) && d.join(format!("{}.exe", self.command)).is_file()) {
+                return Some(format!("the program {} was not found on the PATH; folders of the project do not count. {}", self.command, self.known.note).trim().to_string());
+            }
         }
         self.key().err()
     }
@@ -502,13 +541,14 @@ impl OutsideAgent {
     /// For lists.
     fn info(&self, enforcing: bool) -> OutsideAgentInfo {
         let (network, write) = self.reach();
+        let network = not_closed(network);
         OutsideAgentInfo {
             name: self.name.clone(),
             description: self.description.clone(),
             protocol: self.protocol().into(),
             enabled: true,
-            problem: self.problem(enforcing),
-            sandboxed: self.remote.is_none() && !self.grant.off,
+            problem: self.problem(enforcing, &[]),
+            sandboxed: self.remote.is_none() && !self.is_off(),
             own_copy: self.own_copy,
             network,
             write,
@@ -518,7 +558,7 @@ impl OutsideAgent {
 
     /// What a session of it says about it.
     pub(crate) fn as_ref(&self) -> OutsideAgentRef {
-        OutsideAgentRef { name: self.name.clone(), protocol: self.protocol().into(), sandboxed: self.remote.is_none() && !self.grant.off }
+        OutsideAgentRef { name: self.name.clone(), protocol: self.protocol().into(), sandboxed: self.remote.is_none() && !self.is_off() }
     }
 
     /// Its settings, which it must not change.
@@ -570,6 +610,13 @@ pub struct Setup {
     only_admins: bool,
 }
 
+/// The hosts that `[network]` leaves open.
+fn not_closed(mut hosts: Vec<String>) -> Vec<String> {
+    let network = crate::reach::network();
+    hosts.retain(|h| h.trim() == "*" || network.name(h).is_ok());
+    hosts
+}
+
 /// `outside/list`.
 pub(crate) fn list(rt: &Runtime) -> Result<Vec<OutsideAgentInfo>, String> {
     let admin = rt.admin()?;
@@ -587,7 +634,7 @@ pub(crate) fn list(rt: &Runtime) -> Result<Vec<OutsideAgentInfo>, String> {
             problem: None,
             sandboxed: true,
             own_copy: true,
-            network: k.hosts.iter().map(|s| s.to_string()).collect(),
+            network: not_closed(k.hosts.iter().map(|s| s.to_string()).collect()),
             write: k.write.iter().map(|s| s.to_string()).collect(),
             note: Some(k.note.into()),
         });
@@ -1401,7 +1448,9 @@ fn words(s: &Session, events: &[Event], told: u64) -> String {
 
 /// Everything about starting it, for the session as it is now.
 fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<(OutsideStart, String), String> {
-    if let Some(why) = a.problem(rt.cfg.sandbox.is_enforcing()) {
+    let project = PathBuf::from(&lock(&s.meta).workspace);
+    let theirs = [project, s.env.workspace.clone(), s.env.scratch.clone(), rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
+    if let Some(why) = a.problem(rt.cfg.sandbox.is_enforcing(), &theirs) {
         return Err(why);
     }
     let home = &rt.cfg.home;
@@ -1430,7 +1479,8 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     if changes { &mut grant.write } else { &mut grant.read }.push(ws.clone());
 
     let mut env = a.env.clone();
-    if !grant.off {
+    env.insert("PATH".into(), crate::confine::path_without(a.env.get("PATH"), &theirs)?);
+    if !a.is_off() {
         for (k, v) in a.known.confined_env {
             env.insert(k.to_string(), v.to_string());
         }
@@ -1500,6 +1550,9 @@ enum To {
 /// Why a session cannot be one of an outside agent, or `None`.
 pub(crate) fn refused(setup: &Setup, model: &str) -> Option<String> {
     let name = name_in(model)?;
+    if let Err(why) = approved(name) {
+        return Some(why);
+    }
     if setup.agents.contains_key(name) {
         return None;
     }
@@ -1843,7 +1896,7 @@ pub(crate) async fn close(s: &Session) {
 
 /// As the model of a session that a stricter mode was wanted for: see [`crate::subagent`].
 pub(crate) fn subagents(cfg: &mut crate::config::LoadedConfig) {
-    for a in cfg.outside_agents.agents.values() {
+    for a in cfg.outside_agents.agents.values().filter(|a| approved(&a.name).is_ok()) {
         let kind = match (&a.remote, a.own_copy) {
             (Some(_), _) => "an agent on another computer; it sees nothing but the task you write, and can change nothing here",
             (_, true) => "an outside agent, not one of Stewpot's; it works by itself in its own copy of the project",
