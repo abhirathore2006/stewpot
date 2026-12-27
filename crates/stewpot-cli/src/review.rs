@@ -10,7 +10,7 @@ use stewpot_core::CommitParams;
 use stewpot_protocol::{ReviewComment, ReviewFile, ReviewResult, ReviewSide, RewindAction, SessionId};
 
 use crate::copies::left_out;
-use crate::tui::clean;
+use crate::tui::reveal;
 use crate::{run, setup, Common};
 use setup::Backend;
 
@@ -98,7 +98,7 @@ pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
         Some(ReviewCmd::Comment { place: p, text, old, .. }) => {
             let (path, line) = place(&p);
             let r: ReviewResult = serde_json::from_value(call("review/get", json!({"session_id": id, "files": [path]})).await?)?;
-            let Some(f) = r.files.first() else { bail!("{} is not in this review", clean(path)) };
+            let Some(f) = r.files.first() else { bail!("{} is not in this review", reveal(path)) };
             let side = if old { ReviewSide::Old } else { ReviewSide::New };
             let c = call("review/comment", json!({"session_id": id, "path": f.path, "side": side, "line": line, "state": f.state, "text": text})).await?;
             show(&serde_json::from_value(c)?);
@@ -106,7 +106,7 @@ pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
         }
         Some(ReviewCmd::Remove { comment, .. }) => {
             call("review/uncomment", json!({"session_id": id, "comment_id": comment})).await?;
-            println!("removed {}", clean(&comment));
+            println!("removed {}", reveal(&comment));
         }
         Some(ReviewCmd::Commit { file, message, .. }) => return commit(&b, id, file, message).await,
         _ => {
@@ -134,11 +134,11 @@ fn file(f: &ReviewFile) {
         RewindAction::Replace => "changed",
         RewindAction::Remove => "removed",
     };
-    println!("== {} ({what})", clean(&f.path));
+    println!("== {} ({what})", reveal(&f.path));
     if let Some(n) = &f.note {
-        println!("Not only this session: {}", clean(n));
+        println!("Not only this session: {}", reveal(n));
     }
-    print!("{}", clean(&f.diff));
+    print!("{}", reveal(&f.diff));
 }
 
 /// Ask at the terminal. An empty line is no answer.
@@ -154,24 +154,32 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
     let Backend::Local(engine, client) = b else { bail!("a commit is made on the computer that has the project, or in its web app") };
     let mut p = CommitParams { session_id: SessionId(id), files, message: message.unwrap_or_default(), ..Default::default() };
     let (e, c, q) = (engine.clone(), client.clone(), p.clone());
-    let seen = tokio::task::spawn_blocking(move || e.commit_preview(&c, &q)).await?.map_err(|e| anyhow!("{}", e.message))?;
+    let mut seen = tokio::task::spawn_blocking(move || e.commit_preview(&c, &q)).await?.map_err(|e| anyhow!("{}", e.message))?;
     seen.files.iter().for_each(file);
     left_out(&seen.left_out);
     if seen.files.is_empty() {
         bail!("none of these can be committed");
     }
     let first = if seen.first { " This is the first commit of the branch." } else { "" };
-    println!("On the branch {}, by {}.{first} Hooks do not run, and the commit is not signed.", clean(&seen.branch), clean(&seen.author));
-    seen.warnings.iter().for_each(|w| println!("Warning: {}", clean(w)));
+    println!("On the branch {}, by {}.{first} Hooks do not run, and the commit is not signed.", reveal(&seen.branch), reveal(&seen.author));
+    seen.warnings.iter().for_each(|w| println!("Warning: {}", reveal(w)));
     // No option says yes: a person has to.
     if !std::io::stdin().is_terminal() {
         bail!("nothing was committed; this asks a person, so run it at a terminal");
     }
     if p.message.trim().is_empty() {
-        p.message = ask(&format!("Message [{}]:", clean(&seen.message)))?;
+        p.message = ask(&format!("Message [{}]:", reveal(&seen.message)))?;
         if p.message.is_empty() {
-            p.message = seen.message;
+            p.message = seen.message.clone();
         }
+        // What it holds was not looked at before.
+        let (e, c, q) = (engine.clone(), client.clone(), p.clone());
+        let again = tokio::task::spawn_blocking(move || e.commit_preview(&c, &q)).await?.map_err(|e| anyhow!("{}", e.message))?;
+        if again.state != seen.state {
+            bail!("something changed since this was shown; look at it again");
+        }
+        again.warnings.iter().filter(|w| !seen.warnings.contains(w)).for_each(|w| println!("Warning: {}", reveal(w)));
+        seen = again;
     }
     let question = if seen.warnings.is_empty() { "Commit? [y/N]" } else { "Commit it all the same? [y/N]" };
     if !matches!(ask(question)?.as_str(), "y" | "Y" | "yes") {
@@ -181,13 +189,16 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
     (p.state, p.confirmed) = (seen.state, true);
     let (e, c) = (engine.clone(), client.clone());
     let done = tokio::task::spawn_blocking(move || e.commit(&c, &p)).await?.map_err(|e| anyhow!("{}", e.message))?;
-    println!("committed {} on {}", done.commit, clean(&done.branch));
+    println!("committed {} on {}", done.commit, reveal(&done.branch));
     if let Some(p) = &done.problem {
-        println!("{}", clean(p));
+        println!("{}", reveal(p));
+    }
+    if let Some(c) = &done.careful {
+        println!("{}", reveal(c));
     }
     if !done.commands.is_empty() {
-        println!("Stewpot does not push. To do it yourself, with your own sign-in and hooks:");
-        done.commands.iter().for_each(|c| println!("  {}", clean(c)));
+        println!("Stewpot does not push. To do it yourself, with your own sign-in and hooks, to {}:", reveal(done.to.as_deref().unwrap_or("origin")));
+        done.commands.iter().for_each(|c| println!("  {}", reveal(c)));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -195,14 +206,14 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
 fn show(c: &ReviewComment) {
     let line = c.line.map(|l| format!(":{l}")).unwrap_or_default();
     let side = if c.side == ReviewSide::Old && c.line.is_some() { " (before the change)" } else { "" };
-    println!("{}  {}{line}{side}", c.comment_id, clean(&c.path));
+    println!("{}  {}{line}{side}", c.comment_id, reveal(&c.path));
     if let Some(q) = &c.quote {
-        println!("    > {}", clean(q));
+        println!("    > {}", reveal(q));
     }
     if c.outdated {
         println!("    The file changed since, so this line may be somewhere else now, or gone.");
     }
-    clean(&c.text).lines().for_each(|l| println!("    {l}"));
+    reveal(&c.text).lines().for_each(|l| println!("    {l}"));
 }
 
 #[cfg(test)]

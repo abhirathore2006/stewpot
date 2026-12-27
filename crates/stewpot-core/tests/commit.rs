@@ -964,6 +964,19 @@ async fn how_to_share_a_commit_is_shown_and_not_done() {
     let (h, id) = in_state(t.path(), "USUAL; git remote add origin https://github.invalid/a/b.git; git update-ref refs/remotes/origin/main HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main", "true").await;
     let done = h.works(&id, &["a"]).await;
     assert_eq!(done.commands, ["git push -u origin work", "gh pr create --base main --head work --fill"]);
+    assert_eq!((done.to.as_deref(), &done.careful), (Some("github.invalid/a/b.git"), &None));
+    // The user's settings may say how to push. The project's may not, also not by a file they include.
+    std::fs::write(h.ws.join(".git/more"), "[core]\n\tsshCommand = evil\n").unwrap();
+    h.git(&["config", "include.path", "more"]);
+    h.write("a", "2b\n");
+    let done = h.take(&id, &["a"], "bent").await;
+    assert!(done.commands.is_empty() && done.careful.as_ref().unwrap().contains("core.sshcommand"), "{done:?}");
+    h.git(&["config", "--unset", "include.path"]);
+    std::fs::create_dir_all(h.ws.join(".git/hooks")).unwrap();
+    std::fs::write(h.ws.join(".git/hooks/pre-push"), "").unwrap();
+    h.write("a", "2c\n");
+    let done = h.take(&id, &["a"], "hooked").await;
+    assert!(done.commands.len() == 2 && done.careful.as_ref().unwrap().contains("pre-push"), "{done:?}");
     assert_eq!(h.git(&["for-each-ref", "refs/remotes", "--format=%(refname) %(subject)"]), "refs/remotes/origin/HEAD one\nrefs/remotes/origin/main one\n");
     // A user who keeps no logs gets none.
     h.git(&["config", "core.logAllRefUpdates", "false"]);
@@ -975,4 +988,19 @@ async fn how_to_share_a_commit_is_shown_and_not_done() {
     // Nobody is told to push to the branch that others start from.
     h.git(&["checkout", "-q", "-b", "main"]);
     assert!(h.works(&id, &["new"]).await.commands.is_empty());
+}
+
+/// A commit names its committer for good, and the project's settings can set who that is (REV-6).
+#[tokio::test]
+async fn who_else_a_commit_names_is_shown() {
+    let t = tempfile::tempdir().unwrap();
+    let (h, id) = in_state(t.path(), "USUAL", "true").await;
+    let seen = h.look(&id, &["a"]).await.unwrap();
+    assert!(!seen.author.contains("committer"));
+    h.git(&["config", "committer.name", "Somebody Else"]);
+    let e = h.commit(&id, &["a"], &seen.state, "m", false).await.unwrap_err();
+    assert!(e.message.contains("changed since"), "{e:?}");
+    assert!(h.look(&id, &["a"]).await.unwrap().author.contains("with Somebody Else <"));
+    h.take(&id, &["a"], "m").await;
+    assert_eq!(h.git(&["log", "-1", "--format=%cn"]).trim(), "Somebody Else");
 }

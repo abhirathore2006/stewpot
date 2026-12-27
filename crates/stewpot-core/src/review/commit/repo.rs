@@ -279,7 +279,7 @@ pub(super) struct Repo<'r> {
     pub head: Option<String>,
     pub settings: Settings,
     pub author: (String, String),
-    committer: (String, String),
+    pub committer: (String, String),
     /// Whether IDs are SHA-256.
     pub long: bool,
 }
@@ -656,8 +656,27 @@ impl<'r> Repo<'r> {
         self.run(&["update-ref", "-m", &format!("{kind}: {first}"), "HEAD", commit, self.head.as_deref().unwrap_or(&zero)], None, &write, &[]).map(|_| ())
     }
 
+    /// How the person can share it, seen with what the project's settings do to that.
+    pub fn by_hand(&self, branch: &str) -> Share {
+        if self.settings.get("remote.origin.url").is_none() {
+            return Share::default();
+        }
+        let mut env = self.home();
+        env.extend([("GIT_DIR", Some(self.own.display().to_string())), ("GIT_INDEX_FILE", None), ("GIT_OBJECT_DIRECTORY", None)]);
+        let project = self.run(&["config", "--includes", "--list", "-z", "--show-scope"], None, &[], &env).ok().map(|said| {
+            let all: Vec<&[u8]> = said.split(|b| *b == 0).collect();
+            let theirs = all.chunks(2).filter(|c| c.len() == 2 && [&b"local"[..], b"worktree"].contains(&c[0]));
+            Settings(theirs.flat_map(|c| Settings::parse(c[1]).0).collect())
+        });
+        let mut share = by_hand(&self.settings, project.as_ref(), branch, self.default_branch().as_deref());
+        if !share.commands.is_empty() && fs::symlink_metadata(self.common.join("hooks/pre-push")).is_ok() {
+            share.careful = Some("Git runs the hook .git/hooks/pre-push when you push. An agent can have written it, so look at it first.".into());
+        }
+        share
+    }
+
     /// The branch that others start from, as far as the repository knows.
-    pub fn default_branch(&self) -> Option<String> {
+    fn default_branch(&self) -> Option<String> {
         let t = read(&self.roots().ok()?.1, "refs/remotes/origin/HEAD").ok()??;
         Some(std::str::from_utf8(&t).ok()?.trim().strip_prefix("ref: refs/remotes/origin/")?.to_string())
     }
@@ -677,20 +696,62 @@ pub(super) fn place(folder: &Path) -> Result<(PathBuf, PathBuf), RpcError> {
     git::place(folder).ok_or_else(|| RpcError::conflict("this folder is not the top of a Git repository that Stewpot can use"))
 }
 
-/// What the person can run to share the commit. Nothing for the branch that others start from, or for one
-/// with a name that could mean more to a shell, to Git or to a reader.
-pub(super) fn by_hand(settings: &Settings, branch: &str, default: Option<&str>) -> Vec<String> {
+/// How the person can share the commit.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Share {
+    pub commands: Vec<String>,
+    pub to: Option<String>,
+    pub careful: Option<String>,
+}
+
+/// Where an address leads, without a sign-in that is in it. `None`: Git would start a program for it, or
+/// it is not one of the usual kinds.
+fn leads_to(url: &str) -> Option<String> {
+    let rest = ["https://", "http://", "ssh://"].iter().find_map(|s| url.strip_prefix(s));
+    let rest = match rest {
+        Some(r) => r,
+        // As in git@example.org:a/b.git
+        None => Some(url).filter(|u| !u.contains("://") && !u.contains("::") && u.split_once(':').is_some_and(|(h, _)| h.len() > 1 && !h.contains('/')))?,
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let fine = |c: char| c.is_ascii_graphic();
+    (host.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[') && path.chars().all(fine) && host.chars().all(fine)).then(|| format!("{host}{path}"))
+}
+
+/// A setting of the project that has a push run a program, or go elsewhere than its address says.
+fn bends_a_push(key: &str, value: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    if let Some(k) = k.strip_prefix("remote.origin.") {
+        return !(matches!(k, "url" | "fetch" | "prune" | "tagopt") || k == "gh-resolved" && value == "base");
+    }
+    ["core.sshcommand", "core.gitproxy", "core.askpass", "core.hookspath", "remote.pushdefault"].contains(&k.as_str())
+        || ["credential.", "url.", "http.", "ssh.", "protocol.", "push.", "hook."].iter().any(|g| k.starts_with(g))
+}
+
+/// What the person can run to share the commit. Nothing for a branch that others start from, or for one
+/// with a name that could mean more to a shell, to Git or to a reader. `project` are its own settings,
+/// which an agent can have written: `None` when Git cannot tell them.
+fn by_hand(settings: &Settings, project: Option<&Settings>, branch: &str, default: Option<&str>) -> Share {
     let usual = [settings.get("init.defaultbranch").unwrap_or("main"), "main", "master", "trunk"];
-    let is_default = default.map_or(usual.contains(&branch), |d| d == branch);
     let fine = |b: &str| b.starts_with(char::is_alphanumeric) && b.chars().all(|c| c.is_alphanumeric() || c.is_ascii_graphic());
-    let Some(url) = settings.get("remote.origin.url").filter(|_| !is_default && fine(branch)) else { return vec![] };
+    let Some(url) = settings.get("remote.origin.url").filter(|_| !usual.contains(&branch) && default != Some(branch) && fine(branch)) else { return Share::default() };
+    let no = |why: String| Share { careful: Some(format!("Stewpot shows no command to push: {why}. Look at the settings with `git config --list --show-origin` first.")), ..Default::default() };
+    let Some(project) = project else { return no("Git does not tell which settings are those of the project".into()) };
+    if let Some((k, _)) = project.0.iter().find(|(k, v)| bends_a_push(k, v.as_deref().unwrap_or("true"))) {
+        return no(format!("the project's own settings have {}, which can run a program or send it elsewhere", stewpot_protocol::file_shown(k)));
+    }
+    if project.0.iter().filter(|(k, _)| k == "remote.origin.url").count() > 1 {
+        return no("the remote origin has more than one address".into());
+    }
+    let Some(to) = leads_to(url) else { return no("the address of the remote origin is not a usual one".into()) };
     let mut out = vec![format!("git push -u origin {}", quoted(branch))];
     // `gh` knows no other kind of server.
-    if url.to_ascii_lowercase().contains("github") {
+    if to.to_ascii_lowercase().contains("github") {
         let base = default.filter(|d| fine(d)).map(|d| format!(" --base {}", quoted(d))).unwrap_or_default();
         out.push(format!("gh pr create{base} --head {} --fill", quoted(branch)));
     }
-    out
+    Share { commands: out, to: Some(to), careful: None }
 }
 
 /// One word for a shell.
@@ -773,16 +834,38 @@ mod tests {
     #[test]
     fn commands_to_copy_are_words_and_nothing_more() {
         let s = |url: &str| Settings(vec![("remote.origin.url".into(), Some(url.into()))]);
+        let show = |s: &Settings, branch: &str, default| by_hand(s, Some(s), branch, default).commands;
         let hub = s("git@github.com:a/b.git");
-        assert_eq!(by_hand(&hub, "fix/a-1", Some("main")), ["git push -u origin fix/a-1", "gh pr create --base main --head fix/a-1 --fill"]);
-        assert_eq!(by_hand(&hub, "a'b;$(x)", None), [r"git push -u origin 'a'\''b;$(x)'", r"gh pr create --head 'a'\''b;$(x)' --fill"]);
-        assert_eq!(by_hand(&s("https://git.example.org/a"), "x", Some("main")).len(), 1);
-        // The default branch, known or likely, and what Git would read as an option or as force.
-        for (branch, default) in [("dev", Some("dev")), ("main", None), ("master", None), ("-f", None), ("+x", None), ("a\u{202e}b", None)] {
-            assert!(by_hand(&hub, branch, default).is_empty(), "{branch}");
+        assert_eq!(show(&hub, "fix/a-1", Some("main")), ["git push -u origin fix/a-1", "gh pr create --base main --head fix/a-1 --fill"]);
+        assert_eq!(show(&hub, "a'b;$(x)", None), [r"git push -u origin 'a'\''b;$(x)'", r"gh pr create --head 'a'\''b;$(x)' --fill"]);
+        assert_eq!(show(&s("https://git.example.org/a"), "x", Some("main")).len(), 1);
+        // The default branch, known or likely, and what Git would read as an option or as force. The
+        // repository can name another one as the default.
+        for (branch, default) in [("dev", Some("dev")), ("main", None), ("main", Some("dev")), ("master", None), ("-f", None), ("+x", None), ("a\u{202e}b", None)] {
+            assert_eq!(by_hand(&hub, Some(&hub), branch, default), Share::default(), "{branch}");
         }
-        assert!(by_hand(&Settings(vec![]), "x", None).is_empty());
-        assert_eq!(by_hand(&hub, "main", Some("dev")).len(), 2);
+        assert_eq!(by_hand(&Settings(vec![]), None, "x", None), Share::default());
+    }
+
+    #[test]
+    fn a_project_does_not_choose_what_a_push_runs() {
+        let hub = ("remote.origin.url".to_string(), Some("https://me:secret@github.com/a/b.git".to_string()));
+        let with = |k: &str, v: &str| Settings(vec![hub.clone(), (k.into(), Some(v.into()))]);
+        let share = |s: &Settings| by_hand(s, Some(s), "x", None);
+        let fine = share(&with("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"));
+        assert_eq!((fine.commands.len(), fine.to.as_deref(), &fine.careful), (2, Some("github.com/a/b.git"), &None), "without the sign-in");
+        for (k, v) in [("remote.origin.pushurl", "https://x.test/a"), ("remote.origin.receivepack", "evil"), ("remote.origin.gh-resolved", "x/y"), ("core.sshcommand", "evil"), ("core.hookspath", "h"), ("credential.helper", "!evil"), ("url.https://x.test/.pushinsteadof", "https://github.com/"), ("http.proxy", "x.test"), ("remote.origin.url", "https://x.test/a")] {
+            let s = with(k, v);
+            let no = share(&s);
+            assert!(no.commands.is_empty() && no.to.is_none() && no.careful.is_some(), "{k}: {no:?}");
+        }
+        // The same in the user's own settings is the user's choice.
+        assert_eq!(by_hand(&with("core.sshcommand", "mine"), Some(&Settings(vec![hub.clone()])), "x", None).commands.len(), 2);
+        assert!(by_hand(&Settings(vec![hub.clone()]), None, "x", None).careful.is_some());
+        for url in ["ext::sh -c evil", "/tmp/evil", "file:///tmp/evil", "ssh://-oProxyCommand=evil/x", "c:/x", "fd::3", "git@h\u{202e}:x"] {
+            assert_eq!(leads_to(url), None, "{url}");
+        }
+        assert_eq!(leads_to("git@github.com:a/b.git").as_deref(), Some("github.com:a/b.git"));
     }
 
     #[test]

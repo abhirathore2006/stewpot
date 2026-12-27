@@ -1222,10 +1222,11 @@ const review = (id) => {
     if (f) {
       chosen.clear();
       const text = `Committed ${done.commit.slice(0, 10)} on ${done.branch}`;
-      if (done.problem || done.commands.length) {
+      if (done.problem || done.careful || done.commands.length) {
         tell(text, [
           done.problem && el('p', null, done.problem),
-          done.commands.length > 0 && [el('p', null, 'It is on this computer only. Stewpot does not push. To do it yourself, run this in the project’s folder, with your own sign-in and hooks:'),
+          done.careful && el('p', { class: 'wrap' }, done.careful),
+          done.commands.length > 0 && [el('p', { class: 'wrap' }, `It is on this computer only. Stewpot does not push. To send it to ${done.to || 'origin'} yourself, run this in the project’s folder, with your own sign-in and hooks:`),
             done.commands.map((c) => Code.block(c, { lang: 'sh' }))],
         ]);
       } else toast(text);
