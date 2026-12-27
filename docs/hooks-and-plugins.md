@@ -70,6 +70,7 @@ Hooks see Stewpot's tools under the names they know. A matcher can use any name 
 | `core.edit` for a new file | `Write` (or `apply_patch`) | `file_path`, `content` |
 | `core.read` | `Read` | `file_path`, `offset`, `limit` |
 | `core.search` | `Grep` | `pattern`, `path`, `glob` |
+| `core.lsp` | `LSP` | `operation`, `filePath`, `line`; the rest as it is |
 | `core.agent` | `Agent` (or `Task`) | `prompt`, `description`, `subagent_type`, `run_in_background` |
 | `core.skill` | `Skill` | `skill` |
 | `mcp.<server>.<tool>` | `mcp__<server>__<tool>` | as it is |

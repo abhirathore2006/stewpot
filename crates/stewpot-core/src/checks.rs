@@ -209,10 +209,10 @@ fn active(s: &Session) -> Vec<Check> {
 
 /// The files a session changed, by their path in its folder, with the place in the log.
 #[derive(Default)]
-struct Changed {
-    files: BTreeMap<String, u64>,
+pub(crate) struct Changed {
+    pub(crate) files: BTreeMap<String, u64>,
     /// Something changed and nothing says what.
-    unknown: Option<u64>,
+    pub(crate) unknown: Option<u64>,
 }
 
 impl Changed {
@@ -239,7 +239,7 @@ impl Changed {
 }
 
 /// What the agent changed in these events. What a check changed itself does not count.
-fn changes(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
+pub(crate) fn changes(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
     changed_by(rt, s, events, false)
 }
 
@@ -869,7 +869,7 @@ impl crate::Engine {
 }
 
 /// A folder that goes with this.
-struct Gone(PathBuf);
+pub(crate) struct Gone(pub(crate) PathBuf);
 
 impl Drop for Gone {
     fn drop(&mut self) {

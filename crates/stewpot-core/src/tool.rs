@@ -175,7 +175,7 @@ pub struct ToolContext {
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.
-fn denied(profile: &SandboxProfile, p: &Path, write: bool) -> bool {
+pub(crate) fn denied(profile: &SandboxProfile, p: &Path, write: bool) -> bool {
     let s = to_policy_path(p);
     // A closed path that is open again for reading, as the project is for a session in a copy.
     let open = |d: &PathBuf| profile.exceptions.iter().any(|(e, w)| e == d && (*w || !write));

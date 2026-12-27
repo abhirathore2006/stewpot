@@ -735,6 +735,7 @@ pub const TOOL_NAMES: &[(&str, &str)] = &[
     ("core.edit", "Edit"),
     ("core.read", "Read"),
     ("core.search", "Grep"),
+    ("core.lsp", "LSP"),
     ("core.agent", "Agent"),
     ("core.skill", "Skill"),
 ];
@@ -746,6 +747,7 @@ fn fields(shared: &str) -> &'static [(&'static str, &'static str)] {
         "Edit" => &[("path", "file_path"), ("old_string", "old_string"), ("new_string", "new_string"), ("replace_all", "replace_all")],
         "Write" => &[("path", "file_path"), ("new_string", "content")],
         "Read" => &[("path", "file_path"), ("offset", "offset"), ("limit", "limit")],
+        "LSP" => &[("operation", "operation"), ("path", "filePath"), ("line", "line")],
         "Grep" => &[("pattern", "pattern"), ("path", "path"), ("glob", "glob")],
         "Agent" => &[("task", "prompt"), ("agent", "subagent_type"), ("background", "run_in_background")],
         "Skill" => &[("name", "skill")],

@@ -28,7 +28,7 @@ pub enum ChecksCmd {
     },
 }
 
-fn folder(given: Option<PathBuf>) -> Result<PathBuf> {
+pub fn folder(given: Option<PathBuf>) -> Result<PathBuf> {
     let p = match given {
         Some(p) => std::path::absolute(p)?,
         None => std::env::current_dir()?,

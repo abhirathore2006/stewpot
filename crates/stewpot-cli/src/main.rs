@@ -14,6 +14,7 @@ mod install;
 mod mcp;
 mod memory;
 mod checks;
+mod lsp;
 mod guardrails;
 mod masking;
 mod untrusted;
@@ -240,6 +241,17 @@ enum Cmd {
     Checks {
         #[command(subcommand)]
         cmd: Option<checks::ChecksCmd>,
+        /// Folder of the project (default: the current directory).
+        #[arg(short = 'C', long, global = true)]
+        workspace: Option<PathBuf>,
+    },
+    /// See which language servers tell agents about errors, and try one.
+    ///
+    /// Without one for what the project has, it suggests one. It never installs or adds one by itself.
+    #[command(alias = "language-servers")]
+    Lsp {
+        #[command(subcommand)]
+        cmd: Option<lsp::LspCmd>,
         /// Folder of the project (default: the current directory).
         #[arg(short = 'C', long, global = true)]
         workspace: Option<PathBuf>,
@@ -865,6 +877,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             guardrails::main(&common, cmd.unwrap_or(guardrails::GuardrailsCmd::Show { json: false })).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Lsp { cmd, workspace } => lsp::main(&common, cmd, workspace).await,
         Cmd::Checks { cmd, workspace } => checks::main(&common, cmd, workspace).await,
         Cmd::Untrusted { cmd } => {
             untrusted::main(&common, cmd).await?;

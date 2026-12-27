@@ -725,6 +725,7 @@ pub async fn run_turn(
         if let Some(why) = stuck {
             break 'turn ("stuck", Some(format!("Stopped, because this went in circles: {why}. Tell me how to go on.")), None);
         }
+        crate::lsp::edited(&rt, &s, &tmeta, &cancel).await;
         crate::checks::edited(&rt, &s, &tmeta, &mut checked, &cancel).await;
     };
 
@@ -1813,6 +1814,7 @@ async fn execute(
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
     let action = token.into_action();
     crate::outside::before(s, spec, &action, &input);
+    crate::lsp::before(rt, s, &action).await;
     let mut profile = s.profile_for(spec);
     let wall = profile.limits.wall;
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();

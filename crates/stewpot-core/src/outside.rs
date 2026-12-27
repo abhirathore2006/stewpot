@@ -65,6 +65,9 @@ impl Session {
             live.untrusted.len() == 1
         };
         self.emit(EventKind::ContextUntrusted { source, after_untrusted: self.cfg.after_untrusted }, EventMeta::default().with_provenance(Provenance::System));
+        if first && self.cfg.after_untrusted != stewpot_protocol::AfterUntrusted::Off {
+            self.lsp.text_from_outside();
+        }
         if first {
             // Its scratch files can hold the text too, and commands write there unseen.
             let owner = lock(&self.meta).owner.clone();
@@ -502,7 +505,7 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
     if runs(spec) {
         let output = result.as_ref().map_or("", |r| r.output.as_str());
         after_command(rt, s, action, reached, network, output);
-    } else if spec.name == "core.search" && !s.has_outside() {
+    } else if matches!(spec.name.as_str(), "core.search" | "core.lsp") && !s.has_outside() {
         if let Some(p) = result.as_ref().ok().and_then(|r| shown(s, &Files::load(&*s.store), &r.output)) {
             s.mark(OutsideKind::File, &p);
         }
@@ -510,6 +513,36 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
     let says = result.as_ref().ok().and_then(|r| r.provenance);
     if !own && (!spec.capabilities.network.is_empty() || matches!(says, Some(Provenance::Web | Provenance::McpServer | Provenance::ClientTool))) {
         s.mark(OutsideKind::Tool, &spec.name);
+    }
+}
+
+/// A file of the session's folder that holds outside text, for a program that reads the whole folder.
+pub(crate) fn in_project(s: &Session) -> Option<String> {
+    let files = Files::load(&*s.store);
+    if files.lost || files.cover(&s.env.workspace) {
+        return Some(s.env.workspace.display().to_string());
+    }
+    let roots = roots(s);
+    files.all.iter().find(|(p, _)| roots.iter().any(|r| under(p, r))).map(|(_, name)| name.clone())
+}
+
+/// Words of a language server enter the context. It can have brought them from hosts.
+pub(crate) fn from_server(rt: &Runtime, s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>) {
+    for h in reached.map(|r| r.hosts()).unwrap_or_default() {
+        s.mark(OutsideKind::Command, &h);
+    }
+    // Nothing saw where it went.
+    if *network == NetworkAccess::Any && rt.cfg.sandbox.is_enforcing() {
+        s.mark(OutsideKind::Command, &format!("the language server {name}, which may have reached the network"));
+    }
+}
+
+/// Text that names files of the project enters the context.
+pub(crate) fn shows(s: &Session, text: &str) {
+    if !s.has_outside() {
+        if let Some(p) = shown(s, &Files::load(&*s.store), text) {
+            s.mark(OutsideKind::File, &p);
+        }
     }
 }
 

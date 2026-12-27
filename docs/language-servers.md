@@ -1,0 +1,126 @@
+# Language servers
+
+An editor underlines a mistake as you make it, because a language server reads the project along with you. Stewpot can use the same
+servers. After a step in which an agent changed files, the errors that are new go to the agent with the result, without it asking:
+
+```
+$ stewpot run "rename the option and fix its callers"
+  …
+  Language server rust: 2 new errors: src/main.rs:41 no field `colour` on type `Options`, and more
+  …
+```
+
+That line comes from Stewpot, not from the model. It is also shown in the terminal interface and the web app. The agent can ask the
+server too: where a name is defined and used, what it is, what a file defines, and what is wrong in it.
+
+## Start
+
+```bash
+stewpot lsp                        # those that count in this folder, and why one does not
+stewpot lsp test rust              # start it now, and see whether it answers
+stewpot lsp test rust src/main.rs  # and what it finds in a file
+```
+
+Stewpot installs no server, and starts none that nobody configured. `stewpot lsp` looks at `Cargo.toml`, `tsconfig.json`,
+`package.json`, `pyproject.toml`, `go.mod`, `compile_commands.json` and the like, and prints a piece of configuration that fits, for
+rust-analyzer, typescript-language-server, pyright, gopls or clangd. It says when the program is not on your `PATH`. Put what you
+want to keep into your `~/.stewpot/config.toml`, for all your projects, or into `.stewpot/config.toml` of one project:
+
+```toml
+[lsp_servers.rust]
+command = "rust-analyzer"
+extensions = [".rs"]
+
+[lsp_servers.typescript]
+command = "typescript-language-server"
+args = ["--stdio"]
+extensions = [".ts", ".tsx", ".js", ".jsx"]
+```
+
+| Key | |
+| --- | --- |
+| `command`, `args` | The program, by name or whole path, and its arguments. It has to speak the Language Server Protocol on its input and output |
+| `extensions` | The files it is for |
+| `language` | The language it is told for them. Without it, Stewpot goes by the extension |
+| `initialization_options` | What the server is told when it starts. Its own manual says what there is |
+| `settings` | Settings that the server can ask for |
+| `env` | Variables of its environment. It gets none of yours but a few, such as `PATH` and `LANG` |
+| `sandbox` | What it may use besides the project, see [below](#what-holds-them) |
+| `diagnostics_timeout` | How many seconds a step may wait for errors: 3 when you say nothing, at most 60. With 0 nobody looks after a change, and the agent can still ask |
+| `enabled` | `false` turns it off |
+
+`[lsp_servers] idle_timeout = 900` says after how many seconds without use a server ends. It starts again when it is needed.
+
+A server starts when an agent first reads or changes a file it is for. One that has to read a large project first is not ready then.
+Steps do not wait for that longer than the timeout, and after one that waited in vain only half a second until the server is
+faster. That nothing is known yet is said once, to you and the agent. Errors that come later are told after a later step.
+
+## What the agent gets
+
+- **Errors, not warnings,** in files that the session changed, whoever changed them: a tool, a command or a subagent. At most 10 at a
+  time with 300 characters each, and how many more there are.
+- **Only new ones.** Stewpot shows the server a file as it was before the change, and compares. An error that moved with its line is
+  not new. Where that was not possible, as for a file that a command changed and nobody had opened, all are told, with the words
+  that some may have been there before.
+- **One tool,** `core.lsp`, with the operations `definition`, `references`, `hover`, `document_symbol`, `workspace_symbol` and
+  `diagnostics`. One and not six, because the description of each tool is sent with every request. It is there only when a server counts
+  in the folder. It changes nothing, so it works in plan mode too.
+
+Errors that the server reports after the final answer are not sent: they would start work that nobody asked for. To be sure that
+everything is right in the end, use [checks](checks.md).
+
+With `--json`, or from an SDK, the event `lsp.diagnostics` has the server, and the path, line, column, code and message of each error.
+
+## What holds them
+
+A language server is not a reader that does nothing: it runs build scripts, macros and plugins of the project as soon as it looks at it.
+
+- **Trust.** None starts in a folder that you have not [trusted](hooks-and-plugins.md), also not one from your own configuration. A
+  project can add servers. It cannot replace yours, turn on one that you turned off, or open the sandbox for its own.
+- **The sandbox.** A server reads the project, the system and its own program, and the compilers and packages of Rust. It cannot change
+  the project. It writes into a folder of its own for each project, below `servers` in Stewpot's folder; for Rust what it builds is there
+  too, which can take gigabytes, and you can delete it. It cannot read Stewpot's keys and records, or what a deny rule
+  closes. A deny rule for its command keeps it from starting. The limits on memory and processes hold; one that needs more is ended, and
+  `[limits]` has the setting.
+- **The network** is closed. Only you can open it, with hosts by name, or more folders, in your own configuration:
+
+  ```toml
+  [lsp_servers.go]
+  command = "gopls"
+  extensions = [".go"]
+  env = { GOMODCACHE = "/home/you/go/pkg/mod", GOPROXY = "off" }
+  sandbox = { read = ["~/go/pkg/mod"], network = [] }
+  ```
+
+  `write` and `off = true` are there too, as for [MCP servers](mcp.md).
+- **After text from outside** came into the session, or into a file of the project, no server has network: one that runs with it is
+  ended at once and starts again without. Without a sandbox none runs from then on. What a server says after it reached a host counts as
+  [text from outside](outside-text.md) itself, and so does an answer that names a file with such text.
+- **What it says** is data for the agent, [masked](masking.md) and limited in size, number and nesting. Addresses of files are read strictly. A place
+  in a file that a deny rule closes is not shown. Of a place outside the project only the path is shown, not what is there.
+- **What it wants** is refused: to change files, to run a command, to open a page. It gets its own settings, and no others.
+- **One that is broken** does not hurt the session. If it hangs, floods, talks nonsense or crashes, it is ended. After three times it is not
+  started again in that session, and you are told why.
+
+It ends with the session, with Stewpot, and with everything that it started.
+
+An administrator can lock one with `locked = ["lsp_servers.rust"]`, or all with `"lsp_servers"`; then only the
+administrator's count. `lsp = false` under `[flags]` turns the others off.
+
+## Where they run
+
+| | |
+| --- | --- |
+| [Own copies](copies.md) | Each has its own server, whose folder goes when the session ends |
+| Subagents | Each has its own, with its own limits, also in the same folder. They are not shared, because sessions differ in what they may read and in the text that is in them. A large project is so read more than once |
+| [External agents](external-agents.md) | None. They change files by themselves, and mostly have their own |
+| [Going back](rewind.md) | The server is told what the files are like now, before it is asked anything |
+| [Replays](replay.md) | None. The answers come from the record |
+| Schedules, [`stewpot eval`](evaluation.md), sessions started over ACP, A2A or AG-UI, clients that name no configuration | Only what the administrator locked. These sessions get none of your settings but the limits |
+
+## What it does not do
+
+- It does not rename or repair anything. The agent changes files with its own tools.
+- Without a sandbox, as on Windows, nothing holds a server to what is said above but the rules about trust and outside text.
+- On errors that a server reports by itself and slowly, as rust-analyzer does with those of the compiler, a step waits no longer
+  than the timeout. In a large project most of them come after a later step.

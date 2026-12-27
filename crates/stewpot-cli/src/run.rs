@@ -729,8 +729,8 @@ impl Client {
                 }
             }
             EventKind::ChecksStarted { names, .. } => line(t.dim(&format!("  Checking: {}", clean(&names.join(", "))))),
-            k @ EventKind::ChecksFinished { .. } => {
-                if let Some((told, bad)) = stewpot_protocol::checks_shown(k) {
+            k @ (EventKind::ChecksFinished { .. } | EventKind::LspDiagnostics { .. }) => {
+                if let Some((told, bad)) = stewpot_protocol::checks_shown(k).or_else(|| stewpot_protocol::lsp_shown(k)) {
                     let told = format!("  {}", clean(&told));
                     line(if bad { t.ember(&told) } else { t.dim(&told) });
                 }

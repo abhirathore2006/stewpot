@@ -611,6 +611,24 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
     },
+    /// A language server reports errors in files that the agent changed, or could not say anything (LSP-1).
+    #[serde(rename = "lsp.diagnostics")]
+    LspDiagnostics {
+        /// Its name in the configuration.
+        server: String,
+        /// The errors that the agent was told.
+        #[serde(default)]
+        errors: Vec<crate::lsp::LspDiagnostic>,
+        /// How many there are besides those.
+        #[serde(default)]
+        more: u32,
+        /// Some of them may have been there before the change.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsure: bool,
+        /// Why nothing is known, such as that the server was not ready.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// Checks of the project start to run (CHK-4).
     #[serde(rename = "checks.started")]
     ChecksStarted {
@@ -809,6 +827,7 @@ impl EventKind {
             EventKind::NetworkRefused { .. } => "network.refused",
             EventKind::SensitiveFound { .. } => "sensitive.found",
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
+            EventKind::LspDiagnostics { .. } => "lsp.diagnostics",
             EventKind::ChecksStarted { .. } => "checks.started",
             EventKind::ChecksFinished { .. } => "checks.finished",
             EventKind::SetupStarted { .. } => "setup.started",
@@ -888,6 +907,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "lsp.diagnostics",
     "checks.started",
     "checks.finished",
     "setup.started",

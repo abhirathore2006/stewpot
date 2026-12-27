@@ -322,6 +322,7 @@ pub(crate) fn contain(cfg: &mut LoadedConfig) {
     }
     cfg.checks.clear();
     cfg.setup.clear();
+    cfg.lsp_servers.clear();
     cfg.mcp_servers.clear();
     cfg.command_tools.clear();
     cfg.sandbox_allow.clear();

@@ -1251,6 +1251,21 @@ export interface EventGuardrailChecked extends EventBase {
   usage?: Usage | null;
 }
 
+/** A language server reports errors in files that the agent changed, or could not say anything (LSP-1). */
+export interface EventLspDiagnostics extends EventBase {
+  type: "lsp.diagnostics";
+  /** Its name in the configuration. */
+  server: string;
+  /** The errors that the agent was told. */
+  errors?: LspDiagnostic[];
+  /** How many there are besides those. */
+  more?: number;
+  /** Why nothing is known, such as that the server was not ready. */
+  note?: string | null;
+  /** Some of them may have been there before the change. */
+  unsure?: boolean;
+}
+
 /** Checks of the project start to run (CHK-4). */
 export interface EventChecksStarted extends EventBase {
   type: "checks.started";
@@ -1454,6 +1469,7 @@ export type Event =
   | EventNetworkRefused
   | EventSensitiveFound
   | EventGuardrailChecked
+  | EventLspDiagnostics
   | EventChecksStarted
   | EventChecksFinished
   | EventSetupStarted
@@ -1855,6 +1871,20 @@ export interface LeftOut {
   path: string;
   /** Why. */
   why: string;
+}
+
+/** An error a language server reports. */
+export interface LspDiagnostic {
+  /** The file, by its path in the project. */
+  path: string;
+  /** Line, from 1. */
+  line: number;
+  /** Column in characters, from 1. */
+  column: number;
+  /** What the server says. */
+  message: string;
+  /** The server's name for this kind of error. */
+  code?: string | null;
 }
 
 /** Telemetry that the administrator set and the user cannot turn off. */
@@ -3395,6 +3425,7 @@ export const EVENT_TYPES = [
   "network.refused",
   "sensitive.found",
   "guardrail.checked",
+  "lsp.diagnostics",
   "checks.started",
   "checks.finished",
   "setup.started",
