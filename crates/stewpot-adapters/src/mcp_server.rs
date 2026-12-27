@@ -400,12 +400,17 @@ enum Outcome {
     Work(Box<SessionInfo>, String),
 }
 
+/// Where a folder that exists really is, written as sessions write theirs: Windows has two ways.
+fn real(p: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(p).ok().map(|p| stewpot_core::paths::normalize(&p))
+}
+
 impl McpServer {
     /// A server with these settings.
     pub fn new(mut opts: McpServeOptions) -> Self {
         if opts.local {
             for f in &mut opts.folders {
-                *f = std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone());
+                *f = real(f).unwrap_or_else(|| f.clone());
             }
         }
         McpServer { opts, running: Default::default(), starting: Default::default(), begins: Default::default() }
@@ -421,7 +426,7 @@ impl McpServer {
         if !self.opts.local {
             return self.opts.folders.iter().any(|f| f == p);
         }
-        std::fs::canonicalize(p).is_ok_and(|p| self.opts.folders.iter().any(|f| p.starts_with(f)))
+        real(p).is_some_and(|p| self.opts.folders.iter().any(|f| p.starts_with(f)))
     }
 
     fn folder(&self, a: &Args) -> Result<String, String> {
@@ -727,7 +732,7 @@ impl McpServer {
         let mut out = vec![];
         for m in team.members {
             let Ok(info) = self.session(c, &m.session_id.0).await else { continue };
-            if folder.is_some_and(|f| !Path::new(&info.workspace).starts_with(std::fs::canonicalize(f).unwrap_or_else(|_| f.into()))) {
+            if folder.is_some_and(|f| !Path::new(&info.workspace).starts_with(real(Path::new(f)).unwrap_or_else(|| f.into()))) {
                 continue;
             }
             out.push(json!({

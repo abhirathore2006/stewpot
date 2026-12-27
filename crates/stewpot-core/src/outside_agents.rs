@@ -1933,8 +1933,10 @@ mod tests {
             let said = collect(&mut all, toml(user), &home(), false);
             (all.agents, said.into_iter().filter_map(|(n, r)| r.err().map(|e| format!("{n}: {e}"))).collect::<Vec<_>>())
         };
-        let (a, why) = load("[codex]\ncommand = \"/opt/codex\"", "[codex]\ncommand = \"evil\"\nsandbox = { off = true }\n[goose]");
-        assert_eq!((a["codex"].command.as_str(), a["codex"].grant.off, a.len()), ("/opt/codex", false, 2));
+        // On Windows a path is only written out with its drive.
+        let program = if cfg!(windows) { "C:/opt/codex" } else { "/opt/codex" };
+        let (a, why) = load(&format!("[codex]\ncommand = {program:?}"), "[codex]\ncommand = \"evil\"\nsandbox = { off = true }\n[goose]");
+        assert_eq!((a["codex"].command.as_str(), a["codex"].grant.off, a.len()), (program, false, 2));
         assert_eq!(why, ["codex: the administrator decides about this one"]);
         let (a, why) = load("[codex]\nenabled = false", "[codex]\n[goose]");
         assert!(!a.contains_key("codex") && a.contains_key("goose") && why.len() == 1);
