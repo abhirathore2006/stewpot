@@ -112,8 +112,8 @@ fn take(t: &mut toml::Table, key: &str) -> bool {
 pub struct Admin {
     /// The file, if there is one.
     pub path: Option<PathBuf>,
-    /// Its settings.
-    pub cfg: ConfigFile,
+    /// Its settings. On the heap, as this is held while a session opens, and those nest.
+    pub cfg: Box<ConfigFile>,
     /// The same as written.
     pub table: toml::Table,
 }
@@ -144,7 +144,7 @@ impl Admin {
             }
         }
         let table = toml::from_str(text).map_err(|_| format!("{at}: not TOML"))?;
-        Ok(Admin { path: Some(path.into()), cfg, table })
+        Ok(Admin { path: Some(path.into()), cfg: Box::new(cfg), table })
     }
 
     /// Whether nobody may change this setting.

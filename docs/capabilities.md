@@ -25,6 +25,7 @@ code and its tests on 27 December 2026.
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
+| [Settings](#settings) | 9 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
@@ -41,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 390** | **231** | **15** | **92** | **52** |
+| **All 399** | **240** | **15** | **92** | **52** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -458,6 +459,22 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-9 | Built | `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
 
+## Settings
+
+What each asks for: [requirements.md](requirements.md#settings).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| CFG-1 | Built | `admin::older_settings_are_taken_over_and_comments_stay`. The address for notices stays with its secret, as it is often a key: [settings.md](settings.md) |
+| CFG-2 | Built | `admin::older_settings_are_taken_over_and_comments_stay` |
+| CFG-3 | Built | `admin::older_settings_are_taken_over_and_comments_stay`, `cli::telemetry_goes_where_the_user_says_and_without_content` |
+| CFG-4 | Built | `admin-file::there_is_one_place`. Only programs built for tests can use another; one built that way for release does not compile |
+| CFG-5 | Built | `admin-file::only_a_file_that_nobody_else_can_change_counts`, `admin-file::a_file_that_cannot_be_used_is_no_missing_file`, `admin-file::links_are_followed_only_through_protected_places`, `admin-file::an_access_list_that_lets_others_write_is_seen`, `admin::nothing_starts_without_the_limits_of_the_administrator`. On Windows only a place that others may write to was tried |
+| CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays` |
+| CFG-7 | Built | `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
+| CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
+| CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
+
 ## Sensitive information
 
 What each asks for: [requirements.md](requirements.md#sensitive-information).
@@ -713,6 +730,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | eventlog | [crates/stewpot-core/src/eventlog.rs](../crates/stewpot-core/src/eventlog.rs) |
 | file-store | [crates/stewpot-core/src/store/file.rs](../crates/stewpot-core/src/store/file.rs) |
 | import | [crates/stewpot-core/src/import.rs](../crates/stewpot-core/src/import.rs) |
+| admin-file | [crates/stewpot-core/src/admin.rs](../crates/stewpot-core/src/admin.rs) |
 | memory | [crates/stewpot-core/src/memory.rs](../crates/stewpot-core/src/memory.rs) |
 | plugins | [crates/stewpot-core/src/plugins.rs](../crates/stewpot-core/src/plugins.rs) |
 | provider | [crates/stewpot-core/src/provider.rs](../crates/stewpot-core/src/provider.rs) |
@@ -764,6 +782,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
+| admin | [crates/stewpot-cli/tests/admin.rs](../crates/stewpot-cli/tests/admin.rs) |
 | cli-eval | [crates/stewpot-cli/tests/eval.rs](../crates/stewpot-cli/tests/eval.rs) |
 | cli-storage | [crates/stewpot-cli/tests/storage.rs](../crates/stewpot-cli/tests/storage.rs) |
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |

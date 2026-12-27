@@ -681,12 +681,13 @@ pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_pr
 
 /// Open a session: build policy, tools and prompt from its meta, and append
 /// `session.started`.
-pub async fn open_session(
-    rt: &Arc<Runtime>,
-    mut meta: SessionMeta,
-    kind: OpenKind,
-    client_id: Option<String>,
-) -> Result<Arc<Session>, RpcError> {
+pub async fn open_session(rt: &Arc<Runtime>, meta: SessionMeta, kind: OpenKind, client_id: Option<String>) -> Result<Arc<Session>, RpcError> {
+    // Calls that open sessions are nested in others, and this is a lot to hold. On the heap, the stack
+    // of a thread is enough for all of them.
+    Box::pin(open(rt, meta, kind, client_id)).await
+}
+
+async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_id: Option<String>) -> Result<Arc<Session>, RpcError> {
     if let Some(why) = rt.cfg.refuse_without_sandbox.as_ref().filter(|_| !rt.cfg.sandbox.is_enforcing()) {
         return Err(RpcError::conflict(why.clone()));
     }

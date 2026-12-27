@@ -146,7 +146,7 @@ impl Telemetry {
         if set.endpoint.is_none() {
             let old: Option<OldTelemetry> = auth.get(OLD_TELEMETRY)?.map(|b| serde_json::from_slice(&b)).transpose()?;
             return Ok(old.filter(|_| !admin.locked("telemetry")).map(|o| Telemetry {
-                set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content, headers: o.headers.keys().cloned().collect(), ..set },
+                set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content, headers: o.headers.keys().cloned().collect() },
                 values: o.headers,
             }));
         }
@@ -220,7 +220,7 @@ fn take_over_telemetry(data_dir: &Path) -> io::Result<()> {
     let mut values = old.headers;
     let endpoint = without_keys(&old.endpoint, &mut values).map_err(bad)?;
     let new = Telemetry {
-        set: TelemetryToml { endpoint: Some(endpoint), allow_internal: old.allow_internal, include_content: old.include_content, headers: values.keys().cloned().collect(), ..there },
+        set: TelemetryToml { endpoint: Some(endpoint), allow_internal: old.allow_internal, include_content: old.include_content, headers: values.keys().cloned().collect() },
         values,
     };
     auth.put(HEADERS, &serde_json::to_vec_pretty(&new.values)?)?;

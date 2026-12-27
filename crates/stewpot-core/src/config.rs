@@ -763,7 +763,7 @@ impl Loader<'_> {
 
     fn load_admin(&self, out: &mut LoadedConfig) {
         if let Some(p) = &self.admin.path {
-            self.load_settings(out, self.admin.cfg.clone(), p, policy::Layer::System, FlagSource::System, "system");
+            self.load_settings(out, (*self.admin.cfg).clone(), p, policy::Layer::System, FlagSource::System, "system");
         }
     }
 
