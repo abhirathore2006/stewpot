@@ -24,7 +24,7 @@ code and its tests on 27 December 2026.
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
-| [Adapters](#adapters) | 7 | 0 | 2 | 1 |
+| [Adapters](#adapters) | 7 | 0 | 2 | 5 |
 | [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
@@ -41,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 390** | **231** | **15** | **92** | **52** |
+| **All 394** | **231** | **15** | **92** | **56** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -457,6 +457,10 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
+| ADP-11 | Missing |  |
+| ADP-12 | Missing |  |
+| ADP-13 | Missing |  |
+| ADP-14 | Missing |  |
 
 ## Sensitive information
 
