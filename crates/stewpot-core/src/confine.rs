@@ -742,9 +742,12 @@ impl Confined {
             }
             for (at, to) in &self.links {
                 at.parent().map_or(Ok(()), make_private).map_err(|e| SandboxError(format!("{}: {e}", at.display())))?;
-                // One that is there stays. What it may read does not depend on where it leads.
+                // One that is there stays. What it may read does not depend on where it leads. But a
+                // folder that the agent made a link of leads to where it may not write.
                 #[cfg(unix)]
-                let _ = std::os::unix::fs::symlink(to, at);
+                if at.parent().is_some_and(|d| d.canonicalize().is_ok_and(|real| self.home.as_ref().and_then(|h| h.canonicalize().ok()).is_some_and(|h| real.starts_with(h)))) {
+                    let _ = std::os::unix::fs::symlink(to, at);
+                }
                 #[cfg(not(unix))]
                 let _ = to;
             }

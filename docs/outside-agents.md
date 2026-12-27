@@ -210,6 +210,7 @@ extension is refused. **No published agent has been tried**: the tests use a mad
 | `key_file`, `key_env` | A file with a key, and the variable to give it in |
 | `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) |
 | `own_copy` | `false` lets it work in the project itself |
+| `mode` | The mode it has to work in, by its own name for that, such as one in which it asks before it acts. It is ended when it leaves it |
 | `url` | A remote agent, instead of `command`. Of the settings above only `enabled`, `description` and `key_file` go with it |
 | `endpoint` | Where its messages go, if not where its card says |
 | `key_header` | The header for the key, if not `Authorization` |

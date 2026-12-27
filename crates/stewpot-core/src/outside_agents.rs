@@ -136,6 +136,10 @@ pub struct OutsideAgentToml {
     /// Work in an own copy of the project. Only `false` here lets it change the project itself.
     #[serde(default)]
     pub own_copy: Option<bool>,
+    /// The ACP mode it has to work in, by its own name for that, such as one in which it asks. It is
+    /// ended when it leaves it. For the known agents that have one, it is set already.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// The address of an agent on another computer that speaks A2A, instead of `command`. Its agent
     /// card is looked for in the usual place there, or at the address itself if that has a path.
     #[serde(default)]
@@ -305,6 +309,8 @@ pub struct OutsideAgent {
     pub description: String,
     /// Works in an own copy of the project.
     pub own_copy: bool,
+    /// The mode it has to work in, if its entry says one.
+    mode: Option<String>,
     command: String,
     args: Vec<String>,
     env: BTreeMap<String, String>,
@@ -421,10 +427,15 @@ impl OutsideAgent {
                 }
             }
         }
+        let mode = t.mode.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        if mode.is_some() && known.mode.is_some() {
+            return Err("its mode cannot be changed: Stewpot starts it in the one in which it asks".into());
+        }
         Ok(OutsideAgent {
             name: name.into(),
             description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| if known.about.is_empty() { format!("The outside agent {name}") } else { known.about.into() }),
             own_copy: t.own_copy.unwrap_or(true),
+            mode,
             command,
             args,
             env,
@@ -437,8 +448,8 @@ impl OutsideAgent {
 
     /// One on another computer.
     fn remote(name: &str, t: OutsideAgentToml, home: &Path) -> Result<Self, String> {
-        if t.command.is_some() || t.args.is_some() || !t.env.is_empty() || t.key_env.is_some() || t.sandbox.is_some() || t.own_copy.is_some() {
-            return Err("command, args, env, key_env, sandbox and own_copy are for a program on this computer, and do not go with url".into());
+        if t.command.is_some() || t.args.is_some() || !t.env.is_empty() || t.key_env.is_some() || t.sandbox.is_some() || t.own_copy.is_some() || t.mode.is_some() {
+            return Err("command, args, env, key_env, sandbox, own_copy and mode are for a program on this computer, and do not go with url".into());
         }
         let allow_internal = t.allow_internal.unwrap_or(false);
         let url = address("url", t.url.as_deref().unwrap_or_default(), allow_internal)?;
@@ -457,6 +468,7 @@ impl OutsideAgent {
             name: name.into(),
             description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| format!("The agent {name} at {host}")),
             own_copy: false,
+            mode: None,
             command: String::new(),
             args: vec![],
             env: BTreeMap::new(),
@@ -1655,7 +1667,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(env.clone());
     let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };
-    let mode = a.known.mode.filter(|_| run.sandbox.is_some()).map(|m| OutsideMode { want: m.into(), stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
+    let mode = a.mode.clone().or_else(|| a.known.mode.filter(|_| run.sandbox.is_some()).map(String::from)).map(|want| OutsideMode { want, stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
     let key = format!("{} {:?} {:?} {env:?} {can:?} {}", a.command, a.args, mode, run.key());
     Ok((OutsideStart { name: a.name.clone(), command, own_env: env, run, mode, can }, crate::ids::sha256_hex(key.as_bytes())))
 }
@@ -2132,6 +2144,7 @@ mod tests {
         let a = made("claude-agent", "key_file = \"~/k\"\nargs = [\"--debug\"]").unwrap();
         assert_eq!(a.args, ["--debug", "--hide-claude-auth"]);
         assert_eq!(a.key, Some(("ANTHROPIC_API_KEY".into(), home().join("k"))));
+        assert!(made("claude-agent", "key_file = \"~/k\"\nmode = \"auto\"").unwrap_err().contains("mode cannot be changed"));
         let named = |p: &str| made("claude-agent", &format!("key_file = \"~/k\"\nenv = {{ CLAUDE_CODE_EXECUTABLE = \"{p}\" }}"));
         assert_eq!(named("~/.local/bin/claude").unwrap().env["CLAUDE_CODE_EXECUTABLE"], "/home/someone/.local/bin/claude");
         assert!(named("claude").unwrap_err().contains("written out") && named("~/.claude/local/claude").unwrap_err().contains("stays closed"));

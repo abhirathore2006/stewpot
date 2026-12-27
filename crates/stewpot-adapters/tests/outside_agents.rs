@@ -628,6 +628,17 @@ async fn claude_agent_is_put_into_the_mode_in_which_it_asks() {
     assert!(errors(&p.log(&sid)).contains("in its mode default, and is in auto"), "{}", errors(&p.log(&sid)));
     assert!(!p.wire("got").iter().any(|m| m["method"] == "session/prompt"), "it got work");
 
+    // Any other agent is held to the mode that its entry says.
+    let mine = |mode: &str| place(Setting { sandbox: true, how: "claude", toml: format!("[outside_agents.mine]\nSTARTS\nmode = \"{mode}\"\n"), ..Default::default() });
+    for (mode, ends) in [("default", "end_turn"), ("made-up", "error")] {
+        let p = mine(mode);
+        let sid = p.create(json!({"model": "outside/mine"})).await.unwrap();
+        p.send(&sid, &task(json!([{"say": "done"}]))).await;
+        assert_eq!(p.ended(&sid, 1).await["reason"], ends, "{mode}: {}", errors(&p.log(&sid)));
+        assert_eq!(p.wire("got").iter().any(|m| m["method"] == "session/set_mode" && m["params"]["modeId"] == "default"), mode == "default");
+        assert_eq!(p.wire("got").iter().any(|m| m["method"] == "session/prompt"), mode == "default");
+    }
+
     // The Claude Code that the user installed can be named, and one from the project cannot.
     let p = start("claude", "env = { CLAUDE_CODE_EXECUTABLE = \"~/apps/claude/bin/claude\" }\n");
     let apps = p.root.join("home/apps/claude");
@@ -679,7 +690,10 @@ async fn one_that_leaves_its_mode_between_turns_does_not_work_in_the_next() {
     let sid = p.create(json!({"model": "outside/codex"})).await.unwrap();
     p.send(&sid, &task(json!([{"sleep": 5}, {"say": "done"}]))).await;
     let end = p.ended(&sid, 1).await;
-    assert!(end["reason"] == "error" && json!([end, p.log(&sid)]).to_string().contains("it left the mode it has to work in"), "{end}");
+    // Heard of before or after the look at how it opened the session.
+    let all = json!([end, p.log(&sid)]).to_string();
+    assert!(end["reason"] == "error" && (all.contains("it left the mode it has to work in") || all.contains("and is in full-access")), "{end}");
+    assert!(!said(&end).contains("done"));
 }
 
 /// What it does by itself, in a real sandbox.
@@ -763,6 +777,17 @@ async fn its_commands_find_build_tools_and_no_sign_ins() {
     for f in open {
         assert_eq!(std::fs::read_to_string(p.root.join("home").join(f)).unwrap(), "HERE", "{f} was changed");
     }
+
+    // It made a link of the folder with those links. Nothing is put where that leads.
+    let elsewhere = p.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let own = std::fs::read_dir(p.root.join("data/servers")).unwrap().map(|e| e.unwrap().path().join("cargo")).find(|c| c.is_dir()).unwrap();
+    std::fs::remove_dir_all(&own).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &own).unwrap();
+    let sid = p.create(json!({})).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "done"}]))).await;
+    assert_eq!(p.ended(&sid, 1).await["reason"], "end_turn");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 
     // A rule of the user's goes before. And where it may load packages, it has a folder for them.
     let p = place(Setting { sandbox: true, toml: "sandbox = { network = [\"index.crates.io\"] }\n[[deny]]\nid = \"r\"\nmatch = \"path\"\npath = \"~/.rustup\"\n".into(), ..Default::default() });
