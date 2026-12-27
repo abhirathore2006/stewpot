@@ -14,12 +14,16 @@ base64.workspace = true
 stewpot-core.workspace = true
 stewpot-protocol.workspace = true
 futures.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+uuid.workspace = true
+webpki-roots = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

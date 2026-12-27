@@ -10,6 +10,7 @@
 //! copy with work in it that was not brought back is only ever removed when somebody says so.
 
 pub(crate) mod git;
+pub(crate) mod start;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -94,6 +95,9 @@ struct Known {
     /// makes no conflict either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<State>,
+    /// What the copy started with, once `state` is something else because work was brought back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<State>,
 }
 
 /// Whether the commands that prepare a copy ran in it (CPS-5).
@@ -391,12 +395,12 @@ fn list(root: &Root, closed: &dyn Fn(&str) -> bool) -> io::Result<Listing> {
     Ok(out)
 }
 
-/// How the files of a copy are now. Only those are read that do not look as they did in `base`.
-fn look(mine: &Root, base: &Files, closed: &dyn Fn(&str) -> bool) -> io::Result<(Files, Skipped)> {
+/// How the files of a copy are now. Only those are read that do not look as they did in one of `before`.
+fn look(mine: &Root, before: &[&Files], closed: &dyn Fn(&str) -> bool) -> io::Result<(Files, Skipped)> {
     let all = list(mine, closed)?;
     let (mut now, mut skipped) = (Files::new(), all.skipped);
     for (p, m) in all.files {
-        let before = base.get(&p).filter(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
+        let before = before.iter().filter_map(|b| b.get(&p)).find(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
         let state = match before {
             Some(k) => k.state.clone(),
             None => match known(mine, &p, &m) {
@@ -407,7 +411,7 @@ fn look(mine: &Root, base: &Files, closed: &dyn Fn(&str) -> bool) -> io::Result<
                 }
             },
         };
-        now.insert(p, Known { state, sig: m.sig, before: None, source: None });
+        now.insert(p, Known { state, sig: m.sig, before: None, source: None, start: None });
     }
     Ok((now, skipped))
 }
@@ -499,6 +503,8 @@ pub(crate) struct Copies {
     records: PathBuf,
     /// One copy is made at a time: it is the disk that takes the time.
     making: Mutex<()>,
+    /// Hashes of files that attempts changed, by copy.
+    read: Mutex<std::collections::HashMap<String, Arc<Mutex<Files>>>>,
 }
 
 /// A copy that a session has entered.
@@ -546,7 +552,7 @@ fn left_out(root: &Path, skipped: &Skipped) -> Vec<LeftOut> {
 
 impl Copies {
     pub fn new(cfg: &crate::EngineConfig) -> Self {
-        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()) }
+        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()), read: Default::default() }
     }
 
     /// Where a new copy of `source` would be. `above` is the copy that `source` is, if it is one.
@@ -748,7 +754,7 @@ impl Copies {
         let theirs = Root::open(&source).map_err(|e| say(format!("the folder it is a copy of is gone: {e}")))?;
         let mut out = Compared { items: vec![], unseen: BTreeSet::new(), same: vec![], left_out: vec![], hidden: false, commits: false, now: Files::new() };
         let skipped;
-        (out.now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        (out.now, skipped) = look(&mine, &[&base], &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
         out.unseen = skipped.iter().filter(|(p, why)| !r.skipped.contains_key(*p) && (*why != BY_TOOLS || had_files(&base, p))).map(|(p, _)| p.clone()).collect();
         out.hidden = !out.unseen.is_empty();
         let paths: BTreeSet<&String> = base.keys().chain(out.now.keys()).collect();
@@ -828,7 +834,7 @@ impl Copies {
         let closed = Closed::new(rules);
         let mut base = self.base(&r.place.id)?;
         let mine = Root::open(&path)?;
-        let (mut now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        let (mut now, skipped) = look(&mine, &[&base], &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
         let (others, hidden, commits) = match &r.setup {
             Setup::Running { others, hidden, commits } => (others.clone(), hidden.clone(), commits.clone()),
             _ => Default::default(),
@@ -853,7 +859,7 @@ impl Copies {
             if source != Some(State::Absent) {
                 changed.push(p.clone());
             }
-            let is = is.unwrap_or(Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None });
+            let is = is.unwrap_or(Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None, start: None });
             r.by_setup.add(&p, &is.state);
             base.insert(p, Known { source, ..is });
         }
@@ -891,7 +897,7 @@ impl Copies {
             if i.conflict.is_none() {
                 match self.bring(r, &i, &mine, &theirs) {
                     Ok(kept) => {
-                        let gone = Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None };
+                        let gone = Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None, start: None };
                         let k = now.now.get(&i.path).cloned().unwrap_or(gone);
                         settled.push((i.path.clone(), Some(Known { before: Some(i.theirs.clone()), ..k })));
                         out.replaced = out.replaced.or(kept);
@@ -904,8 +910,10 @@ impl Copies {
         out.items.sort_by(|a, b| a.path.cmp(&b.path));
         if !settled.is_empty() {
             for (p, k) in settled {
+                let start = start::of(&base, &p);
                 match k {
-                    Some(k) => _ = base.insert(p, k),
+                    Some(k) => _ = base.insert(p, Known { start: Some(start), ..k }),
+                    None if start != State::Absent => _ = base.insert(p, Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None, start: Some(start) }),
                     None => _ = base.remove(&p),
                 }
             }
@@ -995,9 +1003,9 @@ fn copy_all(from: &Root, to: &Root, files: &[(String, Meta)], disk: &Path) -> io
             Kind::Link => from.link(p).and_then(|t| t.ok_or_else(|| say("the link's target is not text"))).and_then(|t| {
                 to.put_link(p, &t)?;
                 let sig = to.meta(p)?.ok_or_else(|| say("it is gone"))?.sig;
-                Ok(One::Is(Known { state: State::Link { to: t }, sig, before: None, source: None }, true))
+                Ok(One::Is(Known { state: State::Link { to: t }, sig, before: None, source: None, start: None }, true))
             }),
-            _ => to.copy_from(p, from, p, None).map(|c| One::Is(Known { state: State::File { hash: c.hash, mode: c.meta.mode, size: c.meta.size }, sig: c.meta.sig, before: None, source: None }, c.shares)),
+            _ => to.copy_from(p, from, p, None).map(|c| One::Is(Known { state: State::File { hash: c.hash, mode: c.meta.mode, size: c.meta.size }, sig: c.meta.sig, before: None, source: None, start: None }, c.shares)),
         };
         match done {
             Err(e) if full(&e) => Err(e),

@@ -32,6 +32,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot review [id]` | Every file a session changed. Comment on lines, send the comments to its agent as one message, commit what is good, push it and open a pull request (`review pr`). See [docs/review.md](docs/review.md). |
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
+| `stewpot attempts "task" --model a/b --model c/d` | Give one task to several models or external agents at once, compare what they did, and keep one. See [docs/attempts.md](docs/attempts.md). |
 | `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
 | `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
 | `stewpot untrusted list\|forget` | Files that sessions changed after reading untrusted content, and which of them you have looked at. See [docs/untrusted-content.md](docs/untrusted-content.md). |
@@ -80,7 +81,7 @@ key. Stewpot never reads the logins of Claude Code or Codex.
 import { Stewpot } from "@stewpot/sdk";
 
 const client = await Stewpot.spawn();
-const session = await client.session.create({ workspace: process.cwd(), mode: "manual" });
+const session = await client.sessions.create({ workspace: process.cwd(), mode: "manual" });
 session.onApproval((req) => (req.tool === "core.read" ? "allow_once" : "reject"));
 const result = await session.run("What does the README say?");
 console.log(result.text);
@@ -90,7 +91,7 @@ console.log(result.text);
 from stewpot import Stewpot
 
 async with await Stewpot.spawn() as client:
-    session = await client.session.create(workspace=".", mode="manual")
+    session = await client.sessions.create(workspace=".", mode="manual")
     session.on_approval(lambda req: "allow_once")
     result = await session.run("What does the README say?")
     print(result.text)
@@ -109,12 +110,18 @@ client = await Stewpot.connect("wss://pot.example.com:7341", token, on_link=prin
 A lost connection is made again by itself, for up to ten minutes (`giveUpMs`, `give_up`), also
 when the service restarts. Events go on after the last one seen, `run` waits for the same turn,
 approvals stay answerable, and no message starts two turns. A call that is not safe to repeat,
-such as `session/fork`, fails with "may or may not have happened" when its answer was lost.
+such as `client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
 `reconnect: false` turns this off. Without TLS the SDKs only connect to this computer. For a
 certificate of your own, give its authority as `ca` (in TypeScript this needs the `ws` package).
 
-The TypeScript and Python types are generated from [`schema/stewpot.schema.json`](schema/stewpot.schema.json)
-(`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the engine in-process.
+The TypeScript, Python and Rust SDKs have a function for every method of the protocol, by group and with the same names:
+`client.schedules.create`, `session.review.get`. Your own functions can be tools of the agent, answer approvals, and be hooks that are
+asked before each tool call. What the apps can do and an SDK cannot, such as changing a setting, is closed on purpose and
+[listed](docs/sdks.md#what-the-apps-can-do-and-the-sdks-cannot).
+
+[SDKs in detail](docs/sdks.md) and [the reference](docs/sdk-reference.md) have the rest. Types and functions are generated from
+[`schema/stewpot.schema.json`](schema/stewpot.schema.json) (`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the
+engine in-process.
 
 ## Auto mode
 
@@ -293,7 +300,7 @@ stewpot web revoke tok_…                     # or --all; open pages stop withi
 [Three columns](docs/web.md): your sessions, the conversation, and a panel with the changes, the files, every call with its time and cost,
 the subagents and the details. Choose the mode and the model below the message, add [pictures and PDFs](docs/attachments.md), or dictate it. Pause agents and set
 their limits, answer requests, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
-an [own copy](docs/copies.md) of the folder, [go back](docs/rewind.md) to before a change, or [run again](docs/replay.md) with another
+an [own copy](docs/copies.md) of the folder, several models can do [the same task](docs/attempts.md) side by side, and you can [go back](docs/rewind.md) to before a change, or [run a session again](docs/replay.md) with another
 model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all. `?` lists the keys.
 
 When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
@@ -606,6 +613,8 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `crates/stewpot` | Rust SDK |
 | `desktop` | The desktop app, built apart from the rest |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
+| `sdk/conformance` | What the three SDKs are all tested with |
+| `docs/sdks.md`, `docs/sdk-reference.md` | What the SDKs do beyond the protocol, and every function of them |
 | `docs/requirements.md` | The requirements this is built against |
 | `docs/capabilities.md` | Each requirement with its state and the test that shows it |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
@@ -615,6 +624,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/review.md` | Everything a session changed, comments on it for the agent, commits, pushes and pull requests |
 | `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
+| `docs/attempts.md` | One task for several models or agents at once, compared side by side |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
 | `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
@@ -648,7 +658,7 @@ largest gaps in order. In short, not built yet:
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **SDKs:** hooks from your program, one test suite for all three, and published packages.
+- **SDKs:** published packages.
 - **Other:** releases, which are [prepared but not published](docs/publishing.md),
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 

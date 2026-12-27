@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 19] = [
+const SCRIPTS: [(&str, &str); 20] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -44,6 +44,7 @@ const SCRIPTS: [(&str, &str); 19] = [
     ("/session.js", include_str!("../web/session.js")),
     ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
+    ("/attempts.js", include_str!("../web/attempts.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
     ("/settings.js", include_str!("../web/settings.js")),
@@ -320,8 +321,8 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     // What the app itself asks for.
     let app = app();
     let sources = "config_sources: [{ kind: 'user' }, { kind: 'project' }]";
-    let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'")).collect();
-    assert!(!creates.is_empty() && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
+    let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'") || l.contains("call('attempt/start'")).collect();
+    assert!(creates.len() > 1 && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
 
     let base = json!({"workspace": ws, "model": "idle/x", "mode": "manual", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
     let r = call(&mut s, "session/create", base.clone()).await;
@@ -411,6 +412,37 @@ async fn a_page_of_the_app_saves_the_trace_of_a_session() {
     let (status, _, body) = w.post("/session/trace", &cookie, p).await;
     let body: Value = serde_json::from_str(&body).unwrap();
     assert!(status == 200 && body["resourceSpans"][0]["scopeSpans"][0]["spans"].is_array(), "{status} {body}");
+}
+
+/// The same over the protocol, for clients that are no browser. Only those who may read the events get it.
+#[tokio::test]
+async fn a_client_gets_the_trace_of_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut models = stewpot_core::provider::ProviderRegistry::new();
+    models.add(Arc::new(common::Idle));
+    let engine = common::engine_with(dir.path(), models);
+    let me = stewpot_core::ClientCtx {
+        client_id: "c1".into(),
+        owner: "me".into(),
+        scopes: Scope::ALL.to_vec(),
+        sessions: None,
+        agent: None,
+        capabilities: Default::default(),
+        outbound: tokio::sync::mpsc::unbounded_channel().0,
+    };
+    let ws = dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let made = engine.handle(&me, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual"})).await.unwrap();
+    let p = json!({"session_id": made["session_id"]});
+    let r = engine.handle(&me, "session/trace", p.clone()).await.unwrap();
+    assert!(r["trace"]["resourceSpans"][0]["scopeSpans"][0]["spans"].is_array(), "{r}");
+    let other = stewpot_core::ClientCtx { owner: "somebody".into(), ..me.clone() };
+    let bound = stewpot_core::ClientCtx { sessions: Some(vec![]), ..me.clone() };
+    let blind = stewpot_core::ClientCtx { scopes: vec![Scope::SendTurns], ..me.clone() };
+    for (who, code) in [(other, "not_found"), (bound, "not_found"), (blind, "forbidden")] {
+        let e = engine.handle(&who, "session/trace", p.clone()).await.unwrap_err();
+        assert_eq!(json!(e.kind()), code, "{e}");
+    }
 }
 
 /// Every method the app calls is there, and a signed-in browser may call it.

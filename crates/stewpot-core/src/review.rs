@@ -146,6 +146,11 @@ fn one_line(t: &str) -> String {
     t.replace('\n', " ")
 }
 
+/// The difference between two versions of a file as it may be seen, for a comparison of attempts.
+pub(crate) fn difference(path: &str, before: (State, Option<Vec<u8>>), after: (State, Option<Vec<u8>>), mask: &Masker) -> String {
+    Found { path: path.into(), before: Side::new(before), after: Side::new(after), note: None }.diff(mask).0
+}
+
 /// What a session changed.
 struct Changes {
     folder: PathBuf,

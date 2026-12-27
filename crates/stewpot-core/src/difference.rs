@@ -57,6 +57,19 @@ pub(crate) fn unified_as(names: (&str, &str), (a, b): (&[&str], &[&str]), within
     out
 }
 
+/// How many lines were added and removed. Like a difference `within` a time, it can be more than needed.
+pub(crate) fn count(before: &str, after: &str, within: Duration) -> (u32, u32) {
+    let (a, b) = (lines(before), lines(after));
+    let mut out = (0, 0);
+    for op in TextDiff::configure().timeout(within).diff_slices(&a, &b).ops() {
+        let (tag, old, new) = op.as_tag_tuple();
+        if tag != DiffTag::Equal {
+            out = (out.0 + new.len() as u32, out.1 + old.len() as u32);
+        }
+    }
+    out
+}
+
 fn range(from: usize, to: usize) -> String {
     match to - from {
         0 => format!("{from},0"),

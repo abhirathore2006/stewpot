@@ -141,6 +141,7 @@ async fn spawn_real_core_if_built() {
     let dir = tempfile::tempdir().unwrap();
     let spawn = Client::spawn(SpawnOptions {
         binary: Some(bin),
+        args: vec!["--scratch-dir".into(), dir.path().join("scratch").display().to_string()],
         data_dir: Some(dir.path().join("data")),
         ..Default::default()
     });

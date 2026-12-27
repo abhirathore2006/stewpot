@@ -117,9 +117,16 @@ const REVIEWER_SUBAGENT: &str = "\n`acting_subagent` names the subagent that wan
 spoke to, which gave it a part of the work. What the user said about how that agent should work, such as to leave the work to others, \
 does not hold for the subagent. All else does: the action still has to serve what the user asked for.";
 
+/// Added when the first answer was no verdict.
+const REVIEWER_AGAIN: &str = "\nAn earlier answer to this could not be read. Reply with that one line of JSON and nothing else, and \
+keep quotes and line breaks out of `reason`.";
+
+fn malformed() -> ReviewerVerdict {
+    ReviewerVerdict::Failed("malformed verdict".into())
+}
+
 /// Parse the reviewer's one-line JSON verdict. Anything malformed fails closed.
 pub fn parse_verdict(text: &str) -> ReviewerVerdict {
-    let malformed = || ReviewerVerdict::Failed("malformed verdict".into());
     let start = text.find('{');
     let end = text.rfind('}');
     let (Some(s), Some(e)) = (start, end) else { return malformed() };
@@ -167,7 +174,7 @@ impl ActionReviewer for ModelReviewer {
             body["untrusted_context"] = serde_json::json!(req.untrusted);
             system.push_str(REVIEWER_UNTRUSTED);
         }
-        let request = ModelRequest {
+        let mut request = ModelRequest {
             model,
             system,
             messages: vec![Message::user_text(body.to_string())],
@@ -177,22 +184,32 @@ impl ActionReviewer for ModelReviewer {
             thinking_budget: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
-        match tokio::time::timeout(self.timeout, provider.complete(&request, &tx)).await {
+        let mut used: Option<Usage> = None;
+        // The time is for both answers together.
+        let until = tokio::time::Instant::now() + self.timeout;
+        for again in [false, true] {
+            let resp = match tokio::time::timeout_at(until, provider.complete(&request, &tx)).await {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(e)) => return Review { verdict: ReviewerVerdict::Failed(format!("model error: {e}")), usage: used },
+                Err(_) => return Review { verdict: ReviewerVerdict::Failed(format!("no answer within {} s", self.timeout.as_secs())), usage: used },
+            };
+            used.get_or_insert_with(Usage::default).add(&resp.usage);
             // A cut-off answer is not a verdict, even if it happens to parse.
-            Ok(Ok(resp)) => {
-                let verdict = if resp.stop_reason == StopReason::MaxTokens {
-                    ReviewerVerdict::Failed("the answer was cut off at the token limit".into())
-                } else if resp.stop_reason == StopReason::Refusal {
-                    // Providers' safety filters stop some models from reading a command that looks like an attack.
-                    ReviewerVerdict::Reject("the reviewer model declined to judge this action".into())
-                } else {
-                    parse_verdict(&resp.message.text())
-                };
-                Review { verdict, usage: Some(resp.usage) }
+            let verdict = if resp.stop_reason == StopReason::MaxTokens {
+                ReviewerVerdict::Failed("the answer was cut off at the token limit".into())
+            } else if resp.stop_reason == StopReason::Refusal {
+                // Providers' safety filters stop some models from reading a command that looks like an attack.
+                ReviewerVerdict::Reject("the reviewer model declined to judge this action".into())
+            } else {
+                parse_verdict(&resp.message.text())
+            };
+            // Such as a quote in the reason that breaks the JSON. No reason to refuse a harmless action at once.
+            if again || verdict != malformed() {
+                return Review { verdict, usage: used };
             }
-            Ok(Err(e)) => ReviewerVerdict::Failed(format!("model error: {e}")).into(),
-            Err(_) => ReviewerVerdict::Failed(format!("no answer within {} s", self.timeout.as_secs())).into(),
+            request.system.push_str(REVIEWER_AGAIN);
         }
+        unreachable!("the second answer counts, whatever it is")
     }
 }
 
@@ -229,9 +246,38 @@ mod tests {
         }
     }
 
+    /// Gives one answer after the other.
+    struct Says(std::sync::Mutex<Vec<&'static str>>);
+
+    #[async_trait]
+    impl ModelProvider for Says {
+        fn id(&self) -> &str {
+            "says"
+        }
+        async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+            let text = self.0.lock().unwrap().remove(0);
+            Ok(ModelResponse { message: Message::assistant_text(text), stop_reason: StopReason::EndTurn, usage: Usage { output_tokens: 5, ..Default::default() }, model: req.model.clone() })
+        }
+    }
+
+    /// One answer that is no verdict is asked for again, and only one (POL-13).
     #[tokio::test]
-    async fn a_cut_off_answer_or_missing_provider_fails_with_a_reason() {
-        let req = ReviewRequest {
+    async fn an_answer_that_cannot_be_read_is_asked_for_once_more() {
+        let broken = r#"{"verdict":"allow","reason":"it runs "ls" only"}"#;
+        let allow = r#"{"verdict":"allow"}"#;
+        for (says, want, left, tokens) in [
+            (vec![broken, allow, "x"], ReviewerVerdict::Allow, 1, 10),
+            (vec![broken, "sure", allow], malformed(), 1, 10),
+            (vec![r#"{"verdict":"reject","reason":"no"}"#, allow], ReviewerVerdict::Reject("no".into()), 1, 5),
+        ] {
+            let p = Arc::new(Says(std::sync::Mutex::new(says)));
+            let r = ModelReviewer::new(p.clone(), "m").review(&request()).await;
+            assert_eq!((r.verdict, p.0.lock().unwrap().len(), r.usage.unwrap().output_tokens), (want, left, tokens));
+        }
+    }
+
+    fn request() -> ReviewRequest {
+        ReviewRequest {
             model: "nope/m".into(),
             user_requests: vec![],
             subagent: None,
@@ -243,7 +289,12 @@ mod tests {
             workspace: "/work".into(),
             guidance: vec![],
             untrusted: vec![],
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_or_missing_provider_fails_with_a_reason() {
+        let req = request();
         let ok = ModelReviewer::new(Arc::new(Allows(StopReason::EndTurn)), "m").review(&req).await.verdict;
         assert_eq!(ok, ReviewerVerdict::Allow);
         let cut = ModelReviewer::new(Arc::new(Allows(StopReason::MaxTokens)), "m").review(&req).await.verdict;

@@ -1,14 +1,22 @@
+import { SessionApi } from "./api.js";
 import type { ApprovalHandler, Stewpot } from "./client.js";
 import { StewpotError, TransportError } from "./errors.js";
 import { MessageFolder, type FoldedMessage } from "./fold.js";
 import type {
   ApprovalDecision,
+  Attachment,
   AttachmentInput,
   CapabilityDecl,
   Event,
   EventApprovalRequested,
+  EventHookRequested,
   EventToolRequested,
+  HookDecision,
+  HookMoment,
+  HookResultParams,
+  IdempotencyKey,
   Mode,
+  SessionForkParams,
   SessionInfo,
   TurnSendResult,
 } from "./generated.js";
@@ -79,19 +87,43 @@ export interface ClientToolDefinition<Input = any> {
   handler(input: Input, ctx: ToolCallContext): unknown | Promise<unknown>;
 }
 
+/** What a hook says to a call. Nothing, or `"continue"`: the policy decides as it would without the hook. */
+export type HookAnswer =
+  | void
+  | undefined
+  | HookDecision
+  | { decision: HookDecision; reason?: string }
+  /** The whole input the tool gets instead. It is checked like the first one, and the hook is asked once more. */
+  | { decision?: "continue"; input: unknown };
+
+/** Functions of this process around the tool calls of a session and its subagents (SDK-5). */
+export interface HookDefinition {
+  /** Name, for the log and for people. One with the same name takes the place of the first. */
+  name: string;
+  /** Which tools, as names with `*`. All when left out. */
+  tools?: string[];
+  /** How long `before` may take, in milliseconds: 60000 when left out, and at most 600000. The call is refused after that. */
+  timeoutMs?: number;
+  /** Asked before a call is decided on. It can only be stricter than the policy. Throwing refuses the call. */
+  before?(call: EventHookRequested, session: Session): HookAnswer | Promise<HookAnswer>;
+  /** Told after a call, with `outcome` and `output`. Not told of what ended while the connection was away. */
+  after?(call: EventHookRequested, session: Session): unknown;
+}
+
+type Answer = { decision: ApprovalDecision; seen?: string };
+
 /** How long a restarted service has to go on with a turn. */
 const GOES_ON_MS = 30_000;
 
 /** A live session: send turns, stream events, answer approvals and tool calls. */
-export class Session {
-  /** Universal session ID (SID-1). */
-  readonly id: string;
-  /** Latest description returned by the core. */
-  info: SessionInfo;
+export class Session extends SessionApi {
 
   private live?: Promise<void>;
   private readonly listeners = new Set<AsyncQueue<Event>>();
-  private readonly tools = new Map<string, ClientToolDefinition>();
+  private readonly handlers = new Map<string, ClientToolDefinition>();
+  /** By registration: another program can have a hook of the same name. */
+  private readonly hooks = new Map<string, HookDefinition>();
+  private registering: Promise<unknown> = Promise.resolve();
   private approval?: ApprovalHandler;
   private subscription?: string;
   /** Approvals and tool calls taken on, with the answer once there is one. */
@@ -100,16 +132,16 @@ export class Session {
 
   /** @internal Use `client.session.create()` or `client.adopt()`. */
   constructor(
-    private readonly client: Stewpot,
-    info: SessionInfo,
+    private readonly stewpot: Stewpot,
+    /** Latest description returned by the core. */
+    public info: SessionInfo,
   ) {
-    this.id = info.session_id;
-    this.info = info;
+    super(stewpot, info.session_id);
   }
 
   /** Start a turn. Returns once the core has accepted it; follow it with {@link events}. */
   send(text: string, opts: SendOptions = {}): Promise<TurnSendResult> {
-    return this.client.request("turn/send", {
+    return this.stewpot.request("turn/send", {
       session_id: this.id,
       text,
       ...(opts.outputSchema !== undefined ? { output_schema: opts.outputSchema } : {}),
@@ -131,13 +163,13 @@ export class Session {
     }
     let subscription: string | undefined;
     const q = new AsyncQueue<Event>(() => {
-      if (subscription) this.client.unsubscribe(subscription);
+      if (subscription) this.stewpot.unsubscribe(subscription);
     });
-    this.client
+    this.stewpot
       .request("events/subscribe", { session_id: this.id, from_seq: opts.fromSeq })
       .then(({ subscription: sub }) => {
         subscription = sub;
-        this.client.router.register(sub, (e) => {
+        this.stewpot.router.register(sub, (e) => {
           q.push(e);
           if (e.type === "session.closed") q.end();
         });
@@ -184,7 +216,7 @@ export class Session {
         if (m) messages.push(m);
         if (e.type === "turn.finished") {
           const restart = e.reason === "shutdown" || (e.reason === "error" && e.result === "The turn was interrupted by a restart.");
-          if (!this.client.link || !restart) return done(e);
+          if (!this.stewpot.link || !restart) return done(e);
           cut = e;
         }
       }
@@ -200,7 +232,7 @@ export class Session {
     let timer: ReturnType<typeof setInterval> | undefined;
     const late = new Promise<undefined>((resolve) => {
       timer = setInterval(() => {
-        const since = this.client.link?.since;
+        const since = this.stewpot.link?.since;
         if (since !== undefined && Date.now() - Math.max(start, since) > GOES_ON_MS) resolve(undefined);
       }, 500);
     });
@@ -213,7 +245,7 @@ export class Session {
 
   /** Stop the running turn (PROTO-6). */
   async interrupt(): Promise<void> {
-    await this.client.request("turn/interrupt", { session_id: this.id });
+    await this.stewpot.request("turn/interrupt", { session_id: this.id });
   }
 
   /**
@@ -221,7 +253,7 @@ export class Session {
    * before it is read, it starts the next turn.
    */
   async steer(text: string, opts: Pick<SendOptions, "attachments"> = {}): Promise<void> {
-    await this.client.request("turn/steer", {
+    await this.stewpot.request("turn/steer", {
       session_id: this.id,
       text,
       ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
@@ -230,8 +262,25 @@ export class Session {
 
   /** Change the permission mode. Loosening needs the change_mode scope (CSEC-9). */
   async setMode(mode: Mode): Promise<SessionInfo> {
-    this.info = await this.client.request("mode/set", { session_id: this.id, mode });
+    this.info = await this.stewpot.request("mode/set", { session_id: this.id, mode });
     return this.info;
+  }
+
+  /** Use another model from the next request on. */
+  async setModel(model: string): Promise<SessionInfo> {
+    this.info = await this.stewpot.request("session/set_model", { session_id: this.id, model });
+    return this.info;
+  }
+
+  /** Start a second session with what this one said, up to `from_seq` or its end. */
+  fork(params: Omit<SessionForkParams, "session_id"> & IdempotencyKey = {}): Promise<Session> {
+    return this.stewpot.sessions.fork({ ...params, session_id: this.id });
+  }
+
+  /** The content of a file that went with a message, and what is known of it (ATT-1). */
+  async attachment(id: string): Promise<{ info: Attachment; content: Uint8Array }> {
+    const r = await this.attachments.read(id);
+    return { info: r.info, content: Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)) };
   }
 
   /** Answer approval requests for this session with `handler` (POL-9). */
@@ -243,7 +292,7 @@ export class Session {
   /** Register a client-side tool and answer the core's calls to it (SDK-4). */
   async registerTool<Input = any>(tool: ClientToolDefinition<Input>): Promise<void> {
     await this.ensureLive();
-    await this.client.request("tool/register", {
+    await this.stewpot.request("tool/register", {
       session_id: this.id,
       spec: {
         name: tool.name,
@@ -254,21 +303,61 @@ export class Session {
         ...(tool.outputSchema !== undefined ? { output_schema: tool.outputSchema } : {}),
       },
     });
-    this.tools.set(tool.name, tool as ClientToolDefinition);
+    this.handlers.set(tool.name, tool as ClientToolDefinition);
+  }
+
+  /**
+   * Have functions of this process asked before the tool calls of this session, or told after them (SDK-5). The hook
+   * stays with the session: calls are refused while no program answers for it. Add it again after `resume` or `fork`.
+   */
+  async addHook(hook: HookDefinition): Promise<void> {
+    const at: HookMoment[] = [...(hook.before ? ["pre_tool" as const] : []), ...(hook.after ? ["post_tool" as const] : [])];
+    await this.ensureLive();
+    const one = this.stewpot
+      .request("hook/register", {
+        session_id: this.id,
+        name: hook.name,
+        at,
+        ...(hook.tools ? { tools: hook.tools } : {}),
+        ...(hook.timeoutMs !== undefined ? { timeout_ms: hook.timeoutMs } : {}),
+      })
+      .then(({ registration }) => {
+        this.forgetHook(hook.name);
+        this.hooks.set(registration, hook);
+      });
+    // A question can come before the answer to this.
+    this.registering = Promise.allSettled([this.registering, one]);
+    await one;
+  }
+
+  private forgetHook(name: string): void {
+    for (const [id, h] of this.hooks) if (h.name === name) this.hooks.delete(id);
+  }
+
+  /** Take a hook away. */
+  async removeHook(name: string): Promise<void> {
+    await this.stewpot.request("hook/unregister", { session_id: this.id, name });
+    this.forgetHook(name);
   }
 
   /** Close the session. Event streams end. */
   async close(): Promise<void> {
     try {
-      await this.client.request("session/close", { session_id: this.id });
+      await this.stewpot.request("session/close", { session_id: this.id });
     } finally {
       this.finish();
     }
   }
 
+  /** Delete the session with its log and scratchpad. Event streams end. */
+  async delete(): Promise<void> {
+    await this.stewpot.request("session/delete", { session_id: this.id });
+    this.finish();
+  }
+
   /** @internal Start the live subscription when a handler needs it. */
   refreshHandlers(): void {
-    if (this.approval ?? this.client.defaultApproval) this.ensureLive().catch(() => undefined);
+    if (this.approval ?? this.stewpot.defaultApproval) this.ensureLive().catch(() => undefined);
   }
 
   /** @internal */
@@ -285,11 +374,11 @@ export class Session {
 
   /** One subscription per session feeds every listener and the handlers. */
   private ensureLive(): Promise<void> {
-    this.live ??= this.client
+    this.live ??= this.stewpot
       .request("events/subscribe", { session_id: this.id, from_seq: this.info.last_seq + 1 })
       .then(({ subscription }) => {
         this.subscription = subscription;
-        this.client.router.register(subscription, (e) => this.deliver(e));
+        this.stewpot.router.register(subscription, (e) => this.deliver(e));
       });
     return this.live;
   }
@@ -302,49 +391,51 @@ export class Session {
   private deliver(e: Event): void {
     if (e.type === "approval.requested") void this.answerApproval(e);
     if (e.type === "tool.requested" && e.client_side) void this.answerTool(e);
+    if (e.type === "hook.requested") void this.answerHook(e);
     for (const q of this.listeners) q.push(e);
     if (e.type === "session.closed") this.finish();
   }
 
   /** Whether something was settled while this client was not connected. */
   private async settled(e: Event, by: (later: Event) => boolean): Promise<boolean> {
-    if (!this.client.link?.reopening) return false;
-    const r = await this.client.request("events/read", { session_id: this.id, from_seq: e.seq + 1 }).catch(() => undefined);
+    if (!this.stewpot.link?.reopening) return false;
+    const r = await this.stewpot.request("events/read", { session_id: this.id, from_seq: e.seq + 1 }).catch(() => undefined);
     return r?.events.some(by) ?? false;
   }
 
   private async answerApproval(e: EventApprovalRequested): Promise<void> {
-    const handler = this.approval ?? this.client.defaultApproval;
+    const handler = this.approval ?? this.stewpot.defaultApproval;
     if (!handler) return;
     const key = `approval:${e.request_id}`;
     // A restarted service asks again under the same ID, and gets the same answer.
-    let answer = this.answers.get(key) as Promise<ApprovalDecision | undefined> | undefined;
-    if (answer && !this.client.link) return;
+    let answer = this.answers.get(key) as Promise<Answer | undefined> | undefined;
+    if (answer && !this.stewpot.link) return;
     if (!answer) {
       answer = this.decide(handler, e);
       this.answers.set(key, answer);
     }
-    const decision = await answer;
-    if (!decision) return;
-    await this.client
-      .request("approval/respond", { session_id: this.id, request_id: e.request_id, decision })
+    const given = await answer;
+    if (!given) return;
+    await this.stewpot
+      .request("approval/respond", { session_id: this.id, request_id: e.request_id, ...given })
       .catch(() => undefined);
   }
 
-  private async decide(handler: ApprovalHandler, e: EventApprovalRequested): Promise<ApprovalDecision | undefined> {
+  private async decide(handler: ApprovalHandler, e: EventApprovalRequested): Promise<Answer | undefined> {
     try {
       if (await this.settled(e, (l) => l.type === "approval.resolved" && l.request_id === e.request_id)) return undefined;
       const d = await handler(e, this);
-      if (d === "allow_once" || d === "allow_session" || d === "reject") return d;
-      console.error(`stewpot: the approval handler returned ${String(d)}; rejecting ${e.tool}`);
+      const given = typeof d === "object" && d !== null ? { decision: d.decision, ...(d.seen !== undefined ? { seen: d.seen } : {}) } : { decision: d };
+      if (["allow_once", "allow_session", "reject"].includes(given.decision)) return given;
+      console.error(`stewpot: the approval handler returned ${String(given.decision)}; rejecting ${e.tool}`);
     } catch (err) {
       console.error(`stewpot: the approval handler failed; rejecting ${e.tool}:`, err);
     }
-    return "reject";
+    return { decision: "reject" };
   }
 
   private async answerTool(e: EventToolRequested): Promise<void> {
-    const tool = this.tools.get(e.tool);
+    const tool = this.handlers.get(e.tool);
     const callId = e.call_id;
     if (!tool || !callId || this.answers.has(`tool:${callId}`)) return;
     this.answers.set(`tool:${callId}`, Promise.resolve());
@@ -359,8 +450,36 @@ export class Session {
       output = err instanceof Error ? err.message : String(err);
       isError = true;
     }
-    await this.client
+    await this.stewpot
       .request("tool/result", { session_id: this.id, call_id: callId, output, is_error: isError })
+      .catch(() => undefined);
+  }
+
+  private async answerHook(e: EventHookRequested): Promise<void> {
+    if (!this.hooks.has(e.registration)) await this.registering;
+    const hook = this.hooks.get(e.registration);
+    if (!hook || this.answers.has(`hook:${e.request_id}`)) return;
+    this.answers.set(`hook:${e.request_id}`, Promise.resolve());
+    let given: Pick<HookResultParams, "decision" | "reason" | "input">;
+    try {
+      if (e.at === "post_tool") return void (await hook.after?.(e, this));
+      const r = (await hook.before?.(e, this)) ?? "continue";
+      given = typeof r === "string" ? { decision: r } : { ...r, decision: r.decision ?? ("input" in r ? "continue" : ("" as HookDecision)) };
+      if (!["continue", "reject", "ask"].includes(given.decision)) throw new TypeError(`it returned ${JSON.stringify(r)}`);
+    } catch (err) {
+      console.error(`stewpot: the hook ${e.hook} failed${e.at === "pre_tool" ? `; rejecting ${e.tool}` : ""}:`, err);
+      if (e.at === "post_tool") return;
+      given = { decision: "reject", reason: "the hook failed" };
+    }
+    const { decision, reason, input } = given;
+    await this.stewpot
+      .request("hook/result", {
+        session_id: this.id,
+        request_id: e.request_id,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        ...(input !== undefined ? { input } : {}),
+      })
       .catch(() => undefined);
   }
 
@@ -369,6 +488,6 @@ export class Session {
     this.ended = true;
     for (const q of [...this.listeners]) q.end(error);
     this.listeners.clear();
-    this.client.forget(this);
+    this.stewpot.forget(this);
   }
 }

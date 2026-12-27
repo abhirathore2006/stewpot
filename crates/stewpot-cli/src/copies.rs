@@ -64,6 +64,25 @@ pub fn hint(id: &str) -> String {
     format!("This session works in its own copy of the project. See its changes with: stewpot copies diff {id}\nBring them back with: stewpot copies apply {id}")
 }
 
+/// Ask before something is changed, unless that was answered with `--yes`.
+pub fn go_ahead(yes: bool) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("nothing was changed; add --yes to go ahead without being asked");
+    }
+    eprint!("Go ahead? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let yes = matches!(line.trim(), "y" | "Y" | "yes");
+    if !yes {
+        println!("Nothing was changed.");
+    }
+    Ok(yes)
+}
+
 struct Here(setup::Backend);
 
 impl Here {
@@ -120,18 +139,8 @@ pub async fn copies(common: &Common, cmd: Option<CopiesCmd>) -> Result<ExitCode>
             if preview || r.changes.iter().all(|c| c.conflict.is_some()) {
                 return Ok(ExitCode::SUCCESS);
             }
-            if !yes {
-                if !std::io::stdin().is_terminal() {
-                    bail!("nothing was changed; add --yes to go ahead without being asked");
-                }
-                eprint!("Go ahead? [y/N] ");
-                std::io::stderr().flush()?;
-                let mut line = String::new();
-                std::io::stdin().lock().read_line(&mut line)?;
-                if !matches!(line.trim(), "y" | "Y" | "yes") {
-                    println!("Nothing was changed.");
-                    return Ok(ExitCode::SUCCESS);
-                }
+            if !go_ahead(yes)? {
+                return Ok(ExitCode::SUCCESS);
             }
             println!();
             let r: CopyApplyResult = serde_json::from_value(ask(false).await?)?;

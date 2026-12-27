@@ -129,6 +129,7 @@ An SDK session starts from nothing: it sees only the tools, servers and configur
 |SDK-17 |config/get and config/explain MUST be scoped to the caller’s own configuration. |
 |SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. |
 |SDK-19 |The administrator-level deny list and security settings MUST still apply to SDK sessions. |
+|SDK-20 |Each SDK MUST have a typed function, of the same name, for everything the web and desktop apps do over the protocol. What the apps can do and an SDK cannot MUST be closed on purpose, and listed with the reason. |
 
 ## Tool system
 Every tool, built-in or custom, is the same object: a schema, a capability declaration and an executor. A custom search or edit tool is therefore a drop-in replacement for the built-in one.
@@ -202,7 +203,7 @@ Every tool call passes these steps in order. The first step that decides ends th
 |POL-10 |In auto mode an unmatched call MUST pass static danger checks and then the reviewer model. |
 |POL-11 |The reviewer MUST sit behind an ActionReviewer interface with a configurable model. |
 |POL-12 |Reviewer input MUST be limited to the user’s requests, the proposed action, its declared capabilities, the working directory and the name of a subagent that acts. It MUST NOT include raw tool output or fetched content. |
-|POL-13 |The reviewer MUST return allow, reject or escalate with a reason. A timeout, error or malformed verdict counts as reject. |
+|POL-13 |The reviewer MUST return allow, reject or escalate with a reason. A timeout, error or malformed verdict counts as reject; a malformed one MAY be asked for once more. |
 |POL-14 |A rejection MUST be returned to the main model with its reason. After three consecutive rejections the turn pauses and asks the user. |
 |POL-15 |Read-only calls MAY skip the reviewer. Calls declared destructive MUST always be reviewed in auto mode. |
 |POL-16 |Dangerous mode MUST be enabled only by an explicit user flag or SDK session option. Config files, the model, hooks, plugins and messages MUST NOT enable it. |
@@ -634,6 +635,19 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. When a file comes back that they changed too, that MUST be shown before, and when an agent brings it back a person MUST decide unless the mode is dangerous. |
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
+
+## Attempts
+
+|ID |Requirement |
+|--|--|
+|ATM-1 |A person MUST be able to give one task to two to six attempts at once, each by a model or an external agent they choose, the same one more than once if they like, each in its own copy of the project: in the web and desktop app, on the command line and through the protocol. |
+|ATM-2 |All attempts at a task MUST begin with the same files, also when the project changes while the copies are made, and in projects without Git. |
+|ATM-3 |Starting several MUST NOT give more than starting a session: the same rights, rules and limits of the administrator hold for each. Budgets hold for each attempt, and the number that works at the same time MUST be limited. A client that is limited to some sessions MUST see only those attempts and start none. |
+|ATM-4 |They MUST be shown side by side with model, state, time, tokens, cost, checks, changed files and answer, each with its difference from the start, and any two with the difference between them. This MUST still hold after one was brought back. What is not known, such as a price or how a file was, MUST be said and not guessed. |
+|ATM-5 |If a session or copy cannot be made, none MUST begin, and nothing MUST be left or spent. If one turn cannot begin, the others MUST go on, and that one MUST say why. |
+|ATM-6 |Only a person chooses. Work MUST come back only as that of any copy does, with a preview and conflicts, and copies MUST only go after it was shown what is lost and somebody agreed. One that changed meanwhile MUST stay. |
+|ATM-7 |Each attempt MUST be a session like any other: it can be opened, answered, stopped, gone on with and deleted by itself, and outlives a restart. Who is asked MUST be told by which attempt. |
+|ATM-8 |Names, answers and output come from models and projects: they MUST be limited, masked and shown as text. Deny rules MUST hold in the comparison. A list of tasks MUST NOT read their files, and a difference MUST only be made for files that were asked for. |
 
 ## Review of changes
 

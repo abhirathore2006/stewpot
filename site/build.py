@@ -44,6 +44,8 @@ PAGES = [
     ]),
     ("Connect", [
         ("sdks.md", "SDKs", "# SDKs"),
+        ("sdks-in-detail.md", "SDKs in detail", "docs/sdks.md"),
+        ("sdk-reference.md", "SDK reference", "docs/sdk-reference.md"),
         ("mcp.md", "MCP servers", "docs/mcp.md"),
         ("external-agents.md", "External agents", "docs/external-agents.md"),
         ("mcp-server.md", "Stewpot as an MCP server", "docs/mcp-server.md"),
@@ -57,6 +59,7 @@ PAGES = [
         ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
+        ("attempts.md", "Several attempts", "docs/attempts.md"),
         ("review.md", "Review of changes", "docs/review.md"),
         ("usage.md", "Usage, context and inbox", "docs/usage.md"),
         ("untrusted-content.md", "Untrusted content", "docs/untrusted-content.md"),

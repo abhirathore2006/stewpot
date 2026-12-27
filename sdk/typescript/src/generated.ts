@@ -336,6 +336,152 @@ export interface AttachmentReadResult {
   data: string;
 }
 
+/** `attempt/diff` parameters. */
+export interface AttemptDiffParams {
+  /** ID of the attempts. */
+  attempts_id: string;
+  /** The session of the attempt to look at. */
+  session_id: SessionId;
+  /** The session of another attempt to compare it with. Absent: with how both started. */
+  against?: SessionId | null;
+  /** Files whose difference is wanted, at most 200. Empty: which files differ, without differences. */
+  files?: string[];
+}
+
+/** `attempt/diff` result: from the start, or from the attempt in `against`, to the attempt in `session_id`. */
+export interface AttemptDiffResult {
+  /** Files that differ, at most 1000. */
+  files: AttemptFile[];
+  /** How many more there are. */
+  more: number;
+  /** What is not covered. */
+  left_out?: LeftOut[];
+}
+
+/** A file that differs. */
+export interface AttemptFile {
+  /** The file, relative to the folder. */
+  path: string;
+  /** What happened to it. */
+  action: RewindAction;
+  /** Lines added. Absent for what is no text, and when there is too much to count. */
+  added?: number | null;
+  /** The difference as a unified diff, or what kind of change it is. Only for files that were asked for. */
+  diff?: string | null;
+  /** Lines removed, likewise. */
+  removed?: number | null;
+}
+
+/** `attempt/get` parameters. */
+export interface AttemptGetParams {
+  /** ID of the attempts. */
+  attempts_id: string;
+}
+
+/** One attempt. */
+export interface AttemptInfo {
+  /** Which one, from 1. */
+  nth: number;
+  /** Model or external agent it was started with. */
+  model: string;
+  /** Its session. */
+  session: SessionInfo;
+  /** Why it never began, when the others did. */
+  problem?: string | null;
+  /** What it did so far. Only in `attempt/get`. */
+  result?: AttemptResult | null;
+}
+
+/** `attempt/list` parameters. */
+export interface AttemptListParams {
+  /** Only tasks in this folder. */
+  workspace?: string | null;
+}
+
+/** `attempt/list` result. */
+export interface AttemptListResult {
+  /** Tasks with several attempts, newest first, at most 200. Without what the attempts did. */
+  tasks: AttemptsInfo[];
+}
+
+/** Which attempt at a task a session is. */
+export interface AttemptRef {
+  /** ID that all attempts at the task share. */
+  attempts_id: string;
+  /** Which one, from 1. */
+  nth: number;
+  /** How many were started. */
+  count: number;
+}
+
+/** What an attempt did so far. */
+export interface AttemptResult {
+  /** Time, tokens, calls and the last answer. The time of a turn that still runs counts too. */
+  figures: RunFigures;
+  /** Calls of models whose price is not known, so that the cost is more than it says. */
+  unpriced: number;
+  /** Files it changed since the start. */
+  changed: number;
+  /** Files of it that were brought back into the project. */
+  brought_back: number;
+  /** Files it changed that decide about the checks. */
+  check_definitions?: string[];
+  /** How the project's checks ended when it was last done, with the end of what they printed. */
+  checks?: CheckResult[];
+  /** It made commits. They stay in its copy. */
+  commits?: boolean;
+  /** How its last turn ended, such as `end_turn`, `budget` or `error`. Absent while it works. */
+  ended?: string | null;
+  /** The first 200 of them. */
+  files?: AttemptFile[];
+  /** Why nobody can tell what it changed, such as that its copy was thrown away. */
+  files_problem?: string | null;
+  /** Why nothing was checked, or what was left out. */
+  not_checked?: string | null;
+}
+
+/** Who makes one attempt. */
+export interface AttemptSpec {
+  /** Model as `provider/model`, or `external/NAME` for an external agent. */
+  model: string;
+  /**
+   * Limits of this attempt. What is left out comes from `session`, which holds for each and not for
+   * all together.
+   */
+  budgets?: Budgets;
+}
+
+/** `attempt/start` parameters. */
+export interface AttemptStartParams {
+  /**
+   * What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model
+   * or an idempotency key, and each attempt gets its own copy.
+   */
+  session: SessionCreateParams;
+  /** The task. */
+  text: string;
+  /** Two to six attempts. The same model can be there more than once. */
+  attempts: AttemptSpec[];
+  /** Pictures and PDFs that belong to it. */
+  attachments?: AttachmentInput[];
+}
+
+/** The attempts at one task. */
+export interface AttemptsInfo {
+  /** Their ID. */
+  attempts_id: string;
+  /** The project. */
+  workspace: string;
+  /** When they were started, RFC 3339. */
+  created_at: string;
+  /** How many were started. Those that are not listed were deleted, or this client may not see them. */
+  count: number;
+  /** The attempts, in the order they were asked for. */
+  attempts: AttemptInfo[];
+  /** The task: whole in `attempt/get`, its first line in `attempt/list`. */
+  task?: string | null;
+}
+
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
 export interface Budgets {
   /** Estimated cost in US dollars. */
@@ -1200,6 +1346,35 @@ export interface EventHookRan extends EventBase {
   message?: string | null;
 }
 
+/**
+ * A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+ * the session with the hook, for the calls of its subagents too. The client answers one from before a
+ * call with `hook/result`.
+ */
+export interface EventHookRequested extends EventBase {
+  type: "hook.requested";
+  /** ID to answer to. */
+  request_id: string;
+  /** Name of the hook. */
+  hook: string;
+  /** Which registration of it is asked, from `hook/register`. Only that program answers. */
+  registration: string;
+  /** Before or after. */
+  at: HookMoment;
+  /** The session of the call: this one, or that of a subagent. */
+  session: SessionId;
+  /** Tool name. */
+  tool: string;
+  /** Its input, with what is masked in the log hidden. */
+  input: unknown;
+  /** After a call: how it ended. */
+  outcome?: ToolOutcome | null;
+  /** After a call: what came out. */
+  output?: string | null;
+  /** How long the answer may take. */
+  timeout_ms?: number | null;
+}
+
 /** A skill body was loaded (SKL-2). */
 export interface EventSkillLoaded extends EventBase {
   type: "skill.loaded";
@@ -1594,6 +1769,7 @@ export type Event =
   | EventConfigChanged
   | EventConfigLoaded
   | EventHookRan
+  | EventHookRequested
   | EventSkillLoaded
   | EventContextCompacted
   | EventCheckpointCreated
@@ -2028,6 +2204,68 @@ export interface GuardrailsTryResult {
   guardrails: GuardInfo[];
   /** What they would decide. For a session, the first 500 places where one finds or skips something. */
   tried: GuardTried[];
+}
+
+/** What a hook says to a tool call. */
+export type HookDecision =
+  | "continue" // It has nothing against it. The policy decides as it would without the hook.
+  | "reject" // The call is not to run.
+  | "ask"; // The user decides, even if a rule allows the call.
+
+/** When a hook of a client is told of a tool call (SDK-5). */
+export type HookMoment =
+  | "pre_tool" // Before it is decided on. The call waits for `hook/result`.
+  | "post_tool"; // After it ended. Nobody waits for an answer.
+
+/**
+ * `hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+ * the client is gone: calls it wants to see are then refused.
+ */
+export interface HookRegisterParams {
+  /** Session it is for, with its subagents. */
+  session_id: SessionId;
+  /** Its name, for the log and for people. One with the same name takes the place of the first. */
+  name: string;
+  /** When it wants to be told. */
+  at: HookMoment[];
+  /**
+   * How long it may take to answer, in milliseconds: 60000 when absent, and at most 600000. The call is
+   * refused after that.
+   */
+  timeout_ms?: number | null;
+  /** Which tools, as names with `*`. All when empty. */
+  tools?: string[];
+}
+
+/** `hook/register` result. */
+export interface HookRegisterResult {
+  /**
+   * ID of this registration, another one each time. Questions with another ID are for a hook of the same
+   * name that another program registered: leave them alone.
+   */
+  registration: string;
+}
+
+/** `hook/result` parameters: the answer to a `hook.requested` event from before a call. */
+export interface HookResultParams {
+  /** Session the hook is registered in. */
+  session_id: SessionId;
+  /** ID from `hook.requested`. */
+  request_id: string;
+  /** What it says. */
+  decision: HookDecision;
+  /** The whole input the tool should get instead, with `continue`. It is checked like the first one. */
+  input?: unknown;
+  /** Why, for the model, the user and the log. */
+  reason?: string | null;
+}
+
+/** `hook/unregister` parameters. */
+export interface HookUnregisterParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Name of the hook. */
+  name: string;
 }
 
 /** One session that has something for the user. */
@@ -3252,6 +3490,8 @@ export interface SessionInfo {
   active_at?: string | null;
   /** Agent this session belongs to, if any. */
   agent?: string | null;
+  /** Which attempt at a task it is, when several were started side by side. */
+  attempt?: AttemptRef | null;
   /** The own copy of the workspace it works in, if it has one. */
   copy?: CopyRef | null;
   /** The program that does the work of this session, when that is not a model but another agent (ADP-11). */
@@ -3391,6 +3631,15 @@ export type SessionState =
   | "running" // A turn is running.
   | "waiting" // Waiting for an approval or an answer.
   | "closed"; // Closed.
+
+/** `session/trace` result. */
+export interface SessionTraceResult {
+  /**
+   * The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
+   * which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+   */
+  trace: unknown;
+}
 
 /** One setting that can be changed in the web app. */
 export interface SettingChoice {
@@ -4005,6 +4254,7 @@ export const EVENT_TYPES = [
   "config.changed",
   "config.loaded",
   "hook.ran",
+  "hook.requested",
   "skill.loaded",
   "context.compacted",
   "checkpoint.created",
@@ -4067,6 +4317,10 @@ export interface Methods {
   "artifact/read": { params: ArtifactReadParams; result: ArtifactReadResult };
   "artifact/unpublish": { params: ArtifactRef; result: ArtifactInfo };
   "attachment/read": { params: AttachmentReadParams; result: AttachmentReadResult };
+  "attempt/diff": { params: AttemptDiffParams; result: AttemptDiffResult };
+  "attempt/get": { params: AttemptGetParams; result: AttemptsInfo };
+  "attempt/list": { params: AttemptListParams; result: AttemptListResult };
+  "attempt/start": { params: AttemptStartParams & IdempotencyKey; result: AttemptsInfo };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "context/get": { params: SessionRef; result: ContextGetResult };
@@ -4082,6 +4336,9 @@ export interface Methods {
   "file/read": { params: FileRef; result: FileReadResult };
   "flags/list": { params: Empty; result: FlagsListResult };
   "guardrails/try": { params: GuardrailsTryParams; result: GuardrailsTryResult };
+  "hook/register": { params: HookRegisterParams; result: HookRegisterResult };
+  "hook/result": { params: HookResultParams; result: Empty };
+  "hook/unregister": { params: HookUnregisterParams; result: Empty };
   "inbox/list": { params: Empty; result: InboxListResult };
   "inbox/seen": { params: InboxSeenParams; result: Empty };
   "initialize": { params: InitializeParams; result: InitializeResult };
@@ -4125,6 +4382,7 @@ export interface Methods {
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
+  "session/trace": { params: SessionRef; result: SessionTraceResult };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };
   "shared_task/add": { params: SharedTaskAddParams & IdempotencyKey; result: SharedTask };
   "shared_task/list": { params: SharedTaskListParams; result: SharedTaskListResult };
@@ -4172,6 +4430,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "artifact/read": "read_events",
   "artifact/unpublish": "manage_config",
   "attachment/read": "read_events",
+  "attempt/diff": "read_events",
+  "attempt/get": "read_events",
+  "attempt/list": "read_events",
+  "attempt/start": "send_turns",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "context/get": "read_events",
@@ -4187,6 +4449,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "file/read": "send_turns",
   "flags/list": "read_events",
   "guardrails/try": "read_events",
+  "hook/register": "manage_config",
+  "hook/result": "manage_config",
+  "hook/unregister": "manage_config",
   "inbox/list": "read_events",
   "inbox/seen": "send_turns",
   "initialize": null,
@@ -4230,6 +4495,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
   "session/set_model": "send_turns",
+  "session/trace": "read_events",
   "settings/list": "manage_config",
   "shared_task/add": "send_turns",
   "shared_task/list": "read_events",

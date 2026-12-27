@@ -7,7 +7,7 @@ use crate::types::{LeftOut, SessionId};
 use crate::RewindAction;
 
 /// `review/get` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewParams {
     /// Session.
     pub session_id: SessionId,
@@ -90,7 +90,7 @@ pub struct ReviewComment {
 }
 
 /// `review/comment` parameters: add a comment, or change the words of one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewCommentParams {
     /// Session.
     pub session_id: SessionId,
@@ -124,7 +124,7 @@ pub struct ReviewUncommentParams {
 }
 
 /// `review/send` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewSendParams {
     /// Session.
     pub session_id: SessionId,

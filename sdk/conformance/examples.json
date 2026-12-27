@@ -1,0 +1,80 @@
+{
+ "about": "What the examples of the reference run against: the files of the project, and what the fake model says.",
+ "files": {
+  "notes.txt": "hello\n"
+ },
+ "model": [
+  {
+   "text": "Hello."
+  },
+  {
+   "tool_calls": [
+    {
+     "id": "c1",
+     "name": "core.edit",
+     "input": {
+      "path": "notes.txt",
+      "old_string": "hello",
+      "new_string": "good morning"
+     }
+    },
+    {
+     "id": "c2",
+     "name": "core.artifact",
+     "input": {
+      "action": "save",
+      "title": "Greeting",
+      "name": "g.html",
+      "content": "<h1>good morning</h1>"
+     }
+    },
+    {
+     "id": "c3",
+     "name": "core.memory_write",
+     "input": {
+      "op": "add",
+      "text": "the greeting is good morning"
+     }
+    },
+    {
+     "id": "c4",
+     "name": "core.timer",
+     "input": {
+      "note": "look again",
+      "delay_seconds": 3600
+     }
+    },
+    {
+     "id": "c5",
+     "name": "core.shell",
+     "input": {
+      "command": "sleep 60",
+      "background": true
+     }
+    },
+    {
+     "id": "c6",
+     "name": "app.price",
+     "input": {
+      "fruit": "plums"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Done."
+  },
+  {
+   "text": "It says plums."
+  },
+  {
+   "text": "I see."
+  },
+  {
+   "text": "Hello."
+  },
+  {
+   "text": "Hello."
+  }
+ ]
+}

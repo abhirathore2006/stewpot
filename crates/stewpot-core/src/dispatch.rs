@@ -30,10 +30,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
     match method {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
         // What comes out of these is not among the sessions this client may see.
-        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" if client.sessions.is_some() => {
+        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" | "attempt/start" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
-        "session/create" => ok(session_create(rt, client, params(p)?).await?),
+        "session/create" => ok(session_create(rt, client, params(p)?, None).await?),
         "session/resume" => ok(session_resume(rt, client, params(p)?).await?),
         "session/fork" => ok(session_fork(rt, client, params(p)?).await?),
         "session/list" => ok(session_list(rt, client, params(p)?)),
@@ -82,6 +82,10 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
             ok(Empty {})
         }
+        "attempt/start" => ok(crate::attempts::start(rt, client, params(p)?).await?),
+        "attempt/list" => ok(crate::attempts::list(rt, client, params(p)?)),
+        "attempt/get" => ok(crate::attempts::get(rt, client, params(p)?).await?),
+        "attempt/diff" => ok(crate::attempts::diff(rt, client, params(p)?).await?),
         "review/get" => ok(crate::review::get(rt, client, params(p)?).await?),
         "review/comment" => ok(crate::review::comment(rt, client, params(p)?).await?),
         "review/uncomment" => {
@@ -92,6 +96,14 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
         "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
+        "session/trace" => {
+            let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
+            let id = params::<SessionRef>(p)?.session_id;
+            let (rt, client) = (rt.clone(), client.clone());
+            // Reads the whole log.
+            let events = tokio::task::spawn_blocking(move || crate::engine::with_subagents(&rt, &client, &id)).await.map_err(|e| RpcError::internal(e.to_string()))??;
+            ok(SessionTraceResult { trace: trace(&events) })
+        }
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
             let r: SessionRef = params(p)?;
@@ -186,6 +198,23 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 EventKind::ConfigChanged { what: format!("client tool {} registered", spec.name), origin: Origin::Client },
                 EventMeta::default().with_client(Some(client.client_id.clone())),
             );
+            ok(Empty {})
+        }
+        "hook/register" => {
+            let r: HookRegisterParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            ok(crate::client_hooks::register(&s, r, &client.client_id)?)
+        }
+        "hook/unregister" => {
+            let r: HookUnregisterParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::client_hooks::unregister(&s, &r.name, &client.client_id)?;
+            ok(Empty {})
+        }
+        "hook/result" => {
+            let r: HookResultParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::client_hooks::answer(&s, r)?;
             ok(Empty {})
         }
         "tool/list" => {
@@ -537,7 +566,7 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     Ok(())
 }
 
-async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams) -> Result<SessionInfo, RpcError> {
+pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCreateParams, attempt: Option<crate::attempts::AttemptOf>) -> Result<SessionInfo, RpcError> {
     // Such a server is a program that runs on this computer, without a sandbox on Windows, before anyone is
     // asked, or an address inside the network. Who may only send messages cannot bring one, nor can
     // a signed-in browser. Servers from the user's own configuration need nothing.
@@ -614,6 +643,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         params: p.clone(),
         session_approved: vec![],
         client_tools: vec![],
+        client_hooks: vec![],
         closed: false,
         scratch: None,
         unfinished: false,
@@ -629,6 +659,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         unseen: None,
         copied: None,
         billed: None,
+        attempt,
         owes: None,
         kept_closed: false,
         asked_at: None,
@@ -722,6 +753,7 @@ async fn fork_from(
     let mut meta = parent.clone();
     meta.session_id = id.clone();
     meta.name = None;
+    meta.client_hooks = crate::client_hooks::for_fork(rt, parent)?;
     meta.params.idempotency_key = None;
     // The user gave them to that session, and answered for that one.
     meta.params.credentials = vec![];
@@ -733,6 +765,7 @@ async fn fork_from(
     meta.unfinished = false;
     meta.answerable = false;
     meta.crashes = 0;
+    meta.attempt = None;
     (meta.billed, meta.owes, meta.kept_closed, meta.asked_at) = (None, None, false, None);
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
@@ -839,6 +872,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         params: of.params.clone(),
         session_approved: vec![],
         client_tools: vec![],
+        client_hooks: vec![],
         closed: false,
         scratch: None,
         unfinished: false,
@@ -854,6 +888,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         unseen: None,
         copied: None,
         billed: None,
+        attempt: None,
         owes: None,
         kept_closed: false,
         asked_at: None,
@@ -1110,7 +1145,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
 
 /// Delete a session and the subagent sessions below it, with their scratchpads. Refused while any of
 /// them works, here or in another process, and for the session an agent lives in.
-async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
+pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
     if let Some(agent) = crate::agents::name_of_session(rt, id) {
         return Err(RpcError::conflict(format!("this session belongs to the agent {agent}; delete the agent first")));

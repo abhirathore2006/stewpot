@@ -30,6 +30,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             {"text": "The README says hello.", "stop_reason": "end_turn"},
         ], dir=d)
         client = await Stewpot.spawn(binary=BINARY, fake_model=fake_model, data_dir=os.path.join(d, "data"),
+                                     args=["--scratch-dir", os.path.join(d, "scratch"), "--copies-dir", os.path.join(d, "copies")],
                                      stderr=subprocess.DEVNULL)
         try:
             self.assertIn("session/create", client.info["methods"])

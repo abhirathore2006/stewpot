@@ -184,6 +184,7 @@ const copy = (id) => {
         head(`Copy of ${folder(c.source)}`, d.changes.length > 0 && may('answer_approvals') && bring, may('manage_config') && button('Discard', discard(d), 'danger')),
         el('p', { class: 'wrap' }, `Made ${ago(c.created_at)} from ${short(c.source)} for `, el('a', { href: `#/session/${c.session_id}` }, 'this session'), '. ', el('span', { class: 'quiet' }, `It is in ${short(c.path)}.`)),
         el('br'),
+        sessionOf(c.session_id)?.attempt && [el('p', null, `This is attempt ${sessionOf(c.session_id).attempt.nth} of ${sessionOf(c.session_id).attempt.count} at one task. `, el('a', { href: attemptsLink(sessionOf(c.session_id).attempt.attempts_id) }, 'See them side by side')), el('br')],
         result?.replaced && [el('p', { class: 'wrap' }, `What was in the project before is kept in ${result.replaced}, as long as this copy is there.`), el('br')],
         (d.failed || c.problem) && [el('p', { class: 'problem wrap' }, `This copy cannot be compared with the project: ${d.failed || c.problem}`), el('br')],
         c.commits && [el('p', null, 'Commits were made in it. They are not brought back, only files are.'), el('br')],

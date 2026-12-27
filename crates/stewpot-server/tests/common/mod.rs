@@ -37,6 +37,7 @@ pub fn engine_with(dir: &Path, providers: ProviderRegistry) -> Engine {
     cfg.data_dir = dir.join("data");
     cfg.scratch_dir = dir.join("scratch");
     cfg.home = dir.join("home");
+    cfg.trace = Some(stewpot_server::trace);
     Engine::new(cfg).expect("engine starts")
 }
 

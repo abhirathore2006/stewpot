@@ -6,7 +6,12 @@
 //! exactly what schemars 1.x emits for the protocol crate and fails loudly on
 //! anything else, so a new kind of type is noticed instead of silently mistyped.
 
+mod api;
+mod api_py;
+mod api_rs;
+mod api_ts;
 mod py;
+mod reference;
 mod ts;
 
 use std::collections::BTreeSet;
@@ -61,6 +66,10 @@ pub struct Field {
     pub ty: Ty,
     pub required: bool,
     pub doc: Option<String>,
+    /// The schema's `format`, such as `uint32`.
+    pub format: Option<String>,
+    /// What it is when it is absent.
+    pub default: Option<Value>,
 }
 
 /// One variant of an internally tagged union.
@@ -123,6 +132,8 @@ pub struct MethodDef {
     pub scope: Option<String>,
     /// Takes an `idempotency_key` next to its parameters.
     pub keyed: bool,
+    /// What it does, in a sentence.
+    pub about: Option<String>,
 }
 
 /// Everything the renderers need.
@@ -362,6 +373,8 @@ fn parse_fields(o: &Map<String, Value>, at: &str) -> Result<Vec<Field>> {
             ty: parse_ty(schema, &fat)?,
             required: required.contains(&name.as_str()),
             doc: schema.as_object().and_then(doc),
+            format: schema.get("format").and_then(Value::as_str).map(str::to_owned),
+            default: schema.get("default").cloned(),
         });
     }
     Ok(fields)
@@ -466,7 +479,7 @@ fn parse_def(name: &str, v: &Value) -> Result<Def> {
 fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
     let at = format!("methods/{name}");
     let o = obj(v, &at)?;
-    check_keys(o, &["params", "result", "scope", "keyed"], &at)?;
+    check_keys(o, &["params", "result", "scope", "keyed", "about"], &at)?;
     let get_ref = |k: &str| -> Result<String> {
         match parse_ty(o.get(k).ok_or_else(|| anyhow!("{at}: missing {k}"))?, &format!("{at}/{k}"))? {
             Ty::Ref(r) => Ok(r),
@@ -478,7 +491,8 @@ fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
         Some(Value::String(s)) => Some(s.clone()),
         Some(other) => bail!("{at}/scope: expected a string or null, found {other}"),
     };
-    Ok(MethodDef { name: name.to_owned(), params: get_ref("params")?, result: get_ref("result")?, scope, keyed: o.get("keyed") == Some(&Value::Bool(true)) })
+    let about = o.get("about").and_then(Value::as_str).map(str::to_owned);
+    Ok(MethodDef { name: name.to_owned(), params: get_ref("params")?, result: get_ref("result")?, scope, keyed: o.get("keyed") == Some(&Value::Bool(true)), about })
 }
 
 /// Parse the whole schema document.
@@ -585,14 +599,29 @@ fn validate(m: &Model) -> Result<()> {
 
 pub const TS_OUT: &str = "sdk/typescript/src/generated.ts";
 pub const PY_OUT: &str = "sdk/python/stewpot/_generated.py";
+pub const TS_API: &str = "sdk/typescript/src/api.ts";
+pub const PY_API: &str = "sdk/python/stewpot/_api.py";
+pub const RS_API: &str = "crates/stewpot/src/api.rs";
+/// The scenarios are data, and Rust cannot find a function by its name.
+pub const RS_CALLS: &str = "crates/stewpot-cli/tests/sdk/calls.rs";
+pub const REFERENCE: &str = "docs/sdk-reference.md";
 
-/// Generate both files, or with `check` fail when either is stale.
+/// Generate the files, or with `check` fail when one is stale.
 pub fn run(root: &Path, check: bool) -> Result<()> {
     let schema_path = root.join("schema/stewpot.schema.json");
     let text = std::fs::read_to_string(&schema_path).with_context(|| format!("reading {}", schema_path.display()))?;
     let doc: Value = serde_json::from_str(&text).context("parsing the schema")?;
     let model = parse(&doc)?;
-    let outputs = [(TS_OUT, ts::render(&model)?), (PY_OUT, py::render(&model)?)];
+    let examples = reference::EXAMPLES.iter().map(|(lang, f, _)| Ok((*lang, std::fs::read_to_string(root.join(f)).with_context(|| format!("reading {f}"))?))).collect::<Result<Vec<_>>>()?;
+    let outputs = [
+        (TS_OUT, ts::render(&model)?),
+        (PY_OUT, py::render(&model)?),
+        (TS_API, api_ts::render(&model)?),
+        (PY_API, api_py::render(&model)?),
+        (RS_API, api_rs::render(&model)?),
+        (RS_CALLS, api_rs::calls(&model)?),
+        (REFERENCE, reference::render(&model, &examples)?),
+    ];
     let mut stale = vec![];
     for (rel, content) in &outputs {
         let path = root.join(rel);

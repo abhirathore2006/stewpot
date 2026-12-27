@@ -1,24 +1,31 @@
 //! Sessions: the common flow on top of [`Client`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use stewpot_protocol::{
+    HookDecision, HookMoment, HookRegister, HookRegisterParams, HookResult, HookResultParams, HookUnregister, HookUnregisterParams, ToolOutcome,
     ApprovalDecision, ApprovalRespond, ApprovalRespondParams, Attachment, AttachmentInput, AttachmentRead, AttachmentReadParams, CapabilityDecl, Event, EventKind, Mode, ModeSet,
-    ModeSetParams, SessionClose, SessionCreate, SessionCreateParams, SessionId, SessionInfo, SessionRef,
+    EventsRead, EventsReadParams, ModeSetParams, SessionClose, SessionCreate, SessionCreateParams, SessionDelete, SessionFork, SessionForkParams, SessionId, SessionInfo, SessionRef, SessionSetModel, SessionSetModelParams,
     SessionResume, SessionResumeParams, ToolKind, ToolRegister, ToolRegisterParams, ToolResult, ToolResultParams,
     ToolSpec, TurnInterrupt, TurnSend, TurnSendParams, TurnSendResult, TurnSteer, TurnSteerParams,
 };
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 
+use crate::api::Sessions;
 use crate::client::{Client, EventStream};
 use crate::error::Error;
 use crate::fold::DeltaFolder;
+
+/// How long a restarted service has to go on with a turn.
+const GOES_ON: Duration = Duration::from_secs(30);
 
 /// A client-side tool handler: takes the tool input, returns output text or an
 /// error text.
@@ -81,6 +88,102 @@ impl ClientTool {
     }
 }
 
+/// A tool call as a hook is told of it.
+#[derive(Clone, Debug)]
+pub struct HookCall {
+    /// The session of the call: the one with the hook, or that of a subagent.
+    pub session: SessionId,
+    /// Tool name.
+    pub tool: String,
+    /// Its input, with what is masked in the log hidden.
+    pub input: Value,
+    /// After a call: how it ended.
+    pub outcome: Option<ToolOutcome>,
+    /// After a call: what came out.
+    pub output: Option<String>,
+}
+
+/// What a hook says to a call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HookAnswer {
+    /// Nothing against it: the policy decides as it would without the hook.
+    Continue,
+    /// The whole input the tool gets instead. It is checked like the first one, and the hook is asked once more.
+    Change(Value),
+    /// The call is not to run, and why.
+    Reject(String),
+    /// The user decides, even if a rule allows the call. With a reason.
+    Ask(String),
+}
+
+type Before = Arc<dyn Fn(HookCall) -> BoxFuture<'static, HookAnswer> + Send + Sync>;
+type After = Arc<dyn Fn(HookCall) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// Functions of this process around the tool calls of a session and its subagents (SDK-5).
+#[derive(Clone)]
+pub struct ClientHook {
+    name: String,
+    tools: Vec<String>,
+    timeout: Option<Duration>,
+    before: Option<Before>,
+    after: Option<After>,
+}
+
+impl ClientHook {
+    /// A hook with this name, for the log and for people. One with the same name takes the place of the first.
+    pub fn new(name: impl Into<String>) -> Self {
+        ClientHook { name: name.into(), tools: vec![], timeout: None, before: None, after: None }
+    }
+
+    /// Only these tools, as names with `*`.
+    pub fn tools(mut self, tools: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tools = tools.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// How long `before` may take: a minute unless said, and at most ten. The call is refused after that.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Asked before a call is decided on. It can only be stricter than the policy. A panic refuses the call.
+    pub fn before<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(HookCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HookAnswer> + Send + 'static,
+    {
+        self.before = Some(Arc::new(move |c| Box::pin(f(c))));
+        self
+    }
+
+    /// Told after a call. Not told of what ended while the connection was away.
+    pub fn after<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(HookCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.after = Some(Arc::new(move |c| Box::pin(f(c))));
+        self
+    }
+}
+
+/// An answer to an approval request.
+#[derive(Clone, Debug)]
+pub struct ApprovalAnswer {
+    /// Yes or no.
+    pub decision: ApprovalDecision,
+    /// The `state` that `session.approvals().preview(...)` gave: a yes only counts while the file is still as it
+    /// was shown.
+    pub seen: Option<String>,
+}
+
+impl From<ApprovalDecision> for ApprovalAnswer {
+    fn from(decision: ApprovalDecision) -> Self {
+        ApprovalAnswer { decision, seen: None }
+    }
+}
+
 /// How a turn run by [`Session::run`] ended.
 #[derive(Clone, Debug)]
 pub struct TurnOutcome {
@@ -94,17 +197,20 @@ pub struct TurnOutcome {
     pub structured: Option<Value>,
     /// Complete assistant messages, folded from deltas (SDK-6).
     pub messages: Vec<String>,
-    /// Every event of the turn, in order.
+    /// Every event of the turn, in order. When the service restarted meanwhile, also those of the turn that went
+    /// on with it, and `turn_id` is that one's.
     pub events: Vec<Event>,
 }
 
-/// A session. Background handlers started by [`Session::on_approval`] and
-/// [`Session::register_tool`] stop when the session is closed or dropped.
+/// A session. Background handlers started by [`Session::on_approval`],
+/// [`Session::register_tool`] and [`Session::add_hook`] stop when the session is closed or dropped.
 pub struct Session {
     client: Client,
     info: SessionInfo,
     next_seq: Arc<AtomicU64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Those that answer for hooks, by name.
+    hooks: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -115,23 +221,44 @@ impl std::fmt::Debug for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        for t in self.tasks.lock().unwrap().drain(..) {
-            t.abort();
-        }
+        self.stop_handlers();
     }
 }
 
 impl Client {
-    /// Create a session (`session/create`).
+    /// Create a session (`session/create`). The same as `client.sessions().create(...)`.
     pub async fn create_session(&self, params: SessionCreateParams) -> Result<Session, Error> {
-        let info = self.call::<SessionCreate>(params).await?;
-        Ok(Session::new(self.clone(), info))
+        self.sessions().create(params).await
     }
 
-    /// Resume a session (`session/resume`).
+    /// Resume a session (`session/resume`). The same as `client.sessions().resume(...)`.
     pub async fn resume_session(&self, params: SessionResumeParams) -> Result<Session, Error> {
-        let info = self.call::<SessionResume>(params).await?;
-        Ok(Session::new(self.clone(), info))
+        self.sessions().resume(params).await
+    }
+}
+
+/// What starts or goes on with a session gives a [`Session`] to work with.
+impl Sessions<'_> {
+    /// Start a session. Without a `workspace` it is in the current directory.
+    pub async fn create(&self, mut params: SessionCreateParams) -> Result<Session, Error> {
+        if params.workspace.is_empty() {
+            let here = std::env::current_dir().map_err(|e| Error::Transport(format!("the current directory: {e}")))?;
+            params.workspace = here.to_string_lossy().into_owned();
+        }
+        let info = self.client.call::<SessionCreate>(params).await?;
+        Ok(Session::new(self.client.clone(), info))
+    }
+
+    /// Go on with a session, or attach to it, by ID or name (SID-3, SID-4).
+    pub async fn resume(&self, params: SessionResumeParams) -> Result<Session, Error> {
+        let info = self.client.call::<SessionResume>(params).await?;
+        Ok(Session::new(self.client.clone(), info))
+    }
+
+    /// Start a second session with what the first one said, up to a point.
+    pub async fn fork(&self, params: SessionForkParams) -> Result<Session, Error> {
+        let info = self.client.call::<SessionFork>(params).await?;
+        Ok(Session::new(self.client.clone(), info))
     }
 }
 
@@ -144,7 +271,7 @@ impl Session {
     /// Wrap a session the core already described.
     pub fn new(client: Client, info: SessionInfo) -> Self {
         let next_seq = Arc::new(AtomicU64::new(info.last_seq + 1));
-        Session { client, info, next_seq, tasks: Mutex::new(vec![]) }
+        Session { client, info, next_seq, tasks: Mutex::new(vec![]), hooks: Mutex::default() }
     }
 
     /// The universal session ID.
@@ -220,11 +347,25 @@ impl Session {
         self.client.call::<ModeSet>(ModeSetParams { session_id: self.id().clone(), mode }).await
     }
 
+    /// Use another model from the next request on (`session/set_model`). Returns the updated description.
+    pub async fn set_model(&self, model: impl Into<String>) -> Result<SessionInfo, Error> {
+        self.client.call::<SessionSetModel>(SessionSetModelParams { session_id: self.id().clone(), model: model.into() }).await
+    }
+
+    /// Start a second session with what this one said. `params.session_id` is filled in.
+    pub async fn fork(&self, params: SessionForkParams) -> Result<Session, Error> {
+        self.client.sessions().fork(SessionForkParams { session_id: self.id().clone(), ..params }).await
+    }
+
+    /// Stop background handlers and delete the session with its log and scratchpad (`session/delete`).
+    pub async fn delete(&self) -> Result<(), Error> {
+        self.stop_handlers();
+        self.client.call::<SessionDelete>(self.session_ref()).await.map(drop)
+    }
+
     /// Stop background handlers and close the session (`session/close`).
     pub async fn close(&self) -> Result<(), Error> {
-        for t in self.tasks.lock().unwrap().drain(..) {
-            t.abort();
-        }
+        self.stop_handlers();
         self.client.call::<SessionClose>(self.session_ref()).await.map(drop)
     }
 
@@ -239,15 +380,39 @@ impl Session {
         // Subscribe before sending so no event of the turn is missed.
         let mut stream = self.events(self.next_seq.load(Ordering::Relaxed)).await?;
         let sent = self.send_with(text, attachments, output_schema).await?;
-        let mut folder = DeltaFolder::new();
+        let mut turn_id = sent.turn_id;
+        let (mut folder, mut messages) = (DeltaFolder::new(), vec![]);
         let mut events = Vec::new();
         let mut started = false;
-        while let Some(ev) = stream.recv().await {
+        // How the turn ended, when a restart of the service cut it short.
+        let mut cut: Option<TurnOutcome> = None;
+        loop {
+            let next = match &cut {
+                Some(_) => self.goes_on(&mut stream).await,
+                None => Some(stream.recv().await),
+            };
+            let ev = match (next, &mut cut) {
+                (Some(Some(ev)), _) => ev,
+                (Some(None), _) => break,
+                // Nothing went on with it.
+                (None, cut) => return Ok(cut.take().map(|c| TurnOutcome { events, ..c }).expect("only waited for after a cut")),
+            };
             if !ev.ephemeral {
                 self.next_seq.fetch_max(ev.seq + 1, Ordering::Relaxed);
             }
+            if cut.is_some() {
+                match (&ev.kind, &ev.turn_id) {
+                    (EventKind::TurnStarted { .. }, Some(t)) if ev.cause.as_ref().is_some_and(|c| c.starts_with("restart")) => {
+                        (turn_id, cut) = (t.clone(), None);
+                        messages.extend(std::mem::take(&mut folder).into_messages());
+                    }
+                    // The service gave the turn up.
+                    (EventKind::Error { .. }, None) => return Ok(cut.take().map(|c| TurnOutcome { events, ..c }).expect("there is one")),
+                    _ => {}
+                }
+            }
             let mine = match ev.turn_id.as_deref() {
-                Some(t) => t == sent.turn_id,
+                Some(t) => t == turn_id,
                 None => started,
             };
             if !mine {
@@ -265,17 +430,29 @@ impl Session {
             };
             events.push(ev);
             if let Some((reason, result, structured)) = finished {
-                return Ok(TurnOutcome {
-                    turn_id: sent.turn_id,
-                    reason,
-                    result,
-                    structured,
-                    messages: folder.into_messages(),
-                    events,
-                });
+                let restart = reason == "shutdown" || (reason == "error" && result.as_deref() == Some("The turn was interrupted by a restart."));
+                let all = [&messages[..], folder.messages()].concat();
+                let out = TurnOutcome { turn_id: turn_id.clone(), reason, result, structured, messages: all, events: vec![] };
+                if !restart || !self.client.reconnects() {
+                    return Ok(TurnOutcome { events, ..out });
+                }
+                cut = Some(out);
             }
         }
         Err(Error::Closed)
+    }
+
+    /// The next event, or `None` when a service that is back does not go on with the turn.
+    async fn goes_on(&self, stream: &mut EventStream) -> Option<Option<Event>> {
+        let start = tokio::time::Instant::now();
+        loop {
+            if let Ok(next) = tokio::time::timeout(Duration::from_millis(500), stream.recv()).await {
+                return Some(next);
+            }
+            if self.client.up_since().is_some_and(|s| s.max(start).elapsed() > GOES_ON) {
+                return None;
+            }
+        }
     }
 
     /// Answer `approval.requested` events with `handler`'s decision
@@ -285,22 +462,44 @@ impl Session {
     where
         F: Fn(&Event) -> ApprovalDecision + Send + Sync + 'static,
     {
+        self.answer_approvals(move |ev| std::future::ready(handler(&ev).into())).await
+    }
+
+    /// The same with a function that takes its time, such as to look at `session.approvals().preview(...)` or to ask
+    /// somebody.
+    pub async fn answer_approvals<F, Fut>(&self, handler: F) -> Result<(), Error>
+    where
+        F: Fn(Event) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ApprovalAnswer> + Send + 'static,
+    {
         let mut stream = self.events(self.next_seq.load(Ordering::Relaxed)).await?;
         let client = self.client.clone();
         let session_id = self.id().clone();
         let task = tokio::spawn(async move {
-            let mut answered = HashSet::new();
+            let handler = Arc::new(handler);
+            let mut answers: HashMap<String, Arc<OnceCell<ApprovalAnswer>>> = HashMap::new();
+            // They end with this task, and so with the session.
+            let mut open = tokio::task::JoinSet::new();
             while let Some(ev) = stream.recv().await {
+                while open.try_join_next().is_some() {}
                 let EventKind::ApprovalRequested { request_id, .. } = &ev.kind else { continue };
-                if !answered.insert(request_id.clone()) {
+                // A restarted service asks again under the same ID, and gets the same answer.
+                let again = answers.contains_key(request_id);
+                if again && !client.reconnects() {
                     continue;
                 }
-                let decision = handler(&ev);
-                let params =
-                    ApprovalRespondParams { session_id: session_id.clone(), request_id: request_id.clone(), decision, seen: None };
-                if let Err(e) = client.call::<ApprovalRespond>(params).await {
-                    tracing::warn!("approval/respond failed: {e}");
-                }
+                let answer = answers.entry(request_id.clone()).or_default().clone();
+                let (handler, client, session_id, request_id) = (handler.clone(), client.clone(), session_id.clone(), request_id.clone());
+                open.spawn(async move {
+                    if settled(&client, &ev, |e| matches!(&e.kind, EventKind::ApprovalResolved { request_id: r, .. } if *r == request_id)).await {
+                        return;
+                    }
+                    let a = answer.get_or_init(|| handler(ev)).await.clone();
+                    let params = ApprovalRespondParams { session_id, request_id, decision: a.decision, seen: a.seen };
+                    if let Err(e) = client.call::<ApprovalRespond>(params).await {
+                        tracing::warn!("approval/respond failed: {e}");
+                    }
+                });
             }
         });
         self.tasks.lock().unwrap().push(task);
@@ -336,6 +535,10 @@ impl Session {
                 let client = client.clone();
                 let session_id = session_id.clone();
                 tokio::spawn(async move {
+                    // Asked for while nobody was connected, by a service that then died: that call is over.
+                    if settled(&client, &ev, |e| e.call_id == ev.call_id && matches!(e.kind, EventKind::ToolFinished { .. })).await {
+                        return;
+                    }
                     let (output, is_error) = match handler(input).await {
                         Ok(out) => (out, false),
                         Err(err) => (err, true),
@@ -349,5 +552,91 @@ impl Session {
         });
         self.tasks.lock().unwrap().push(task);
         Ok(())
+    }
+
+    /// Have functions of this process asked before the tool calls of this session, or told after them (SDK-5). The
+    /// hook stays with the session: calls are refused while no program answers for it. Add it again after `resume` or
+    /// `fork`.
+    pub async fn add_hook(&self, hook: ClientHook) -> Result<(), Error> {
+        let at = [hook.before.as_ref().map(|_| HookMoment::PreTool), hook.after.as_ref().map(|_| HookMoment::PostTool)].into_iter().flatten().collect();
+        // From now on: what a hook of this name was asked before is answered or over.
+        let now = self.client.sessions().get(self.id()).await?.last_seq;
+        let mut stream = self.events(now + 1).await?;
+        let params = HookRegisterParams {
+            session_id: self.id().clone(),
+            name: hook.name.clone(),
+            at,
+            tools: hook.tools.clone(),
+            timeout_ms: hook.timeout.map(|t| t.as_millis() as u64),
+        };
+        let (client, session_id, name) = (self.client.clone(), self.id().clone(), hook.name.clone());
+        let mine = self.client.call::<HookRegister>(params).await?.registration;
+        let task = tokio::spawn(async move {
+            let mut seen = HashSet::new();
+            while let Some(ev) = stream.recv().await {
+                let EventKind::HookRequested { request_id, registration, at, session, tool, input, outcome, output, .. } = ev.kind else { continue };
+                // Another program may have registered one of the same name since.
+                if registration != mine || !seen.insert(request_id.clone()) {
+                    continue;
+                }
+                let call = HookCall { session, tool, input, outcome, output };
+                if at == HookMoment::PostTool {
+                    if let Some(f) = hook.after.clone() {
+                        tokio::spawn(async move { f(call).await });
+                    }
+                    continue;
+                }
+                let Some(f) = hook.before.clone() else { continue };
+                let (client, session_id) = (client.clone(), session_id.clone());
+                tokio::spawn(async move {
+                    // In a task of its own, so that a panic is an answer too.
+                    let a = tokio::spawn(async move { f(call).await }).await.unwrap_or_else(|_| HookAnswer::Reject("the hook failed".into()));
+                    let (decision, reason, input) = match a {
+                        HookAnswer::Continue => (HookDecision::Continue, None, None),
+                        HookAnswer::Change(input) => (HookDecision::Continue, None, Some(input)),
+                        HookAnswer::Reject(why) => (HookDecision::Reject, Some(why), None),
+                        HookAnswer::Ask(why) => (HookDecision::Ask, Some(why), None),
+                    };
+                    if let Err(e) = client.call::<HookResult>(HookResultParams { session_id, request_id, decision, reason, input }).await {
+                        tracing::warn!("hook/result failed: {e}");
+                    }
+                });
+            }
+        });
+        if let Some(old) = self.hooks.lock().unwrap().insert(name, task) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// Take a hook away.
+    pub async fn remove_hook(&self, name: &str) -> Result<(), Error> {
+        self.client.call::<HookUnregister>(HookUnregisterParams { session_id: self.id().clone(), name: name.into() }).await?;
+        self.forget_hook(name);
+        Ok(())
+    }
+
+    fn stop_handlers(&self) {
+        for t in self.tasks.lock().unwrap().drain(..).chain(self.hooks.lock().unwrap().drain().map(|(_, t)| t)) {
+            t.abort();
+        }
+    }
+
+    fn forget_hook(&self, name: &str) {
+        if let Some(t) = self.hooks.lock().unwrap().remove(name) {
+            t.abort();
+        }
+    }
+}
+
+/// Whether something was settled while this client was not connected: a later event says so.
+async fn settled(client: &Client, asked: &Event, over: impl Fn(&Event) -> bool) -> bool {
+    if !client.reopening() {
+        return false;
+    }
+    let params = EventsReadParams { session_id: asked.session_id.clone(), from_seq: asked.seq + 1, ..Default::default() };
+    match client.call::<EventsRead>(params).await {
+        Ok(r) => r.events.iter().any(over),
+        Err(_) => false,
     }
 }

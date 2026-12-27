@@ -11,7 +11,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod about;
 pub mod attachments;
+pub mod attempts;
 pub mod checks;
 pub mod content;
 pub mod error;
@@ -32,6 +34,7 @@ pub mod tools;
 pub mod types;
 
 pub use attachments::{Attachment, AttachmentInput, AttachmentReadParams, AttachmentReadResult};
+pub use attempts::*;
 pub use checks::*;
 pub use content::*;
 pub use error::*;

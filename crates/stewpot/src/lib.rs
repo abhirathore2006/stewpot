@@ -9,10 +9,10 @@
 //! - [`Client::in_process`] links a [`stewpot_core::Engine`] directly and calls it
 //!   with the same protocol types (PROTO-2).
 //!
-//! Every method of the protocol is reachable through [`Client::call`], typed by
-//! the [`Method`](stewpot_protocol::Method) trait. [`Session`] wraps the common
-//! session flow: send, stream events, run a turn to completion, answer approvals
-//! and serve client-side tools.
+//! Every method of the protocol has a function, by group: `client.schedules().create(...)`, and for what needs
+//! a session `session.review().comment(...)`. [`Session`] wraps the common flow: send, stream events, run a turn
+//! to completion, answer approvals and serve client-side tools. [`ActivityFolder`] works out from events what the
+//! web app shows of a session. [`Client::call`] takes any method by its type.
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), stewpot::Error> {
@@ -31,15 +31,22 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod activity;
+/// The generated functions: one type for each group, and what is in none.
+pub mod api;
 mod client;
 mod error;
 mod fold;
+mod link;
 mod session;
 
+pub use activity::{fold_activity, Activity, ActivityFolder, CallState, Decided, FoldedCall, FoldedModelCall, FoldedTurn, Lines, Waiting, WaitingKind};
+pub use api::args;
 pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
 pub use fold::DeltaFolder;
-pub use session::{attachment, ClientTool, Session, ToolHandler, TurnOutcome};
+pub use link::{LinkHandler, LinkState, WsOptions};
+pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer, HookCall, Session, ToolHandler, TurnOutcome};
 
 /// The protocol types this SDK speaks, re-exported so callers need no second dependency.
 pub use stewpot_protocol as protocol;

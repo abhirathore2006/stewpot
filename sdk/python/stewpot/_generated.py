@@ -464,6 +464,210 @@ class AttachmentReadResult(TypedDict):
     data: str
 
 
+class _AttemptDiffParamsOptional(TypedDict, total=False):
+    #: The session of another attempt to compare it with. Absent: with how both started.
+    against: Optional[SessionId]
+
+    #: Files whose difference is wanted, at most 200. Empty: which files differ, without differences.
+    files: List[str]
+
+
+class AttemptDiffParams(_AttemptDiffParamsOptional):
+    """`attempt/diff` parameters."""
+
+    #: ID of the attempts.
+    attempts_id: str
+
+    #: The session of the attempt to look at.
+    session_id: SessionId
+
+
+class _AttemptDiffResultOptional(TypedDict, total=False):
+    #: What is not covered.
+    left_out: List[LeftOut]
+
+
+class AttemptDiffResult(_AttemptDiffResultOptional):
+    """`attempt/diff` result: from the start, or from the attempt in `against`, to the attempt in `session_id`."""
+
+    #: Files that differ, at most 1000.
+    files: List[AttemptFile]
+
+    #: How many more there are.
+    more: int
+
+
+class _AttemptFileOptional(TypedDict, total=False):
+    #: Lines added. Absent for what is no text, and when there is too much to count.
+    added: Optional[int]
+
+    #: The difference as a unified diff, or what kind of change it is. Only for files that were asked for.
+    diff: Optional[str]
+
+    #: Lines removed, likewise.
+    removed: Optional[int]
+
+
+class AttemptFile(_AttemptFileOptional):
+    """A file that differs."""
+
+    #: The file, relative to the folder.
+    path: str
+
+    #: What happened to it.
+    action: RewindAction
+
+
+class AttemptGetParams(TypedDict):
+    """`attempt/get` parameters."""
+
+    #: ID of the attempts.
+    attempts_id: str
+
+
+class _AttemptInfoOptional(TypedDict, total=False):
+    #: Why it never began, when the others did.
+    problem: Optional[str]
+
+    #: What it did so far. Only in `attempt/get`.
+    result: Optional[AttemptResult]
+
+
+class AttemptInfo(_AttemptInfoOptional):
+    """One attempt."""
+
+    #: Which one, from 1.
+    nth: int
+
+    #: Model or external agent it was started with.
+    model: str
+
+    #: Its session.
+    session: SessionInfo
+
+
+class AttemptListParams(TypedDict, total=False):
+    """`attempt/list` parameters."""
+
+    #: Only tasks in this folder.
+    workspace: Optional[str]
+
+
+class AttemptListResult(TypedDict):
+    """`attempt/list` result."""
+
+    #: Tasks with several attempts, newest first, at most 200. Without what the attempts did.
+    tasks: List[AttemptsInfo]
+
+
+class AttemptRef(TypedDict):
+    """Which attempt at a task a session is."""
+
+    #: ID that all attempts at the task share.
+    attempts_id: str
+
+    #: Which one, from 1.
+    nth: int
+
+    #: How many were started.
+    count: int
+
+
+class _AttemptResultOptional(TypedDict, total=False):
+    #: Files it changed that decide about the checks.
+    check_definitions: List[str]
+
+    #: How the project's checks ended when it was last done, with the end of what they printed.
+    checks: List[CheckResult]
+
+    #: It made commits. They stay in its copy.
+    commits: bool
+
+    #: How its last turn ended, such as `end_turn`, `budget` or `error`. Absent while it works.
+    ended: Optional[str]
+
+    #: The first 200 of them.
+    files: List[AttemptFile]
+
+    #: Why nobody can tell what it changed, such as that its copy was thrown away.
+    files_problem: Optional[str]
+
+    #: Why nothing was checked, or what was left out.
+    not_checked: Optional[str]
+
+
+class AttemptResult(_AttemptResultOptional):
+    """What an attempt did so far."""
+
+    #: Time, tokens, calls and the last answer. The time of a turn that still runs counts too.
+    figures: RunFigures
+
+    #: Calls of models whose price is not known, so that the cost is more than it says.
+    unpriced: int
+
+    #: Files it changed since the start.
+    changed: int
+
+    #: Files of it that were brought back into the project.
+    brought_back: int
+
+
+class _AttemptSpecOptional(TypedDict, total=False):
+    #: Limits of this attempt. What is left out comes from `session`, which holds for each and not for
+    #: all together.
+    budgets: Budgets
+
+
+class AttemptSpec(_AttemptSpecOptional):
+    """Who makes one attempt."""
+
+    #: Model as `provider/model`, or `external/NAME` for an external agent.
+    model: str
+
+
+class _AttemptStartParamsOptional(TypedDict, total=False):
+    #: Pictures and PDFs that belong to it.
+    attachments: List[AttachmentInput]
+
+
+class AttemptStartParams(_AttemptStartParamsOptional):
+    """`attempt/start` parameters."""
+
+    #: What all of them have in common, as for `session/create`. It cannot have a name, an agent, a model
+    #: or an idempotency key, and each attempt gets its own copy.
+    session: SessionCreateParams
+
+    #: The task.
+    text: str
+
+    #: Two to six attempts. The same model can be there more than once.
+    attempts: List[AttemptSpec]
+
+
+class _AttemptsInfoOptional(TypedDict, total=False):
+    #: The task: whole in `attempt/get`, its first line in `attempt/list`.
+    task: Optional[str]
+
+
+class AttemptsInfo(_AttemptsInfoOptional):
+    """The attempts at one task."""
+
+    #: Their ID.
+    attempts_id: str
+
+    #: The project.
+    workspace: str
+
+    #: When they were started, RFC 3339.
+    created_at: str
+
+    #: How many were started. Those that are not listed were deleted, or this client may not see them.
+    count: int
+
+    #: The attempts, in the order they were asked for.
+    attempts: List[AttemptInfo]
+
+
 class Budgets(TypedDict, total=False):
     """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
 
@@ -1625,6 +1829,47 @@ class EventHookRan(EventBase, _EventHookRanOptional):
     duration_ms: int
 
 
+class _EventHookRequestedOptional(TypedDict, total=False):
+    #: After a call: how it ended.
+    outcome: Optional[ToolOutcome]
+
+    #: After a call: what came out.
+    output: Optional[str]
+
+    #: How long the answer may take.
+    timeout_ms: Optional[int]
+
+
+class EventHookRequested(EventBase, _EventHookRequestedOptional):
+    """A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+    the session with the hook, for the calls of its subagents too. The client answers one from before a
+    call with `hook/result`.
+    """
+
+    type: Literal["hook.requested"]
+
+    #: ID to answer to.
+    request_id: str
+
+    #: Name of the hook.
+    hook: str
+
+    #: Which registration of it is asked, from `hook/register`. Only that program answers.
+    registration: str
+
+    #: Before or after.
+    at: HookMoment
+
+    #: The session of the call: this one, or that of a subagent.
+    session: SessionId
+
+    #: Tool name.
+    tool: str
+
+    #: Its input, with what is masked in the log hidden.
+    input: Any
+
+
 class EventSkillLoaded(EventBase):
     """A skill body was loaded (SKL-2)."""
 
@@ -2162,6 +2407,7 @@ Event = Union[
     "EventConfigChanged",
     "EventConfigLoaded",
     "EventHookRan",
+    "EventHookRequested",
     "EventSkillLoaded",
     "EventContextCompacted",
     "EventCheckpointCreated",
@@ -2740,6 +2986,84 @@ class GuardrailsTryResult(TypedDict):
 
     #: What they would decide. For a session, the first 500 places where one finds or skips something.
     tried: List[GuardTried]
+
+
+# What a hook says to a tool call.
+HookDecision = Literal[
+    "continue",  # It has nothing against it. The policy decides as it would without the hook.
+    "reject",  # The call is not to run.
+    "ask",  # The user decides, even if a rule allows the call.
+]
+
+
+# When a hook of a client is told of a tool call (SDK-5).
+HookMoment = Literal[
+    "pre_tool",  # Before it is decided on. The call waits for `hook/result`.
+    "post_tool",  # After it ended. Nobody waits for an answer.
+]
+
+
+class _HookRegisterParamsOptional(TypedDict, total=False):
+    #: How long it may take to answer, in milliseconds: 60000 when absent, and at most 600000. The call is
+    #: refused after that.
+    timeout_ms: Optional[int]
+
+    #: Which tools, as names with `*`. All when empty.
+    tools: List[str]
+
+
+class HookRegisterParams(_HookRegisterParamsOptional):
+    """`hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+    the client is gone: calls it wants to see are then refused.
+    """
+
+    #: Session it is for, with its subagents.
+    session_id: SessionId
+
+    #: Its name, for the log and for people. One with the same name takes the place of the first.
+    name: str
+
+    #: When it wants to be told.
+    at: List[HookMoment]
+
+
+class HookRegisterResult(TypedDict):
+    """`hook/register` result."""
+
+    #: ID of this registration, another one each time. Questions with another ID are for a hook of the same
+    #: name that another program registered: leave them alone.
+    registration: str
+
+
+class _HookResultParamsOptional(TypedDict, total=False):
+    #: The whole input the tool should get instead, with `continue`. It is checked like the first one.
+    input: Any
+
+    #: Why, for the model, the user and the log.
+    reason: Optional[str]
+
+
+class HookResultParams(_HookResultParamsOptional):
+    """`hook/result` parameters: the answer to a `hook.requested` event from before a call."""
+
+    #: Session the hook is registered in.
+    session_id: SessionId
+
+    #: ID from `hook.requested`.
+    request_id: str
+
+    #: What it says.
+    decision: HookDecision
+
+
+class HookUnregisterParams(TypedDict):
+    """`hook/unregister` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Name of the hook.
+    name: str
 
 
 class _InboxItemOptional(TypedDict, total=False):
@@ -4347,6 +4671,9 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: Agent this session belongs to, if any.
     agent: Optional[str]
 
+    #: Which attempt at a task it is, when several were started side by side.
+    attempt: Optional[AttemptRef]
+
     #: The own copy of the workspace it works in, if it has one.
     copy: Optional[CopyRef]
 
@@ -4557,6 +4884,14 @@ SessionState = Literal[
     "waiting",  # Waiting for an approval or an answer.
     "closed",  # Closed.
 ]
+
+
+class SessionTraceResult(TypedDict):
+    """`session/trace` result."""
+
+    #: The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
+    #: which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+    trace: Any
 
 
 _SettingChoiceRequired = TypedDict(
@@ -5368,6 +5703,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "config.changed",
     "config.loaded",
     "hook.ran",
+    "hook.requested",
     "skill.loaded",
     "context.compacted",
     "checkpoint.created",
@@ -5426,6 +5762,7 @@ EventType = Literal[
     "config.changed",
     "config.loaded",
     "hook.ran",
+    "hook.requested",
     "skill.loaded",
     "context.compacted",
     "checkpoint.created",
@@ -5489,6 +5826,10 @@ METHODS: Dict[str, MethodSpec] = {
     "artifact/read": MethodSpec("ArtifactReadParams", "ArtifactReadResult", "read_events"),
     "artifact/unpublish": MethodSpec("ArtifactRef", "ArtifactInfo", "manage_config"),
     "attachment/read": MethodSpec("AttachmentReadParams", "AttachmentReadResult", "read_events"),
+    "attempt/diff": MethodSpec("AttemptDiffParams", "AttemptDiffResult", "read_events"),
+    "attempt/get": MethodSpec("AttemptGetParams", "AttemptsInfo", "read_events"),
+    "attempt/list": MethodSpec("AttemptListParams", "AttemptListResult", "read_events"),
+    "attempt/start": MethodSpec("AttemptStartParams", "AttemptsInfo", "send_turns"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
@@ -5504,6 +5845,9 @@ METHODS: Dict[str, MethodSpec] = {
     "file/read": MethodSpec("FileRef", "FileReadResult", "send_turns"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "guardrails/try": MethodSpec("GuardrailsTryParams", "GuardrailsTryResult", "read_events"),
+    "hook/register": MethodSpec("HookRegisterParams", "HookRegisterResult", "manage_config"),
+    "hook/result": MethodSpec("HookResultParams", "Empty", "manage_config"),
+    "hook/unregister": MethodSpec("HookUnregisterParams", "Empty", "manage_config"),
     "inbox/list": MethodSpec("Empty", "InboxListResult", "read_events"),
     "inbox/seen": MethodSpec("InboxSeenParams", "Empty", "send_turns"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
@@ -5547,6 +5891,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
+    "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
     "shared_task/add": MethodSpec("SharedTaskAddParams", "SharedTask", "send_turns"),
     "shared_task/list": MethodSpec("SharedTaskListParams", "SharedTaskListResult", "read_events"),
@@ -5683,6 +6028,26 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["attempt/diff"], params: AttemptDiffParams
+    ) -> AttemptDiffResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/get"], params: AttemptGetParams
+    ) -> AttemptsInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/list"], params: Optional[AttemptListParams] = None
+    ) -> AttemptListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attempt/start"], params: AttemptStartParams
+    ) -> AttemptsInfo: ...
+
+    @overload
+    async def request(
         self, method: Literal["config/explain"], params: SessionRef
     ) -> ConfigExplainResult: ...
 
@@ -5755,6 +6120,21 @@ class TypedRequests:
     async def request(
         self, method: Literal["guardrails/try"], params: Optional[GuardrailsTryParams] = None
     ) -> GuardrailsTryResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["hook/register"], params: HookRegisterParams
+    ) -> HookRegisterResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["hook/result"], params: HookResultParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["hook/unregister"], params: HookUnregisterParams
+    ) -> Empty: ...
 
     @overload
     async def request(
@@ -5970,6 +6350,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/set_model"], params: SessionSetModelParams
     ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/trace"], params: SessionRef
+    ) -> SessionTraceResult: ...
 
     @overload
     async def request(

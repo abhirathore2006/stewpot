@@ -26,7 +26,7 @@ test("a scripted turn runs end to end against the real core", { skip, timeout: 6
     ],
     { dir },
   );
-  const client = await Stewpot.spawn({ binary, fakeModel, dataDir: join(dir, "data"), stderr: "ignore" });
+  const client = await Stewpot.spawn({ binary, fakeModel, dataDir: join(dir, "data"), args: ["--scratch-dir", join(dir, "scratch"), "--copies-dir", join(dir, "copies")], stderr: "ignore" });
   try {
     assert.ok(client.info.methods.includes("session/create"));
     const session = await client.session.create({ workspace, acknowledge_no_sandbox: true });

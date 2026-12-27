@@ -1,0 +1,266 @@
+{
+  "about": ["Scenarios that the SDKs run against the real engine with the fake model. A step calls a function by its path in snake case, and", "`with` is what it gets: named parameters, or the only one. `get` has to be in the result: `~` before a text means that it is in", "the text, and of a list each item has to be there. `keep` keeps values for `$name`. `wait` waits for the next event of that type", "in the session, which is the last that was created or resumed."],
+  "scenarios": [
+    {
+      "name": "a file is changed, looked at, commented on and put back",
+      "files": {"notes.txt": "one\ntwo\n", "README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"tool_calls": [{"id": "c1", "name": "core.edit", "input": {"path": "notes.txt", "old_string": "two", "new_string": "three"}}]},
+        {"text": "Changed."},
+        {"text": "I see."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "mode": "manual", "name": "garden"}, "get": {"name": "garden", "mode": "manual", "state": "idle"}, "keep": {"session": "session_id"}},
+        {"do": "session.send", "with": "change it", "get": {"turn_id": "~turn_"}},
+        {"wait": "approval.requested", "get": {"tool": "core.edit"}, "keep": {"request": "request_id"}},
+        {"do": "client.approvals.list", "get": {"approvals": [{"request_id": "$request", "session_id": "$session", "tool": "core.edit"}]}},
+        {"do": "client.inbox.list", "get": {"items": [{"kind": "waiting", "approvals": 1, "questions": 0, "session": {"session_id": "$session"}}]}},
+        {"do": "client.inbox.seen", "with": {"sessions": ["$session"]}},
+        {"do": "client.inbox.list", "get": {"items": [{"kind": "waiting"}]}},
+        {"do": "session.approvals.preview", "with": "$request", "get": {"path": "~notes.txt", "exists": true, "diff": "~+three"}, "keep": {"state": "state"}},
+        {"do": "client.approvals.preview", "with": {"session_id": "$session", "request_id": "$request"}, "get": {"state": "$state"}},
+        {"do": "client.approvals.respond", "with": {"session_id": "$session", "request_id": "$request", "decision": "allow_once", "seen": "another"}, "fails": "conflict"},
+        {"do": "session.approvals.respond", "with": {"request_id": "$request", "decision": "allow_once", "seen": "$state"}},
+        {"wait": "checkpoint.created", "keep": {"checkpoint": "checkpoint_id"}},
+        {"wait": "turn.finished", "get": {"reason": "end_turn", "result": "Changed."}},
+        {"do": "client.approvals.list", "get": {"approvals": []}},
+        {"do": "session.files.read", "with": {"path": "notes.txt"}, "get": {"content": "one\nthree\n", "hidden": false}},
+        {"do": "client.files.read", "with": {"session_id": "$session", "path": "notes.txt"}, "get": {"content": "one\nthree\n"}},
+        {"do": "session.files.list", "with": {}, "get": {"entries": [{"name": "notes.txt"}, {"name": "README.md"}], "more": 0}},
+        {"do": "client.files.list", "with": {"session_id": "$session"}, "get": {"entries": [{"name": "notes.txt"}]}},
+        {"do": "session.files.find", "with": "notes", "get": {"paths": ["notes.txt"], "complete": true}},
+        {"do": "client.files.find", "with": {"session_id": "$session", "query": "notes"}, "get": {"paths": ["notes.txt"]}},
+        {"do": "session.review.get", "with": {}, "get": {"files": [{"path": "notes.txt", "diff": "~-two"}], "comments": []}, "keep": {"shown": "files.0.state"}},
+        {"do": "session.review.comment", "with": {"path": "notes.txt", "line": 2, "side": "new", "state": "$shown", "text": "why?"}, "get": {"line": 2, "quote": "three", "text": "why?"}, "keep": {"comment": "comment_id"}},
+        {"do": "client.review.get", "with": {"session_id": "$session"}, "get": {"comments": [{"comment_id": "$comment"}]}},
+        {"do": "session.review.uncomment", "with": "$comment"},
+        {"do": "client.review.uncomment", "with": {"session_id": "$session", "comment_id": "$comment"}},
+        {"do": "client.review.comment", "with": {"session_id": "$session", "path": "notes.txt", "state": "$shown", "text": "say what changed"}, "get": {"text": "say what changed"}},
+        {"do": "session.review.send", "with": {}, "get": {"sent": [{"text": "say what changed"}]}},
+        {"wait": "turn.finished", "get": {"result": "I see."}},
+        {"do": "client.review.send", "with": {"session_id": "$session"}, "fails": "conflict"},
+        {"do": "session.rewind", "with": {"checkpoint_id": "$checkpoint", "preview": true}, "get": {"changes": [{"path": "~notes.txt"}]}},
+        {"do": "client.sessions.rewind", "with": {"session_id": "$session", "checkpoint_id": "$checkpoint"}, "get": {"files": ["~notes.txt"]}},
+        {"do": "session.files.read", "with": {"path": "notes.txt"}, "get": {"content": "one\ntwo\n"}}
+      ]
+    },
+    {
+      "name": "a session is started, steered, copied, looked into and deleted",
+      "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"text": "Hello."},
+        {"text": "Plums are fruit."},
+        {"text": "They are blue."},
+        {"tool_calls": [{"id": "c1", "name": "core.edit", "input": {"path": "new.txt", "new_string": "x"}}]},
+        {"text": "Again."},
+        {"text": "Once more."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "mode": "manual"}, "get": {"state": "idle"}, "keep": {"session": "session_id"}},
+        {"do": "client.sessions.send", "with": {"session_id": "$session", "text": "hello"}, "get": {"turn_id": "~turn_"}, "keep": {"turn": "turn_id"}},
+        {"wait": "turn.finished", "get": {"turn_id": "$turn", "result": "Hello."}},
+        {"do": "session.read_events", "with": {"from_seq": 1, "limit": 1}, "get": {"events": [{"type": "session.started", "mode": "manual"}]}},
+        {"do": "client.sessions.read_events", "with": {"session_id": "$session"}, "get": {"events": [{"type": "turn.started", "text": "hello"}]}},
+        {"do": "session.get", "get": {"session_id": "$session", "title": "hello"}},
+        {"do": "client.sessions.get", "with": "$session", "get": {"session_id": "$session"}},
+        {"do": "client.sessions.list", "with": {"workspace": "$workspace"}, "get": {"sessions": [{"session_id": "$session"}]}},
+        {"do": "session.trace", "get": {"trace": {"resourceSpans": [{}]}}},
+        {"do": "client.sessions.trace", "with": "$session", "get": {"trace": {"resourceSpans": [{}]}}},
+        {"do": "session.context.get", "get": {"open": true, "parts": [{"kind": "tools"}, {"kind": "answers"}]}},
+        {"do": "client.context.get", "with": "$session", "get": {"open": true}},
+        {"do": "session.ask", "with": "what are plums?", "get": {"answer": "Plums are fruit."}},
+        {"do": "client.sessions.ask", "with": {"session_id": "$session", "question": "and their colour?"}, "get": {"answer": "They are blue."}},
+        {"do": "client.usage.get", "with": {"workspace": "$workspace"}, "get": {"rows": [{"workspace": "$workspace", "purpose": "side_question", "calls": 2}], "sessions": [{"session_id": "$session", "calls": 3}], "unreadable": 0}},
+        {"do": "session.set_mode", "with": "plan", "get": {"mode": "plan"}},
+        {"do": "client.sessions.set_mode", "with": {"session_id": "$session", "mode": "manual"}, "get": {"mode": "manual"}},
+        {"do": "session.set_model", "with": "fake/fake-model", "get": {"model": "fake/fake-model"}},
+        {"do": "client.sessions.set_model", "with": {"session_id": "$session", "model": "fake/fake-model"}, "get": {"model": "fake/fake-model"}},
+        {"do": "session.send", "with": "write"},
+        {"wait": "approval.requested", "keep": {"request": "request_id"}},
+        {"do": "session.steer", "with": "and be quick"},
+        {"do": "client.sessions.steer", "with": {"session_id": "$session", "text": "please"}},
+        {"do": "session.interrupt"},
+        {"wait": "turn.finished", "get": {"reason": "interrupted"}},
+        {"wait": "turn.finished", "get": {"result": "Again."}},
+        {"do": "client.sessions.interrupt", "with": "$session"},
+        {"do": "session.approvals.respond", "with": {"request_id": "$request", "decision": "reject"}, "fails": "not_found"},
+        {"do": "session.fork", "with": {"from_seq": 3}, "get": {"parent": {"kind": "fork", "session_id": "$session"}}, "keep": {"second": "session_id"}},
+        {"do": "client.sessions.fork", "with": "$session", "get": {"parent": {"session_id": "$session"}}, "keep": {"third": "session_id"}},
+        {"do": "session.replay", "with": {"tools": "record", "preview": true}, "get": {"recorded": {"turns": 3}, "turns": 3}},
+        {"do": "client.sessions.replay", "with": {"session_id": "$session", "tools": "record", "preview": true}, "get": {"turns": 3}},
+        {"do": "client.sessions.close", "with": "$second"},
+        {"do": "client.sessions.delete", "with": "$third"},
+        {"do": "client.sessions.get", "with": "$third", "fails": "not_found"},
+        {"do": "session.close"},
+        {"do": "client.sessions.resume", "with": "$session", "get": {"session_id": "$session"}},
+        {"do": "session.delete"},
+        {"do": "client.sessions.get", "with": "$session", "fails": "not_found"}
+      ]
+    },
+    {
+      "name": "what an agent keeps and starts",
+      "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"tool_calls": [{"id": "c1", "name": "core.artifact", "input": {"action": "save", "title": "Plums", "name": "p.html", "content": "<h1>ripe</h1>"}}, {"id": "c2", "name": "core.memory_write", "input": {"op": "add", "text": "plums are ripe"}}, {"id": "c3", "name": "core.timer", "input": {"note": "look again", "delay_seconds": 3600}}, {"id": "c4", "name": "core.timer", "input": {"note": "and again", "delay_seconds": 7200}}, {"id": "c5", "name": "core.shell", "input": {"command": "sleep 60", "background": true}}]},
+        {"text": "Kept."},
+        {"text": "I heard."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "mode": "manual", "allow": [{"id": "all", "match": "tool", "tool": "core.*"}]}, "keep": {"session": "session_id"}},
+        {"do": "session.send", "with": "keep it"},
+        {"wait": "turn.finished", "get": {"result": "Kept."}},
+        {"do": "client.artifacts.list", "with": {"workspace": "$workspace"}, "get": {"artifacts": [{"title": "Plums", "media_type": "text/html"}]}, "keep": {"artifact": "artifacts.0.id"}},
+        {"do": "client.artifacts.read", "with": "$artifact", "get": {"content": "PGgxPnJpcGU8L2gxPg==", "version": 1}},
+        {"do": "client.artifacts.publish", "with": "$artifact", "get": {"published": {"version": 1}}},
+        {"do": "client.artifacts.unpublish", "with": "$artifact", "get": {"published": null}},
+        {"do": "client.artifacts.delete", "with": "$artifact"},
+        {"do": "client.artifacts.list", "get": {"artifacts": []}},
+        {"do": "client.memory.list", "with": "$workspace", "get": {"entries": [{"text": "plums are ripe", "scope": "project"}]}, "keep": {"memory": "entries.0.id"}},
+        {"do": "client.memory.undo", "with": {"workspace": "$workspace", "scope": "project", "id": "none"}, "fails": "not_found"},
+        {"do": "client.memory.erase", "with": {"workspace": "$workspace", "scope": "project", "id": "$memory"}},
+        {"do": "client.memory.list", "with": {"workspace": "$workspace"}, "get": {"entries": []}},
+        {"do": "session.timers.list", "get": {"timers": [{"note": "look again"}, {"note": "and again"}]}, "keep": {"timer": "timers.0.timer_id", "other": "timers.1.timer_id"}},
+        {"do": "session.timers.cancel", "with": "$timer"},
+        {"do": "client.timers.cancel", "with": {"session_id": "$session", "timer_id": "$other"}},
+        {"do": "client.timers.list", "with": "$session", "get": {"timers": []}},
+        {"do": "session.tasks.list", "get": {"tasks": [{"title": "~sleep 60", "state": "working"}]}, "keep": {"task": "tasks.0.task_id"}},
+        {"do": "client.tasks.list", "with": "$session", "get": {"tasks": [{"task_id": "$task"}]}},
+        {"do": "session.tasks.get", "with": "$task", "get": {"task_id": "$task", "kind": "shell"}},
+        {"do": "client.tasks.get", "with": {"session_id": "$session", "task_id": "$task"}, "get": {"task_id": "$task"}},
+        {"do": "session.tasks.cancel", "with": "$task"},
+        {"do": "client.tasks.cancel", "with": {"session_id": "$session", "task_id": "none"}, "fails": "not_found"},
+        {"do": "session.scratch.list", "get": {"files": ["notes.md"]}},
+        {"do": "client.scratch.list", "with": "$session", "get": {"files": ["notes.md"]}},
+        {"do": "session.scratch.read", "with": "notes.md", "get": {"content": "~"}},
+        {"do": "client.scratch.read", "with": {"session_id": "$session", "path": "notes.md"}, "get": {"content": "~"}}
+      ]
+    },
+    {
+      "name": "what holds for a session, and what is there",
+      "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"text": "I see it."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "mode": "manual", "deny": [{"id": "no-env", "match": "path", "path": "workspace/.env"}]}, "keep": {"session": "session_id"}},
+        {"do": "session.policy.get", "get": {"mode": "manual", "deny": ["~no-env"]}},
+        {"do": "client.policy.get", "with": "$session", "get": {"mode": "manual"}},
+        {"do": "session.policy.explain", "with": {"tool": "core.read", "input": {"path": ".env"}}, "get": {"decision": "rejected", "rule": "~no-env", "source": "deny_rule"}},
+        {"do": "client.policy.explain", "with": {"session_id": "$session", "tool": "core.read", "input": {"path": "README.md"}}, "get": {"decision": "needs_user"}},
+        {"do": "session.config.get", "get": {"sources": []}},
+        {"do": "client.config.get", "with": "$session", "get": {"sources": []}},
+        {"do": "session.config.explain", "get": {"items": [], "skipped": []}},
+        {"do": "client.config.explain", "with": "$session", "get": {"items": []}},
+        {"do": "session.tools.list", "get": {"tools": [{"name": "core.read"}, {"name": "core.edit"}]}},
+        {"do": "client.tools.list", "with": "$session", "get": {"tools": [{"name": "core.read"}]}},
+        {"do": "client.models.list", "get": {"default": "fake/fake-model"}},
+        {"do": "client.flags.list", "get": {"flags": [{"name": "memory"}]}},
+        {"do": "client.mcp.list", "get": {"servers": []}},
+        {"do": "client.telemetry.get", "get": {"to": []}},
+        {"do": "client.settings.list", "with": {}, "get": {"changeable": [{"key": "mode"}]}},
+        {"do": "client.external_agents.list", "get": {"agents": [{"name": "gemini", "enabled": false}]}},
+        {"do": "client.untrusted.list", "with": {"workspace": "$workspace"}, "get": {"files": []}},
+        {"do": "client.untrusted.forget", "with": "$workspace", "get": {"files": []}},
+        {"do": "client.masking.check", "with": {"text": "write to anna@plums.org", "masking": {"kinds": {"email": "hide"}}}, "get": {"found": [{"count": 1}]}},
+        {"do": "client.guardrails.check", "with": {"text": "hello"}, "get": {"guardrails": []}},
+        {"do": "session.questions.respond", "with": {"request_id": "none", "action": "cancel"}, "fails": "not_found"},
+        {"do": "client.questions.respond", "with": {"session_id": "$session", "request_id": "none", "action": "accept", "content": {}}, "fails": "not_found"},
+        {"do": "client.sessions.send", "with": {"session_id": "$session", "text": "look", "attachments": [{"name": "a.pdf", "data": "$pdf"}]}},
+        {"wait": "turn.started", "get": {"attachments": [{"name": "a.pdf", "pages": 1}]}, "keep": {"file": "attachments.0.id"}},
+        {"wait": "turn.finished"},
+        {"do": "session.attachments.read", "with": "$file", "get": {"data": "$pdf", "info": {"name": "a.pdf"}}},
+        {"do": "client.attachments.read", "with": {"session_id": "$session", "id": "$file"}, "get": {"info": {"media_type": "application/pdf"}}}
+      ]
+    },
+    {
+      "name": "an own copy is compared, brought back and dropped",
+      "files": {"notes.txt": "one\ntwo\n"},
+      "model": [
+        {"tool_calls": [{"id": "c1", "name": "core.edit", "input": {"path": "notes.txt", "old_string": "two", "new_string": "three"}}]},
+        {"text": "Changed."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "own_copy": true, "allow": [{"id": "all", "match": "tool", "tool": "core.*"}]}, "get": {"copy": {"copy_id": "~copy_"}}, "keep": {"copy": "copy.copy_id", "session": "session_id"}},
+        {"do": "session.send", "with": "change it"},
+        {"wait": "turn.finished", "get": {"result": "Changed."}},
+        {"do": "client.copies.list", "with": {"workspace": "$workspace"}, "get": {"copies": [{"copy_id": "$copy", "changed": 1}]}},
+        {"do": "client.copies.diff", "with": "$copy", "get": {"changes": [{"path": "notes.txt", "diff": "~+three"}]}},
+        {"do": "client.copies.discard", "with": "$copy", "fails": "conflict"},
+        {"do": "client.copies.apply", "with": {"copy_id": "$copy", "preview": true}, "get": {"files": [], "changes": [{"path": "notes.txt"}]}},
+        {"do": "client.copies.apply", "with": "$copy", "get": {"files": ["notes.txt"]}},
+        {"do": "client.sessions.close", "with": "$session"},
+        {"do": "client.copies.discard", "with": {"copy_id": "$copy"}},
+        {"do": "client.copies.list", "with": {}, "get": {"copies": []}}
+      ]
+    },
+    {
+      "name": "two attempts at one task are compared",
+      "files": {"notes.txt": "one\ntwo\n"},
+      "model": [
+        {"text": "Looked."},
+        {"text": "Looked."}
+      ],
+      "steps": [
+        {"do": "client.attempts.start", "with": {"session": {"workspace": "$workspace", "acknowledge_no_sandbox": true}, "text": "look at it", "attempts": [{"model": "fake/fake-model"}, {"model": "fake/fake-model", "budgets": {"max_turns": 3}}]}, "get": {"attempts_id": "~att_", "count": 2, "attempts": [{"nth": 1}, {"nth": 2}]}, "keep": {"attempts": "attempts_id", "one": "attempts.0.session.session_id", "two": "attempts.1.session.session_id"}},
+        {"do": "client.sessions.resume", "with": "$one", "get": {"session_id": "$one"}},
+        {"wait": "turn.finished", "get": {"result": "Looked."}},
+        {"do": "client.attempts.list", "with": {"workspace": "$workspace"}, "get": {"tasks": [{"attempts_id": "$attempts"}]}},
+        {"do": "client.attempts.get", "with": "$attempts", "get": {"task": "look at it", "attempts": [{"nth": 1, "result": {"changed": 0}}, {"nth": 2}]}},
+        {"do": "client.attempts.diff", "with": {"attempts_id": "$attempts", "session_id": "$one", "against": "$two"}, "get": {"files": [], "more": 0}},
+        {"do": "session.attempts.diff", "with": "$attempts", "get": {"files": []}},
+        {"do": "client.attempts.get", "with": "at_none", "fails": "not_found"}
+      ]
+    },
+    {
+      "name": "agents with names, their messages and shared tasks",
+      "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"text": "I heard."}
+      ],
+      "steps": [
+        {"do": "client.agents.create", "with": {"name": "gardener", "session": {"workspace": "$workspace", "acknowledge_no_sandbox": true}, "description": "looks after plums"}, "get": {"state": "active", "spec": {"name": "gardener"}}, "keep": {"session": "session_id"}},
+        {"do": "client.agents.create", "with": {"name": "cook", "session": {"workspace": "$workspace", "acknowledge_no_sandbox": true}}, "get": {"state": "active"}},
+        {"do": "client.agents.get", "with": "gardener", "get": {"spec": {"description": "looks after plums"}}},
+        {"do": "client.agents.list", "get": {"agents": [{"spec": {"name": "gardener"}}, {"spec": {"name": "cook"}}]}},
+        {"do": "client.agents.set_lead", "with": {"name": "cook", "lead": {"agent": "gardener"}}, "get": {"spec": {"lead": {"agent": "gardener"}}}},
+        {"do": "client.agents.set_limits", "with": {"name": "cook", "daily": {"max_tokens": 1000}}, "get": {"spec": {"daily": {"max_tokens": 1000}}}},
+        {"do": "client.agents.team", "get": {"members": [{"name": "gardener"}, {"name": "cook"}]}},
+        {"do": "client.agents.pause", "with": "cook", "get": {"state": "paused"}},
+        {"do": "client.agents.resume", "with": {"name": "cook"}, "get": {"state": "active"}},
+        {"do": "client.messages.send", "with": {"to": "$session", "text": "the plums are ripe"}, "get": {"message_id": "~msg_"}},
+        {"do": "client.shared_tasks.add", "with": {"title": "pick plums", "workspace": "$workspace"}, "get": {"title": "pick plums"}, "keep": {"shared": "id"}},
+        {"do": "client.shared_tasks.list", "with": {"workspace": "$workspace"}, "get": {"tasks": [{"id": "$shared"}]}},
+        {"do": "client.shared_tasks.release", "with": "$shared", "get": {"id": "$shared", "claimed_by": null}},
+        {"do": "client.shared_tasks.remove", "with": "$shared"},
+        {"do": "client.shared_tasks.list", "with": {}, "get": {"tasks": []}},
+        {"do": "client.agents.stop", "with": "cook", "get": {"state": "stopped"}},
+        {"do": "client.agents.pause_all", "get": {"agents": [{"spec": {"name": "gardener"}, "state": "paused"}]}},
+        {"do": "client.agents.delete", "with": "cook"},
+        {"do": "client.agents.get", "with": "cook", "fails": "not_found"}
+      ]
+    },
+    {
+      "name": "schedules and notifications of a service",
+      "service": true,
+      "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
+      "model": [
+        {"text": "Looked."}
+      ],
+      "steps": [
+        {"do": "client.schedules.preview", "with": {"when": "cron:0 7 * * *", "time_zone": "UTC"}, "get": {"next": ["~T07:00:00Z"]}},
+        {"do": "client.schedules.create", "with": {"name": "nightly", "when": "cron:0 7 * * *", "prompt": "look", "workspace": "$workspace", "time_zone": "UTC"}, "get": {"spec": {"name": "nightly"}, "next_fire": "~T07:00:00Z"}},
+        {"do": "client.schedules.update", "with": {"name": "nightly", "when": "cron:0 7 * * *", "prompt": "look again", "workspace": "$workspace", "time_zone": "UTC"}, "get": {"spec": {"prompt": "look again"}}},
+        {"do": "client.schedules.pause", "with": "nightly", "get": {"paused_at": "~T", "next_fire": null}},
+        {"do": "client.schedules.resume", "with": "nightly", "get": {"paused_at": null, "next_fire": "~T07"}},
+        {"do": "client.schedules.run", "with": {"name": "nightly"}, "get": {"session_id": "~-"}},
+        {"do": "client.schedules.list", "get": {"schedules": [{"spec": {"name": "nightly"}}]}},
+        {"do": "client.schedules.delete", "with": "nightly"},
+        {"do": "client.schedules.pause", "with": "nightly", "fails": "not_found"},
+        {"do": "client.notifications.list", "get": {"web": false}},
+        {"do": "client.notifications.set", "with": {"web": false, "kinds": ["budget_exceeded"]}, "get": {"kinds": ["budget_exceeded"]}},
+        {"do": "client.notifications.test", "fails": "conflict"},
+        {"do": "client.notifications.watching", "with": {}}
+      ]
+    }
+  ]
+}

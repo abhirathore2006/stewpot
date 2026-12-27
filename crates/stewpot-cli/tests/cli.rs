@@ -1462,3 +1462,66 @@ fn folders_follow_the_convention_when_asked() {
     let (ok, said) = run(false, &["sessions"]);
     assert!(ok && said.contains("no sessions") && at("home/.stewpot").is_dir(), "{said}");
 }
+
+/// Two at once through the program, with the answers of one script: which of them gets which is not known.
+#[test]
+fn attempts_are_made_compared_kept_and_thrown_away() {
+    let edit = |n: u32| json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": format!("new{n}.txt"), "new_string": "x\ny\n"}}]});
+    let f = Fixture::new(json!({"steps": [edit(1), edit(1), {"text": "All \u{1b}[2Jdone."}, {"text": "All done."}]}));
+    let say = |args: &[&str]| {
+        let o = f.cmd().current_dir(f.ws()).args(args).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, out) = say(&["attempts", "make", "it", "--model", "fake/fake-model"]);
+    assert!(!ok && out.contains("at least two models"), "{out}");
+    let (ok, out) = say(&["attempts", "make it", "--model", "fake/fake-model", "--model", "fake/other", "--detach"]);
+    assert!(!ok && out.contains("--remote"), "{out}");
+
+    let (ok, out) = say(&["attempts", "make it", "--model", "fake/fake-model", "--model", "fake/other", "--approve-all"]);
+    assert!(ok, "{out}");
+    for part in ["[1 fake/fake-model] is done", "[2 fake/other] is done", "1  fake/fake-model  is done", "1 files changed, +2 -0", "new     new1.txt +2 -0", "cost unknown", "attempts keep att_"] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    assert!(!out.contains('\u{1b}') && !f.ws().join("new1.txt").exists(), "{out}");
+
+    let (_, out) = say(&["attempts"]);
+    assert!(out.starts_with("att_") && out.contains("    make it\n    1  fake/fake-model  "), "{out}");
+    let (_, out) = say(&["attempts", "diff", "last", "2"]);
+    assert!(out.contains("== new1.txt +2 -0\n") && out.contains("\n+x\n+y\n"), "{out}");
+    assert!(say(&["attempts", "diff", "last", "1", "2"]).1.contains("Nothing differs."));
+    let (ok, out) = say(&["attempts", "diff", "last", "3"]);
+    assert!(!ok && out.contains("there is no attempt 3; there are 1, 2"), "{out}");
+    assert!(say(&["attempts", "stop", "last"]).1.contains("attempt 1 does not work now"));
+
+    // Nothing is kept or lost without a yes. What nobody can compare is said.
+    for d in std::fs::read_dir(f.dir.path().join("copies")).unwrap().flatten() {
+        std::fs::create_dir(d.path().join("ws/cached")).unwrap();
+        std::fs::write(d.path().join("ws/cached/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+    }
+    let (_, out) = say(&["attempts", "discard", "last", "1"]);
+    assert!(out.contains("Not covered:\n") && out.contains("/ws/cached (made by tools)"), "{out}");
+    for args in [["attempts", "keep", "last", "2"].as_slice(), &["attempts", "discard", "last", "--but", "2"]] {
+        let (ok, out) = say(args);
+        assert!(!ok && out.contains("new1.txt") && out.contains("nothing was changed"), "{out}");
+    }
+    let (ok, out) = say(&["attempts", "keep", "last", "2", "--yes"]);
+    assert!(ok && out.contains("--but 2") && f.ws().join("new1.txt").exists(), "{out}");
+    let (ok, out) = say(&["attempts", "discard", "last", "--but", "2", "--yes"]);
+    assert!(ok && out.contains("threw away the copy of attempt 1"), "{out}");
+    let (_, out) = say(&["attempts", "show", "last"]);
+    assert!(out.contains("Its changes are not known: its copy of the project is gone") && out.contains("1 files of it were brought back"), "{out}");
+    let (ok, out) = say(&["attempts", "discard", "last", "1"]);
+    assert!(ok && out.contains("Nothing is left to throw away."), "{out}");
+}
+
+/// Whoever is asked has to know by which of them.
+#[test]
+fn a_question_says_which_attempt_asks() {
+    let edit = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "x.txt", "new_string": "x"}}]});
+    let f = Fixture::new(json!({"steps": [edit, edit, {"text": "ok"}, {"text": "ok"}]}));
+    let out = f.cmd().current_dir(f.ws()).args(["attempts", "write", "--model", "fake/a", "--model", "fake/b", "--json"]).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("[1 fake/a]\n? core.edit\n") && err.contains("[2 fake/b]\n? core.edit\n"), "{err}");
+    let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(all["attempts"].as_array().unwrap().iter().all(|a| a["result"]["changed"] == 0), "without an answer it is a no: {all}");
+}

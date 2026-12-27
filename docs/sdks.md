@@ -1,0 +1,197 @@
+# SDKs in detail
+
+There are three: `@stewpot/sdk` for TypeScript and JavaScript, `stewpot` for Python (with `asyncio`), and the `stewpot` crate for
+Rust. They speak the same protocol as the web app, the desktop app and the command line, and have a function for each of its
+methods. [The reference](sdk-reference.md) lists them by group, with an example of each. This page is about what the SDKs do on
+top of that.
+
+The code below is cut out of programs that the tests run:
+[TypeScript](../sdk/typescript/examples/groups.ts), [Python](../sdk/python/examples/groups.py),
+[Rust](../crates/stewpot/examples/groups.rs).
+
+## Connections
+
+| | TypeScript | Python | Rust |
+| --- | --- | --- | --- |
+| Start Stewpot for this program | `Stewpot.spawn()` | `Stewpot.spawn()` | `Client::spawn(…)` |
+| A service, here or elsewhere | `Stewpot.connect(url, token)` | `Stewpot.connect(url, token)` | `Client::connect_ws(url, token)` |
+| The engine in this process | — | — | `Client::in_process(engine)` |
+
+A token comes from `stewpot token issue` on the computer with the service. Without TLS the SDKs only connect to this computer.
+For a certificate of your own, give its authority as `ca`.
+
+A lost connection is made again by itself, for up to ten minutes, also when the service restarts. Events go on after the last one
+seen, `run` waits for the same turn, and questions to your functions are answered over the new connection. A call that takes an
+[idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as
+`client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
+
+## What a session starts with
+
+Nothing that you do not name: no settings of the user or the project, no MCP servers, hooks, plugins, skills or memory. Name them in
+`config_sources` when you create the session. What the administrator of the computer set holds in any case.
+
+## Turns
+
+`session.run` sends a message and waits for the end of the turn. `session.send` only sends it, and `session.events` gives everything
+that happens as a stream. An answer in a form of your own needs `output_schema`.
+
+## Tools of yours
+
+The agent calls a function of your program. The policy decides on it as on every other tool, by what it says it does.
+
+```ts
+await session.registerTool<{ fruit: string }>({
+  name: "app.price",
+  description: "Price of a kilo of fruit",
+  inputSchema: { type: "object", properties: { fruit: { type: "string" } }, required: ["fruit"] },
+  capabilities: { effect: "read_only" },
+  handler: ({ fruit }) => ({ fruit, euros: 3 }),
+});
+```
+
+```python
+@tool(
+    name="app.price",
+    description="Price of a kilo of fruit",
+    input_schema={"type": "object", "properties": {"fruit": {"type": "string"}}, "required": ["fruit"]},
+    capabilities={"effect": "read_only"},
+)
+async def price(input, call):
+    return {"fruit": input["fruit"], "euros": 3}
+
+await session.register_tool(price)
+```
+
+```rust,ignore
+let input = json!({"type": "object", "properties": {"fruit": {"type": "string"}}, "required": ["fruit"]});
+let price = ClientTool::new("app.price", "Price of a kilo of fruit", input, CapabilityDecl::read_only(), |input| async move {
+    Ok(json!({"fruit": input["fruit"], "euros": 3}).to_string())
+});
+session.register_tool(price).await?;
+```
+
+## Hooks of yours
+
+A hook has a function that is asked before a tool call, one that is told after it, or both. It sees the calls of the session and of
+its subagents.
+
+```ts
+await session.addHook({
+  name: "careful",
+  tools: ["core.shell", "app.*"],
+  before: (call) => {
+    const { command = "" } = call.input as { command?: string };
+    if (command.includes("rm -r")) return { decision: "reject", reason: "delete files one by one" };
+    if (command.startsWith("git push")) return { decision: "ask", reason: "this leaves the computer" };
+    return "continue";
+  },
+  after: (call) => console.log(call.tool, call.outcome),
+});
+```
+
+```python
+def before(call):
+    command = call["input"].get("command", "")
+    if "rm -r" in command:
+        return {"decision": "reject", "reason": "delete files one by one"}
+    if command.startswith("git push"):
+        return {"decision": "ask", "reason": "this leaves the computer"}
+    return None
+
+def after(call):
+    print(call["tool"], call["outcome"])
+
+await session.add_hook("careful", tools=["core.shell", "app.*"], before=before, after=after)
+```
+
+```rust,ignore
+let careful = ClientHook::new("careful")
+    .tools(["core.shell", "app.*"])
+    .before(|call| async move {
+        match call.input["command"].as_str().unwrap_or_default() {
+            c if c.contains("rm -r") => HookAnswer::Reject("delete files one by one".into()),
+            c if c.starts_with("git push") => HookAnswer::Ask("this leaves the computer".into()),
+            _ => HookAnswer::Continue,
+        }
+    })
+    .after(|call| async move { println!("{} {:?}", call.tool, call.outcome) });
+session.add_hook(careful).await?;
+```
+
+What `before` can say:
+
+| | |
+| --- | --- |
+| Nothing against it | The policy decides as it would without the hook |
+| Refuse | The call does not run. The agent hears why |
+| Ask | The user is asked, even if a rule allows the call |
+| Another input | The tool gets that whole input instead. The policy looks at it like at the first one, and the hook is asked once more |
+
+**A hook can only be stricter.** Nothing it says opens what a deny rule closes, or spares the user a question.
+
+**No answer is a no.** The call is refused when your function throws, says something else, or takes longer than a minute
+(`timeoutMs`, `timeout_ms`, `timeout`: ten minutes at most). The hook also stays with the session. While no program answers for it,
+because yours ended or another one resumed the session, the calls it wants to see are refused. Add it again after `resume` and
+`fork`, or take it away with `removeHook`.
+
+When a second program adds a hook of the same name, only that one is asked from then on.
+
+What to know:
+
+- What is [hidden in the log](masking.md) is hidden from hooks. A call with a hidden part cannot get another input.
+- After a lost connection or a restart, a function may be asked again about the same call.
+- `after` is not told of calls that ended while the connection was away. They are in the log.
+- Named agents and schedules have sessions of their own, without the hooks of yours. An
+  [external agent](external-agents.md) runs its own tools, which hooks do not see.
+- The hooks of the user and the project, which run programs, are [another thing](hooks-and-plugins.md). Theirs are asked first.
+
+## What a session did
+
+The apps show turns, calls with their time, model calls with tokens and cost, and what waits for a person. `ActivityFolder` works
+the same out from events, one by one, and `foldActivity` from a list. `session.trace` gives the whole session as OpenTelemetry spans.
+
+```ts
+const activity = foldActivity((await session.readEvents()).events);
+for (const c of activity.calls) console.log(`${c.tool}: ${c.state} after ${c.ms} ms, ${c.decided?.source}`);
+for (const m of activity.modelCalls) console.log(m.model, m.usage.output_tokens, m.usage.cost_usd);
+for (const w of activity.waiting) console.log("waits for you:", w.text);
+```
+
+```python
+activity = fold_activity((await session.read_events())["events"])
+for c in activity.calls:
+    print(f"{c.tool}: {c.state} after {c.ms} ms, {c.decided and c.decided['source']}")
+for m in activity.model_calls:
+    print(m.model, m.usage["output_tokens"], m.usage.get("cost_usd"))
+for w in activity.waiting:
+    print("waits for you:", w.text)
+```
+
+```rust,ignore
+let events = session.read_events(Default::default()).await?.events;
+let activity = fold_activity(&events);
+said.extend(activity.calls.iter().map(|c| format!("{}: {:?} after {:?} ms, {:?}", c.tool, c.state, c.ms, c.decided.as_ref().map(|d| d.source))));
+said.extend(activity.model_calls.iter().map(|m| format!("{} {} {:?}", m.model, m.usage.output_tokens, m.usage.cost_usd)));
+said.extend(activity.waiting.iter().map(|w| format!("waits for you: {}", w.text)));
+```
+
+## What the apps can do and the SDKs cannot
+
+Closed on purpose:
+
+| In the apps | From an SDK | Why |
+| --- | --- | --- |
+| Change a setting, after a code from the computer | Reads them: `client.settings.list` | No method of the protocol changes a setting, so no token can be used to loosen one |
+| Commit the changes of a review | Reads the changes and sends comments: `session.review` | A commit runs Git with the name and rights of the user. The web app does it for a signed-in browser only |
+| Sign in, see signed-in browsers, sign them out | A token from `stewpot token issue`, taken back with `stewpot token revoke` | Whoever holds a token cannot make another or see who else has one |
+| Have a browser notified | Sees notifications, and sets where they are sent: `client.notifications` | The subscription belongs to a browser |
+
+Dictation, themes, the start page of a phone, and the desktop app's list of places belong to the apps and have no part in the
+protocol.
+
+The three SDKs differ in this:
+
+- Only Rust can run the engine in its own process.
+- TypeScript and Python have a stand-in for Stewpot and can replay a recorded session in tests (`@stewpot/sdk/testing`,
+  `stewpot.testing`). In Rust, connect to an engine in the process with a scripted model.
+- In TypeScript, `ca` needs the `ws` package.

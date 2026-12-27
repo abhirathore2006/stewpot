@@ -1140,6 +1140,28 @@ async fn its_copy_is_prepared_first() {
     assert!(got.contains("no such package"), "{got}");
 }
 
+/// An external agent and a model do the same task, each in its own copy, and are compared alike (ATM-1).
+#[tokio::test]
+async fn it_makes_an_attempt_next_to_a_model() {
+    let toml = format!("[external_agents.helper]\ncommand = {:?}\nargs = [\"-I\", \"ROOT/fake_acp.py\", \"agent.log\"]\nsandbox = {{ off = true }}\n", python());
+    let p = place(Setting { toml, model: vec![Message::assistant_text("Nothing to do.")], ..Default::default() });
+    let session = json!({"workspace": p.root.join("ws"), "config_sources": [{"kind": "user"}]});
+    let who = json!([{"model": "external/helper"}, {"model": "fake/m1"}]);
+    let made = p.call("attempt/start", json!({"session": session, "text": task(json!([{"say": "Done."}])), "attempts": who})).await.unwrap();
+    let mut now = json!(null);
+    for _ in 0..200 {
+        now = p.call("attempt/get", json!({"attempts_id": made["attempts_id"]})).await.unwrap();
+        if now["attempts"].as_array().unwrap().iter().all(|a| a["result"]["ended"] == "end_turn") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (a, b) = (&now["attempts"][0], &now["attempts"][1]);
+    assert_eq!((&a["model"], &a["session"]["external_agent"]["name"], &a["result"]["figures"]["answer"]), (&json!("external/helper"), &json!("helper"), &json!("Done.")), "{now}");
+    assert_eq!((&a["result"]["files"][0]["path"], &b["result"]["changed"]), (&json!("agent.log"), &json!(0)), "{now}");
+    assert_eq!(b["result"]["figures"]["answer"], "Nothing to do.");
+}
+
 /// What an external agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).
 #[tokio::test]
 async fn what_it_changed_is_checked() {
@@ -1402,8 +1424,8 @@ async fn a_subagent_in_the_background_reports_when_it_is_waited_for() {
 
 #[tokio::test]
 async fn it_may_be_silent_while_a_call_runs() {
-    let model = vec![call("c1", "core.shell", json!({"command": "sleep 3"})), Message::assistant_text("Slept.")];
-    let driver = AcpDriver { silence: Duration::from_secs(1), ..Default::default() };
+    let model = vec![call("c1", "core.shell", json!({"command": "sleep 5"})), Message::assistant_text("Slept.")];
+    let driver = AcpDriver { silence: Duration::from_secs(3), ..Default::default() };
     let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
     let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
     p.send(&sid, &task(json!([{"tool": ["agent", {"agent": "dev", "task": "Sleep."}]}]))).await;

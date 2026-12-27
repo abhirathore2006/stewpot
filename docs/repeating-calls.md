@@ -22,7 +22,7 @@ twice, or a schedule run twice. So calls that change something can carry a key:
 A key is a text of 1 to 200 bytes, best a new random UUID. `initialize` lists the methods that take one as `keyed_methods`. An
 older service does not, and ignores keys.
 
-The command line with `--remote`, and the TypeScript and Python SDKs with `reconnect`, add keys by themselves and send a call
+The command line with `--remote`, and the SDKs with `reconnect`, add keys by themselves and send a call
 again after a lost connection. Calls that neither take a key nor are safe to repeat end in an error that says the outcome is
 unknown. The web app does not repeat anything by itself: it says that the connection was lost, so look before you press again.
 
@@ -33,7 +33,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `session/create` | Has its own, kept as long as the session. Other content is refused for 24 hours; later the old session comes back | Safe: the session is there or not |
 | `turn/send` | Has its own, kept in the session's log; other content as above | Safe |
 | `turn/steer`, `message/send`, `review/comment`, `review/send` | Yes: it would be said twice | Unknown |
-| `session/fork`, `session/replay`, `schedule/run`, `shared_task/add` | Yes: there would be two | Unknown |
+| `session/fork`, `session/replay`, `schedule/run`, `shared_task/add`, `attempt/start` | Yes: there would be two, and attempts would cost twice | Unknown. `attempt/list` shows whether attempts were started |
 | `session/rewind`, `memory/undo` | Yes: it could go back twice | Unknown |
 | `copy/apply`, `copy/discard` | Yes: a repeat could bring back newer work, or fail although it worked | Done again. Files that came back already are found to be the same |
 | `approval/respond`, `question/respond`, `tool/result` | Yes. A request is answered only once in any case, but a repeat would say "not found" although the first one counted | Done again. A restarted service that still waits for the answer gets it |
@@ -43,10 +43,12 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `untrusted/forget` | Yes: a late repeat could forget a file that was changed again since | Done again |
 | `artifact/publish` | Yes: a late repeat could publish what was taken offline since | Done again, with the same link |
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |
-| `review/uncomment`, `inbox/seen` | No: the second finds it done | Safe |
-| `mode/set`, `session/set_model`, `agent/set_lead`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register` | No: they set something to a value | Safe |
+| `hook/result` | No: a question is answered once, and a repeat says "not found" | Safe. A restarted service asks again |
+| `hook/unregister`, `review/uncomment`, `inbox/seen` | No: the second finds it done | Safe |
+| `mode/set`, `session/set_model`, `agent/set_lead`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register`, `hook/register` | No: they set something to a value | Safe |
 | `notification/set` | No, and it is not repeated: each call makes a new signing secret, which is not kept in a second place | Look with `stewpot notifications show` |
 | `notification/test` | No, and it is not repeated: it would send a second test | — |
+| `session/ask` | No, and it is not repeated: it would ask, and cost, a second time | Ask again |
 | Everything that only reads | No | Safe |
 
 ## What is stored
