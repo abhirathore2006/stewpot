@@ -56,6 +56,11 @@ async fn names_addresses_and_redirects_are_judged() {
     let (away, _) = server(format!("HTTP/1.1 302 Found\r\nlocation: http://FAR.localhost.:{end}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"));
     refused(ask(format!("http://127.0.0.1:{away}/")).await, "network.block far.localhost");
 
+    // An address in numbers is never looked up, so only the redirect itself can be judged.
+    hold("[network]\nblock = [\"127.0.0.2\"]");
+    let (away, _) = server(format!("HTTP/1.1 302 Found\r\nlocation: http://127.0.0.2:{end}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"));
+    refused(ask(format!("http://127.0.0.1:{away}/")).await, "network.block 127.0.0.2");
+
     hold("[network]\nonly = [\"good.test\"]");
     refused(ask("https://evil.test/".into()).await, "network.only");
     refused(ask("https://192.0.2.1/".into()).await, "network.only");

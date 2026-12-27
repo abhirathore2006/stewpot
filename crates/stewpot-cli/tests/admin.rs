@@ -400,7 +400,7 @@ fn nothing_that_stewpot_connects_to_gets_around_a_block() {
     door.set_nonblocking(true).unwrap();
     let port = door.local_addr().unwrap().port();
     let at = format!("http://127.0.0.1:{port}");
-    let c = Computer::new("[network]\nblock = [\"localhost\"]\n");
+    let c = Computer::new("[network]\nblock = [\"localhost\", \"evil.test\"]\n");
     let quiet = |what: &str| assert!(door.accept().is_err(), "{what} connected");
     let refused = |what: &str, text: &str| assert!(text.contains("network.block"), "{what}: {text}");
 
@@ -424,6 +424,8 @@ fn nothing_that_stewpot_connects_to_gets_around_a_block() {
     for (what, place) in [
         ("s3", format!("[storage.s3]\nurl = \"{at}\"\nbucket = \"b\"\n[storage]\nlarge = \"s3\"")),
         ("postgres", format!("[storage.postgres]\nhost = \"127.0.0.1\"\nport = {port}\ndatabase = \"d\"\nuser = \"u\"\n[storage]\nstate = \"postgres\"")),
+        // Not even looked up: a question to a name server can carry something out.
+        ("postgres by name", "[storage.postgres]\nhost = \"evil.test\"\ndatabase = \"d\"\nuser = \"u\"\n[storage]\nstate = \"postgres\"".into()),
     ] {
         c.user(&place);
         let o = c.cmd().args(["storage", "show"]).env("STEWPOT_S3_ACCESS_KEY_ID", "a").env("STEWPOT_S3_SECRET_ACCESS_KEY", "b").output().unwrap();
