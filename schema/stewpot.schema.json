@@ -3747,6 +3747,13 @@
           "description": "Client ID assigned to this connection.",
           "type": "string"
         },
+        "default_model": {
+          "description": "Model of sessions for which nobody names one, as `provider/model`. Absent when no model is set\nup on the computer that runs this service, so that no session could answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "flags": {
           "description": "Feature flags and their default values (FLG-8).",
           "items": {

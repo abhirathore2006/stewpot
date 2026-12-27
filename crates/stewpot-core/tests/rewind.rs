@@ -254,6 +254,9 @@ async fn a_rewind_goes_back_over_every_later_call() {
     assert_eq!((h.read("a").unwrap().as_str(), h.read("b")), ("1\n", None), "{r:?}");
     // The new session goes on, and can go back further, to before it began.
     let fork = r.session.session_id.0;
+    let log = h.call("events/read", json!({"session_id": fork})).await.unwrap().to_string();
+    assert!(!log.contains("restart") && !log.contains("harness stopped"), "nothing crashed: {log}");
+    assert!(log.contains("This session goes on from here."), "{log}");
     h.turn(&id, &["sh true"]).await;
     h.call("events/subscribe", json!({"session_id": fork, "from_seq": 1})).await.unwrap();
     h.until(&fork, |k| matches!(k, EventKind::CheckpointRestored { .. })).await;

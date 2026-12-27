@@ -123,6 +123,9 @@ stewpot untrusted forget src/parser.rs  # you looked at it; a folder works too
 stewpot untrusted forget --all
 ```
 
+In the web app and the desktop app, **Outside text** lists the marked files of every folder, and forgets one, or all of a
+folder. A session that has read text from outside says so under its name, and shows where it came from.
+
 A memory entry goes with `stewpot memory forget`.
 
 ## Which calls are risky

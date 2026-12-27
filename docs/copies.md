@@ -14,11 +14,15 @@ stewpot copies discard <id>
 So several agents can work on the same files at the same time, or try the same task in different ways, and you keep what you
 like.
 
+In the [web app](../README.md#the-web-app) and the desktop app, tick **Work in its own copy of the folder** when you start a
+session. **Copies** lists them. Open one to see every changed file, tick those you want, and bring them back or discard the
+copy. A file with a conflict is not ticked, and replacing it has to be confirmed again, as has throwing away work.
+
 ## Turning it on
 
 | For | How |
 | --- | --- |
-| One session | `stewpot run --own-copy`; for clients, `own_copy` in `session/create` or `session/fork` |
+| One session | `stewpot run --own-copy`; a tick in the web app; for clients, `own_copy` in `session/create` or `session/fork` |
 | Every new session | `own_copy = true` in `config.toml`, at the top. A client that passes `own_copy: false` still gets the project folder |
 | Subagents | `own_copy = true` under `[agents.NAME]`, or the agent asks for it with `own_copy` in `core.agent` and `core.team` |
 
@@ -110,6 +114,6 @@ folder. One that you run outside the sandbox, or on another computer, can write 
 ## Limits
 
 - No merging inside a file, and a copy cannot be brought up to date with the project. Make a new one.
-- The web page, the desktop app and the terminal interface show no differences yet; use `stewpot copies`.
+- The terminal interface shows no differences yet; use `stewpot copies`, or the web app.
 - Links that lead out of the project with a relative path lead elsewhere from the copy.
 - Not tried on Windows.
