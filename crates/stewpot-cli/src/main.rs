@@ -13,6 +13,8 @@ mod eval;
 mod install;
 mod mcp;
 mod memory;
+mod guardrails;
+mod masking;
 mod untrusted;
 mod notices;
 mod remote;
@@ -207,6 +209,16 @@ enum Cmd {
     Memory {
         #[command(subcommand)]
         cmd: memory::MemoryCmd,
+    },
+    /// See, try and change what is hidden of credentials and personal data.
+    Masking {
+        #[command(subcommand)]
+        cmd: Option<masking::MaskingCmd>,
+    },
+    /// See, try and turn on checks of requests, calls, results and answers.
+    Guardrails {
+        #[command(subcommand)]
+        cmd: Option<guardrails::GuardrailsCmd>,
     },
     /// See which files hold text from outside, and say which you have looked at.
     ///
@@ -669,7 +681,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -810,6 +822,14 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Memory { cmd } => {
             memory::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Masking { cmd } => {
+            masking::main(&common, cmd.unwrap_or(masking::MaskingCmd::Show { all: false, json: false })).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Guardrails { cmd } => {
+            guardrails::main(&common, cmd.unwrap_or(guardrails::GuardrailsCmd::Show { json: false })).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Untrusted { cmd } => {

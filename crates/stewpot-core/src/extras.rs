@@ -186,6 +186,7 @@ pub fn deliver_message(to: &Session, message_id: &str, from: &str, text: &str, h
     if outside {
         to.mark(OutsideKind::Message, from);
     }
+    let text = &to.clean(text);
     to.emit(
         EventKind::MessageReceived { message_id: message_id.into(), from: from.into(), text: text.into(), hops },
         EventMeta::default().with_provenance(Provenance::OtherSession),
@@ -208,8 +209,9 @@ pub(crate) fn deliver_event(to: &Session, e: &Event) {
     if lock(&to.seen_messages).insert(e.id.clone()) {
         let from = crate::webhooks::PROVENANCE;
         to.mark(OutsideKind::Event, &e.from);
-        to.emit(EventKind::MessageReceived { message_id: e.id.clone(), from: e.from.clone(), text: e.text.clone(), hops: 0 }, EventMeta::default().with_provenance(from));
-        to.queue_event(as_input(&e.from, &e.text), from);
+        let text = to.clean(&e.text);
+        to.emit(EventKind::MessageReceived { message_id: e.id.clone(), from: e.from.clone(), text: text.clone(), hops: 0 }, EventMeta::default().with_provenance(from));
+        to.queue_event(as_input(&e.from, &text), from);
         let _ = to.log.sync();
     }
 }

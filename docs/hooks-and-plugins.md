@@ -180,6 +180,7 @@ Where the specification leaves a choice, or Stewpot differs:
 
 - Links inside the plugin are replaced by what they lead to. Links that leave it are left out.
 - `allow` from a `PreToolUse` hook changes nothing: your rules, the mode or you still have to allow the call.
+- [Guardrails](guardrails.md) look after the hooks, so they see an input that a hook changed.
 - A `PreToolUse` hook that fails refuses the call. The other hooks do nothing when they fail.
 - A hook has 60 seconds. The agent goes on after `Stop` at most 8 times without a tool call in between.
 - The old HTTP+SSE transport is not supported; `stdio` and `streamable-http` are.

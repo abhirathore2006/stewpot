@@ -172,6 +172,20 @@ fn a_session_that_goes_on_is_brought_in_line() {
     assert_eq!(Client::new(&c).call("session/resume", json!({"session_id": plan})).unwrap()["mode"], "plan");
 }
 
+/// Of both files, and by name: words and patterns can say what somebody wants to keep hidden.
+#[test]
+fn masking_and_guardrails_are_shown_by_name() {
+    let c = Computer::new("[masking.kinds]\ncard = \"refuse\"\n[guardrails]\nuse = [\"publishing\"]\n");
+    c.user("[masking.kinds]\nemail = \"hide\"\n[[masking.patterns]]\nname = \"projects\"\nwords = [\"Blue Heron\"]\n[[guardrails.rule]]\nname = \"tone\"\nat = [\"answer\"]\nwords = [\"Night Owl\"]\n");
+    let (ok, said) = c.say(&["config", "show"]);
+    assert!(ok && ["card = refuse", "publishing", "email = hide, projects", "tone"].iter().all(|w| said.contains(w)), "{said}");
+    assert!(!said.contains("Heron") && !said.contains("Owl"), "{said}");
+    // A rule with a mistake is one that nobody can count on.
+    c.admin("[masking.kinds]\nnothing = \"hide\"\n");
+    let (ok, said) = c.say(&["run", "ping"]);
+    assert!(!ok && said.contains("no kind"), "{said}");
+}
+
 #[test]
 fn every_setting_is_shown_with_where_it_comes_from() {
     let c = Computer::new("model = \"fake/fake-model\"\nmode = \"manual\"\n[limits]\nmemory = \"3 GB\"\n[storage]\nscratch_max = \"off\"\n[[deny]]\nid = \"no-prod\"\nmatch = \"host\"\nhost = \"prod.example\"\n[admin]\nlocked = [\"model\", \"hooks\"]\nlimited = [\"mode\"]\n");
@@ -298,6 +312,10 @@ fn no_other_way_gets_around_a_lock() {
         ("own_copy", "own_copy = true".into(), json!({"own_copy": false}), Refused("own copy")),
         ("own_copy", "[admin]\nlocked = [\"own_copy\"]".into(), json!({"own_copy": true}), Refused("own copy")),
         ("after_untrusted", "after_untrusted = \"ask\"".into(), json!({"after_untrusted": "off"}), Is("policy/get", "/after_untrusted", json!("ask"))),
+        ("masking", "[masking.kinds]\nemail = \"hide\"".into(), json!({"masking": {"kinds": {"email": "off"}}}), Is("masking/try", "email", json!("hide"))),
+        // Locked without a value, the built-in rules are the least there is.
+        ("masking", "[admin]\nlocked = [\"masking\"]".into(), json!({"masking": {"kinds": {"credentials": "off"}}}), Is("masking/try", "assigned", json!("hide"))),
+        ("guardrails", "[guardrails]\nuse = [\"publishing\"]".into(), json!({"guardrails": {"use": []}}), Is("guardrails/try", "/guardrails/0/from", json!("administrator"))),
         ("deny", "[[deny]]\nid = \"no\"\nmatch = \"tool\"\ntool = \"x.y\"".into(), json!({"deny": [], "allow": allow}), Is("policy/get", "/deny", json!("no"))),
     ];
     let commands: [(&str, &str, &[&str], &str); 4] = [
@@ -334,10 +352,16 @@ fn no_other_way_gets_around_a_lock() {
                 (Refused(why), Err(e)) => e.contains(why),
                 (Refused(_), Ok(_)) | (Is(..), Err(_)) => false,
                 (Is(method, at, want), Ok(s)) => {
-                    let v = a.call(method, json!({"session_id": s["session_id"]})).unwrap();
+                    // These look at the files again, and at the same wish.
+                    let mut about = json!({"session_id": s["session_id"]});
+                    if method.ends_with("/try") {
+                        about.as_object_mut().unwrap().extend(ask.as_object().unwrap().clone());
+                    }
+                    let v = a.call(method, about).unwrap();
                     match *at {
                         "/flags" => v["flags"].as_array().unwrap().iter().any(|f| f["name"] == "tools.search" && f["enabled"] == *want && f["locked"] == true),
                         "/deny" => v["deny"].to_string().contains(want.as_str().unwrap()),
+                        form if *method == "masking/try" => v["rules"].as_array().unwrap().iter().any(|r| r["form"] == form && r["stored"] == *want),
                         at => v.pointer(at) == Some(want),
                     }
                 }

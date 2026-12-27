@@ -1551,6 +1551,39 @@ class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
     source: OutsideSource
 
 
+class EventSensitiveFound(EventBase):
+    """Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+    text, and says how often and what was done, never what it was.
+    """
+
+    type: Literal["sensitive.found"]
+
+    #: How often each form was found.
+    found: List[MaskCount]
+
+
+class _EventGuardrailCheckedOptional(TypedDict, total=False):
+    #: The tool, for a call and its result.
+    tool: Optional[str]
+
+    #: Tokens and cost of all questions to a model in this session so far.
+    usage: Optional[Usage]
+
+
+class EventGuardrailChecked(EventBase, _EventGuardrailCheckedOptional):
+    """Guardrails looked at something (GRD-5). It comes before the event with that text, or before
+    the policy decides about that call.
+    """
+
+    type: Literal["guardrail.checked"]
+
+    #: The moment.
+    at: GuardMoment
+
+    #: What each decided. Never what was found.
+    results: List[GuardResult]
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1757,6 +1790,8 @@ Event = Union[
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
     "EventContextUntrusted",
+    "EventSensitiveFound",
+    "EventGuardrailChecked",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -1991,6 +2026,187 @@ class FormOption(_FormOptionOptional):
     value: str
 
 
+# What a guardrail does when it finds something.
+GuardAction = Literal[
+    "refuse",  # The text or the call goes no further.
+    "ask",  # A person decides.
+    "hide",  # The found part is hidden. Where that cannot be done, it is refused.
+    "report",  # Only the log says so.
+]
+
+
+_GuardInfoRequired = TypedDict(
+    "_GuardInfoRequired",
+    {
+        # Whose it is.
+        "from": "str",
+        # The guardrail.
+        "rule": "GuardrailRule",
+    },
+)
+
+
+class GuardInfo(_GuardInfoRequired):
+    """A guardrail that holds."""
+
+
+# When a guardrail looks.
+GuardMoment = Literal[
+    "request",  # Text that asks something of the agent, before the model gets it.
+    "call",  # A tool call, before it runs.
+    "result",  # What a tool gave, before the model gets it.
+    "answer",  # What the model says, before it is stored and shown.
+]
+
+
+# What a guardrail decided.
+GuardOutcome = Literal[
+    "passed",  # It found nothing.
+    "reported",  # It found something, and only says so.
+    "hidden",  # The found part was hidden.
+    "asked",  # A person is asked.
+    "refused",  # It refused.
+    "failed",  # It could not check, which counts as refusing unless it only reports.
+    "not_tried",  # Only when guardrails are tried: a question or a program, which would cost or run something.
+]
+
+
+_GuardResultRequired = TypedDict(
+    "_GuardResultRequired",
+    {
+        # The guardrail.
+        "name": "str",
+        # Whose it is: `administrator`, `user`, `project` or `session`.
+        "from": "str",
+        # The decision.
+        "outcome": "GuardOutcome",
+    },
+)
+
+
+class GuardResult(_GuardResultRequired, total=False):
+    """The decision of one guardrail."""
+
+    #: Why, without what was found.
+    why: Optional[str]
+
+
+class _GuardTriedOptional(TypedDict, total=False):
+    #: The event, for a session.
+    seq: Optional[int]
+
+    #: The text as it would go on, when a part of it is hidden.
+    text: Optional[str]
+
+    #: The tool.
+    tool: Optional[str]
+
+
+class GuardTried(_GuardTriedOptional):
+    """What guardrails would decide at one place of a text or a session."""
+
+    #: The moment.
+    at: GuardMoment
+
+    #: The decisions.
+    results: List[GuardResult]
+
+
+class _GuardrailRuleOptional(TypedDict, total=False):
+    #: A question about the text, in plain words, that a model answers with yes or no. Yes counts as found.
+    ask: Optional[str]
+
+    #: More characters than this.
+    longer_than: Optional[int]
+
+    #: A regular expression, in the syntax of Rust's `regex`.
+    pattern: Optional[str]
+
+    #: A program, started by the shell, that gets JSON on standard input. It ends with 0 when all
+    #: is well and with 2 when it found something. Only in configuration files.
+    run: Optional[str]
+
+    #: Kinds or forms of sensitive information, named as in `[masking.kinds]`. What masking hid
+    #: before is not in the text any more.
+    sensitive: List[str]
+
+    #: What happens then.
+    then: GuardAction
+
+    #: How long the model or the program may take, in milliseconds.
+    timeout_ms: Optional[int]
+
+    #: For calls and results: which tools, as names with `*`. `@outside` is every tool that reaches
+    #: out of this computer. Every tool when absent.
+    tools: List[str]
+
+    #: Words or phrases, found in any letter case.
+    words: List[str]
+
+
+class GuardrailRule(_GuardrailRuleOptional):
+    """One guardrail. It has one check: `words` and `pattern`, `sensitive`, `longer_than`, `ask` or `run`."""
+
+    #: Its name, for the log and for people: letters, digits, `-`, `_` and `.`.
+    name: str
+
+    #: When it looks.
+    at: List[GuardMoment]
+
+
+class GuardrailsSpec(TypedDict, total=False):
+    """`[guardrails]` in `config.toml`, and `guardrails` in `session/create`."""
+
+    #: Most cost for questions in one session, in USD.
+    max_cost_usd: Optional[float]
+
+    #: Most tokens for questions in one session; 200000 when nobody says. When they are used up,
+    #: questions fail.
+    max_tokens: Optional[int]
+
+    #: The model that answers questions, as `provider/model`. Without one it is the reviewer's, or
+    #: the session's.
+    model: Optional[str]
+
+    #: The guardrails.
+    rule: List[GuardrailRule]
+
+    #: Ready-made sets.
+    use: List[str]
+
+
+class GuardrailsTryParams(TypedDict, total=False):
+    """`guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails."""
+
+    #: The moment the text is for; `request` when absent.
+    at: Optional[GuardMoment]
+
+    #: More guardrails to try.
+    guardrails: Optional[GuardrailsSpec]
+
+    #: A session to look at, as it is stored.
+    session_id: Optional[SessionId]
+
+    #: A text to look at. For a call it can be the JSON of the input.
+    text: Optional[str]
+
+    #: The tool, for a call and a result.
+    tool: Optional[str]
+
+    #: Folder whose configuration counts too.
+    workspace: Optional[str]
+
+
+class GuardrailsTryResult(TypedDict):
+    """`guardrails/try` result."""
+
+    #: The guardrails that hold.
+    guardrails: List[GuardInfo]
+
+    #: What they would decide. For a session, the first 500 places where one finds or skips something.
+    tried: List[GuardTried]
+
+
 class _InitializeParamsOptional(TypedDict, total=False):
     #: Client capabilities.
     capabilities: ClientCapabilities
@@ -2049,6 +2265,159 @@ class LeftOut(TypedDict):
 
     #: Why.
     why: str
+
+
+# What happens to something sensitive. The later ones are stricter.
+MaskAction = Literal[
+    "off",  # It is not looked for.
+    "report",  # It stays, and is counted.
+    "stand_in",  # A stand-in takes its place: the same one for the same value, from which only this computer
+    "hide",  # A mark with the name of its form takes its place.
+    "refuse",  # The text it is in is withheld, a request with it is refused, and so is a call that would
+]
+
+
+class MaskCount(TypedDict):
+    """How often one form was found. Never what was found."""
+
+    #: The form, or the name of a pattern of the user's own.
+    form: str
+
+    #: Its kind; `own` for a pattern of the user's own.
+    kind: str
+
+    #: What was done, the strictest over all places.
+    action: MaskAction
+
+    #: How often.
+    count: int
+
+
+class MaskEffective(TypedDict):
+    """What holds for one form."""
+
+    #: The form, or the name of a pattern of the user's own.
+    form: str
+
+    #: Its kind.
+    kind: str
+
+    #: What a model provider gets.
+    model: MaskAction
+
+    #: What is stored and shown.
+    stored: MaskAction
+
+    #: What telemetry gets.
+    telemetry: MaskAction
+
+    #: What calls give to the outside.
+    outside: MaskAction
+
+
+class MaskIn(TypedDict):
+    """An action in places of its own."""
+
+    #: The action.
+    action: MaskAction
+
+    #: Where.
+    where: List[MaskPlace]
+
+
+class _MaskPatternOptional(TypedDict, total=False):
+    #: The action; `hide` when absent.
+    action: Optional[MaskAction]
+
+    #: A regular expression, in the syntax of Rust's `regex`.
+    pattern: Optional[str]
+
+    #: Where, when not in the places the whole part names.
+    where: Optional[List[MaskPlace]]
+
+    #: Words or phrases, found in any letter case.
+    words: List[str]
+
+
+class MaskPattern(_MaskPatternOptional):
+    """Something of the user's own to look for. It is looked for in each line by itself."""
+
+    #: Name, shown in marks: letters, digits, `-` and `_`.
+    name: str
+
+
+# Where that holds.
+MaskPlace = Literal[
+    "model",  # What a model provider gets.
+    "stored",  # What is stored in the session and shown to clients. A model reads the session, so this
+    "telemetry",  # What telemetry gets.
+    "outside",  # What a call gives to MCP servers, tools of clients and tools that reach the network.
+]
+
+
+# The action for one kind or form.
+MaskRule = Union["MaskAction", "MaskIn"]
+
+
+class MaskingPlace(TypedDict):
+    """Something sensitive in one event of a session."""
+
+    #: The event.
+    seq: int
+
+    #: Its type.
+    event: str
+
+    #: What it holds.
+    found: List[MaskCount]
+
+
+class MaskingSpec(TypedDict, total=False):
+    """`[masking]` in `config.toml`, and `masking` in `session/create`."""
+
+    #: The action for each kind (`credentials`, `email`, `phone`, `card`, `bank_account`,
+    #: `national_id`) or for one form, such as `jwt`. The rule for a form goes before that for its kind.
+    kinds: Dict[str, MaskRule]
+
+    #: The user's own patterns and words.
+    patterns: List[MaskPattern]
+
+    #: Where it holds; everywhere when absent.
+    where: Optional[List[MaskPlace]]
+
+
+class MaskingTryParams(TypedDict, total=False):
+    """`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are."""
+
+    #: Rules to try instead of the configured ones.
+    masking: Optional[MaskingSpec]
+
+    #: A session to look at, as it is stored.
+    session_id: Optional[SessionId]
+
+    #: A text to look at.
+    text: Optional[str]
+
+    #: Folder whose configuration counts too.
+    workspace: Optional[str]
+
+
+class _MaskingTryResultOptional(TypedDict, total=False):
+    #: Where in the session, the first 200 places.
+    places: List[MaskingPlace]
+
+    #: The text as it would be stored and shown.
+    text: Optional[str]
+
+
+class MaskingTryResult(_MaskingTryResultOptional):
+    """`masking/try` result."""
+
+    #: What holds for each form.
+    rules: List[MaskEffective]
+
+    #: What was found, and how often.
+    found: List[MaskCount]
 
 
 class McpListResult(TypedDict):
@@ -3050,8 +3419,16 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Flag settings (SDK session option).
     flags: List[FlagSetting]
 
+    #: Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
+    guardrails: Optional[GuardrailsSpec]
+
     #: Idempotency key (PROTO-12): creating again with the same key returns the first session.
     idempotency_key: Optional[str]
+
+    #: What is hidden of sensitive information (MSK-4), instead of what the configuration says.
+    #: Nothing goes below what the administrator set, and hiding less than the defaults needs the
+    #: change_mode scope.
+    masking: Optional[MaskingSpec]
 
     #: MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
     #: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
@@ -3756,6 +4133,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
+    "guardrail.checked",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3802,6 +4181,8 @@ EventType = Literal[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
+    "guardrail.checked",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3858,7 +4239,9 @@ METHODS: Dict[str, MethodSpec] = {
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
+    "guardrails/try": MethodSpec("GuardrailsTryParams", "GuardrailsTryResult", "read_events"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
+    "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
     "memory/erase": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "memory/list": MethodSpec("MemoryListParams", "MemoryListResult", "read_events"),
@@ -4075,8 +4458,18 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["guardrails/try"], params: Optional[GuardrailsTryParams] = None
+    ) -> GuardrailsTryResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["initialize"], params: InitializeParams
     ) -> InitializeResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["masking/try"], params: Optional[MaskingTryParams] = None
+    ) -> MaskingTryResult: ...
 
     @overload
     async def request(

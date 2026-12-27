@@ -279,8 +279,7 @@ impl CredentialGate for Gate {
 
     async fn open(&self, id: &str, request: CredentialUse) -> Result<CredentialValue, String> {
         let rule = self.rules.iter().find(|r| r.id == id).ok_or("there is no such credential")?;
-        let known = self.asker.rt.cfg.secrets.known_values();
-        let request = CredentialUse { path: crate::secrets::redact(&request.path, &known).chars().take(500).collect(), ..request };
+        let request = CredentialUse { path: self.asker.s.mask.at(stewpot_protocol::MaskPlace::Stored).text(&request.path).chars().take(500).collect(), ..request };
         let approved = || lock(&self.asker.s.live).session_approved.contains(&format!("{APPROVED}{id}"));
         if rule.ask && !approved() {
             // On its own, so that a client which gives up does not leave a question half asked.

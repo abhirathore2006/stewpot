@@ -43,7 +43,8 @@ do not hold prompts, answers, tool input or output, file names, folders, error m
 
 **`--include-content`** adds your message and the final answer to `invoke_agent`, and the input and output to `execute_tool`,
 each up to 16 KiB. Stored model keys, the collector's headers, and the values of variables whose names contain `KEY`, `TOKEN`,
-`SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first. Any other secret, or one in another encoding, is sent as it is.
+`SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first, and so is what [masking](masking.md) recognises. A secret it does not
+recognise is sent as it is.
 
 ## The trace goes along
 

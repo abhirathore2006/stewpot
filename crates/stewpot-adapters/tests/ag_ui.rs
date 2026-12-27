@@ -103,13 +103,13 @@ async fn run_streams_text_events_on(thread: &str) {
     assert_eq!(r.status().as_u16(), 200);
     assert_eq!(r.headers()["content-type"], "text/event-stream");
     let events = read_events(r, |_| {}).await;
-    assert_eq!(
-        types(&events),
-        vec!["RUN_STARTED", "STATE_SNAPSHOT", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]
-    );
+    // The last word can come by itself: it waits until it is certain that it starts no secret.
+    let mut kinds = types(&events);
+    kinds.dedup();
+    assert_eq!(kinds, vec!["RUN_STARTED", "STATE_SNAPSHOT", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
     assert_eq!(events[0]["threadId"], thread);
     assert_eq!(events[0]["runId"], "run-1");
-    assert_eq!(events[3]["delta"], "hi there");
+    assert_eq!(events.iter().filter_map(|e| e["delta"].as_str()).collect::<String>(), "hi there");
     let session = events[1]["snapshot"]["stewpot"]["sessionId"].as_str().unwrap().to_string();
 
     // The same thread maps to the same session.

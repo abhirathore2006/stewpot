@@ -104,6 +104,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 return Err(RpcError::conflict("this agent is paused; resume it first"));
             }
             let s = live_session(rt, client, &r.session_id).await?;
+            taken(&s, &r.text)?;
             s.queue(r.text, Provenance::User, Some(client.client_id.clone()));
             // The turn may have just ended.
             crate::extras::settle(rt, &s, None);
@@ -376,6 +377,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let gone = crate::outside::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
             ok(UntrustedListResult { files: gone.map_err(|e| RpcError::internal(e.to_string()))? })
         }
+        "guardrails/try" => ok(guardrails_try(rt, client, params(p)?).await?),
+        "masking/try" => ok(masking_try(rt, client, params(p)?)?),
         "board/list" => {
             let r: BoardListParams = params(p)?;
             ok(BoardListResult { tasks: crate::board::list(rt, &client.owner, r.workspace.as_deref()) })
@@ -513,6 +516,9 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     }
     if p.after_untrusted.is_some_and(|v| v != AfterUntrusted::Ask) && !client.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("after_untrusted needs the change_mode scope, unless it is ask"));
+    }
+    if p.masking.as_ref().is_some_and(crate::masking::may_loosen) && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("masking needs the change_mode scope, unless it hides or refuses everywhere"));
     }
     if matches!(mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() && !p.acknowledge_no_sandbox {
         return Err(RpcError::new(
@@ -778,6 +784,115 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
     Ok(out)
 }
 
+/// Whether the session takes a text, or a masking rule refuses it.
+fn taken(s: &Session, text: &str) -> Result<(), RpcError> {
+    s.refuses_request(text).map_or(Ok(()), |why| Err(RpcError::forbidden(format!("Not sent: {why}, and a masking rule refuses that. Take it out first."))))
+}
+
+/// Show what masking finds in a text or a session (MSK-6).
+fn masking_try(rt: &Arc<Runtime>, client: &ClientCtx, p: MaskingTryParams) -> Result<MaskingTryResult, RpcError> {
+    let mut workspace = p.workspace.clone();
+    let mut events = vec![];
+    if let Some(id) = &p.session_id {
+        let meta = check_visible(rt, client, id)?;
+        workspace = workspace.or(Some(meta.workspace));
+        events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
+    }
+    let mut cfg = rt.config_for(workspace.as_deref());
+    if let Some(m) = &p.masking {
+        cfg.choose_masking(m).map_err(RpcError::invalid_params)?;
+    }
+    if let Some(why) = cfg.broken.or(cfg.unsafe_config) {
+        return Err(RpcError::conflict(why));
+    }
+    let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking, rt.mask_key);
+    let mut all = crate::masking::Counts::new();
+    let mut places = vec![];
+    for e in events {
+        let mut found = crate::masking::Counts::new();
+        mask.count_event(&e.kind, &mut found);
+        if found.is_empty() {
+            continue;
+        }
+        if places.len() < 200 {
+            places.push(MaskingPlace { seq: e.seq, event: e.kind.type_name().into(), found: mask.named(&found) });
+        }
+        found.into_iter().for_each(|(f, n)| *all.entry(f).or_default() += n);
+    }
+    if let Some(t) = &p.text {
+        mask.count(t, &mut all);
+    }
+    let text = p.text.map(|t| mask.at(MaskPlace::Stored).text(&t).into_owned());
+    Ok(MaskingTryResult { rules: mask.rules().effective(), text, found: mask.named(&all), places })
+}
+
+/// Show what the guardrails would do with a text or a session (GRD-5).
+async fn guardrails_try(rt: &Arc<Runtime>, client: &ClientCtx, p: GuardrailsTryParams) -> Result<GuardrailsTryResult, RpcError> {
+    use crate::guardrails::{dry, Source, What};
+    let mut workspace = p.workspace.clone();
+    let mut events = vec![];
+    if let Some(id) = &p.session_id {
+        let meta = check_visible(rt, client, id)?;
+        workspace = workspace.or(Some(meta.workspace));
+        events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
+    }
+    let mut cfg = rt.config_for(workspace.as_deref());
+    if let Some(g) = &p.guardrails {
+        cfg.guardrails.add(g, Source::Session).map_err(RpcError::invalid_params)?;
+    }
+    if let Some(why) = cfg.broken.or(cfg.unsafe_config) {
+        return Err(RpcError::conflict(why));
+    }
+    // Without the call only the name tells whether a tool reaches out.
+    let outside = |tool: &str| !tool.starts_with("core.");
+    // Masking comes first, as in a session.
+    let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking, rt.mask_key);
+    let mask = mask.at(MaskPlace::Stored);
+    let mut tried = vec![];
+    if let Some(t) = &p.text {
+        let at = p.at.unwrap_or(GuardMoment::Request);
+        let tool = p.tool.as_deref();
+        let what = match (at, serde_json::from_str::<Value>(t)) {
+            (GuardMoment::Call, Ok(mut input @ Value::Object(_))) => {
+                mask.json(&mut input);
+                What::Input(input)
+            }
+            (GuardMoment::Call, _) if tool == Some("core.shell") => What::Input(serde_json::json!({"command": mask.text(t)})),
+            _ => What::Text(mask.text(t).into_owned()),
+        };
+        tried.push(dry(&cfg.guardrails, at, tool.map(|t| (t, outside(t))), what, true).await);
+    }
+    for e in events {
+        let text = |t: &str| What::Text(mask.text(t).into_owned());
+        let (at, tool, what, last) = match &e.kind {
+            EventKind::TurnStarted { text: t, .. } | EventKind::InputAdded { text: t } => match crate::agent::moment_of(e.provenance) {
+                Some(at) => (at, None, text(t), true),
+                None => continue,
+            },
+            EventKind::ToolRequested { tool, input, .. } => {
+                let mut input = input.clone();
+                mask.json(&mut input);
+                (GuardMoment::Call, Some(tool), What::Input(input), true)
+            }
+            EventKind::ToolFinished { tool, output, .. } => (GuardMoment::Result, Some(tool), text(output), true),
+            EventKind::ModelMessage { message, .. } => (GuardMoment::Answer, None, text(&message.text()), message.tool_uses().is_empty()),
+            _ => continue,
+        };
+        if matches!(&what, What::Text(t) if t.trim().is_empty()) {
+            continue;
+        }
+        let mut one = dry(&cfg.guardrails, at, tool.map(|t| (t.as_str(), outside(t))), what, last).await;
+        if one.results.iter().any(|r| r.outcome != GuardOutcome::Passed) {
+            one.seq = Some(e.seq);
+            tried.push(one);
+        }
+        if tried.len() >= 500 {
+            break;
+        }
+    }
+    Ok(GuardrailsTryResult { guardrails: cfg.guardrails.list(), tried })
+}
+
 async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindParams) -> Result<SessionRewindResult, RpcError> {
     let s = live_session(rt, client, &p.session_id).await?;
     if s.at_work().await {
@@ -922,6 +1037,7 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
     if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
+    taken(&s, &p.text)?;
     let turn_id = new_id("turn");
     let cancel = tokio_util::sync::CancellationToken::new();
     // Whether one still runs is looked at again below.

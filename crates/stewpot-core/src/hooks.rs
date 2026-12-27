@@ -276,6 +276,22 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
     How { limits, sandbox: crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command).map(|c| (c, tmp)) }
 }
 
+/// Run the program of a guardrail (GRD-2), which works like a hook: whether it found something, and
+/// what it says about that.
+pub(crate) async fn check(rt: &Runtime, s: &Session, (name, command, timeout_ms, from): (&str, &str, Option<u64>, Whose), payload: &Value, cancel: &CancellationToken) -> Result<(bool, Option<String>), String> {
+    let hook = HookDef { name: name.into(), event: "guardrail".into(), command: command.into(), timeout_ms, extra: HookExtra { from, ..Default::default() }, ..Default::default() };
+    let how = how(rt, s, &hook);
+    let p = print(&hook, &hook.event, payload, &s.env.workspace, &how, cancel).await?;
+    match p.status {
+        Some(0) => Ok((false, None)),
+        Some(2) => Ok((true, p.both.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| cut(l, 300)))),
+        status => {
+            let help = how.sandbox.as_ref().filter(|(c, _)| c.looks_refused(&p.stderr)).map(|(c, _)| format!(". {}", c.help(&p.stderr)));
+            Err(ended(status, &p.stderr) + &help.unwrap_or_default())
+        }
+    }
+}
+
 /// How long a hook may take.
 fn time_limit(hook: &HookDef, event: &str) -> Duration {
     let shared = SHARED_EVENTS.contains(&event) && !hook.extra.portable;

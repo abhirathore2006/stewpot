@@ -49,6 +49,8 @@ pub struct Runtime {
     pub scratch: Arc<crate::scratch::Quota>,
     /// Calls with an idempotency key.
     pub(crate) calls: crate::repeat::Calls,
+    /// This computer's key for stand-ins (MSK-4).
+    pub(crate) mask_key: [u8; 32],
 }
 
 impl Runtime {
@@ -92,6 +94,7 @@ impl Runtime {
             // Nothing is to stay behind.
             snapshots.push(format!("temporary-{}", uuid::Uuid::now_v7().simple()));
         }
+        let mask_key = crate::masking::key(&cfg.data_dir).map_err(|e| anyhow::anyhow!("the key for stand-ins cannot be used: {e}"))?;
         let rt = Arc::new(Runtime {
             shared: Default::default(),
             snapshots,
@@ -105,6 +108,7 @@ impl Runtime {
             open_lock: tokio::sync::Mutex::new(()),
             longrun: Default::default(),
             calls: Default::default(),
+            mask_key,
         });
         crate::notices::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
@@ -172,6 +176,28 @@ impl Runtime {
             .collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         v
+    }
+
+    /// The configuration of the administrator and the user, and that of a project.
+    pub(crate) fn config_for(&self, workspace: Option<&str>) -> crate::config::LoadedConfig {
+        use stewpot_protocol::ConfigSource;
+        let at = workspace.map_or_else(|| self.cfg.data_dir.clone(), |w| crate::paths::normalize(std::path::Path::new(w)));
+        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), home: self.cfg.home.clone() };
+        let sources = [vec![ConfigSource::User], workspace.map(|_| ConfigSource::Project).into_iter().collect()].concat();
+        let (admin, broken) = self.admin().map_or_else(|why| (Default::default(), Some(why)), |a| (a, None));
+        let mut cfg = crate::config::Loader { data_dir: &self.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
+        cfg.broken = broken.or(cfg.broken);
+        cfg
+    }
+
+    /// Masking for what is shown outside a session.
+    pub(crate) fn mask(&self) -> crate::masking::Masker {
+        let mut cfg = self.config_for(None);
+        if cfg.broken.is_some() || cfg.unsafe_config.is_some() {
+            // What it should be is not known, so it is no less than without any file.
+            cfg.masking.join(&Default::default());
+        }
+        crate::masking::Masker::new(self.cfg.secrets.clone(), cfg.masking, self.mask_key)
     }
 
     /// The provider chain for a model and its fallbacks (MDL-3).

@@ -404,6 +404,14 @@ impl Tool for ArtifactTool {
                 if ctx.secrets.known_values().iter().any(|s| s.len() >= 6 && as_text.contains(s.as_str())) {
                     return Ok(ToolResult::error("Not saved: it contains a secret value. Take that out first."));
                 }
+                if let Some(m) = &ctx.mask {
+                    let mut found = Default::default();
+                    m.count(&as_text, &mut found);
+                    let names: Vec<String> = m.named(&found).into_iter().filter(|f| f.action >= stewpot_protocol::MaskAction::StandIn).map(|f| crate::masking::says(&f.form).to_string()).collect();
+                    if !names.is_empty() {
+                        return Ok(ToolResult::error(format!("Not saved: it contains what this session hides ({}). Take that out first.", names.join(", "))));
+                    }
+                }
                 let name: String = Path::new(name).file_name().map(|n| n.to_string_lossy().chars().filter(|c| !c.is_control()).take(120).collect()).unwrap_or_default();
                 let new = New {
                     id: text(&input, "id"),
