@@ -1736,6 +1736,26 @@ class EventChecksFinished(EventBase, _EventChecksFinishedOptional):
     when: CheckMoment
 
 
+class EventSetupStarted(EventBase):
+    """The commands that prepare the session's new copy start to run (CPS-4)."""
+
+    type: Literal["setup.started"]
+
+    #: Their names.
+    names: List[str]
+
+
+class EventSetupFinished(EventBase):
+    """The commands that prepare the session's new copy ended. The agent starts after this, also
+    when one failed (CPS-4).
+    """
+
+    type: Literal["setup.finished"]
+
+    #: How each ended.
+    results: List[SetupResult]
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1947,6 +1967,8 @@ Event = Union[
     "EventGuardrailChecked",
     "EventChecksStarted",
     "EventChecksFinished",
+    "EventSetupStarted",
+    "EventSetupFinished",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -4053,6 +4075,44 @@ class SettingsListResult(_SettingsListResultOptional):
     left_out: List[str]
 
 
+# How a setup command ended.
+SetupOutcome = Literal[
+    "succeeded",  # It ended with 0.
+    "failed",  # It ended with another code, or was ended for going over a limit of memory or size.
+    "timeout",  # It took too long and was ended.
+    "refused",  # It was not run, because a rule closes what it does.
+    "cancelled",  # The turn was interrupted. It runs again before the next one.
+    "error",  # It could not run.
+]
+
+
+class _SetupResultOptional(TypedDict, total=False):
+    #: The exit code, if the command ended by itself.
+    exit_code: Optional[int]
+
+    #: Why it was refused or could not run, or what was different about this run.
+    note: Optional[str]
+
+    #: The end of what it printed. Empty when it succeeded.
+    output: str
+
+
+class SetupResult(_SetupResultOptional):
+    """One setup command that ran."""
+
+    #: Its name in the configuration.
+    name: str
+
+    #: The command.
+    command: str
+
+    #: How it ended.
+    outcome: SetupOutcome
+
+    #: How long it ran, in milliseconds.
+    duration_ms: int
+
+
 # Why the model stopped.
 StopReason = Literal[
     "end_turn",  # Finished its answer.
@@ -4478,6 +4538,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "guardrail.checked",
     "checks.started",
     "checks.finished",
+    "setup.started",
+    "setup.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -4529,6 +4591,8 @@ EventType = Literal[
     "guardrail.checked",
     "checks.started",
     "checks.finished",
+    "setup.started",
+    "setup.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",

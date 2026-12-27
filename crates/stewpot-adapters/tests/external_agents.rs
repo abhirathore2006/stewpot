@@ -1110,6 +1110,30 @@ async fn a_question_of_a_guardrail_goes_to_a_model() {
     }
 }
 
+/// The copy of an external agent is ready before it starts, and it hears what did not work (CPS-7).
+#[tokio::test]
+async fn its_copy_is_prepared_first() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    let toml = format!("[external_agents.helper]\ncommand = {:?}\nargs = [\"-I\", \"ROOT/fake_acp.py\", \"agent.log\"]\n", python())
+        + "[setup.dep]\nrun = \"echo made > made.txt\"\n[setup.other]\nrun = \"echo no such package; exit 1\"\n";
+    let p = place(Setting { sandbox: true, toml, ..Default::default() });
+    let sid = p.create(json!({"own_copy": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "Done."}]))).await;
+    p.ended(&sid, 1).await;
+    let log = p.log(&sid);
+    let done = all(&log, "setup.finished");
+    assert_eq!((&done[0]["results"][0]["outcome"], &done[0]["results"][1]["outcome"]), (&json!("succeeded"), &json!("failed")), "{done:?}");
+    let copy = all(&log, "copy.created")[0].clone();
+    let d = p.call("copy/diff", json!({"copy_id": copy["copy_id"]})).await.unwrap();
+    let changed: Vec<&str> = d["changes"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+    // What the agent of this test writes down itself, in the folder it works in.
+    assert_eq!(changed, ["agent.log"], "{d}");
+    let got = std::fs::read_to_string(PathBuf::from(d["copy"]["path"].as_str().unwrap()).join("agent.log")).unwrap();
+    assert!(got.contains("no such package"), "{got}");
+}
+
 /// What an external agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).
 #[tokio::test]
 async fn what_it_changed_is_checked() {

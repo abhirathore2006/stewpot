@@ -48,6 +48,18 @@ fn type_in(a: &mut App, s: &str) {
 }
 
 #[test]
+fn a_setup_shows_while_it_runs_and_how_it_ended() {
+    let mut a = app();
+    feed(&mut a, "", json!({"type": "turn.started", "text": "go"}));
+    feed(&mut a, "", json!({"type": "setup.started", "names": ["npm"]}));
+    assert!(live(&a).contains("Setting up the copy"), "{}", live(&a));
+    let r = json!({"name": "npm", "command": "npm ci", "outcome": "failed", "duration_ms": 12000, "exit_code": 1, "output": "no such package\u{1b}[2J"});
+    feed(&mut a, "", json!({"type": "setup.finished", "results": [r]}));
+    let (now, said) = (live(&a), done(&mut a));
+    assert!(!now.contains("Setting up") && said.contains("npm failed (12 s)") && said.contains("no such package") && !said.contains('\u{1b}'), "{said}");
+}
+
+#[test]
 fn a_step_shows_what_ran_who_allowed_it_and_the_result() {
     let mut a = app();
     feed(&mut a, "", json!({"type": "turn.started", "text": "fix it"}));

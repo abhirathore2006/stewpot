@@ -1120,6 +1120,10 @@ impl AcpMapper {
                 Some((line, _)) => vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, &format!("\n\n[{line}]\n\n"))],
                 None => vec![],
             },
+            EventKind::SetupFinished { .. } => match stewpot_protocol::setup_shown(&ev.kind) {
+                Some((line, _)) => vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, &format!("[{line}]\n\n"))],
+                None => vec![],
+            },
             EventKind::FileChanged { change } => {
                 let (old, new) = diff_texts(&change.diff);
                 let item = json!({
@@ -1202,6 +1206,13 @@ mod tests {
             hash: None,
             kind,
         }
+    }
+
+    #[test]
+    fn how_a_setup_ended_comes_as_text() {
+        use stewpot_protocol::{SetupOutcome, SetupResult};
+        let u = AcpMapper::new("/ws").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }] }, None));
+        assert!(u[0]["sessionUpdate"] == "agent_message_chunk" && u[0]["content"]["text"].as_str().unwrap().contains("npm failed (1 s)"), "{u:?}");
     }
 
     #[test]

@@ -467,6 +467,11 @@ pub async fn run_turn(
     // Said once per turn, when a model call used tokens at a price nobody knows.
     let mut said_unpriced = false;
 
+    // A new copy is ready before the agent starts in it.
+    if tmeta.cause.as_deref() != Some(WAITED) && !crate::agents::held(&rt, &lock(&s.meta).clone()) {
+        crate::setup::prepare(&rt, &s, &tmeta, &cancel).await;
+    }
+
     // Before anything can end the turn: every turn reads what waits, so late input starts one more
     // turn and not one after another.
     // A paused agent reads it when it is resumed, and calls left waiting are answered first.

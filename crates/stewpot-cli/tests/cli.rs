@@ -1027,6 +1027,82 @@ fn a_check_cannot_leave_the_sandbox() {
     assert!(web.accept().is_err(), "nothing connected");
 }
 
+/// In words with the end of the output, as data with `--json`, and in the diff not as work of the agent (CPS-4, CPS-6).
+#[test]
+fn a_run_says_how_the_setup_of_its_copy_ended() {
+    let f = Fixture::new(json!({"steps": [{"text": "Done."}]}));
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), format!("[setup.deps]\nrun = \"echo made> made{THEN} exit 0\"\n[setup.tools]\nrun = \"echo no such package{THEN} exit 3\"\n")).unwrap();
+    let run = |args: &[&str]| f.cmd().current_dir(f.ws()).args(args).stdin(Stdio::null()).output().unwrap();
+    let out = run(&["run", "--own-copy", "--approve-all", "go"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Setup of the copy: deps, tools") && said.contains("deps succeeded (under 1 s), tools failed (under 1 s)"), "{said}");
+    assert!(said.contains("    no such package") && said.contains("The agent starts all the same") && out.status.success(), "{said}");
+    let events = events_of(&run(&["run", "--own-copy", "--approve-all", "--json", "go"]));
+    let r = &events.iter().find(|e| e["type"] == "setup.finished").unwrap()["results"][1];
+    assert_eq!((&r["name"], &r["outcome"], &r["exit_code"], &r["output"]), (&json!("tools"), &json!("failed"), &json!(3), &json!("no such package")), "{r}");
+    let copy = events.iter().find(|e| e["type"] == "copy.created").unwrap()["copy_id"].as_str().unwrap_or_default().to_string();
+    let out = run(&["copies", "diff", &copy]);
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("made"), "{out:?}");
+}
+
+/// With the sandbox of this computer: only the copy and what is configured, none of Stewpot's keys, no host (CPS-3).
+#[test]
+fn a_setup_cannot_leave_the_sandbox() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let f = Fixture::new(json!({"steps": [{"text": "ok"}]}));
+    let (root, data) = (std::fs::canonicalize(f.dir.path()).unwrap(), f.dir.path().join("data"));
+    for d in ["data/auth", "outside", "given"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::write(data.join("auth/key"), "STEWPOT-KEY").unwrap();
+    std::fs::write(f.ws().join("a"), "a").unwrap();
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    web.set_nonblocking(true).unwrap();
+    let to = |p: &str| root.join(p).display().to_string();
+    // The place in a variable, so that only the sandbox can see where it leads.
+    let all = [
+        ("cache", "echo x > $npm_config_cache/x".to_string(), true),
+        ("elsewhere", "echo x > $AT/outside/made".to_string(), false),
+        ("given", format!("echo x > {}", to("given/made")), true),
+        ("host", format!("curl -sS -m 5 http://{}/", web.local_addr().unwrap()), false),
+        ("inside", "echo x > built".into(), true),
+        ("keys", "cat $AT/data/auth/key".into(), false),
+        ("project", "echo x > $STEWPOT_ROOT_PATH/made".into(), false),
+        ("records", "ls $AT/data/copies/".into(), false),
+    ];
+    let config: String = all.iter().map(|(n, run, _)| format!("[setup.{n}]\nrun = {run:?}\nenv = {{ AT = {:?} }}\nsandbox = {{ write = [{:?}] }}\n", to(""), to("given"))).collect();
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    let events = events_of(&f.cmd().current_dir(f.ws()).args(["run", "--own-copy", "--approve-all", "--json", "go"]).stdin(Stdio::null()).output().unwrap());
+    let done = events.iter().find(|e| e["type"] == "setup.finished").unwrap();
+    let ends: Vec<(&str, bool)> = done["results"].as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap(), r["outcome"] == "succeeded")).collect();
+    assert_eq!(ends, all.iter().map(|a| (a.0, a.2)).collect::<Vec<_>>(), "{done}");
+    assert!(!done.to_string().contains("STEWPOT-KEY") && !root.join("outside/made").exists() && !f.ws().join("made").exists());
+    assert!(web.accept().is_err(), "nothing connected");
+}
+
+/// Shown, and suggested by lock files, without running or writing anything (CPS-8).
+#[test]
+fn setups_are_listed_and_suggested() {
+    let f = Fixture::new(json!({"steps": []}));
+    let run = || {
+        let out = f.cmd().current_dir(f.ws()).arg("checks").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    assert!(!run().contains("[setup."));
+    std::fs::write(f.ws().join("package-lock.json"), "{}").unwrap();
+    let said = run();
+    assert!(said.contains("[setup.npm]\nrun = \"npm ci\"") && said.contains("registry.npmjs.org") && said.contains("Nothing was run or changed"), "{said}");
+    assert!(!f.ws().join("node_modules").exists() && !f.dir.path().join("data/config.toml").exists());
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[setup.npm]\nrun = \"npm ci\"\nfiles = [\"package-lock.json\"]\n[setup.uv]\nrun = \"uv sync\"\nfiles = [\"uv.lock\"]\n").unwrap();
+    let said = run();
+    assert!(said.contains("npm ci") && said.contains("from the user configuration; this folder has none of these files") && !said.contains("[setup.npm]"), "{said}");
+}
+
 /// Shown and suggested without running or writing anything; run when asked to (CHK-6).
 #[test]
 fn checks_are_listed_suggested_and_run() {

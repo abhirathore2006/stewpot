@@ -62,7 +62,7 @@ pub struct CheckResult {
     pub note: Option<String>,
 }
 
-fn time(ms: u64) -> String {
+pub(crate) fn time(ms: u64) -> String {
     match ms {
         0..=999 => "under 1 s".into(),
         1000..=119_999 => format!("{} s", ms / 1000),

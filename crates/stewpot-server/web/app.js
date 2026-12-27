@@ -277,6 +277,18 @@ function checksText(e) {
     e.going_on && 'The agent goes on',
   ].filter(Boolean).join('. ');
 }
+/** How the commands that prepare a copy ended, with the end of what a failed one printed. */
+function setupText(e) {
+  const told = (r) => {
+    const took = `(${r.duration_ms < 1000 ? 'under 1 s' : r.duration_ms < 120000 ? `${Math.floor(r.duration_ms / 1000)} s` : `${Math.floor(r.duration_ms / 60000)} min`})`;
+    const why = r.note ? `: ${r.note}` : '';
+    return `${r.name} ${{ succeeded: `succeeded ${took}`, failed: `failed ${took}${why}`, timeout: `did not end in time ${took}${why}`, refused: `not run${why || ': a rule closes it'}`, cancelled: 'interrupted' }[r.outcome] || `could not run${why}`}`;
+  };
+  const cut = e.results.some((r) => r.outcome === 'cancelled');
+  const goesOn = !cut && e.results.some((r) => r.outcome !== 'succeeded') ? '. The agent starts all the same, and was told' : '';
+  const printed = e.results.filter((r) => r.output).map((r) => `\n${r.output.split('\n').slice(-10).join('\n')}`);
+  return `Setup of the copy: ${e.results.map(told).join(', ')}${goesOn}${printed.join('')}`;
+}
 const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
 
 // ------------------------------------------------------------------ agents of other makers
@@ -755,6 +767,8 @@ function sessionScreen(id) {
       const bad = e.results.some((r) => r.outcome !== 'passed');
       if (e.when === 'done' || bad) note(checksText(e), bad);
     },
+    'setup.started': (e) => note(`Setup of the copy: ${e.names.join(', ')}`),
+    'setup.finished': (e) => note(setupText(e), e.results.some((r) => r.outcome !== 'succeeded')),
     'context.untrusted': (e) => {
       if (!(info.untrusted || []).some((x) => x.kind === e.source.kind && x.name === e.source.name)) info.untrusted = [...(info.untrusted || []), e.source];
       note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);

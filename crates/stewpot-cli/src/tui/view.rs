@@ -181,6 +181,8 @@ pub struct App {
     thinking: bool,
     /// The project's checks run.
     checking: bool,
+    /// The commands that prepare its copy run.
+    setting_up: bool,
     asks: VecDeque<Ask>,
     questions: VecDeque<Form>,
     /// The request answered last, until the answer has arrived.
@@ -318,6 +320,7 @@ impl App {
             streamed: String::new(),
             thinking: false,
             checking: false,
+            setting_up: false,
             asks: VecDeque::new(),
             questions: VecDeque::new(),
             answered: None,
@@ -612,6 +615,17 @@ impl App {
                 }
             }
             EventKind::ChecksStarted { .. } => self.checking = true,
+            EventKind::SetupStarted { .. } => self.setting_up = true,
+            k @ EventKind::SetupFinished { results } => {
+                self.setting_up = false;
+                if let Some((told, bad)) = stewpot_protocol::setup_shown(k) {
+                    let told = clean(&told);
+                    if bad { self.say(vec![colored(told, Color::Ember)]) } else { self.note(&told) }
+                }
+                for l in results.iter().flat_map(|r| crate::run::ending(&r.output)) {
+                    self.note(&l);
+                }
+            }
             EventKind::SensitiveFound { found } => self.note(&format!("Sensitive: {}.", crate::masking::told(found))),
             EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
@@ -656,6 +670,7 @@ impl App {
         self.asks.retain(|a| a.who.is_some());
         self.running = false;
         self.checking = false;
+        self.setting_up = false;
         if let Some(s) = structured {
             self.blocks.push_back(Block::Text(format!("```\n{}\n```", serde_json::to_string_pretty(s).unwrap_or_default())));
         }
@@ -1143,6 +1158,7 @@ impl App {
         let busy = self.blocks.iter().filter(|b| matches!(b, Block::Step(s) if s.outcome.is_none())).count();
         let what = match busy {
             0 if !self.stream.is_empty() => "Writing",
+            0 if self.setting_up => "Setting up the copy",
             0 if self.checking => "Checking",
             0 if self.thinking => "Thinking",
             0 => "Simmering",

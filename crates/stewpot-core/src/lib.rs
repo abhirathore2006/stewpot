@@ -72,6 +72,7 @@ pub mod replay;
 mod runtime;
 mod schedule;
 pub mod settings;
+pub mod setup;
 pub use schedule::parse_duration;
 mod shared;
 mod subagent;

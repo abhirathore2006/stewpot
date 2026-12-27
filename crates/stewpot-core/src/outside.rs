@@ -397,6 +397,16 @@ fn named(s: &Session, files: &Files, words: &[Vec<String>], text: &str) -> Optio
         .map(|(_, name)| name.clone())
 }
 
+/// The first of these files of the session's folder that is on the list.
+pub(crate) fn first_held<'a>(s: &Session, mut paths: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+    let files = Files::load(&*s.store);
+    if files.all.is_empty() && !files.lost {
+        return None;
+    }
+    let roots = roots(s);
+    paths.find(|p| roots.iter().any(|r| files.holds(&format!("{r}/{}", p.to_lowercase()))))
+}
+
 /// The file on the list that an output refers to by its path, as a search or a diff does.
 fn shown(s: &Session, files: &Files, output: &str) -> Option<String> {
     let (roots, output) = (roots(s), output.to_lowercase());

@@ -34,6 +34,9 @@ pub struct AllowToml {
     /// The hook: its name, or the ID that `stewpot hooks` shows.
     #[serde(default)]
     pub hook: Option<String>,
+    /// The setup command of a project, by its name (CPS-3).
+    #[serde(default)]
+    pub setup: Option<String>,
     /// Hosts.
     #[serde(default)]
     pub network: Vec<String>,
@@ -51,8 +54,16 @@ pub struct AllowToml {
 impl AllowToml {
     /// What is wrong with it, if anything.
     pub(crate) fn problem(&self) -> Option<&'static str> {
+        if self.setup.is_some() && self.server.is_none() && self.hook.is_none() {
+            return match () {
+                _ if self.from.is_empty() => Some("it must say which project the setup command is from"),
+                _ if self.off => Some("a setup command cannot be let out of the sandbox"),
+                _ => None,
+            };
+        }
         match (&self.server, &self.hook) {
-            (Some(_), Some(_)) | (None, None) => Some("it must name a server or a hook"),
+            _ if self.setup.is_some() => Some("it must name one of a server, a hook and a setup command"),
+            (Some(_), Some(_)) | (None, None) => Some("it must name a server, a hook or a setup command"),
             (Some(_), None) if self.from.is_empty() => Some("it must say where the server comes from"),
             _ => None,
         }
@@ -604,19 +615,7 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
     if outside(&grant, around) {
         return None;
     }
-    let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());
-    let ground = Ground::new(around.home, theirs.chain(grant.write.iter().filter_map(|w| place(w, around.home))));
-    let (mut p, astray) = profile(around, &grant, h.extra.own.clone(), vec![], &ground);
-    p.read_roots.clear();
-    p.write_roots.extend(command.write_roots);
-    crate::copies::protect(&mut p, around.deny);
-    p.network = match (p.network, command.network) {
-        (NetworkAccess::Any, _) | (_, NetworkAccess::Any) => NetworkAccess::Any,
-        (NetworkAccess::Hosts(a), NetworkAccess::Hosts(b)) => NetworkAccess::Hosts(a.into_iter().chain(b).collect()),
-        (NetworkAccess::None, x) | (x, NetworkAccess::None) => x,
-    };
-    // Starting a proxy for every run of a hook would take longer than most hooks.
-    p.refused = None;
+    let (mut p, astray) = widened(around, &grant, h.extra.own.clone(), command);
     p.limits = around.limits.clone();
     Some(Confined {
         backend: around.sandbox.clone(),
@@ -634,6 +633,26 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
         closed: vec![],
         astray,
     })
+}
+
+/// What a command of the agent may do, and what a grant adds to it. The second part names places that
+/// the grant does not open, because a link that others control leads elsewhere.
+pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, command: SandboxProfile) -> (SandboxProfile, Vec<String>) {
+    let theirs = own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]).chain(command.write_roots.iter().cloned());
+    let ground = Ground::new(around.home, theirs.chain(grant.write.iter().filter_map(|w| place(w, around.home))));
+    let (mut p, astray) = profile(around, grant, own, vec![], &ground);
+    p.read_roots.clear();
+    p.write_roots.extend(command.write_roots);
+    crate::copies::protect(&mut p, around.deny);
+    p.network = match (p.network, command.network) {
+        (NetworkAccess::Any, _) | (_, NetworkAccess::Any) => NetworkAccess::Any,
+        (NetworkAccess::Hosts(a), NetworkAccess::Hosts(b)) => NetworkAccess::Hosts(a.into_iter().chain(b).collect()),
+        (NetworkAccess::None, x) | (x, NetworkAccess::None) => x,
+    };
+    // Starting a proxy for every run of a hook would take longer than most hooks.
+    p.refused = None;
+    p.limits = command.limits;
+    (p, astray)
 }
 
 /// The part that servers and hooks have in common.

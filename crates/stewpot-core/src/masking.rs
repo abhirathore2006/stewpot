@@ -463,6 +463,10 @@ impl Masker {
                 texts.extend([&mut r.command, &mut r.output]);
                 texts.extend(&mut r.note);
             }),
+            SetupFinished { results } => results.iter_mut().for_each(|r| {
+                texts.extend([&mut r.command, &mut r.output]);
+                texts.extend(&mut r.note);
+            }),
             FileChanged { change } => texts.push(&mut change.diff),
             TaskUpdated { task } => {
                 texts.push(&mut task.title);
@@ -844,6 +848,11 @@ mod tests {
             assert_eq!(v["message"]["content"][0].get("signature"), None);
             assert_eq!(v["message"]["content"][1]["signature"], "sig");
         }
+        let mut e: EventKind = serde_json::from_value(serde_json::json!({"type": "setup.finished", "results": [
+            {"name": "a", "command": "x blue-heron-77", "outcome": "failed", "duration_ms": 1, "output": "blue-heron-77", "note": "blue-heron-77"},
+        ]})).unwrap();
+        mask.event(&mut e, MaskPlace::Telemetry);
+        assert!(!serde_json::to_string(&e).unwrap().contains("heron"), "{e:?}");
         let mut old = EventKind::TurnStarted { text: "use blue-heron-77".into(), output_schema: None, idempotency_key: None };
         mask.event(&mut old, MaskPlace::Stored);
         assert!(matches!(old, EventKind::TurnStarted { text, .. } if text == "use [REDACTED]"));

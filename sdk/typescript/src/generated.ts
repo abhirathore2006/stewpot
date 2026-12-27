@@ -1278,6 +1278,23 @@ export interface EventChecksFinished extends EventBase {
   results?: CheckResult[];
 }
 
+/** The commands that prepare the session's new copy start to run (CPS-4). */
+export interface EventSetupStarted extends EventBase {
+  type: "setup.started";
+  /** Their names. */
+  names: string[];
+}
+
+/**
+ * The commands that prepare the session's new copy ended. The agent starts after this, also
+ * when one failed (CPS-4).
+ */
+export interface EventSetupFinished extends EventBase {
+  type: "setup.finished";
+  /** How each ended. */
+  results: SetupResult[];
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1439,6 +1456,8 @@ export type Event =
   | EventGuardrailChecked
   | EventChecksStarted
   | EventChecksFinished
+  | EventSetupStarted
+  | EventSetupFinished
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -3022,6 +3041,33 @@ export interface SettingsListResult {
   problem?: string | null;
 }
 
+/** How a setup command ended. */
+export type SetupOutcome =
+  | "succeeded" // It ended with 0.
+  | "failed" // It ended with another code, or was ended for going over a limit of memory or size.
+  | "timeout" // It took too long and was ended.
+  | "refused" // It was not run, because a rule closes what it does.
+  | "cancelled" // The turn was interrupted. It runs again before the next one.
+  | "error"; // It could not run.
+
+/** One setup command that ran. */
+export interface SetupResult {
+  /** Its name in the configuration. */
+  name: string;
+  /** The command. */
+  command: string;
+  /** How it ended. */
+  outcome: SetupOutcome;
+  /** How long it ran, in milliseconds. */
+  duration_ms: number;
+  /** The exit code, if the command ended by itself. */
+  exit_code?: number | null;
+  /** Why it was refused or could not run, or what was different about this run. */
+  note?: string | null;
+  /** The end of what it printed. Empty when it succeeded. */
+  output?: string;
+}
+
 /** Why the model stopped. */
 export type StopReason =
   | "end_turn" // Finished its answer.
@@ -3351,6 +3397,8 @@ export const EVENT_TYPES = [
   "guardrail.checked",
   "checks.started",
   "checks.finished",
+  "setup.started",
+  "setup.finished",
   "copy.created",
   "copy.applied",
   "copy.discarded",
