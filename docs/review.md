@@ -1,6 +1,6 @@
 # Review: the changes of a session
 
-All files a session changed, in one place. You read them, comment on lines, and send the comments to the agent as one message. What is good, you commit.
+All files a session changed, in one place. You read them, comment on lines, and send the comments to the agent as one message. What is good, you commit, push and open a pull request for.
 
 ```sh
 stewpot review                                   # what the latest session here changed
@@ -8,6 +8,7 @@ stewpot review last --file src/parser.rs
 stewpot review comment last src/parser.rs:42 "Return an error here instead"
 stewpot review send last                         # all comments, as one message
 stewpot review commit last src/parser.rs         # shows the commit, then asks
+stewpot review pr                                # pushes and opens a pull request, asks first
 ```
 
 In the terminal interface, `/review` lists the files. Choose one to see its change, then `/comment src/parser.rs:42 Return an error here instead`; `:-42` is a line
@@ -113,14 +114,75 @@ is no commit, and you should run `git fsck` before you commit or push with Git.
 The tests make these with real Git, and compare branches, logs, index and files from before and after. Two have none: a full disk was tried by hand, and Windows not at all.
 The tests ran on a Mac, not yet on Linux.
 
+## Push and open a pull request
+
+After a commit, choose **Push** or **Push and open a pull request**. Both are also at the button **Push** of the Changes panel. In a terminal:
+
+```sh
+stewpot review push                      # shows where to and which commits, then asks
+stewpot review pr --draft                # the same, and a pull request at GitHub
+stewpot review checks                    # its state and its checks
+stewpot review checks --send "Please fix these"
+```
+
+You see it before it happens: the server, the repository and the address, the branch, each commit that goes with its first line and its author, and which programs run. For a
+pull request also title, text, the branch it is for, and whether it is a draft; all of that you can change. Title and text are suggested from the commits. Exactly what you saw is
+pushed. If your branch, the one on the server, the address or the commits are others by then, nothing is, and you look again.
+
+**Only a person pushes**, in the same places as for a commit, and not while the agent works. No option says yes for you. Agents, tools, plugins, and programs with a token have no way there.
+
+**Never by force, and never to the branch that others start from.** That is the one the server names, the one this repository knows as `origin/HEAD`, `main`, `master` and names
+like them, and the one a pull request is for. If the server's branch has commits that yours does not have, you are told so; bring them in with Git.
+
+**A key in any commit that goes** needs a clear yes, also one that a later commit takes out again, as does one in the title or the text. [Masking](masking.md) decides what looks like one.
+
+### What runs, and with what
+
+Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **outside the sandbox**, as you. Therefore nothing of the project may choose what they do:
+
+- They never work in the project's repository. For each time Stewpot makes a new one in a private folder, which only borrows the project's objects. From there Git gets one full
+  commit ID, one full branch name and the address that you saw. No hook runs, so `pre-push` does not either; your [checks](checks.md) are the place for that.
+- Your own settings of Git count: credential helpers, `core.sshCommand`, `insteadOf`, and what you include for this folder. Settings of the project do not. If it has one
+  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. The same goes for a file of yours that is in the project.
+- Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
+- Both programs come from the folders of your `PATH` that are not in the project, a scratchpad or a copy, and you see their full path.
+- The commits, folders and new files that go are hashed again first, as for a commit. One that is not what its ID says is not pushed.
+- Neither may ask you something. Sign in before, in a terminal: push once, or `gh auth login`. Stewpot does not read, store or pass on a token. So a sign-in that is only in a
+  variable such as `GH_TOKEN` does not work here.
+- The [lists of hosts](network.md) hold for the server, before anything starts.
+
+What is left: `git` reads files in `.git/objects` outside the sandbox that an agent may have written. A mistake in Git's own reading of them would count there.
+The same happens whenever you use Git in that folder.
+
+### Afterwards
+
+Your repository stays as it was. It has no upstream for the branch and no `origin/<branch>` until your next `git fetch`, and `git status` says nothing about the push.
+`git push -u origin <branch>` in your terminal sets both. The session's log says what was pushed where, by which client, and which pull request was opened.
+
+### Its checks
+
+**Pull request and checks** in the Changes panel shows the pull request of the branch that the session pushed, or else of the one that is checked out: its state, and each check with its
+state and a link. Stewpot asks GitHub when you open this or press **Look again**, and at most once in 15 seconds. Nothing asks in the background.
+
+**Give the failed checks to the agent** sends one message: your words, and after them the name of each check and the end of its log, for up to five. Those are somebody else's words, so
+they go as [untrusted content](untrusted-content.md), limited and masked, and the session is marked. A link is shown only if it leads to the server of the repository.
+
+### Turn it off
+
+`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](settings.md#for-everybody-on-a-computer) it holds for everybody. A project cannot
+open it again. Commits stay possible.
+
+### When you do it yourself
+
+After a commit Stewpot also shows the commands to copy: `git push -u origin <branch>`, and `gh pr create` when the server is GitHub. In your terminal Git does what the repository's
+settings say, and your hooks run. So there are no commands when the project's own settings would run a program for a push or send it elsewhere. When there is a hook
+`pre-push`, you are told to look at it first.
+
 ## What is not there
 
-Stewpot does not push, open pull requests or read their checks. That takes your sign-in to GitHub. For that, `git` and `gh` would have to run with your keychain,
-keys and network, outside of what the sandbox is for, and Stewpot does not take, keep or pass on the sign-ins of other programs.
+- Pull requests at other servers than GitHub. The push works, and the address that the server gives is shown.
+- A pull request from a fork to the repository it came from, reviewers, labels and merging.
+- Pushes of files that Git LFS keeps, from a shallow clone, from an [own copy](copies.md), of more than 500 commits at once, as the first branch of an empty repository, and on Windows. Use Git for those.
+- The commit of single lines, and signed commits.
 
-After a commit it shows the commands instead, for you to copy into your own terminal: `git push -u origin <branch>`, and `gh pr create` when the server is GitHub. It
-runs neither. There are none for the branch that others start from, without a remote called `origin`, or for a branch with a name that Git could read as an option. It says where the push goes.
-
-In your terminal Git does what the repository's settings say, and an agent that could write into `.git` may have changed them. So there are no commands, and the reason is shown, when
-the project's own settings would run a program for a push or send it elsewhere, such as `core.sshCommand`, `core.hooksPath` or `remote.origin.pushurl`. When there is a hook
-`pre-push`, you are told to look at it first.
+The tests use real Git with a folder as the server, and a stand-in for `gh`. Nothing was tried with a real server yet.

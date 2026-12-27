@@ -18,7 +18,7 @@ easy to see as anything wider.
 
 | Tab | Shows |
 | --- | --- |
-| **Changes** | All files the session changed, in one column or side by side. Press the number of a line to comment on it, send the comments together, and commit the files you tick: [review](review.md) |
+| **Changes** | All files the session changed, in one column or side by side. Press the number of a line to comment on it, send the comments together, commit the files you tick, push, open a pull request and see its checks: [review](review.md) |
 | **Files** | The folder the session works in, or its own copy: folders, text files, and a search by name. What a deny rule closes is not named, and values that [masking](masking.md) hides stay hidden |
 | **Calls** | Every turn, model call, tool call, hook and policy decision, as a list or on a timeline, with time, tokens and cost |
 | **Agents** | Subagents, with what each does and how it ended. Open one to follow it, and write to it: [subagents](../README.md#subagents) |

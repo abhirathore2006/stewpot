@@ -30,7 +30,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. |
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
-| `stewpot review [id]` | Every file a session changed. Comment on lines, send the comments to its agent as one message, and commit what is good. See [docs/review.md](docs/review.md). |
+| `stewpot review [id]` | Every file a session changed. Comment on lines, send the comments to its agent as one message, commit what is good, push it and open a pull request (`review pr`). See [docs/review.md](docs/review.md). |
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
 | `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
 | `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
@@ -313,7 +313,8 @@ get a mark, and values that [masking](docs/masking.md) hides stay hidden. If the
 not taken and you are shown the new comparison. If it changes after that, nothing is written. **Everything it sends** has the
 exact input. On a wide screen, **Side by side** puts the old and the new version next to each other. Steps of a session and
 [copies](docs/copies.md) show changes the same way. **Changes** in a session shows all files it changed: press the number of a line to
-comment on it, [send the comments together](docs/review.md), and commit the files you tick.
+comment on it, [send the comments together](docs/review.md), commit the files you tick,
+push them and open a pull request.
 
 The app shows approval requests of agents that run in this service, not in other Stewpot processes. Pages made by agents are
 shown as source until you publish them. There are no passkeys yet.
@@ -611,7 +612,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
 | `docs/untrusted-content.md` | What changes once an agent has read a web page, an issue or other untrusted content |
-| `docs/review.md` | Everything a session changed, comments on it for the agent, and commits |
+| `docs/review.md` | Everything a session changed, comments on it for the agent, commits, pushes and pull requests |
 | `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
