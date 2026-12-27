@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod about;
 pub mod attachments;
 pub mod checks;
 pub mod content;

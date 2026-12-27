@@ -170,6 +170,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
     for to in stewpot_server::OtlpSettings::all(&cfg.data_dir, &admin, &cfg.admin).context("telemetry")? {
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), [keys(&cfg.data_dir), cfg.open_store().secrets()].concat()));
     }
+    cfg.trace = Some(stewpot_server::trace);
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
     cfg.push = Some(Arc::new(stewpot_server::WebPush::new(&cfg.data_dir)));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));

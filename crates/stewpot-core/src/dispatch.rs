@@ -91,6 +91,14 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
+        "session/trace" => {
+            let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
+            let id = params::<SessionRef>(p)?.session_id;
+            let (rt, client) = (rt.clone(), client.clone());
+            // Reads the whole log.
+            let events = tokio::task::spawn_blocking(move || crate::engine::with_subagents(&rt, &client, &id)).await.map_err(|e| RpcError::internal(e.to_string()))??;
+            ok(SessionTraceResult { trace: trace(&events) })
+        }
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
             let r: SessionRef = params(p)?;

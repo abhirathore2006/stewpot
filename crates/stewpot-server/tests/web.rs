@@ -412,6 +412,37 @@ async fn a_page_of_the_app_saves_the_trace_of_a_session() {
     assert!(status == 200 && body["resourceSpans"][0]["scopeSpans"][0]["spans"].is_array(), "{status} {body}");
 }
 
+/// The same over the protocol, for clients that are no browser. Only those who may read the events get it.
+#[tokio::test]
+async fn a_client_gets_the_trace_of_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut models = stewpot_core::provider::ProviderRegistry::new();
+    models.add(Arc::new(common::Idle));
+    let engine = common::engine_with(dir.path(), models);
+    let me = stewpot_core::ClientCtx {
+        client_id: "c1".into(),
+        owner: "me".into(),
+        scopes: Scope::ALL.to_vec(),
+        sessions: None,
+        agent: None,
+        capabilities: Default::default(),
+        outbound: tokio::sync::mpsc::unbounded_channel().0,
+    };
+    let ws = dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let made = engine.handle(&me, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual"})).await.unwrap();
+    let p = json!({"session_id": made["session_id"]});
+    let r = engine.handle(&me, "session/trace", p.clone()).await.unwrap();
+    assert!(r["trace"]["resourceSpans"][0]["scopeSpans"][0]["spans"].is_array(), "{r}");
+    let other = stewpot_core::ClientCtx { owner: "somebody".into(), ..me.clone() };
+    let bound = stewpot_core::ClientCtx { sessions: Some(vec![]), ..me.clone() };
+    let blind = stewpot_core::ClientCtx { scopes: vec![Scope::SendTurns], ..me.clone() };
+    for (who, code) in [(other, "not_found"), (bound, "not_found"), (blind, "forbidden")] {
+        let e = engine.handle(&who, "session/trace", p.clone()).await.unwrap_err();
+        assert_eq!(json!(e.kind()), code, "{e}");
+    }
+}
+
 /// Every method the app calls is there, and a signed-in browser may call it.
 #[tokio::test]
 async fn the_browser_may_call_all_that_the_app_calls() {

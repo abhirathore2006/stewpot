@@ -42,7 +42,7 @@ pub use push::{PushRequest, WebPush};
 pub use stdio::{current_user, serve_stdio, serve_stdio_with};
 pub use tls::{load_tls_config, tls_config};
 pub use web::{web_origin, WebConfig, WebServer};
-pub use otlp::{names as signal_names, Otlp, OtlpSettings, USUAL as USUAL_SIGNALS};
+pub use otlp::{names as signal_names, trace, Otlp, OtlpSettings, USUAL as USUAL_SIGNALS};
 pub use webhook::HttpWebhooks;
 pub use ws::{
     serve_ws, ServeError, WsConfig, WsReader, WsServer, WsWriter, BEARER_SUBPROTOCOL_PREFIX,

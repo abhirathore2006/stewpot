@@ -73,6 +73,7 @@ macro_rules! methods {
                     "result": gen.subschema_for::<$result>(),
                     "scope": $scope.map(|s: Scope| s.as_str()),
                     "keyed": KEYED.contains(&$name),
+                    "about": crate::about::about($name),
                 }));
             )*
             out
@@ -354,6 +355,14 @@ pub struct SessionCreateParams {
     pub idempotency_key: Option<String>,
 }
 
+/// `session/trace` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTraceResult {
+    /// The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
+    /// which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+    pub trace: serde_json::Value,
+}
+
 /// An MCP server definition (MCP-10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct McpServerSpec {
@@ -440,7 +449,7 @@ pub struct SessionResumeParams {
 }
 
 /// `session/fork` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionForkParams {
     /// Session to fork.
     pub session_id: SessionId,
@@ -491,7 +500,7 @@ pub struct SessionSetModelParams {
 }
 
 /// `session/rewind` parameters (STB-3).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRewindParams {
     /// Session.
     pub session_id: SessionId,
@@ -565,7 +574,7 @@ pub enum ReplayTools {
 }
 
 /// `session/replay` parameters (TEL-7). What is left out stays as it was recorded.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionReplayParams {
     /// The recorded session. It is only read.
     pub session_id: SessionId,
@@ -728,7 +737,7 @@ pub struct CopyListResult {
 }
 
 /// `copy/diff` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CopyDiffParams {
     /// Copy ID.
     pub copy_id: String,
@@ -770,7 +779,7 @@ pub struct CopyDiffResult {
 }
 
 /// `copy/apply` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CopyApplyParams {
     /// Copy ID.
     pub copy_id: String,
@@ -802,7 +811,7 @@ pub struct CopyApplyResult {
 }
 
 /// `copy/discard` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CopyDiscardParams {
     /// Copy ID.
     pub copy_id: String,
@@ -820,7 +829,7 @@ pub struct UntrustedListParams {
 }
 
 /// `untrusted/forget` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UntrustedForgetParams {
     /// Folder the files are in.
     pub workspace: String,
@@ -841,7 +850,7 @@ pub struct UntrustedListResult {
 // ------------------------------------------------------------------ turns
 
 /// `turn/send` parameters.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnSendParams {
     /// Session.
     pub session_id: SessionId,
@@ -866,7 +875,7 @@ pub struct TurnSendResult {
 }
 
 /// `turn/steer` parameters (PROTO-6).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnSteerParams {
     /// Session.
     pub session_id: SessionId,
@@ -906,7 +915,7 @@ pub struct EventsSubscribeResult {
 }
 
 /// `events/read` parameters: fetch stored events without subscribing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsReadParams {
     /// Session.
     pub session_id: SessionId,
@@ -1049,7 +1058,7 @@ pub struct ToolListResult {
 }
 
 /// `tool/result` parameters: the result of a client-side tool call.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolResultParams {
     /// Session.
     pub session_id: SessionId,
@@ -1282,7 +1291,7 @@ pub struct TaskListResult {
 // ------------------------------------------------------------------ messaging
 
 /// `message/send` parameters (MSG-1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MessageSendParams {
     /// Sending session, or absent for a message from the client itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1347,7 +1356,7 @@ pub struct ScratchReadParams {
 }
 
 /// A file or folder of the project, for `file/list` and `file/read`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileRef {
     /// Session. Its copy is looked at when it works in one.
     pub session_id: SessionId,
@@ -1558,6 +1567,16 @@ fn run_once() -> String {
 }
 fn skip() -> String {
     "skip".into()
+}
+
+/// What a schedule is when only its name, time, prompt and folder are given.
+impl Default for ScheduleSpec {
+    fn default() -> Self {
+        ScheduleSpec {
+            name: String::new(), when: String::new(), time_zone: utc(), prompt: String::new(), workspace: String::new(), resume: None, mode: manual(), missed: run_once(), overlap: skip(),
+            model: None, tools: None, allow: vec![], deny: vec![], review_all: false, after_untrusted: None,
+        }
+    }
 }
 
 /// A schedule and its state (SCH-9).
@@ -1921,7 +1940,7 @@ pub struct ApprovalPreviewResult {
 // ------------------------------------------------------------------ named agents
 
 /// A long-running agent with a name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSpec {
     /// Name: letters, digits, `-` and `_`. Its session has the same name.
     pub name: String,
@@ -1954,7 +1973,7 @@ pub struct DailyBudget {
 }
 
 /// `agent/set_limits` parameters. Both settings are replaced.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSetLimitsParams {
     /// Agent to change.
     pub name: String,
@@ -2015,7 +2034,7 @@ pub struct AgentRef {
 }
 
 /// `agent/pause`, `agent/resume` and `agent/stop` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentStateParams {
     /// Name.
     pub name: String,
@@ -2100,7 +2119,7 @@ pub struct TeamListResult {
 }
 
 /// `agent/set_lead` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSetLeadParams {
     /// Agent to change.
     pub name: String,
@@ -2163,7 +2182,7 @@ pub struct SharedTask {
 }
 
 /// `shared_task/add` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedTaskAddParams {
     /// Workspace, absolute.
     pub workspace: String,
@@ -2279,7 +2298,7 @@ pub struct ArtifactListResult {
 }
 
 /// `artifact/read` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ArtifactReadParams {
     /// Artifact.
     pub id: String,
@@ -2300,7 +2319,7 @@ pub struct ArtifactReadResult {
 }
 
 /// `artifact/publish` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ArtifactPublishParams {
     /// Artifact.
     pub id: String,
@@ -2337,7 +2356,7 @@ pub struct MemoryItem {
 }
 
 /// `memory/list` parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryListParams {
     /// Workspace whose `project` memory is meant.
     pub workspace: String,
@@ -2357,7 +2376,7 @@ pub struct MemoryListResult {
 }
 
 /// Parameters naming one memory entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryRef {
     /// Workspace whose `project` memory is meant.
     pub workspace: String,
@@ -2488,6 +2507,7 @@ methods! {
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
+    SessionTrace = "session/trace", Some(Scope::ReadEvents), SessionRef => SessionTraceResult;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;

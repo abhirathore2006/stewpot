@@ -79,6 +79,8 @@ pub struct EngineConfig {
     pub notification_worth: std::time::Duration,
     /// Telemetry sinks.
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
+    /// Writes the events of a session as a trace for `session/trace`, without content. `None`: there are none.
+    pub trace: Option<fn(&[stewpot_protocol::Event]) -> Value>,
     /// Extra tools every session may enable by name.
     pub extra_tools: Vec<Arc<dyn Tool>>,
     /// Where the administrator's file is. It is the same for every program on a system.
@@ -144,6 +146,7 @@ impl EngineConfig {
             notification_delay: std::time::Duration::from_secs(6),
             notification_worth: std::time::Duration::from_secs(60),
             telemetry: vec![],
+            trace: None,
             extra_tools: vec![],
             admin: Default::default(),
             admin_deny: vec![],
@@ -199,6 +202,27 @@ impl ClientCtx {
     pub fn has(&self, scope: Scope) -> bool {
         grants(&self.scopes, scope)
     }
+}
+
+/// The events of a session that `client` may see and of the subagents below it, in the order they happened.
+pub(crate) fn with_subagents(rt: &crate::runtime::Runtime, client: &ClientCtx, id: &SessionId) -> Result<Vec<stewpot_protocol::Event>, RpcError> {
+    crate::dispatch::check_visible(rt, client, id)?;
+    let all = rt.all_meta();
+    let mut ids = vec![id.clone()];
+    let mut at = 0;
+    while let Some(of) = ids.get(at).cloned() {
+        at += 1;
+        let below = all.iter().filter(|m| m.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent && p.session_id == of));
+        let below: Vec<_> = below.map(|m| m.session_id.clone()).filter(|s| !ids.contains(s)).collect();
+        ids.extend(below);
+    }
+    let mut out = vec![];
+    for id in &ids {
+        out.extend(rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?);
+    }
+    // Stable, so the events of one session stay in their order.
+    out.sort_by(|a, b| a.ts.cmp(&b.ts));
+    Ok(out)
 }
 
 /// The engine.
@@ -298,23 +322,7 @@ impl Engine {
         if !client.has(stewpot_protocol::Scope::ReadEvents) {
             return Err(RpcError::forbidden("reading events needs the read_events scope"));
         }
-        crate::dispatch::check_visible(&self.inner, &client, id)?;
-        let all = self.inner.all_meta();
-        let mut ids = vec![id.clone()];
-        let mut at = 0;
-        while let Some(of) = ids.get(at).cloned() {
-            at += 1;
-            let below = all.iter().filter(|m| m.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent && p.session_id == of));
-            let below: Vec<_> = below.map(|m| m.session_id.clone()).filter(|s| !ids.contains(s)).collect();
-            ids.extend(below);
-        }
-        let mut out = vec![];
-        for id in &ids {
-            out.extend(self.inner.events(id).map_err(|e| RpcError::internal(e.to_string()))?);
-        }
-        // Stable, so the events of one session stay in their order.
-        out.sort_by(|a, b| a.ts.cmp(&b.ts));
-        Ok(out)
+        with_subagents(&self.inner, &client, id)
     }
 
     /// The client with the sessions of the agent it is bound to: the agent's own, and those of the
