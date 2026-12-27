@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
+use stewpot_core::secrets::EnvSecrets;
 use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
@@ -484,6 +485,34 @@ async fn a_subagent_opened_again_is_held_to_its_parent() {
     }
 }
 
+/// The same when nothing but the log of the parent says that it got stricter.
+#[tokio::test]
+async fn a_closed_parent_holds_a_subagent_too() {
+    let h = harness(vec![start(), say("ok")], vec![say("blue")]);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    h.call("mode/set", json!({"session_id": id, "mode": "plan"})).await.unwrap();
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    assert_eq!(h.info(&sub).await["mode"], "plan");
+}
+
+/// What the configuration allows since the parent was opened holds for neither.
+#[tokio::test]
+async fn a_subagent_opened_again_gets_no_new_allow_rules() {
+    let h = harness(vec![start(), say("ok")], vec![say("blue")]);
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    std::fs::write(h.dir.path().join("data/config.toml"), "[[allow]]\nid = \"reads\"\nmatch = \"tool\"\ntool = \"core.read\"\n").unwrap();
+    h.call("mode/set", json!({"session_id": id, "mode": "manual"})).await.unwrap();
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.model.add(true, vec![does("core__read", json!({"path": "README.md"}))]);
+    h.send(&sub, "read it").await;
+    h.nth(&sub, 1, |k| matches!(k, EventKind::ApprovalRequested { .. })).await;
+}
+
 /// The parent got stricter while the subagent was open: that holds from its next turn on.
 #[tokio::test]
 async fn a_stricter_parent_holds_an_open_subagent() {
@@ -698,6 +727,60 @@ async fn an_answer_that_does_not_fit_leaves_the_question_open() {
     assert!(h.outputs(&other).await[0].1.contains("No subagent of yours"));
     h.model.go.notify_one();
     h.question(&sub, 2).await;
+}
+
+/// SUB-9: what a lead has read may speak through its answer, and what a subagent has read through its question.
+#[tokio::test]
+async fn marks_go_with_questions_and_answers() {
+    let marked = async |h: &H, id: &str| h.info(id).await["untrusted"].as_array().is_some_and(|u| !u.is_empty());
+    let h = harness(vec![start(), answers(Some("blue"))], vec![held(asks()), held(say("ok"))]);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.send(&id, "go").await;
+    h.model.held().await;
+    let sub = h.sub(&id).await;
+    h.call("message/send", json!({"to": id, "text": "from elsewhere"})).await.unwrap();
+    assert!(marked(&h, &id).await && !marked(&h, &sub).await);
+    h.model.go.notify_one();
+    h.model.held().await;
+    assert!(marked(&h, &sub).await);
+
+    let h = harness(vec![start(), held(say("ok"))], vec![held(asks())]);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.send(&id, "go").await;
+    h.model.held().await;
+    let sub = h.sub(&id).await;
+    h.call("message/send", json!({"to": sub, "text": "from elsewhere"})).await.unwrap();
+    assert!(!marked(&h, &id).await);
+    h.model.go.notify_one();
+    h.model.held().await;
+    assert!(marked(&h, &id).await);
+}
+
+/// SUB-9: a secret that Stewpot keeps does not go out in an answer.
+#[tokio::test]
+async fn a_lead_agent_gives_no_secret_away() {
+    let h = harness_with(vec![start(), answers(Some("it is made-up-credential")), say("sorry")], vec![asks()], |c| {
+        let secrets = EnvSecrets::new();
+        secrets.set("made-up", "made-up-credential");
+        c.secrets = Arc::new(secrets);
+    });
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    assert!(h.outputs(&id).await[1].1.contains("holds a secret"));
+    assert_eq!(h.question(&sub, 2).await.1, None);
+}
+
+/// MSG-7: adding to the work of a subagent is a message like any other.
+#[tokio::test]
+async fn what_a_lead_adds_counts_as_a_message() {
+    let mut lead = vec![start_behind()];
+    lead.extend((0..51).map(|i| Step::From(Box::new(move |t| use_tool("core__agent", json!({"resume": after(t, "(session "), "task": format!("and number {i}")}))))));
+    let h = harness(lead, vec![held(say("ok"))]);
+    let id = h.create(json!({})).await;
+    h.turn(&id, "go").await;
+    let outs = h.outputs(&id).await;
+    assert!(outs[50].1.contains("still works") && outs[51].1.contains("budget of 50 messages"), "{:?}", &outs[50..]);
 }
 
 /// SUB-9: a model that waits for a whole team, or a script, cannot answer, so only the user is asked.

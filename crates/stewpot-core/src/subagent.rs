@@ -291,7 +291,7 @@ impl Work {
     }
 
     fn over(&self, rt: &Arc<Runtime>, parent: &Arc<Session>, ok: bool, summary: String) {
-        lock(&rt.longrun.working).remove(&self.id);
+        lock(&rt.longrun.working).retain(|_, w| !std::ptr::eq(&**w, self));
         let (mut task, mut followed) = (None, false);
         self.now.send_modify(|n| {
             n.over = Some((ok, summary.clone()));
@@ -330,7 +330,8 @@ fn begin(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, task: String, c
         let id = crate::tasks::register(rt, parent, TaskKind::Subagent, work.title(), cancel.clone());
         work.now.send_modify(|n| n.task = Some(id));
     }
-    lock(&rt.longrun.working).insert(work.id.clone(), work.clone());
+    // Of two calls at once for the same one, the first has it. The other hears that it is busy.
+    lock(&rt.longrun.working).entry(work.id.clone()).or_insert_with(|| work.clone());
     // In its own task, so an interrupt of the parent still lets the subagent stop cleanly, report and close.
     let (rt, parent, w) = (rt.clone(), parent.clone(), work.clone());
     tokio::spawn(async move {
@@ -550,10 +551,7 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     let meta = rt.meta(&SessionId(id.into())).filter(mine).ok_or_else(|| format!("This session started no subagent {id}. Start a new one without resume."))?;
     let client = crate::extras::system_client(&owner, DONE, vec![Scope::SendTurns]);
     if let (Some(work), Some(sub)) = (working(rt, &meta.session_id), rt.live(&meta.session_id)) {
-        let hops = crate::messaging::current_hops(parent) + 1;
-        if hops > crate::messaging::MAX_HOPS {
-            return Err(format!("Not sent: this would be hop {hops} of a chain between sessions, over the limit of {}.", crate::messaging::MAX_HOPS));
-        }
+        let hops = crate::messaging::next_hop(parent)?;
         let _turn = lock(&sub.turn);
         if lock(&sub.meta).closed {
             return Err("The subagent has just finished. Go on with it when you have its answer.".into());
@@ -616,7 +614,7 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: Stri
         }
     }
     let events = c.log.read_from(from).unwrap_or_default();
-    let (reason, result) = ended.unwrap_or_else(|| ("busy".into(), Some("The user is working with this subagent now. Go on with it later.".into())));
+    let (reason, result) = ended.unwrap_or_else(|| ("busy".into(), Some("This subagent is busy with something else now, for you or the user. Go on with it later.".into())));
     let ok = reason == "end_turn";
     let summary = match result {
         Some(r) if !r.trim().is_empty() => [answers_before(&events), vec![r]].concat().join("\n\n"),

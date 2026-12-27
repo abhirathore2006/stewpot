@@ -70,9 +70,10 @@ impl Followed {
         self.last.get(session).map_or(1, |l| l + 1)
     }
 
-    /// Its events up to here were read.
+    /// Its events up to here were read, and those on their way are among them.
     pub fn read(&mut self, session: &str, last: u64) {
         self.last.insert(session.into(), last);
+        self.old.extend(self.now.remove(session));
     }
 
     /// The answer to `events/subscribe`.
@@ -134,5 +135,7 @@ mod tests {
         assert_eq!(f.from("s"), 8);
         f.begun("s", &json!({"subscription": "two"}));
         assert!(!f.new_one(&n("one", 8)) && f.new_one(&n("two", 8)));
+        f.read("s", 9);
+        assert!(!f.new_one(&n("two", 9)) && f.from("s") == 10);
     }
 }
