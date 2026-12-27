@@ -233,7 +233,7 @@ jobs:
           node-version: 22
       # The web app is served as it is, so nothing else notices a script that does not even parse.
       - run: for f in crates/stewpot-server/web/*.js; do node --check "$f"; done
-      - run: node --test crates/stewpot-server/tests/code.test.mjs
+      - run: node --test crates/stewpot-server/tests/*.test.mjs
       - working-directory: sdk/typescript
         run: npm ci && npm test
 

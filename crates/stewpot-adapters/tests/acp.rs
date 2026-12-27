@@ -407,3 +407,21 @@ async fn questions_of_servers_are_closed_and_the_user_is_told() {
     let asked = notes.iter().filter(|n| n["method"] == "session/request_permission");
     assert!(asked.into_iter().all(|n| !n.to_string().contains("branch")));
 }
+
+/// An editor may send pictures. They are told of when the session is loaded again, and what is no
+/// picture is refused.
+#[tokio::test]
+async fn pictures_of_an_editor_are_attached() {
+    let mut ed = start(Scripted::new(vec![]), true);
+    let hello = ed.simple("initialize", json!({"protocolVersion": 1})).await;
+    assert_eq!(hello["result"]["agentCapabilities"]["promptCapabilities"]["image"], true);
+    let ws = ed.ws();
+    let sid = ed.simple("session/new", json!({"cwd": ws, "mcpServers": []})).await["result"]["sessionId"].as_str().unwrap().to_string();
+    let with = |data: &str| json!({"sessionId": sid, "prompt": [{"type": "text", "text": "see"}, {"type": "image", "mimeType": "image/png", "data": data, "uri": "file:///x/shot.png"}]});
+    assert_eq!(ed.simple("session/prompt", with("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg==")).await["result"]["stopReason"], "end_turn");
+    let e = ed.simple("session/prompt", with("PHN2Zy8+")).await["error"]["message"].as_str().unwrap().to_string();
+    assert!(e.contains("Not sent: shot.png is "), "{e}");
+    ed.simple("session/close", json!({"sessionId": sid})).await;
+    let (_, notes) = ed.request("session/load", json!({"sessionId": sid, "cwd": ws, "mcpServers": []}), |_| None, |_| vec![]).await;
+    assert!(notes.iter().any(|n| n.to_string().contains("[Attached: shot.png")), "{notes:?}");
+}

@@ -107,7 +107,7 @@ limited = ["mode", "storage.scratch_max"]
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
   and `storage.scratch_total_max`.
 - **Always limits,** without being named: `deny`, `limits`, [`masking`](masking.md), [`guardrails`](guardrails.md),
-  `after_untrusted`, `review_all`, `own_copy`, `skills.disabled` and `plugins.disabled`, `[network]` and `[approved]`
+  [`attachments`](attachments.md#forbid-them), `after_untrusted`, `review_all`, `own_copy`, `skills.disabled` and `plugins.disabled`, `[network]` and `[approved]`
   ([network control](network.md)), and in `[telemetry]` `forbid`, `only` and `forbid_content`. Users can still add their own
   masking rules and guardrails, unless you lock them; what one session asks for can then only be stricter. An address for
   [telemetry](telemetry.md#for-everybody-on-a-computer) is used besides the user's. With `own_copy = true` every new session

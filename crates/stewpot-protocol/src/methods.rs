@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
 use crate::content::Usage;
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
 use crate::flags::{FlagDef, FlagSetting, FlagState};
@@ -852,6 +853,9 @@ pub struct TurnSendParams {
     /// Idempotency key (PROTO-12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// Pictures and PDFs that go with it (ATT-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentInput>,
 }
 
 /// `turn/send` result.
@@ -869,6 +873,9 @@ pub struct TurnSteerParams {
     /// Message queued for the next step boundary. If the turn ends before it is read, or none is
     /// running, it starts the next turn.
     pub text: String,
+    /// Pictures and PDFs that go with it (ATT-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentInput>,
 }
 
 // ------------------------------------------------------------------ events
@@ -2499,6 +2506,7 @@ methods! {
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLead = "agent/set_lead", Some(Scope::ManageConfig), AgentSetLeadParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    AttachmentRead = "attachment/read", Some(Scope::ReadEvents), AttachmentReadParams => AttachmentReadResult;
     ArtifactList = "artifact/list", Some(Scope::ReadEvents), ArtifactListParams => ArtifactListResult;
     ArtifactRead = "artifact/read", Some(Scope::ReadEvents), ArtifactReadParams => ArtifactReadResult;
     ArtifactPublish = "artifact/publish", Some(Scope::ManageConfig), ArtifactPublishParams => ArtifactInfo;

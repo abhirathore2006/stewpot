@@ -63,7 +63,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
             let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
             if old != r.model {
-                let what = format!("model: {old} to {}", r.model);
+                let lost = rt.cfg.providers.resolve(&r.model).and_then(|(p, m)| crate::attachments::lost_with(&s, &*p, &m));
+                let what = format!("model: {old} to {}{}", r.model, lost.map(|l| format!("; {l}")).unwrap_or_default());
                 s.emit(EventKind::ConfigChanged { what, origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
                 s.save_meta();
             }
@@ -116,10 +117,16 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             }
             let s = live_session(rt, client, &r.session_id).await?;
             taken(&s, &r.text)?;
-            s.queue(r.text, Provenance::User, Some(client.client_id.clone()));
+            let files = crate::attachments::admit(rt, &s, r.attachments).await?;
+            s.queue_with(r.text, files, client.client_id.clone());
             // The turn may have just ended.
             crate::extras::settle(rt, &s, None);
             ok(Empty {})
+        }
+        "attachment/read" => {
+            let r: AttachmentReadParams = params(p)?;
+            check_visible(rt, client, &r.session_id)?;
+            ok(crate::attachments::read(rt, &r.session_id, &r.id)?)
         }
         "events/subscribe" => ok(events_subscribe(rt, client, params(p)?).await?),
         "events/read" => {
@@ -703,6 +710,8 @@ async fn fork_from(
     if let Some(p) = prepared {
         p.taken();
     }
+    // The files first: an event never refers to one that is not there yet.
+    crate::attachments::copy(&*rt.store, &parent.session_id, &id, events.iter().filter(|e| e.seq <= upto)).map_err(|e| RpcError::internal(format!("could not copy the attached files: {e}")))?;
     for e in events.iter().filter(|e| e.seq <= upto) {
         if matches!(e.kind, EventKind::SessionStarted { .. } | EventKind::ConfigLoaded { .. }) {
             continue;
@@ -753,6 +762,11 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
     let model = p.model.clone().unwrap_or_else(|| of.model.clone());
     if rt.cfg.providers.resolve(&model).is_none() {
         return Err(RpcError::invalid_params(format!("no provider for model {model}")));
+    }
+    if let Some((p, m)) = rt.cfg.providers.resolve(&model) {
+        if let Some(a) = rt.config_for(Some(&of.workspace)).attachments.lost(&*p, &m, events.iter().flat_map(crate::attachments::of_event)) {
+            return Err(RpcError::conflict(format!("{model} does not take {}, which is attached in that session, so it would answer something else", a.name)));
+        }
     }
     let recorded = replay::figures(&events, &of.model);
     let budgets = replay::budgets(&p.budgets, &of.params.budgets, &recorded);
@@ -817,6 +831,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
             p.taken();
         }
         crate::untrusted::enter(rt, &s);
+        crate::attachments::copy(&*rt.store, &of.session_id, &id, events.iter()).map_err(|e| RpcError::internal(format!("could not copy the attached files: {e}")))?;
         s
     };
     let (put_back, left_out) = match p.tools {
@@ -911,8 +926,11 @@ async fn guardrails_try(rt: &Arc<Runtime>, client: &ClientCtx, p: GuardrailsTryP
     for e in events {
         let text = |t: &str| What::Text(mask.text(t).into_owned());
         let (at, tool, what, last) = match &e.kind {
-            EventKind::TurnStarted { text: t, .. } | EventKind::InputAdded { text: t } => match crate::agent::moment_of(e.provenance) {
-                Some(at) => (at, None, text(t), true),
+            EventKind::TurnStarted { text: t, attachments, .. } | EventKind::InputAdded { text: t, attachments } => match crate::agent::moment_of(e.provenance) {
+                Some(at) => {
+                    let files = p.session_id.as_ref().map(|id| crate::attachments::for_guardrails(&*rt.store, id, attachments)).unwrap_or_default();
+                    (at, None, text(&format!("{t}{files}")), true)
+                }
                 None => continue,
             },
             EventKind::ToolRequested { tool, input, .. } => {
@@ -1091,6 +1109,16 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
     taken(&s, &p.text)?;
+    if !p.attachments.is_empty() {
+        // Nothing is kept of what is not going to run. Both are looked at again below.
+        if let Some(turn) = p.idempotency_key.as_ref().and_then(|k| lock(&s.idempotency).get(k).cloned()) {
+            return Ok(TurnSendResult { turn_id: turn });
+        }
+        if s.at_work().await {
+            return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
+        }
+    }
+    let files = crate::attachments::admit(rt, &s, p.attachments).await?;
     let turn_id = new_id("turn");
     let cancel = tokio_util::sync::CancellationToken::new();
     // Whether one still runs is looked at again below.
@@ -1112,7 +1140,7 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
             crate::extras::deliver_event(&s, e);
         }
     }
-    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client, p.idempotency_key), cancel));
+    tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client, p.idempotency_key, files), cancel));
     Ok(TurnSendResult { turn_id })
 }
 

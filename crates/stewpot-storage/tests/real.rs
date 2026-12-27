@@ -344,7 +344,7 @@ fn a_slow_line_is_only_slow_and_a_silent_one_is_an_error() {
     let store = pg(&at);
     let log = EventLog::open(store.clone(), new_id()).unwrap();
     for n in 0..10 {
-        log.append(EventKind::InputAdded { text: n.to_string() }, EventMeta::default()).unwrap();
+        log.append(EventKind::InputAdded { text: n.to_string(), attachments: vec![] }, EventMeta::default()).unwrap();
     }
     store.put("artifacts/a/v1", &vec![7; 4 << 20]).unwrap();
     assert!(store.get("artifacts/a/v1").unwrap().unwrap() == vec![7; 4 << 20]);
@@ -353,10 +353,10 @@ fn a_slow_line_is_only_slow_and_a_silent_one_is_an_error() {
     line.delay.store(0, SeqCst);
     line.silent.store(true, SeqCst);
     let start = Instant::now();
-    let e = log.append(EventKind::InputAdded { text: "silence".into() }, EventMeta::default()).unwrap_err().to_string();
+    let e = log.append(EventKind::InputAdded { text: "silence".into(), attachments: vec![] }, EventMeta::default()).unwrap_err().to_string();
     assert!(e.contains("does not answer") && start.elapsed() < Duration::from_secs(90), "{e} after {:?}", start.elapsed());
     line.silent.store(false, SeqCst);
-    log.append(EventKind::InputAdded { text: "back".into() }, EventMeta::default()).unwrap();
+    log.append(EventKind::InputAdded { text: "back".into(), attachments: vec![] }, EventMeta::default()).unwrap();
     assert_eq!(read_events(&*store, log.session_id()).unwrap().len(), 11);
 }
 
@@ -389,7 +389,7 @@ fn a_killed_database_keeps_what_was_saved() {
         let mut failed = 0;
         for n in 0.. {
             let after = stop.load(SeqCst);
-            match log.append(EventKind::InputAdded { text: n.to_string() }, EventMeta::default()) {
+            match log.append(EventKind::InputAdded { text: n.to_string(), attachments: vec![] }, EventMeta::default()) {
                 Ok(e) => {
                     saved.push(e);
                     done.fetch_add(1, SeqCst);

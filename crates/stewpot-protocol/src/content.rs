@@ -59,6 +59,21 @@ pub enum ContentBlock {
         /// Base64 data.
         data: String,
     },
+    /// A PDF, base64-encoded.
+    Document {
+        /// Its name.
+        name: String,
+        /// Base64 data.
+        data: String,
+    },
+    /// A file that is kept with the session. It is filled in for the model that is asked, so a
+    /// provider never sees one.
+    Attached {
+        /// Which.
+        attachment: crate::Attachment,
+        /// Its number in the message, as in `[Image #1]`.
+        number: u32,
+    },
 }
 
 impl ContentBlock {

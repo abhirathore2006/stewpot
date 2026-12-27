@@ -5,10 +5,11 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use stewpot_protocol::{
-    ApprovalDecision, ApprovalRespond, ApprovalRespondParams, CapabilityDecl, Event, EventKind, Mode, ModeSet,
+    ApprovalDecision, ApprovalRespond, ApprovalRespondParams, Attachment, AttachmentInput, AttachmentRead, AttachmentReadParams, CapabilityDecl, Event, EventKind, Mode, ModeSet,
     ModeSetParams, SessionClose, SessionCreate, SessionCreateParams, SessionId, SessionInfo, SessionRef,
     SessionResume, SessionResumeParams, ToolKind, ToolRegister, ToolRegisterParams, ToolResult, ToolResultParams,
     ToolSpec, TurnInterrupt, TurnSend, TurnSendParams, TurnSendResult, TurnSteer, TurnSteerParams,
@@ -134,6 +135,11 @@ impl Client {
     }
 }
 
+/// A picture or a PDF for a message, from its content. Stewpot finds out what it is.
+pub fn attachment(name: impl Into<String>, content: &[u8]) -> AttachmentInput {
+    AttachmentInput { name: Some(name.into()), data: base64::engine::general_purpose::STANDARD.encode(content) }
+}
+
 impl Session {
     /// Wrap a session the core already described.
     pub fn new(client: Client, info: SessionInfo) -> Self {
@@ -163,14 +169,27 @@ impl Session {
     /// Start a turn (`turn/send`). `output_schema` is a JSON Schema the final
     /// answer must match (SDK-7).
     pub async fn send(&self, text: impl Into<String>, output_schema: Option<Value>) -> Result<TurnSendResult, Error> {
+        self.send_with(text, vec![], output_schema).await
+    }
+
+    /// Start a turn with pictures and PDFs, which [`attachment`] makes (ATT-1).
+    pub async fn send_with(&self, text: impl Into<String>, attachments: Vec<AttachmentInput>, output_schema: Option<Value>) -> Result<TurnSendResult, Error> {
         self.client
             .call::<TurnSend>(TurnSendParams {
                 session_id: self.id().clone(),
                 text: text.into(),
                 output_schema,
                 idempotency_key: None,
+                attachments,
             })
             .await
+    }
+
+    /// The content of a file that went with a message (`attachment/read`), and what is known of it.
+    pub async fn attachment(&self, id: impl Into<String>) -> Result<(Attachment, Vec<u8>), Error> {
+        let r = self.client.call::<AttachmentRead>(AttachmentReadParams { session_id: self.id().clone(), id: id.into() }).await?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(r.data).map_err(|_| Error::Transport("the content is not base64".into()))?;
+        Ok((r.info, bytes))
     }
 
     /// Stream this session's events from `from_seq` (1 replays everything).
@@ -185,8 +204,13 @@ impl Session {
 
     /// Queue a message for the next step boundary (`turn/steer`).
     pub async fn steer(&self, text: impl Into<String>) -> Result<(), Error> {
+        self.steer_with(text, vec![]).await
+    }
+
+    /// The same with pictures and PDFs.
+    pub async fn steer_with(&self, text: impl Into<String>, attachments: Vec<AttachmentInput>) -> Result<(), Error> {
         self.client
-            .call::<TurnSteer>(TurnSteerParams { session_id: self.id().clone(), text: text.into() })
+            .call::<TurnSteer>(TurnSteerParams { session_id: self.id().clone(), text: text.into(), attachments })
             .await
             .map(drop)
     }
@@ -207,9 +231,14 @@ impl Session {
     /// Send a message and wait for the turn to finish, folding streamed deltas
     /// into complete messages.
     pub async fn run(&self, text: impl Into<String>, output_schema: Option<Value>) -> Result<TurnOutcome, Error> {
+        self.run_with(text, vec![], output_schema).await
+    }
+
+    /// The same with pictures and PDFs, which [`attachment`] makes.
+    pub async fn run_with(&self, text: impl Into<String>, attachments: Vec<AttachmentInput>, output_schema: Option<Value>) -> Result<TurnOutcome, Error> {
         // Subscribe before sending so no event of the turn is missed.
         let mut stream = self.events(self.next_seq.load(Ordering::Relaxed)).await?;
-        let sent = self.send(text, output_schema).await?;
+        let sent = self.send_with(text, attachments, output_schema).await?;
         let mut folder = DeltaFolder::new();
         let mut events = Vec::new();
         let mut started = false;

@@ -1574,3 +1574,33 @@ async fn an_external_lead_does_not_answer_for_the_user() {
     p.send(&sid("boss"), &task(json!([{"tools": 0}]))).await;
     assert_eq!(said(&p.ended(&sid("boss"), 1).await), OFFERED.replace("message", "shared_tasks,message"));
 }
+
+/// Pictures go to an agent that says that it takes them. Another one is not given the message.
+#[tokio::test]
+async fn pictures_go_to_agents_that_take_them() {
+    let picture = json!({"name": "shot.png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg=="});
+    for sees in [true, false] {
+        let p = place(Setting { how: if sees { "sees" } else { "" }, ..Default::default() });
+        let sid = p.create(json!({})).await.unwrap();
+        let prompts = || p.wire("got").into_iter().filter(|m| m["method"] == "session/prompt").map(|m| m["params"].clone()).collect::<Vec<_>>();
+        p.call("turn/send", json!({"session_id": sid, "text": "look", "attachments": [picture]})).await.unwrap();
+        let end = p.ended(&sid, 1).await;
+        if sees {
+            let sent = prompts();
+            common::acp_schema::conforms("PromptRequest", &sent[0]);
+            assert_eq!((&sent[0]["prompt"][1]["type"], &sent[0]["prompt"][1]["mimeType"]), (&json!("image"), &json!("image/png")));
+            assert!(sent[0]["prompt"][0]["text"].as_str().unwrap().contains("[Image #1: shot.png."));
+        } else {
+            assert!(prompts().is_empty(), "nothing was sent");
+            assert_eq!(end["reason"], "error");
+            assert!(errors(&p.log(&sid)).contains("helper takes no pictures"), "{}", errors(&p.log(&sid)));
+        }
+        // The next message goes, and does not bring the picture up again.
+        p.send(&sid, "and now?").await;
+        p.ended(&sid, 2).await;
+        let last = prompts().pop().unwrap();
+        assert_eq!(last["prompt"].as_array().unwrap().len(), 1, "{last}");
+        // A first message that was refused does not take the words about its tools with it.
+        assert!(first_prompt(&p).contains("You work inside Stewpot"));
+    }
+}

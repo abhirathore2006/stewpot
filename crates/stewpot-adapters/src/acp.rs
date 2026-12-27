@@ -41,10 +41,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use stewpot_core::attachments::{of_event, told};
 use stewpot_core::{paths::normalize, ClientCtx, Engine};
 use stewpot_protocol::limits::{json_depth, Limits};
 use stewpot_protocol::{
-    ApprovalDecision, ErrorCode, Event, EventKind, McpServerSpec, Mode, ParentKind, RpcError, Scope, SessionId, SessionInfo,
+    ApprovalDecision, AttachmentInput, ErrorCode, Event, EventKind, McpServerSpec, Mode, ParentKind, RpcError, Scope, SessionId, SessionInfo,
     SessionListResult, ToolOutcome, TurnSendResult,
 };
 use stewpot_server::{FrameReader, Inbound, LineReader};
@@ -459,7 +460,7 @@ impl Conn {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": true,
-                "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
+                "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
                 "mcpCapabilities": {"http": self.cfg.allow_client_mcp_servers, "sse": false},
                 "sessionCapabilities": session,
             },
@@ -798,7 +799,8 @@ impl Conn {
     async fn prompt(self: Arc<Self>, params: &Value) -> Result<Value, AcpError> {
         let s = self.session(params)?;
         let text = prompt_text(params.get("prompt").unwrap_or(&Value::Null));
-        if text.trim().is_empty() {
+        let files = prompt_files(params.get("prompt").unwrap_or(&Value::Null));
+        if text.trim().is_empty() && files.is_empty() {
             return Err(AcpError::invalid_params("prompt has no text"));
         }
         // One prompt at a time per session: the receiver is the turn's event stream.
@@ -806,7 +808,7 @@ impl Conn {
         while rx.try_recv().is_ok() {}
         s.cancelled.store(false, Ordering::SeqCst);
         let turn: TurnSendResult =
-            common::call(&self.engine, &self.ctx, "turn/send", json!({"session_id": s.id, "text": text})).await?;
+            common::call(&self.engine, &self.ctx, "turn/send", json!({"session_id": s.id, "text": text, "attachments": files})).await?;
         let mut mapper = AcpMapper::new(&s.workspace);
         let mut last_error: Option<String> = None;
         loop {
@@ -992,8 +994,8 @@ fn permission_decision(v: &Value) -> ApprovalDecision {
 }
 
 /// The text of an ACP prompt: text blocks verbatim, embedded resources wrapped
-/// with their URI, resource links as references. Images and audio are not
-/// advertised and are skipped.
+/// with their URI, resource links as references. For pictures see
+/// [`prompt_files`]. Audio is not advertised and is skipped.
 pub fn prompt_text(prompt: &Value) -> String {
     let mut out = String::new();
     for b in prompt.as_array().into_iter().flatten() {
@@ -1019,6 +1021,21 @@ pub fn prompt_text(prompt: &Value) -> String {
         }
     }
     out
+}
+
+/// The pictures of an ACP prompt, and embedded files that are not text. What they are is for the engine
+/// to find out, and to refuse.
+pub fn prompt_files(prompt: &Value) -> Vec<AttachmentInput> {
+    let name = |v: &Value| v["uri"].as_str().and_then(|u| u.rsplit('/').next()).filter(|n| !n.is_empty()).map(String::from);
+    let one = |b: &Value| {
+        let (of, data) = match b["type"].as_str()? {
+            "image" => (b, &b["data"]),
+            "resource" => (&b["resource"], &b["resource"]["blob"]),
+            _ => return None,
+        };
+        Some(AttachmentInput { name: name(of), data: data.as_str()?.into() })
+    };
+    prompt.as_array().into_iter().flatten().filter_map(one).collect()
 }
 
 /// ACP tool kind for a Stewpot tool name.
@@ -1064,8 +1081,9 @@ impl AcpMapper {
     /// Updates for a stored event when replaying a session (`session/load`).
     pub fn map_history(&mut self, ev: &Event) -> Vec<Value> {
         match &ev.kind {
-            EventKind::TurnStarted { text, .. } => vec![Self::text_update(update::USER_MESSAGE_CHUNK, text)],
-            EventKind::InputAdded { text } => vec![Self::text_update(update::USER_MESSAGE_CHUNK, text)],
+            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } => {
+                vec![Self::text_update(update::USER_MESSAGE_CHUNK, &told(text, of_event(ev)))]
+            }
             EventKind::ModeChanged { .. } | EventKind::Error { .. } => vec![],
             _ => self.map(ev),
         }
@@ -1243,8 +1261,12 @@ mod tests {
             {"type": "text", "text": "fix it"},
             {"type": "resource", "resource": {"uri": "file:///a.rs", "text": "fn a() {}"}},
             {"type": "resource_link", "uri": "file:///b.rs", "name": "b.rs"},
-            {"type": "image", "data": "..."}
+            {"type": "image", "mimeType": "image/png", "data": "QUJD", "uri": "file:///x/shot.png"},
+            {"type": "resource", "resource": {"uri": "file:///x/plan.pdf", "blob": "REVG"}},
+            {"type": "audio", "data": "no"}
         ]);
+        let files: Vec<_> = prompt_files(&p).into_iter().map(|f| (f.name.unwrap(), f.data)).collect();
+        assert_eq!(files, [("shot.png".to_string(), "QUJD".to_string()), ("plan.pdf".into(), "REVG".into())]);
         let t = prompt_text(&p);
         assert!(t.starts_with("fix it\n<resource uri=\"file:///a.rs\">"));
         assert!(t.ends_with("[b.rs](file:///b.rs)"));

@@ -5,6 +5,7 @@
 mod agents;
 mod approvals;
 mod artifacts;
+mod attach;
 mod backup;
 mod config;
 mod connect;

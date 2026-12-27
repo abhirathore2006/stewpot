@@ -5,11 +5,12 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use stewpot_protocol::{ContentBlock, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
+use stewpot_protocol::{Attachment, ContentBlock, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
 
 use super::form::{Form, Reply};
 use super::input::Input;
 use super::text::*;
+use crate::attach::Message;
 use crate::look::{self, Look};
 use crate::run::external_call;
 
@@ -23,6 +24,7 @@ const DIFF_LINES: usize = 24;
 /// Commands typed as `/name`.
 pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "Keys and commands"),
+    ("attach", "Add a picture or a PDF: /attach shot.png"),
     ("mode", "Choose how much Stewpot may do without asking"),
     ("model", "Show the model, or change it: /model provider/name"),
     ("theme", "Choose light, dark or high contrast"),
@@ -38,8 +40,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
 /// What the program must do after a key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Send(String),
-    Steer(String),
+    Send(Message),
+    Steer(Message),
+    /// Add a file to the message in the box.
+    Attach(String),
+    /// The same for the picture in the clipboard.
+    AttachClipboard,
     Interrupt,
     Quit,
     SetMode(Mode),
@@ -52,6 +58,18 @@ pub enum Action {
     Answer { session: String, request: String, reply: Reply },
     /// A command that needs the engine: `sessions`, `status`, `tasks` or `team`.
     Command(&'static str),
+}
+
+/// A message with its files. Those that its text does not name are named after it.
+fn with_files(text: &str, files: &[Attachment]) -> String {
+    let mut out = text.to_string();
+    for (a, n) in files.iter().zip(1..) {
+        let place = format!("[{} #{n}]", if a.is_picture() { "Image" } else { "PDF" });
+        if !text.contains(&place) {
+            out.push_str(&format!("\n{} {}", place, a.describe()));
+        }
+    }
+    out.trim_start().to_string()
 }
 
 /// A key press, without the terminal library's types.
@@ -196,7 +214,7 @@ pub struct App {
     pub look: Look,
     palette: usize,
     subagents: HashMap<String, String>,
-    queued: Vec<String>,
+    queued: Vec<Message>,
     turn_started: Instant,
     turn_usage: Usage,
     total: Usage,
@@ -470,22 +488,24 @@ impl App {
                     self.note(&format!("Skipped {s}"));
                 }
             }
-            EventKind::TurnStarted { text, .. } => {
+            EventKind::TurnStarted { text, attachments, .. } => {
                 self.running = true;
                 self.turn_started = Instant::now();
                 self.turn_usage = Usage::default();
                 self.streamed.clear();
                 // Typed in the last instant of a turn, it starts this one.
-                if let Some(i) = self.queued.iter().position(|q| q == text) {
+                if let Some(i) = self.queued.iter().position(|q| q.text == *text) {
                     self.queued.remove(i);
                 }
-                self.user(text, e.provenance);
+                self.user(&with_files(text, attachments), e.provenance);
+                attachments.iter().flat_map(|a| a.notes.iter().map(|n| format!("{}: {n}", a.name))).for_each(|n| self.note(&n));
             }
-            EventKind::InputAdded { text } => {
-                if let Some(i) = self.queued.iter().position(|q| q == text) {
+            EventKind::InputAdded { text, attachments } => {
+                if let Some(i) = self.queued.iter().position(|q| q.text == *text) {
                     self.queued.remove(i);
                 }
-                self.user(text, e.provenance);
+                self.user(&with_files(text, attachments), e.provenance);
+                attachments.iter().flat_map(|a| a.notes.iter().map(|n| format!("{}: {n}", a.name))).for_each(|n| self.note(&n));
             }
             EventKind::ModelDelta { thinking: true, .. } => self.thinking = true,
             EventKind::ModelDelta { text, .. } => {
@@ -750,10 +770,10 @@ impl App {
     }
 
     /// A message for the running turn did not get through: put it back in the box.
-    pub fn unqueue(&mut self, text: &str) {
-        self.queued.retain(|q| q != text);
+    pub fn unqueue(&mut self, m: &Message) {
+        self.queued.retain(|q| q != m);
         if self.input.is_empty() {
-            self.input.set(text);
+            self.input.restore(m);
         }
     }
 
@@ -1149,7 +1169,7 @@ impl App {
             top.push(self.working(now));
         }
         for q in &self.queued {
-            top.push(vec![dim(fit(&format!("  Next: {}", clean(q)), w.saturating_sub(2)))]);
+            top.push(vec![dim(fit(&format!("  Next: {}", clean(&q.text)), w.saturating_sub(2)))]);
         }
         if !bottom.is_empty() {
             top.push(vec![]);
@@ -1266,6 +1286,11 @@ impl App {
         self.typed();
     }
 
+    /// Whether a paste goes into the message box now.
+    pub fn takes_files(&self) -> bool {
+        self.asks.is_empty() && self.questions.is_empty() && self.pick.is_none() && self.chat
+    }
+
     /// A key arrived: hold off anything it was not meant for.
     fn typed(&mut self) {
         if let Some(a) = self.asks.front_mut() {
@@ -1376,6 +1401,7 @@ impl App {
                 }));
             }
             Key::Ctrl('d') if self.input.is_empty() => return Some(Action::Quit),
+            Key::Ctrl('v') => return Some(Action::AttachClipboard),
             Key::Newline | Key::Ctrl('j') => self.input.insert("\n"),
             Key::Up | Key::Ctrl('p') => self.input.up(),
             Key::Down | Key::Ctrl('n') => self.input.down(),
@@ -1402,11 +1428,12 @@ impl App {
             self.input.insert("\n");
             return None;
         }
-        let text = self.input.take().trim().to_string();
-        if text.is_empty() {
+        let mut m = self.input.take();
+        m.text = m.text.trim().to_string();
+        if m.text.is_empty() && m.files.is_empty() {
             return None;
         }
-        if let Some(c) = text.strip_prefix('/') {
+        if let Some(c) = m.text.strip_prefix('/').filter(|_| m.files.is_empty()) {
             let (name, arg) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
             if name == "exit" {
                 return Some(Action::Quit);
@@ -1423,10 +1450,10 @@ impl App {
             }
         }
         if self.running {
-            self.queued.push(text.clone());
-            return Some(Action::Steer(text));
+            self.queued.push(m.clone());
+            return Some(Action::Steer(m));
         }
-        Some(Action::Send(text))
+        Some(Action::Send(m))
     }
 
     /// Choose one of a few looks: the one that was typed, or from a list.
@@ -1449,6 +1476,8 @@ impl App {
         match name {
             "quit" => return Some(Action::Quit),
             "output" => self.full_output(),
+            "attach" if arg.is_empty() => self.error("Which file? /attach and its path, or ctrl+v for a picture in the clipboard."),
+            "attach" => return Some(Action::Attach(arg.into())),
             "help" => {
                 let mut rows: Vec<(String, String)> = COMMANDS.iter().map(|(n, d)| (format!("/{n}"), d.to_string())).collect();
                 for (k, d) in [
@@ -1456,6 +1485,7 @@ impl App {
                     ("alt+enter", "New line (also ctrl+j, or \\ before enter)"),
                     ("shift+tab", "Change mode: plan, manual, auto"),
                     ("esc", "Stop the current turn"),
+                    ("ctrl+v", "Add the picture in the clipboard. You can also drop files here"),
                     ("up, down", "Earlier messages"),
                     ("ctrl+c", "Stop, clear the box, or leave when pressed twice"),
                 ] {

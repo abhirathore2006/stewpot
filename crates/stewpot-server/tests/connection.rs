@@ -64,10 +64,10 @@ async fn oversized_and_deep_frames_are_refused() {
         trusted(vec![Scope::ReadEvents]),
         ConnConfig::default(),
     );
-    // Bigger than the default 4 MiB limit.
+    // Bigger than the default 16 MiB limit.
     let big = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"pad":"{}"}}}}"#,
-        "a".repeat(5 << 20)
+        "a".repeat(17 << 20)
     );
     c.send_raw(&big).await;
     let r = c.recv().await.unwrap();

@@ -163,7 +163,8 @@ These parts are not looked at:
 - **What a command does.** It works with the real values. Only its output is masked.
 - **Hooks** on this computer get a call as the agent made it.
 - **What an external agent does by itself.** It reads files as they are and may send them where it can reach.
-- **Images** and other files that are not text.
+- **Pictures** that you [attach](attachments.md), and other files that are not text. The session says so at the first picture. The text of a
+  PDF is looked at, and one with hidden values is only kept and sent as masked text. An administrator can forbid both.
 - **Descriptions of tools** that an MCP server gives.
 - **Sessions from before.** Their logs stay as they are, or their chain of hashes would break, and clients see what is in them. What
   is sent to a model from them is masked. `stewpot masking try --session` shows what they hold.

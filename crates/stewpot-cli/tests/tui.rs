@@ -652,3 +652,38 @@ fn a_theme_is_kept() {
     let row = (0..40).find(|r| s.screen().contents_between(*r, 0, *r, 60).contains("+ let total")).unwrap();
     assert_eq!(s.screen().cell(row, 6).unwrap().bgcolor(), vt100::Color::Idx(189));
 }
+
+/// One pixel.
+fn png() -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABc3UBGAAAAABJRU5ErkJggg==").unwrap()
+}
+
+/// What a terminal sends for a dropped file becomes a file. A path among other words stays text.
+/// Nothing here presses ctrl+v: that would read the clipboard of whoever runs the tests.
+#[test]
+fn a_dropped_file_is_attached() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[attachments.models]\n\"fake/*\" = [\"image\"]\n").unwrap();
+    let shot = dir.path().join("my shot.png");
+    std::fs::write(&shot, png()).unwrap();
+    let path = shot.display().to_string().replace(' ', "\\ ");
+    let mut t = start_in(dir, json!({"steps": [{"text": "a dot"}]}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press(&format!("\x1b[200~{path}\x1b[201~"));
+    t.wait("[Image #1]");
+    t.press("\x7f\x7f");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!t.text().contains("[Image"), "it goes as a whole:\n{}", t.text());
+    t.press("what is this? ");
+    t.press(&format!("\x1b[200~{path}\x1b[201~"));
+    t.wait("what is this? [Image #1]");
+    t.press("\r");
+    let end = t.wait("a dot");
+    assert!(end.contains("❯ what is this? [Image #1]"), "{end}");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    let log = std::fs::read_dir(t.dir.path().join("data/sessions")).unwrap().next().unwrap().unwrap().path().join("events.jsonl");
+    assert!(std::fs::read_to_string(log).unwrap().contains("\"name\":\"my shot.png\""));
+}

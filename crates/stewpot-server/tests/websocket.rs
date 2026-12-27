@@ -283,7 +283,7 @@ async fn ws_oversized_message_does_not_crash_server() {
         .await
         .unwrap();
     // Far above the WebSocket message limit: the connection is dropped...
-    let _ = ws.send(Message::Text("a".repeat(6 << 20))).await;
+    let _ = ws.send(Message::Text("a".repeat(18 << 20))).await;
     loop {
         match ws.next().await {
             None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,

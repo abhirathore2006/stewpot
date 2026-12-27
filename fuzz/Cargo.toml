@@ -12,6 +12,7 @@ libfuzzer-sys = "0.4"
 serde_json = "1"
 stewpot-core = { path = "../crates/stewpot-core" }
 stewpot-mcp = { path = "../crates/stewpot-mcp" }
+stewpot-media = { path = "../crates/stewpot-media" }
 stewpot-policy = { path = "../crates/stewpot-policy" }
 stewpot-protocol = { path = "../crates/stewpot-protocol" }
 stewpot-providers = { path = "../crates/stewpot-providers" }
@@ -65,3 +66,8 @@ path = "fuzz_targets/frontmatter.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "media"
+path = "fuzz_targets/media.rs"
+test = false
+doc = false

@@ -711,6 +711,23 @@ pub(crate) async fn text(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
     }
 }
 
+/// The guardrails for a message with its files: they see what the files are, and the text of PDFs.
+/// Nothing can be cut out of a file, so if a part of that would be hidden, the message is refused.
+pub(crate) async fn message(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, at: GuardMoment, said: String, files: &[stewpot_protocol::Attachment]) -> Checked {
+    let more = if s.cfg.guardrails.is_empty() { String::new() } else { crate::attachments::for_guardrails(&*s.store, &s.id, files) };
+    let c = text(rt, s, meta, cancel, at, None, format!("{said}{more}"), true).await;
+    if more.is_empty() || c.refused.is_some() {
+        return c;
+    }
+    match c.text.strip_suffix(&more) {
+        Some(t) => Checked { changed: t != said, text: t.into(), refused: None },
+        None => {
+            let why = "a part of an attached file would have to be hidden, and nothing can be cut out of a file";
+            Checked { text: format!("{WITHHELD}for the message refused it, because {why}.]"), changed: true, refused: Some(format!("A guardrail refused it, because {why}.")) }
+        }
+    }
+}
+
 /// The guardrails for what a model wrote, in place. What costs something looks only at the final
 /// answer. Returns why that is refused; on the way to it, a refused text is withheld and the work
 /// goes on. `on_the_way`: more follows, although no call says so.

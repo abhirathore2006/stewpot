@@ -50,7 +50,7 @@ pub trait MemoryStore: Send + Sync {
 #[async_trait]
 pub trait ContextStrategy: Send + Sync {
     /// Estimated token count of a context.
-    fn estimate_tokens(&self, system: &str, messages: &[Message]) -> u64;
+    fn estimate_tokens(&self, system: &str, messages: &[Message], pdfs: bool) -> u64;
     /// True when the context should be compacted.
     fn should_compact(&self, estimated: u64, window: u64) -> bool;
 }

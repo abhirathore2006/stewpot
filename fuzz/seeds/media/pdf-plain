@@ -1,0 +1,34 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /X 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 79  >>
+stream
+BT /F1 12 Tf 72 720 Td (Hello) Tj 0 -14 Td [(a) -400 (b)] TJ <0001> Tj ET /X Do
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type0 /ToUnicode 7 0 R /Encoding /Identity-H >>
+endobj
+6 0 obj
+<< /Length 20 /Subtype /Form >>
+stream
+BT (in a form) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 84  >>
+stream
+1 beginbfchar <0001> <0048> endbfchar 1 beginbfrange <0010> <0012> <0061> endbfrange
+endstream
+endobj
+trailer
+<< /Root 1 0 R >>
+%%EOF

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, SessionInfo};
 use tokio::sync::mpsc;
 
+use crate::attach::{self, Message, Reader};
 use crate::remote::LINK;
 use crate::run::{open_turn, Follow};
 use crate::setup::Backend;
@@ -30,6 +31,9 @@ pub struct Start {
     pub rx: mpsc::UnboundedReceiver<Notification>,
     pub session: SessionInfo,
     pub prompt: Option<String>,
+    /// Files for the prompt, or for the first message.
+    pub files: Vec<stewpot_protocol::AttachmentInput>,
+    pub reader: Reader,
     /// Leave after the first turn.
     pub once: bool,
     pub approve_all: bool,
@@ -167,7 +171,8 @@ struct Ui {
     /// The turn to leave after, when running one prompt.
     turn: Option<Follow>,
     /// A message that may or may not have arrived, with its key: sent again, it does not run twice.
-    unsure: Option<(String, String)>,
+    unsure: Option<(Message, String)>,
+    reader: Reader,
     output_schema: Option<Value>,
     data_dir: std::path::PathBuf,
     exit: Option<ExitCode>,
@@ -182,16 +187,17 @@ impl Ui {
         &self.app.info.session
     }
 
-    async fn send(&mut self, text: String) {
-        let mut p = json!({"session_id": self.session(), "text": text});
+    async fn send(&mut self, m: Message) {
+        let mut p = json!({"session_id": self.session()});
+        m.clone().into_params(&mut p);
         if let Some(s) = &self.output_schema {
             p["output_schema"] = s.clone();
         }
         if self.backend.remote().is_some() {
-            let again = self.unsure.take().filter(|(t, _)| *t == text);
+            let again = self.unsure.take().filter(|(t, _)| *t == m);
             let key = again.map_or_else(|| uuid::Uuid::now_v7().to_string(), |(_, k)| k);
             p["idempotency_key"] = json!(key);
-            self.unsure = Some((text.clone(), key));
+            self.unsure = Some((m.clone(), key));
         }
         match self.call("turn/send", p).await {
             Ok(t) => {
@@ -205,10 +211,36 @@ impl Ui {
                     self.exit = Some(ExitCode::from(1));
                 } else {
                     // Nothing typed is lost.
-                    self.app.input.set(&text);
+                    self.app.input.restore(&m);
                 }
             }
         }
+    }
+
+    /// Add files to the box, or say why not. Returns whether all were added.
+    fn attach(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        match self.reader.read_all(paths) {
+            Ok(all) => all.into_iter().for_each(|f| self.app.input.attach(f)),
+            Err(e) => {
+                self.app.error(&e.to_string());
+                return false;
+            }
+        }
+        true
+    }
+
+    fn paste(&mut self, s: &str) -> Option<Action> {
+        if self.app.takes_files() {
+            // Some terminals send this for a picture, which they cannot paste themselves.
+            if s.is_empty() {
+                return Some(Action::AttachClipboard);
+            }
+            if attach::dropped(s, dirs::home_dir().as_deref()).is_some_and(|paths| self.attach(&paths)) {
+                return None;
+            }
+        }
+        self.app.paste(s);
+        None
     }
 
     async fn answer(&mut self, method: &str, params: Value) -> Result<()> {
@@ -225,8 +257,19 @@ impl Ui {
                 self.send(t).await;
                 Ok(())
             }
+            Action::Attach(path) => {
+                let there = attach::dropped(&path, dirs::home_dir().as_deref());
+                self.attach(&there.unwrap_or_else(|| vec![path.into()]));
+                Ok(())
+            }
+            Action::AttachClipboard => self.reader.clipboard().await.map(|f| match f {
+                Some(f) => self.app.input.attach(f),
+                None => self.app.note("There is no picture in the clipboard."),
+            }),
             Action::Steer(t) => {
-                let r = self.call("turn/steer", json!({"session_id": id, "text": t})).await;
+                let mut p = json!({"session_id": id});
+                t.clone().into_params(&mut p);
+                let r = self.call("turn/steer", p).await;
                 if r.is_err() {
                     self.app.unqueue(&t);
                 }
@@ -417,7 +460,7 @@ impl Ui {
         if let EventKind::TurnStarted { idempotency_key: Some(k), .. } = &e.kind {
             // It did arrive.
             if let Some((text, _)) = self.unsure.take_if(|(_, key)| key == k) {
-                if self.app.input.text() == text {
+                if self.app.input.text().trim_end() == text.text {
                     self.app.input.take();
                 }
             }
@@ -439,7 +482,7 @@ impl Ui {
 
 /// Run the interface until the user leaves, or the single turn is over.
 pub async fn run(start: Start) -> Result<ExitCode> {
-    let Start { backend, mut rx, session, prompt, once, approve_all, output_schema, resumed, data_dir } = start;
+    let Start { backend, mut rx, session, prompt, files, reader, once, approve_all, output_schema, resumed, data_dir } = start;
     let raw = Raw::on()?;
     let light = light_background();
     let look = crate::look::Look::load(&data_dir);
@@ -453,7 +496,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
     let mut wait = backend.first_events();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, output_schema, data_dir, exit: None };
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
@@ -472,8 +515,9 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             ui.notification(n).await;
         }
     }
-    if let Some(p) = prompt {
-        ui.send(p).await;
+    match prompt {
+        Some(text) => ui.send(Message { text, files }).await,
+        None => files.into_iter().for_each(|f| ui.app.input.attach(f)),
     }
 
     let (tx, mut keys) = mpsc::unbounded_channel();
@@ -516,10 +560,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                 let Some(k) = k else { break ExitCode::from(1) };
                 let action = match k {
                     TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(k).and_then(|k| ui.app.key(k, Instant::now())),
-                    TermEvent::Paste(s) => {
-                        ui.app.paste(&s);
-                        None
-                    }
+                    TermEvent::Paste(s) => ui.paste(&s),
                     _ => None,
                 };
                 if let Some(a) = action {
@@ -540,7 +581,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     if stopped {
                         ui.app.delivered(false);
                         if let Some((text, _)) = ui.unsure.as_ref().filter(|_| ui.app.input.is_empty()) {
-                            ui.app.input.set(text);
+                            ui.app.input.restore(text);
                         }
                         ui.app.error("Stopped waiting for an answer. What you asked for may still have arrived.");
                     }

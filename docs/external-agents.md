@@ -348,5 +348,6 @@ the count in the header `stewpot-depth`, which only another Stewpot understands.
   them in the task.
 - Its session cannot be forked, run again or measured, and its model cannot be changed: that would make it act once more. Going
   back restores files only.
-- Pictures and its own questions (ACP elicitation) are not passed on.
+- [Pictures](attachments.md) go to agents that say that they take them, and the text of PDFs to all. Its own questions (ACP elicitation) are
+  not passed on.
 - ACP version 2 is a preview and is not used.

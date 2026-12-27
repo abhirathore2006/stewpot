@@ -17,7 +17,8 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_bytes: 4 * 1024 * 1024, max_depth: 64 }
+        // Room for the files of one message (10 MB) in base64.
+        Limits { max_bytes: 16 * 1024 * 1024, max_depth: 64 }
     }
 }
 

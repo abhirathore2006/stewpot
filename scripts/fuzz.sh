@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 secs="${1:-30}"; shift || true
-targets=("$@"); [ $# -gt 0 ] || targets=(shell protocol sse proxy mcp paths frontmatter)
+targets=("$@"); [ $# -gt 0 ] || targets=(shell protocol sse proxy mcp paths frontmatter media)
 host="$(rustc -vV | sed -n 's/^host: //p')"
 out="${FUZZ_OUT:-$PWD/fuzz}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/fuzz/target}/fuzz"

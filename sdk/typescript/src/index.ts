@@ -28,6 +28,7 @@ export { LinkConnection, type LinkOptions } from "./link.js";
 export { RpcConnection, type Connection } from "./rpc.js";
 export {
   Session,
+  attachment,
   type ClientToolDefinition,
   type RunOptions,
   type SendOptions,

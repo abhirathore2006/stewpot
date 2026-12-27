@@ -588,6 +588,22 @@ Rules decide which calls may run (POL). Guardrails look at the content: what goe
 |GRD-4 |The administrator's guardrails MUST hold for every session, and nobody below may loosen them. A project MAY only add stricter ones. |
 |GRD-5 |Every decision of a guardrail MUST be in the log with its name. A command MUST try guardrails on a text or a past session without running anything. |
 
+## Pictures and PDFs in a request
+What the user adds to a message, by paste, drop or path.
+|ID |Requirement |
+|ATT-1 |A user MUST be able to add pictures and PDFs to a message in the terminal, on the command line, in the web app and through the SDKs, to see what is added, and to take it out again. |
+|ATT-2 |The engine MUST check number, bytes, pixels and pages, whatever the client did. The type MUST be decided by the content. SVG and HTML MUST NOT count as pictures. |
+|ATT-3 |Data hidden in a picture, such as the place it was taken, MUST be removed before it is stored or sent. |
+|ATT-4 |Reading a PDF MUST be bounded in time and memory, and MUST NOT run anything in it. |
+|ATT-5 |A path MUST be read by the client the user sits at, under the rules that close files to reading, and the user MUST see that a pasted path becomes a file. A model MUST NOT be able to attach one. |
+|ATT-6 |A model MUST get a file as it is when it takes that, and the text of a PDF otherwise. What it does not take in any form MUST be refused before anything is sent, naming the model. Nothing may be left out silently. |
+|ATT-7 |The content MUST be kept with the session and covered by its chain of hashes. Resuming, forks, replays, backups and deletion MUST cover it. Only who may read the session may read it, and no client may show it as a page. |
+|ATT-8 |An external agent MUST be given pictures when it says that it takes them. Otherwise the message MUST be refused with the reason. |
+|ATT-9 |An attached document MUST count as untrusted content before a model sees it. Pictures MUST count when the user or the administrator says so. |
+|ATT-10 |Masking and guardrails MUST look at the text of PDFs. That masking cannot look into pictures MUST be said. |
+|ATT-11 |The administrator MUST be able to forbid pictures, PDFs or both, for every session. |
+|ATT-12 |Files MUST count in token estimates. When a conversation is summed up or has too many, the model MUST be told which it does not see any more. |
+
 ## Project checks
 What a project has to find its own mistakes: format, types, lint, tests.
 |ID |Requirement |

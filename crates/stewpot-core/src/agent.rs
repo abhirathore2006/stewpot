@@ -110,7 +110,7 @@ pub fn recover(s: &Session, cut: Cut) {
                 lock(&s.seen_messages).insert(message_id.clone());
                 unread.push((crate::extras::as_input(from, text), e.provenance));
             }
-            EventKind::InputAdded { text } => {
+            EventKind::InputAdded { text, .. } => {
                 // A guardrail may have changed it on the way.
                 let changed = |from: &Provenance| crate::guardrails::has_mark(text) && *from == e.provenance;
                 if let Some(i) = unread.iter().position(|(u, _)| u == text).or_else(|| unread.iter().position(|(_, from)| changed(from))) {
@@ -371,17 +371,19 @@ pub struct TurnOrigin {
     pub key: Option<String>,
     /// The text is the first of the user's in the inbox, and leaves it once it is in the log.
     pub queued: bool,
+    /// Files that go with the text.
+    pub attachments: Vec<stewpot_protocol::Attachment>,
 }
 
 impl TurnOrigin {
     /// A turn the user sent through a client.
-    pub fn client(c: &crate::engine::ClientCtx, key: Option<String>) -> Self {
-        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None, key, queued: false }
+    pub fn client(c: &crate::engine::ClientCtx, key: Option<String>, attachments: Vec<stewpot_protocol::Attachment>) -> Self {
+        TurnOrigin { provenance: Provenance::User, client: Some(c.client_id.clone()), cause: None, key, queued: false, attachments }
     }
 
     /// A turn no client sent.
     pub fn caused(provenance: Provenance, cause: String) -> Self {
-        TurnOrigin { provenance, client: None, cause: Some(cause), key: None, queued: false }
+        TurnOrigin { provenance, client: None, cause: Some(cause), key: None, queued: false, attachments: vec![] }
     }
 }
 
@@ -409,13 +411,13 @@ pub async fn run_turn(
     // Hooks may refuse the prompt, which then never reaches the model.
     let refused = match start_hooks(&rt, &s, &tmeta, &cancel).await {
         Some(why) => Err(why),
-        None => prompt_hooks(&rt, &s, &tmeta, &cancel, &text, from.provenance).await,
+        None => prompt_hooks(&rt, &s, &tmeta, &cancel, (&text, &from.attachments), from.provenance).await,
     };
     // Then the guardrails, for what does not come from Stewpot itself.
     let original = text.clone();
     let (text, refused) = match refused {
         Ok(said) if from.provenance != Provenance::System => {
-            let c = guardrails::text(&rt, &s, &tmeta, &cancel, GuardMoment::Request, None, text, true).await;
+            let c = guardrails::message(&rt, &s, &tmeta, &cancel, GuardMoment::Request, text, &from.attachments).await;
             (c.text, c.refused.map_or(Ok(said), Err))
         }
         other => (text, other),
@@ -423,9 +425,9 @@ pub async fn run_turn(
     let said = match refused {
         Ok(said) => said,
         Err(why) => {
-            begun(&s, &tmeta, (text, &original), output_schema, from.key, from.provenance, from.queued);
+            begun(&s, &tmeta, (text, &original), output_schema, from.key, from.provenance, from.queued, from.attachments);
             // An event is refused together with the instruction for it.
-            s.take_input(|i| i.event, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, tmeta.clone().with_provenance(i.from)).is_some());
+            s.take_input(|i| i.event, |i| s.emit(EventKind::InputAdded { text: i.text.clone(), attachments: i.attachments.clone() }, tmeta.clone().with_provenance(i.from)).is_some());
             // A hook that refuses the harness's own turns would refuse the next one too.
             let own = from.provenance == Provenance::System;
             finish(&rt, &s, &tmeta, "rejected", Some(why), None, !own);
@@ -433,7 +435,8 @@ pub async fn run_turn(
         }
     };
 
-    if let Some(data) = begun(&s, &tmeta, (text, &original), output_schema.clone(), from.key, from.provenance, from.queued) {
+    crate::attachments::mark(&s, &from.attachments);
+    if let Some(data) = begun(&s, &tmeta, (text, &original), output_schema.clone(), from.key, from.provenance, from.queued, from.attachments) {
         s.queue(data, Provenance::Tool, None);
     }
     // Only the service continues turns: one that a person ran and stopped stays stopped.
@@ -536,8 +539,9 @@ pub async fn run_turn(
             }
         }
         let mut ctx = assemble(&events);
+        let pdfs = rt.chain_for(&model_spec, &[]).is_some_and(|c| c.with_files(crate::attachments::Files::of(&s)).takes_pdfs());
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
-            && estimate_tokens(&ctx.system, &ctx.messages) > COMPACT_AT
+            && estimate_tokens(&ctx.system, &ctx.messages, pdfs) > COMPACT_AT
             && compact(&rt, &s, &tmeta, &model_spec, &events, &cancel).await {
                 // What hooks add after it belongs in this request.
                 read_inbox(&rt, &s, &tmeta, &cancel).await;
@@ -557,6 +561,7 @@ pub async fn run_turn(
             );
             break 'turn ("error", Some(format!("No model provider is configured for {model_spec}.")), None);
         };
+        let chain = chain.with_files(crate::attachments::Files::of(&s));
         let mut req = ModelRequest {
             model: String::new(),
             system: ctx.system,
@@ -847,10 +852,16 @@ async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
 
 /// Hooks for a prompt. Returns what they add to it, or why it is refused. The shared ones see only
 /// what a user or a client wrote.
-async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, from: Provenance) -> Result<Vec<String>, String> {
-    let prompt = (from == Provenance::User && !hooks::is_subagent(s)).then(|| json!({"prompt": text}));
+async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, (text, files): (&str, &[stewpot_protocol::Attachment]), from: Provenance) -> Result<Vec<String>, String> {
+    let with = |mut v: Value| {
+        if !files.is_empty() {
+            v["attachments"] = files.iter().map(|a| json!({"name": a.name, "media_type": a.media_type, "size": a.size})).collect();
+        }
+        v
+    };
+    let prompt = (from == Provenance::User && !hooks::is_subagent(s)).then(|| with(json!({"prompt": text})));
     let moment = Moment {
-        own: Some(("user_prompt", json!({"event": "user_prompt", "session_id": s.id, "prompt": text}), None)),
+        own: Some(("user_prompt", with(json!({"event": "user_prompt", "session_id": s.id, "prompt": text})), None)),
         shared: prompt.clone().map(|p| ("UserPromptSubmit", p)),
         portable: prompt,
         ..Default::default()
@@ -921,8 +932,9 @@ async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta
 
 /// `original` is the text before a guardrail changed it, as it waits in the inbox.
 /// Returns the text of the project that its words are about.
-fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) -> Option<String> {
-    let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key }, meta.clone().with_provenance(from)).is_some();
+#[allow(clippy::too_many_arguments)]
+fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool, attachments: Vec<stewpot_protocol::Attachment>) -> Option<String> {
+    let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key, attachments }, meta.clone().with_provenance(from)).is_some();
     let mut data = None;
     if queued && logged {
         let taken = std::cell::Cell::new(false);
@@ -953,8 +965,8 @@ async fn guard_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
     let next = |i: &crate::session::Input| !i.guarded && moment_of(i.from).is_some();
     loop {
         // Only this turn takes input away, so the first one stays the first.
-        let Some((text, from)) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| (i.text.clone(), i.from)) else { return };
-        let c = guardrails::text(rt, s, meta, cancel, moment_of(from).unwrap_or(GuardMoment::Request), None, text, true).await;
+        let Some((text, from, files)) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| (i.text.clone(), i.from, i.attachments.clone())) else { return };
+        let c = guardrails::message(rt, s, meta, cancel, moment_of(from).unwrap_or(GuardMoment::Request), text, &files).await;
         if let (Some(why), Provenance::User) = (&c.refused, from) {
             let one = std::cell::Cell::new(false);
             s.take_input(|i| next(i) && !one.replace(true), |_| true);
@@ -985,8 +997,8 @@ async fn hook_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
     let next = |i: &crate::session::Input| i.from == Provenance::User && !i.vetted;
     loop {
         // Only this turn takes input away, so the first one stays the first.
-        let Some(text) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| i.text.clone()) else { return };
-        match prompt_hooks(rt, s, meta, cancel, &text, Provenance::User).await {
+        let Some((text, files)) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| (i.text.clone(), i.attachments.clone())) else { return };
+        match prompt_hooks(rt, s, meta, cancel, (&text, &files), Provenance::User).await {
             Ok(said) => {
                 if let Some(i) = lock(&s.inbox).iter_mut().find(|i| next(i)) {
                     i.vetted = true;
@@ -1013,8 +1025,12 @@ async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
     // What came in since then waits for the next step.
     let ready = |i: &crate::session::Input| (!checked || i.vetted || i.from != Provenance::User) && (!guarded || i.guarded || moment_of(i.from).is_none());
     let mut about = vec![];
+    // Marked before anything of it is written. A file that comes right now waits as well.
+    let files: Vec<_> = lock(&s.inbox).iter().filter(|i| ready(i)).flat_map(|i| i.attachments.clone()).collect();
+    crate::attachments::mark(s, &files);
+    let ready = |i: &crate::session::Input| ready(i) && i.attachments.iter().all(|a| files.contains(a));
     s.take_input(ready, |i| {
-        let logged = s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some();
+        let logged = s.emit(EventKind::InputAdded { text: i.text.clone(), attachments: i.attachments.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some();
         about.extend(i.data.clone().filter(|_| logged));
         logged
     });
@@ -1024,7 +1040,7 @@ async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
     // What the user's words are about comes right after them, and past the guardrails as well.
     about.into_iter().for_each(|d| s.queue(d, Provenance::Tool, None));
     guard_input(rt, s, meta, cancel).await;
-    s.take_input(ready, |i| i.data.is_none() && s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
+    s.take_input(ready, |i| i.data.is_none() && s.emit(EventKind::InputAdded { text: i.text.clone(), attachments: i.attachments.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
 }
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
@@ -1139,9 +1155,11 @@ async fn compact(
         }
     }
     let ctx = assemble(events);
-    let before = estimate_tokens(&ctx.system, &ctx.messages);
     let compaction_model = s.cfg.compaction_model.clone().unwrap_or_else(|| model.to_string());
     let Some(chain) = rt.chain_for(&compaction_model, &[]) else { return false };
+    // The one that sums up sees the files. Afterwards only those are shown that the agent has not seen yet.
+    let chain = chain.with_files(crate::attachments::Files::of(s));
+    let before = estimate_tokens(&ctx.system, &ctx.messages, chain.takes_pdfs());
     let mut messages = ctx.messages.clone();
     messages.push(stewpot_protocol::Message::user_text(format!("{}{wishes}",
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
@@ -1171,6 +1189,13 @@ async fn compact(
         for r in reqs {
             summary.push_str(&format!("- {r}\n"));
         }
+    }
+    let unread = crate::context::unread_files(&ctx.messages);
+    let shown = |a: &stewpot_protocol::Attachment| unread.iter().any(|b| matches!(b, ContentBlock::Attached { attachment, .. } if attachment == a));
+    let mut gone: Vec<&str> = events.iter().flat_map(crate::attachments::of_event).filter(|a| !shown(a)).map(|a| a.name.as_str()).collect();
+    gone.dedup();
+    if !gone.is_empty() {
+        summary.push_str(&format!("\nThese attached files are not shown to you any more; ask the user to attach one again if you need it: {}\n", gone.join(", ")));
     }
     let mut changed: Vec<String> = events
         .iter()

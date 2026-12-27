@@ -371,3 +371,51 @@ fn signs_say_what_colours_say() {
     let s = Theme { color: true, truecolor: true, ..look(ColorVision::Default) }.paint(&added);
     assert_eq!(s, "\x1b[38;2;242;242;242;48;2;22;56;31mx\x1b[0m");
 }
+
+fn picture() -> stewpot_protocol::AttachmentInput {
+    stewpot_protocol::AttachmentInput { name: Some("shot.png".into()), data: "iVBO".into() }
+}
+
+#[test]
+fn files_go_with_the_message_and_come_back_when_it_was_not_sent() {
+    let mut a = app();
+    assert_eq!(a.key(Key::Ctrl('v'), Instant::now()), Some(Action::AttachClipboard));
+    type_in(&mut a, "/attach my shot.png");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Attach("my shot.png".into())));
+    type_in(&mut a, "/attach");
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    assert!(done(&mut a).contains("Which file?"));
+
+    a.input.attach(picture());
+    assert!(live(&a).contains("[Image #1]"), "{}", live(&a));
+    let Some(Action::Send(m)) = a.key(Key::Enter, Instant::now()) else { panic!("a file goes without words too") };
+    assert_eq!((m.text.as_str(), m.files.len()), ("[Image #1]", 1));
+
+    // While it works they wait with the message, and are there again when it is taken back.
+    feed(&mut a, "", json!({"type": "turn.started", "text": "go"}));
+    type_in(&mut a, "see ");
+    a.input.attach(picture());
+    let Some(Action::Steer(m)) = a.key(Key::Enter, Instant::now()) else { panic!() };
+    assert!(live(&a).contains("Next: see [Image #1]"), "{}", live(&a));
+    a.unqueue(&m);
+    assert!(!live(&a).contains("Next:"));
+    assert_eq!(a.input.take(), m);
+}
+
+#[test]
+fn what_went_with_a_message_is_shown() {
+    let mut a = app();
+    let file = |name: &str, kind: &str| json!({"id": "h", "name": name, "media_type": kind, "size": 2048, "notes": ["Only its\u{1b}[2J text is sent."]});
+    feed(&mut a, "", json!({"type": "turn.started", "text": "see [Image #1]", "attachments": [file("shot.png", "image/png"), file("plan.pdf", "application/pdf")]}));
+    let shown = done(&mut a);
+    assert!(shown.contains("see [Image #1]\n") && shown.contains("[PDF #2] plan.pdf") && !shown.contains("[Image #1] shot.png"), "{shown}");
+    assert!(shown.contains("plan.pdf: Only its") && !shown.contains('\u{1b}'), "{shown}");
+}
+
+#[test]
+fn a_file_is_only_added_where_a_message_is_written() {
+    let mut a = app();
+    assert!(a.takes_files());
+    a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
+    assert!(!a.takes_files(), "a question is open");
+}

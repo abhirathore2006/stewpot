@@ -240,7 +240,7 @@ mod tests {
         let id = sid();
         {
             let log = EventLog::open(store.clone(), id.clone()).unwrap();
-            log.append(EventKind::TurnStarted { text: "a".into(), output_schema: None, idempotency_key: None }, EventMeta::turn("t")).unwrap();
+            log.append(EventKind::TurnStarted { text: "a".into(), output_schema: None, idempotency_key: None, attachments: vec![] }, EventMeta::turn("t")).unwrap();
             log.append(EventKind::ModelDelta { text: "x".into(), thinking: false }, EventMeta::default()).unwrap();
             log.append(EventKind::SessionClosed {}, EventMeta::default()).unwrap();
             assert_eq!(log.last_seq(), 2);
@@ -281,7 +281,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn Store> = Arc::new(FileStore::new(dir.path()));
         let id = sid();
-        let paid = EventKind::TurnStarted { text: "pay $5".into(), output_schema: None, idempotency_key: None };
+        let paid = EventKind::TurnStarted { text: "pay $5".into(), output_schema: None, idempotency_key: None, attachments: vec![] };
         EventLog::open(store.clone(), id.clone()).unwrap().append(paid, EventMeta::default()).unwrap();
         let p = dir.path().join("sessions").join(&id.0).join("events.jsonl");
         let text = std::fs::read_to_string(&p).unwrap().replace("pay $5", "pay $500");
@@ -314,7 +314,7 @@ mod tests {
         let id = sid();
         let log = EventLog::open(store.clone(), id.clone()).unwrap();
         for text in ["one", "two"] {
-            log.append(EventKind::InputAdded { text: text.into() }, EventMeta::default()).unwrap();
+            log.append(EventKind::InputAdded { text: text.into(), attachments: vec![] }, EventMeta::default()).unwrap();
         }
         let lines = store.read_log(&id).unwrap();
         assert!(verify(&lines).is_ok());

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+stewpot-media.workspace = true
 stewpot-policy.workspace = true
 stewpot-protocol.workspace = true
 anyhow.workspace = true

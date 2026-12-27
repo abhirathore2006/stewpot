@@ -322,6 +322,10 @@ impl App {
                 Ok(_) => Reply::file(JS, include_bytes!("../web/code.js")),
                 Err(e) => Reply::failed(&e),
             },
+            ("GET", "/attach.js") => match self.device(r) {
+                Ok(_) => Reply::file(JS, include_bytes!("../web/attach.js")),
+                Err(e) => Reply::failed(&e),
+            },
             ("GET", "/auth/devices") => match self.device(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {
                 Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
                 Err(e) => Reply::failed(&e),

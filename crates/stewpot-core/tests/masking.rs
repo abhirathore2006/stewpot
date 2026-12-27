@@ -365,7 +365,7 @@ async fn an_old_session_goes_on_without_sending_what_it_holds() {
     let client = ClientCtx { client_id: "c_test".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
     let mut h = H { engine: Engine::new(cfg).unwrap(), client, rx, dir, model, server: Arc::default(), told: Arc::default() };
     h.call("session/resume", json!({"session_id": id})).await.unwrap();
-    h.call("events/subscribe", json!({"session_id": id, "from_seq": 6})).await.unwrap();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": 7})).await.unwrap();
     h.turn(&id, "go on", vec![]).await;
     assert!(h.sent().contains("remember [REDACTED github-token]") && !h.sent().contains(&t));
     let r = h.call("masking/try", json!({"session_id": id})).await.unwrap();

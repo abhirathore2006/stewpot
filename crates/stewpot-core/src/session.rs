@@ -160,6 +160,8 @@ pub struct Live {
     pub hook_stop: Option<String>,
     /// Where untrusted content in the context came from (SEC-5). Only ever grows; see `untrusted`.
     pub untrusted: Vec<stewpot_protocol::UntrustedSource>,
+    /// The user was told that masking cannot look into pictures.
+    pub(crate) told_of_pictures: bool,
     /// The words about to be sent to a remote agent are all the user's own.
     pub(crate) typed: bool,
 }
@@ -260,6 +262,9 @@ pub struct Input {
     /// follows them as data, and does not go when they are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) data: Option<String>,
+    /// Files that go with it (ATT-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attachments: Vec<stewpot_protocol::Attachment>,
 }
 
 impl Input {
@@ -500,27 +505,32 @@ impl Session {
 
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
-        self.enqueue(text, from, client, false, false, None);
+        self.enqueue(text, from, client, false, false, None, vec![]);
     }
 
     /// Add input that is of use to the running turn. It starts none by itself when that one ends first.
     pub(crate) fn queue_passing(&self, text: String, from: Provenance) {
-        self.enqueue(text, from, None, false, true, None);
+        self.enqueue(text, from, None, false, true, None, vec![]);
     }
 
     /// Add an event for the turn that is about to start.
     pub(crate) fn queue_event(&self, text: String, from: Provenance) {
-        self.enqueue(text, from, None, true, false, None);
+        self.enqueue(text, from, None, true, false, None, vec![]);
     }
 
     /// Add words of the user, and the text of the project they are about.
     pub(crate) fn queue_about(&self, text: String, data: String, client: String) {
         let data = self.clean(&data);
-        self.enqueue(text, Provenance::User, Some(client), false, false, Some(data));
+        self.enqueue(text, Provenance::User, Some(client), false, false, Some(data), vec![]);
+    }
+
+    /// Add words of the user, and the files that go with them.
+    pub(crate) fn queue_with(&self, text: String, attachments: Vec<stewpot_protocol::Attachment>, client: String) {
+        self.enqueue(text, Provenance::User, Some(client), false, false, None, attachments);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool, data: Option<String>) {
+    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool, data: Option<String>, attachments: Vec<stewpot_protocol::Attachment>) {
         // Here and not when it is logged: after a crash the two are compared. Messages were counted
         // when they were received.
         text = match event || from == Provenance::OtherSession {
@@ -528,7 +538,7 @@ impl Session {
             false => self.clean(&text),
         };
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false, passing, data });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false, passing, data, attachments });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -564,7 +574,7 @@ impl Session {
         let mut inbox = lock(&self.inbox);
         for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession && !i.event) {
             let seen = events.iter().find(|e| {
-                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text || e.provenance == i.from && crate::guardrails::has_mark(text))
+                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text, .. } | EventKind::TurnStarted { text, .. } if *text == i.text || e.provenance == i.from && crate::guardrails::has_mark(text))
             });
             match seen {
                 Some(e) => _ = read.insert(e.seq),
@@ -572,7 +582,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false, passing: false, data: None }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false, passing: false, data: None, attachments: vec![] }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }
@@ -1056,6 +1066,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             time: None,
             loaded: Default::default(),
             fresh: Some(resumed),
+            told_of_pictures: false,
             typed: false,
             hook_stop: None,
             untrusted: vec![],
@@ -1141,6 +1152,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         if again {
             session.emit(
                 EventKind::InputAdded {
+                    attachments: vec![],
                     text: "[Stewpot: the copy of the project this session worked in was removed since it last ran, because it held \
                            nothing that was not brought back, or because somebody discarded it. You are in a new copy of the \
                            project as it is now; look at files again before you rely on what you remember of them.]"
@@ -1153,6 +1165,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if scratch_lost {
         session.emit(
             EventKind::InputAdded {
+                attachments: vec![],
                 text: "[Stewpot: this session's scratchpad was deleted since it last ran. Its notes file was restored from \
                        the last finished turn, if there was one; other scratch files are gone.]"
                     .into(),

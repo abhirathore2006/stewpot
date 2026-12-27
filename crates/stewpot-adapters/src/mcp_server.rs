@@ -919,8 +919,8 @@ impl McpServer {
 /// One entry of a session for a reader, or none for what only Stewpot needs.
 fn entry(e: &Event) -> Option<Value> {
     let (what, text) = match &e.kind {
-        EventKind::TurnStarted { text, .. } => ("asked", text.clone()),
-        EventKind::InputAdded { text } => ("added", text.clone()),
+        EventKind::TurnStarted { text, .. } => ("asked", stewpot_core::attachments::told(text, stewpot_core::attachments::of_event(e))),
+        EventKind::InputAdded { text, .. } => ("added", stewpot_core::attachments::told(text, stewpot_core::attachments::of_event(e))),
         EventKind::ModelMessage { message, .. } => ("said", message.text()),
         EventKind::ToolRequested { tool, input, .. } => ("tool", format!("{tool} {input}")),
         EventKind::ToolFinished { tool, outcome, output, .. } => ("tool_result", format!("{tool} ({}): {output}", snake(outcome).as_str().unwrap_or_default())),

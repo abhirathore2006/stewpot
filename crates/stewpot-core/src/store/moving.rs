@@ -296,7 +296,7 @@ mod tests {
         let id = crate::ids::new_session_id();
         let log = EventLog::open(s.clone(), id.clone()).unwrap();
         for n in 0..events {
-            log.append(EventKind::InputAdded { text: format!("héllo {n}") }, EventMeta::default()).unwrap();
+            log.append(EventKind::InputAdded { text: format!("héllo {n}"), attachments: vec![] }, EventMeta::default()).unwrap();
         }
         s.put(&format!("sessions/{}/meta.json", id.0), b"{}").unwrap();
         s.put(&format!("sessions/{}/checkpoints/c/0.bin", id.0), &[0, 159]).unwrap();

@@ -171,7 +171,7 @@ fn said(events: &[Event]) -> Vec<(Provenance, String)> {
     events
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text } => Some((e.provenance, text.clone())),
+            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } => Some((e.provenance, text.clone())),
             _ => None,
         })
         .collect()

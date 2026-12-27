@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{
-    DeltaSink, ModelEntry, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta,
+    DeltaSink, ModelEntry, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, StreamDelta, Takes,
 };
 use stewpot_protocol::{ContentBlock, Message, Role, StopReason, Usage};
 
@@ -147,6 +147,11 @@ fn block_to_wire(b: &ContentBlock) -> Option<Value> {
         ContentBlock::Image { media_type, data } => {
             json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
         }
+        ContentBlock::Document { name, data } => {
+            json!({"type": "document", "title": name, "source": {"type": "base64", "media_type": "application/pdf", "data": data}})
+        }
+        // It was filled in before, or there was no session to fill it in from.
+        ContentBlock::Attached { attachment, .. } => json!({"type": "text", "text": format!("[{} is not shown]", attachment.name)}),
     })
 }
 
@@ -395,6 +400,12 @@ impl StreamState {
 
 #[async_trait]
 impl ModelProvider for AnthropicProvider {
+    fn takes(&self, model: &str) -> Takes {
+        // Every model that the API still has. Others behind the same API are not known.
+        let claude = model.starts_with("claude-");
+        Takes { pictures: claude, pdfs: claude }
+    }
+
     fn id(&self) -> &str {
         "anthropic"
     }
@@ -461,6 +472,14 @@ mod tests {
             temperature: Some(0.5),
             thinking_budget: None,
         }
+    }
+
+    #[test]
+    fn a_pdf_is_a_document() {
+        let mut r = req("claude-sonnet-4-5");
+        r.messages = vec![Message { role: Role::User, content: vec![ContentBlock::Document { name: "a.pdf".into(), data: "AA".into() }, ContentBlock::text("x")] }];
+        let sent = build_body(&r)["messages"][0]["content"][0].clone();
+        assert_eq!(sent, json!({"type": "document", "title": "a.pdf", "source": {"type": "base64", "media_type": "application/pdf", "data": "AA"}}));
     }
 
     #[test]

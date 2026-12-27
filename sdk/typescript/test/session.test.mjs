@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PROTOCOL_VERSION, Stewpot, StewpotError, foldMessages } from "../dist/index.js";
+import { PROTOCOL_VERSION, Stewpot, StewpotError, attachment, foldMessages } from "../dist/index.js";
 import { FakeCore, FakeRpcError, collect, replayCore } from "../dist/testing.js";
 import { SID, ev, sessionInfo, until } from "./helpers.mjs";
 
@@ -189,12 +189,16 @@ test("interrupt, steer, setMode and close send the right calls", async () => {
   const s = await client.session.create();
   await s.interrupt();
   await s.steer("focus on tests");
+  await s.steer("see", { attachments: [attachment("a.png", new Uint8Array([1, 2, 255]))] });
   const info = await s.setMode("plan");
   assert.equal(info.mode, "plan");
   assert.equal(s.info.mode, "plan");
   await s.close();
   assert.deepEqual(c.calls("turn/interrupt"), [{ session_id: SID }]);
-  assert.deepEqual(c.calls("turn/steer"), [{ session_id: SID, text: "focus on tests" }]);
+  assert.deepEqual(c.calls("turn/steer"), [
+    { session_id: SID, text: "focus on tests" },
+    { session_id: SID, text: "see", attachments: [{ name: "a.png", data: "AQL/" }] },
+  ]);
   assert.deepEqual(c.calls("session/close"), [{ session_id: SID }]);
   await client.close();
 });

@@ -273,7 +273,7 @@ stewpot web revoke tok_…                     # or --all; open pages stop withi
 ```
 
 See what your agents do and what they cost, create, pause and resume them, set their daily limits, answer their requests,
-follow and write to a session, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
+follow and write to a session, also with [pictures and PDFs](docs/attachments.md), and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
 an [own copy](docs/copies.md) of the folder, [go back](docs/rewind.md) to before a change, or [run again](docs/replay.md) with another
 model. When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
 unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
@@ -561,6 +561,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP, sign-in) and shared-instance broker |
 | `crates/stewpot-net` | Guard for requests to addresses that others can choose |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
+| `crates/stewpot-media` | Types and hidden data of pictures, and the text of PDFs, from content that nobody trusts |
 | `crates/stewpot-storage` | State in Postgres, large things in S3-compatible services |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
 | `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, AG-UI (HTTP) and MCP adapters over the public engine API, and the client sides of ACP and A2A |
@@ -575,6 +576,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
 | `docs/untrusted-content.md` | What changes once an agent has read a web page, an issue or other untrusted content |
 | `docs/review.md` | Everything a session changed, comments on it for the agent, and commits |
+| `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
 | `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |

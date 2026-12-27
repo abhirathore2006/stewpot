@@ -12,6 +12,7 @@ pub mod agent_plugins;
 pub mod agents;
 mod approvals;
 pub mod artifacts;
+pub mod attachments;
 pub mod backup;
 pub mod shared_tasks;
 pub mod checkpoint;

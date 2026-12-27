@@ -2,7 +2,10 @@
 
 use unicode_width::UnicodeWidthChar;
 
+use stewpot_protocol::AttachmentInput;
+
 use super::view::Key;
+use crate::attach::{word, Message};
 
 #[derive(Clone, Default)]
 pub struct Input {
@@ -12,6 +15,8 @@ pub struct Input {
     history: Vec<String>,
     /// Place in the history while browsing, and what was being typed before.
     browsing: Option<(usize, String)>,
+    /// Files, each with what stands for it in the text. Only those are sent that still stand there.
+    files: Vec<(String, AttachmentInput)>,
 }
 
 impl Input {
@@ -25,15 +30,53 @@ impl Input {
         self.text = s.into();
         self.at = s.len();
     }
-    /// Empty the box and return what was in it.
-    pub fn take(&mut self) -> String {
+    /// Empty the box and return what was in it. The files are in the order of the text, and numbered so.
+    pub fn take(&mut self) -> Message {
         self.at = 0;
         self.browsing = None;
-        let t = std::mem::take(&mut self.text);
-        if !t.trim().is_empty() && self.history.last() != Some(&t) {
-            self.history.push(t.clone());
+        let mut text = std::mem::take(&mut self.text);
+        let mut files: Vec<_> = std::mem::take(&mut self.files).into_iter().filter_map(|(p, f)| Some((text.find(&p)?, p, f))).collect();
+        files.sort_by_key(|f| f.0);
+        // Without the files: they are not there any more when it is used again.
+        let plain = files.iter().fold(text.clone(), |t, (_, p, _)| t.replace(p, "")).trim().to_string();
+        if !plain.is_empty() && self.history.last() != Some(&plain) {
+            self.history.push(plain);
         }
-        t
+        // From the last to the first, so that the places stay right.
+        for (i, (at, old, f)) in files.iter().enumerate().rev() {
+            text.replace_range(*at..at + old.len(), &format!("[{} #{}]", word(f), i + 1));
+        }
+        Message { text, files: files.into_iter().map(|f| f.2).collect() }
+    }
+    /// Put a message back that was not sent.
+    pub fn restore(&mut self, m: &Message) {
+        self.files.clear();
+        self.set(&m.text);
+        for (i, f) in m.files.iter().enumerate() {
+            let place = format!("[{} #{}]", word(f), i + 1);
+            if !self.text.contains(&place) {
+                self.text.push_str(&format!("{}{place}", if self.text.is_empty() { "" } else { " " }));
+            }
+            self.files.push((place, f.clone()));
+        }
+        self.at = self.text.len();
+    }
+    /// Add a file where the cursor is.
+    pub fn attach(&mut self, f: AttachmentInput) {
+        // A number is not used again: its place could still be in the text, or in the draft
+        // that is kept while the history is looked at.
+        if self.browsing.is_none() && !self.files.iter().any(|(p, _)| self.text.contains(p.as_str())) {
+            self.files.clear();
+        }
+        let place = format!("[{} #{}]", word(&f), self.files.len() + 1);
+        let before = self.text[..self.at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        self.insert(&format!("{}{place} ", if before { " " } else { "" }));
+        self.files.push((place, f));
+    }
+    /// What stands for a file and ends, or begins, at the cursor.
+    fn file_here(&self, ends: bool) -> Option<usize> {
+        let mut places = self.files.iter().map(|(p, _)| p);
+        places.find(|p| if ends { self.text[..self.at].ends_with(p.as_str()) } else { self.text[self.at..].starts_with(p.as_str()) }).map(String::len)
     }
     pub fn insert(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
@@ -82,15 +125,18 @@ impl Input {
         }
     }
     pub fn backspace(&mut self) {
-        self.cut(self.prev(), self.at);
+        // A file goes as a whole.
+        self.cut(self.file_here(true).map_or(self.prev(), |n| self.at - n), self.at);
     }
     pub fn delete(&mut self) {
-        if let Some(c) = self.text[self.at..].chars().next() {
+        if let Some(n) = self.file_here(false) {
+            self.cut(self.at, self.at + n);
+        } else if let Some(c) = self.text[self.at..].chars().next() {
             self.cut(self.at, self.at + c.len_utf8());
         }
     }
     pub fn delete_word(&mut self) {
-        self.cut(self.word_left(), self.at);
+        self.cut(self.file_here(true).map_or(self.word_left(), |n| self.at - n), self.at);
     }
     pub fn delete_to_start(&mut self) {
         self.cut(self.line_start(), self.at);
@@ -204,6 +250,44 @@ mod tests {
         i.up();
         i.delete();
         assert_eq!(i.text(), "rld\n");
+    }
+
+    fn file(name: &str) -> AttachmentInput {
+        AttachmentInput { name: Some(name.into()), data: if name.ends_with("pdf") { "JVBERi0x" } else { "iVBO" }.into() }
+    }
+
+    #[test]
+    fn files_stand_in_the_text_and_go_with_it() {
+        let mut i = Input::default();
+        i.insert("see");
+        i.attach(file("a.png"));
+        i.attach(file("b.pdf"));
+        i.attach(file("c.png"));
+        assert_eq!(i.text(), "see [Image #1] [PDF #2] [Image #3] ");
+        // The first is taken out as a whole, and the others move up.
+        i.home();
+        i.right(true);
+        i.right(false);
+        i.delete();
+        i.insert("now");
+        let m = i.take();
+        assert_eq!(m.text, "see now [PDF #1] [Image #2] ");
+        assert_eq!(m.files, [file("b.pdf"), file("c.png")]);
+        assert!(i.is_empty() && i.take().files.is_empty());
+        // What comes back from the history has no file, and does not claim one.
+        i.up();
+        assert!(!i.text().contains('#'), "{}", i.text());
+        // A message that was not sent is there again, with its files.
+        i.restore(&m);
+        i.backspace();
+        i.backspace();
+        assert_eq!(i.text(), "see now [PDF #1] ");
+        assert_eq!(i.take().files, [file("b.pdf")]);
+        i.restore(&Message { text: "from the command line".into(), files: vec![file("a.png")] });
+        assert_eq!(i.text(), "from the command line [Image #1]");
+        i.delete_word();
+        assert_eq!(i.text(), "from the command line ");
+        assert!(i.take().files.is_empty());
     }
 
     #[test]

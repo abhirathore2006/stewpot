@@ -396,6 +396,74 @@ class ArtifactVersion(_ArtifactVersionOptional):
     session_id: SessionId
 
 
+class _AttachmentOptional(TypedDict, total=False):
+    #: Height of a picture, in pixels.
+    height: Optional[int]
+
+    #: What the user should know, such as that a part of the text could not be read.
+    notes: List[str]
+
+    #: Pages of a PDF.
+    pages: Optional[int]
+
+    #: SHA-256 of the text of a PDF, which is kept next to it. It is `id` itself when only the masked text is kept.
+    text: Optional[str]
+
+    #: Bytes of that text.
+    text_size: Optional[int]
+
+    #: Width of a picture, in pixels.
+    width: Optional[int]
+
+
+class Attachment(_AttachmentOptional):
+    """A file that went with a message. The content is kept with the session; `attachment/read` has it."""
+
+    #: SHA-256 of the content that is kept, in hex.
+    id: str
+
+    #: Its name.
+    name: str
+
+    #: What the content is: `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `application/pdf`.
+    media_type: str
+
+    #: Bytes.
+    size: int
+
+
+class _AttachmentInputOptional(TypedDict, total=False):
+    #: A name to show, such as `shot.png`. Not a path.
+    name: Optional[str]
+
+
+class AttachmentInput(_AttachmentInputOptional):
+    """A file that a client sends with a message. What it is, the server finds out from its content."""
+
+    #: The content: PNG, JPEG, GIF, WebP or PDF, in base64.
+    data: str
+
+
+class AttachmentReadParams(TypedDict):
+    """`attachment/read` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: `id` of the attachment.
+    id: str
+
+
+class AttachmentReadResult(TypedDict):
+    """`attachment/read` result."""
+
+    #: The file, as in the event of its message.
+    info: Attachment
+
+    #: Its content, in base64.
+    data: str
+
+
 class Budgets(TypedDict, total=False):
     """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
 
@@ -697,6 +765,32 @@ class ContentBlockImage(TypedDict):
     data: str
 
 
+class ContentBlockDocument(TypedDict):
+    """A PDF, base64-encoded."""
+
+    type: Literal["document"]
+
+    #: Its name.
+    name: str
+
+    #: Base64 data.
+    data: str
+
+
+class ContentBlockAttached(TypedDict):
+    """A file that is kept with the session. It is filled in for the model that is asked, so a
+    provider never sees one.
+    """
+
+    type: Literal["attached"]
+
+    #: Which.
+    attachment: Attachment
+
+    #: Its number in the message, as in `[Image #1]`.
+    number: int
+
+
 # One block of a message.
 ContentBlock = Union[
     "ContentBlockText",
@@ -704,6 +798,8 @@ ContentBlock = Union[
     "ContentBlockToolResult",
     "ContentBlockThinking",
     "ContentBlockImage",
+    "ContentBlockDocument",
+    "ContentBlockAttached",
 ]
 
 
@@ -1053,6 +1149,9 @@ class EventSessionStarted(EventBase, _EventSessionStartedOptional):
 
 
 class _EventTurnStartedOptional(TypedDict, total=False):
+    #: Pictures and PDFs that go with it (ATT-1).
+    attachments: List[Attachment]
+
     #: The key the client sent the turn with, so that it is recognised if it is sent again,
     #: also after a restart (PROTO-12).
     idempotency_key: Optional[str]
@@ -1070,7 +1169,12 @@ class EventTurnStarted(EventBase, _EventTurnStartedOptional):
     text: str
 
 
-class EventInputAdded(EventBase):
+class _EventInputAddedOptional(TypedDict, total=False):
+    #: Pictures and PDFs that go with it (ATT-1).
+    attachments: List[Attachment]
+
+
+class EventInputAdded(EventBase, _EventInputAddedOptional):
     """Input added to a running turn at a step boundary: a steer message, a
     delivered message, a task completion or a fired timer.
     """
@@ -4692,6 +4796,9 @@ class ToolSpec(_ToolSpecOptional):
 
 
 class _TurnSendParamsOptional(TypedDict, total=False):
+    #: Pictures and PDFs that go with it (ATT-1).
+    attachments: List[AttachmentInput]
+
     #: Idempotency key (PROTO-12).
     idempotency_key: Optional[str]
 
@@ -4716,7 +4823,12 @@ class TurnSendResult(TypedDict):
     turn_id: str
 
 
-class TurnSteerParams(TypedDict):
+class _TurnSteerParamsOptional(TypedDict, total=False):
+    #: Pictures and PDFs that go with it (ATT-1).
+    attachments: List[AttachmentInput]
+
+
+class TurnSteerParams(_TurnSteerParamsOptional):
     """`turn/steer` parameters (PROTO-6)."""
 
     #: Session.
@@ -4764,6 +4876,7 @@ UntrustedKind = Literal[
     "session",  # Another session that had read untrusted content.
     "schedule",  # A schedule that was set up by a session that had read untrusted content.
     "agent",  # All that an external agent says and reports.
+    "attachment",  # A PDF, or with a setting a picture, that the user attached to a message.
 ]
 
 
@@ -4977,6 +5090,7 @@ METHODS: Dict[str, MethodSpec] = {
     "artifact/publish": MethodSpec("ArtifactPublishParams", "ArtifactInfo", "manage_config"),
     "artifact/read": MethodSpec("ArtifactReadParams", "ArtifactReadResult", "read_events"),
     "artifact/unpublish": MethodSpec("ArtifactRef", "ArtifactInfo", "manage_config"),
+    "attachment/read": MethodSpec("AttachmentReadParams", "AttachmentReadResult", "read_events"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
@@ -5156,6 +5270,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["artifact/unpublish"], params: ArtifactRef
     ) -> ArtifactInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["attachment/read"], params: AttachmentReadParams
+    ) -> AttachmentReadResult: ...
 
     @overload
     async def request(
