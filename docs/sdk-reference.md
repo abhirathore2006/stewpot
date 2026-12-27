@@ -1288,8 +1288,8 @@ console.log(tools.map((t) => `${t.name}: ${t.capabilities.effect}`));
 ```
 
 ```python
-for tool in (await session.tools.list())["tools"]:
-    print(tool["name"], tool["capabilities"]["effect"])
+for t in (await session.tools.list())["tools"]:
+    print(t["name"], t["capabilities"]["effect"])
 ```
 
 ```rust,ignore

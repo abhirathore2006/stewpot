@@ -10,10 +10,10 @@ code and its tests on 27 December 2026.
 
 | Area | Built | Built, not tested | Partial | Missing |
 | --- | ---: | ---: | ---: | ---: |
-| [Design principles](#design-principles) | 9 | 0 | 2 | 0 |
+| [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 11 | 0 | 1 | 0 |
 | [Session identity](#session-identity) | 10 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 11 | 0 | 7 | 1 |
+| [SDKs](#sdks) | 14 | 0 | 5 | 1 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
@@ -49,7 +49,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 473** | **337** | **16** | **87** | **33** |
+| **All 474** | **341** | **16** | **84** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -98,7 +98,7 @@ What each asks for: [requirements.md](requirements.md#design-principles).
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | P-1 | Built | `rust-in-process::initialize_reports_version_and_all_scopes` |
-| P-2 | Partial | One schema gives the types and both SDKs: `schema::document_has_every_method_and_event`, `py-generated::test_matches_schema`. Reference documentation is not generated from it |
+| P-2 | Built | One schema gives the types and functions of the three SDKs and [their reference](sdk-reference.md): `schema::document_has_every_method_and_event`, `py-generated::test_matches_schema`, `sdk-reference::every_group_has_an_example_in_each_language`; CI also runs `cargo xtask sdk --check` |
 | P-3 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside`, `longrun::state_lives_in_the_configured_store` |
 | P-4 | Built | `engine::resume_in_a_new_engine_keeps_context`, `engine::a_fork_starts_from_an_earlier_event` |
 | P-5 | Built | `engine::manual_mode_asks_and_runs_on_approval` |
@@ -153,11 +153,11 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| SDK-1 | Built | `py-generated::test_matches_schema`; CI also runs `cargo xtask sdk --check` for both languages |
+| SDK-1 | Built | `py-generated::test_matches_schema`; CI also runs `cargo xtask sdk --check` for the three languages |
 | SDK-2 | Partial | Sessions, agents, schedules and approvals go through the protocol: `remote::signs_in_with_a_code_and_works_there_until_revoked`. Commands for MCP, hooks, plugins, credentials, trust, storage and telemetry work on local files |
 | SDK-3 | Built | `rust-transports::connect_ws_sends_the_token_and_speaks_json_rpc`, `rust-in-process::initialize_reports_version_and_all_scopes`, `ts-integration::a scripted turn runs end to end against the real core`, `py-integration::test_scripted_turn_end_to_end` |
 | SDK-4 | Built | `engine::client_side_tools_round_trip`, `ts-session::client-side tools register and answer tool.requested with tool/result`, `py-session::test_client_side_tools` |
-| SDK-5 | Partial | Approval handlers and tools: `py-session::test_approval_handler`. No hooks or policy callbacks from an SDK |
+| SDK-5 | Built | Hooks, asked before a tool call and told after it: `engine::a_client_hook_decides_before_a_call`, `engine::a_client_hook_is_only_ever_stricter`, `engine::a_client_hook_that_does_not_answer_refuses`, `engine::a_client_hook_holds_for_subagents`, `engine::a_client_hook_does_not_see_what_is_masked`, `engine::client_hooks_have_limits`; in each language: `ts-hooks::functions of a program decide before calls and are told after them`, `py-hooks::test_functions_of_a_program_decide_before_calls_and_are_told_after_them`, `sdk-hooks::functions_of_a_program_decide_before_calls_and_are_told_after_them`. Approvals: `py-session::test_approval_handler`. A hook before each call is the policy callback; there is none that replaces the policy |
 | SDK-6 | Built | `rust-framing::run_folds_deltas_and_waits_for_turn_finished`, `ts-fold::deltas fold into the partial text and complete at model.message`, `py-fold::test_deltas_fold_and_complete` |
 | SDK-7 | Built | `engine::output_schema_is_enforced_with_retry` |
 | SDK-8 | Missing |  |
@@ -166,12 +166,13 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
 | SDK-12 | Partial | All three work, from source only: `ts-integration::a scripted turn runs end to end against the real core`. The packages are built and tried from outside the repository (`scripts/packages.sh`), but none is published to npm, PyPI or crates.io |
 | SDK-13 | Built | `rust-in-process::missing_scope_is_forbidden`, `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract` |
-| SDK-14 | Partial | Each SDK has tests of its own that cover much the same: `ts-reconnect::an approval is answered over a new connection, and no event is lost`, `py-reconnect::test_an_approval_is_answered_over_a_new_connection`. There is no shared suite |
+| SDK-14 | Built | The same scenarios, from one file, against the engine with a scripted model: `ts-conformance::the scenarios use every function`, `py-conformance::test_scenarios`, `sdk-conformance::the_shared_scenarios_pass`. Hooks and what is worked out from events have a shared file each: `ts-activity::events come to the same as in the other SDKs`, `py-activity::test_events_come_to_the_same_as_in_the_other_sdks`, `rust-activity::events_come_to_the_same_as_in_the_other_sdks`. Lost connections are tested in each language by itself |
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | SDK-16 | Partial | `config/get` and `config/explain` show the session's own: `config::sdk_sessions_load_nothing_by_default`. `mcp/list` shows all servers of the same owner, also to a client limited to one session |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
 | SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
+| SDK-20 | Built | A test fails when the protocol gets a method without a function: `ts-conformance::every method has a function`, `py-conformance::test_every_method_has_a_function`, `sdk-conformance::every_method_has_a_function`. What the web app reckons from events comes out the same: `web-logic::the SDKs work out the same from events as this app`. [What is closed](sdks.md#what-the-apps-can-do-and-the-sdks-cannot) is written by hand |
 
 ## Tools
 
@@ -277,7 +278,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | --- | --- | --- |
 | HOOK-1 | Partial | `ecosystem::prompts_start_and_stop`, `ecosystem::subagents_have_their_own_events`, `longrun::a_notification_hook_runs_with_the_shared_fields`. None for task updates and received messages |
 | HOOK-2 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_changed_input_is_checked_again` |
-| HOOK-3 | Partial | Commands only: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No HTTP, SDK, WASM or Rust hooks |
+| HOOK-3 | Partial | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. No HTTP, WASM or built-in Rust hooks |
 | HOOK-4 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` |
 | HOOK-5 | Built, not tested | Each run is logged: `ecosystem::plugins_install_load_and_stay_governed`. No test for the order |
 | HOOK-6 | Missing | Hook input and output are described in [hooks-and-plugins.md](hooks-and-plugins.md), not in the protocol schema |
@@ -608,7 +609,7 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | --- | --- | --- |
 | WEB-1 | Built | `web-logic::a turn is what was asked, the steps and the answer`, `web-logic::sessions that wait come first, then projects, with subagents below their session`, `web::the_browser_may_call_all_that_the_app_calls`. The pages themselves were tried by hand and by script, not in CI |
 | WEB-2 | Built | `web-logic::spans have the times of the log, and no made-up ones`, `engine::a_session_says_what_it_is_about_and_when_the_model_was_asked`, `engine::an_older_log_without_model_calls_is_read`. How long a guardrail took is not in the log |
-| WEB-3 | Built | `web::a_page_of_the_app_saves_the_trace_of_a_session`, `otlp::a_stored_session_becomes_a_trace_without_content` |
+| WEB-3 | Built | `web::a_page_of_the_app_saves_the_trace_of_a_session`, `web::a_client_gets_the_trace_of_its_own_session`, `otlp::a_stored_session_becomes_a_trace_without_content` |
 | WEB-4 | Built | `web::no_script_of_the_app_makes_markup_from_text`, `web-code::text of a model becomes text, and what cannot be seen gets a mark` |
 | WEB-5 | Built, not tested | Buttons are hidden without the scope. The service refuses the call in any case: `authz::token_matrix` |
 | WEB-6 | Built | `web-logic::what is said becomes text in the box, after a yes, and is never sent`, `web::only_the_apps_own_page_may_use_the_microphone`. Never tried with a real microphone |
@@ -788,7 +789,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#access-and-con
 | CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. A change is shown before it is allowed: `engine::an_edit_is_shown_as_it_will_be_written`, `masking::a_change_that_is_shown_before_it_is_made_keeps_values_hidden`, `web-code::who is asked sees what the service compared, and answers for that`, `web-code::text of a model becomes text, and what cannot be seen gets a mark`. The other pages were only tried by hand, and budgets of single sessions are missing |
 | CLD-45 | Partial | `remote::a_lost_link_loses_and_repeats_nothing`, `tui::works_on_another_computer_through_a_restart`. No copying of files, plugins or backups |
 | CLD-46 | Partial | `cli::a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked`, `web::revoking_a_device_ends_its_open_connection_and_leaves_the_others`. No passkeys |
-| CLD-8 | Built | `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `ts-reconnect::a killed service asks again, and the turn goes on to its end`, `py-reconnect::test_a_killed_service_asks_again_and_the_turn_goes_on`. Not in the Rust SDK |
+| CLD-8 | Built | `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `ts-reconnect::a killed service asks again, and the turn goes on to its end`, `py-reconnect::test_a_killed_service_asks_again_and_the_turn_goes_on`, `sdk-link::a_killed_service_asks_again_and_the_turn_goes_on_to_its_end` |
 | CLD-19 | Built | `remote::a_restarted_service_goes_on_with_the_turn_and_its_question`, `longrun::late_input_is_answered_once_after_a_restart` |
 | CLD-20 | Built | `mcp-sign-in::signs_in_uses_the_token_and_signs_out`, `tui::signs_in_to_an_mcp_server` |
 | CLD-7 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value`. A real command in a real sandbox was tried by hand on macOS, never on Linux |
@@ -978,6 +979,17 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | rust-framing | [crates/stewpot/tests/framing.rs](../crates/stewpot/tests/framing.rs) |
 | rust-in-process | [crates/stewpot/tests/in_process.rs](../crates/stewpot/tests/in_process.rs) |
 | rust-transports | [crates/stewpot/tests/transports.rs](../crates/stewpot/tests/transports.rs) |
+| sdk-conformance | [crates/stewpot-cli/tests/sdk_conformance.rs](../crates/stewpot-cli/tests/sdk_conformance.rs) |
+| sdk-hooks | [crates/stewpot-cli/tests/sdk_hooks.rs](../crates/stewpot-cli/tests/sdk_hooks.rs) |
+| sdk-link | [crates/stewpot-cli/tests/sdk_link.rs](../crates/stewpot-cli/tests/sdk_link.rs) |
+| sdk-reference | [xtask/src/sdk/reference.rs](../xtask/src/sdk/reference.rs) |
+| rust-activity | [crates/stewpot/src/activity.rs](../crates/stewpot/src/activity.rs) |
+| ts-conformance | [sdk/typescript/test/conformance.test.mjs](../sdk/typescript/test/conformance.test.mjs) |
+| ts-hooks | [sdk/typescript/test/hooks.test.mjs](../sdk/typescript/test/hooks.test.mjs) |
+| ts-activity | [sdk/typescript/test/activity.test.mjs](../sdk/typescript/test/activity.test.mjs) |
+| py-conformance | [sdk/python/tests/test_conformance.py](../sdk/python/tests/test_conformance.py) |
+| py-hooks | [sdk/python/tests/test_hooks.py](../sdk/python/tests/test_hooks.py) |
+| py-activity | [sdk/python/tests/test_activity.py](../sdk/python/tests/test_activity.py) |
 | ts-fold | [sdk/typescript/test/fold.test.mjs](../sdk/typescript/test/fold.test.mjs) |
 | ts-integration | [sdk/typescript/test/integration.test.mjs](../sdk/typescript/test/integration.test.mjs) |
 | ts-reconnect | [sdk/typescript/test/reconnect.test.mjs](../sdk/typescript/test/reconnect.test.mjs) |

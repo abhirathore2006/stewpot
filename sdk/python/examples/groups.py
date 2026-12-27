@@ -11,7 +11,7 @@ import os
 import sys
 from typing import Awaitable, Callable
 
-from stewpot import Stewpot, StewpotError, attachment
+from stewpot import Stewpot, StewpotError, attachment, fold_activity, tool
 
 PDF = (b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
        b"3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n"
@@ -34,8 +34,41 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
         shown = await session.approvals.preview(request["request_id"])
         return {"decision": "allow_once" if await ask(shown["diff"]) else "reject", "seen": shown["state"]}
 
+    # -- a tool of yours
+    @tool(
+        name="app.price",
+        description="Price of a kilo of fruit",
+        input_schema={"type": "object", "properties": {"fruit": {"type": "string"}}, "required": ["fruit"]},
+        capabilities={"effect": "read_only"},
+    )
+    async def price(input, call):
+        return {"fruit": input["fruit"], "euros": 3}
+
+    await session.register_tool(price)
+
+    # -- a hook of yours
+    def before(call):
+        command = call["input"].get("command", "")
+        if "rm -r" in command:
+            return {"decision": "reject", "reason": "delete files one by one"}
+        if command.startswith("git push"):
+            return {"decision": "ask", "reason": "this leaves the computer"}
+        return None
+
+    def after(call):
+        print(call["tool"], call["outcome"])
+
+    await session.add_hook("careful", tools=["core.shell", "app.*"], before=before, after=after)
     # --
     await session.run("Change the greeting, and keep what you learned")
+    # -- activity
+    activity = fold_activity((await session.read_events())["events"])
+    for c in activity.calls:
+        print(f"{c.tool}: {c.state} after {c.ms} ms, {c.decided and c.decided['source']}")
+    for m in activity.model_calls:
+        print(m.model, m.usage["output_tokens"], m.usage.get("cost_usd"))
+    for w in activity.waiting:
+        print("waits for you:", w.text)
     # -- files
     found = await session.files.find("notes")
     file = await session.files.read(path=found["paths"][0])
@@ -74,8 +107,8 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     notes = await session.scratch.read("notes.md")
     print(notes["content"])
     # -- tools
-    for tool in (await session.tools.list())["tools"]:
-        print(tool["name"], tool["capabilities"]["effect"])
+    for t in (await session.tools.list())["tools"]:
+        print(t["name"], t["capabilities"]["effect"])
     # -- policy
     why = await session.policy.explain(tool="core.read", input={"path": ".env"})
     print(why["decision"], why["reason"])

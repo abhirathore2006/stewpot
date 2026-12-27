@@ -11,6 +11,9 @@ Stewpot follows formats that other agents use, so that what you wrote for them w
 One rule holds for all of them: **a hook can refuse, have you asked, or add context. It can never allow.** The deny
 list, the mode, the reviewer and your own approval decide as if the hook had said nothing.
 
+A program that uses an SDK can have [its own functions asked](sdks.md#hooks-of-yours) before the calls of a session. They keep to the
+same rule.
+
 ## Hooks
 
 ### Use a project's Claude Code or Codex hooks

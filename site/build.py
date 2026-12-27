@@ -44,6 +44,8 @@ PAGES = [
     ]),
     ("Connect", [
         ("sdks.md", "SDKs", "# SDKs"),
+        ("sdks-in-detail.md", "SDKs in detail", "docs/sdks.md"),
+        ("sdk-reference.md", "SDK reference", "docs/sdk-reference.md"),
         ("mcp.md", "MCP servers", "docs/mcp.md"),
         ("external-agents.md", "External agents", "docs/external-agents.md"),
         ("mcp-server.md", "Stewpot as an MCP server", "docs/mcp-server.md"),

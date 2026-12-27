@@ -5,7 +5,7 @@
 
 use serde_json::json;
 use stewpot::protocol::*;
-use stewpot::{args, attachment, ApprovalAnswer, Client, Error};
+use stewpot::{args, attachment, fold_activity, ApprovalAnswer, Client, ClientHook, ClientTool, Error, HookAnswer};
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 9 Tf (plums) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF";
 
@@ -36,8 +36,32 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
             }
         })
         .await?;
+    // -- a tool of yours
+    let input = json!({"type": "object", "properties": {"fruit": {"type": "string"}}, "required": ["fruit"]});
+    let price = ClientTool::new("app.price", "Price of a kilo of fruit", input, CapabilityDecl::read_only(), |input| async move {
+        Ok(json!({"fruit": input["fruit"], "euros": 3}).to_string())
+    });
+    session.register_tool(price).await?;
+    // -- a hook of yours
+    let careful = ClientHook::new("careful")
+        .tools(["core.shell", "app.*"])
+        .before(|call| async move {
+            match call.input["command"].as_str().unwrap_or_default() {
+                c if c.contains("rm -r") => HookAnswer::Reject("delete files one by one".into()),
+                c if c.starts_with("git push") => HookAnswer::Ask("this leaves the computer".into()),
+                _ => HookAnswer::Continue,
+            }
+        })
+        .after(|call| async move { println!("{} {:?}", call.tool, call.outcome) });
+    session.add_hook(careful).await?;
     // --
     session.run("Change the greeting, and keep what you learned", None).await?;
+    // -- activity
+    let events = session.read_events(Default::default()).await?.events;
+    let activity = fold_activity(&events);
+    said.extend(activity.calls.iter().map(|c| format!("{}: {:?} after {:?} ms, {:?}", c.tool, c.state, c.ms, c.decided.as_ref().map(|d| d.source))));
+    said.extend(activity.model_calls.iter().map(|m| format!("{} {} {:?}", m.model, m.usage.output_tokens, m.usage.cost_usd)));
+    said.extend(activity.waiting.iter().map(|w| format!("waits for you: {}", w.text)));
     // -- files
     let found = session.files().find("notes").await?;
     let file = session.files().read(args::FilesRead { path: found.paths[0].clone() }).await?;

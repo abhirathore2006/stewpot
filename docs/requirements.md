@@ -127,6 +127,7 @@ An SDK session starts from nothing: it sees only the tools, servers and configur
 |SDK-17 |config/get and config/explain MUST be scoped to the caller’s own configuration. |
 |SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. |
 |SDK-19 |The administrator-level deny list and security settings MUST still apply to SDK sessions. |
+|SDK-20 |Each SDK MUST have a typed function, of the same name, for everything the web and desktop apps do over the protocol. What the apps can do and an SDK cannot MUST be closed on purpose, and listed with the reason. |
 
 ## Tool system
 Every tool, built-in or custom, is the same object: a schema, a capability declaration and an executor. A custom search or edit tool is therefore a drop-in replacement for the built-in one.

@@ -79,7 +79,7 @@ key. Stewpot never reads the logins of Claude Code or Codex.
 import { Stewpot } from "@stewpot/sdk";
 
 const client = await Stewpot.spawn();
-const session = await client.session.create({ workspace: process.cwd(), mode: "manual" });
+const session = await client.sessions.create({ workspace: process.cwd(), mode: "manual" });
 session.onApproval((req) => (req.tool === "core.read" ? "allow_once" : "reject"));
 const result = await session.run("What does the README say?");
 console.log(result.text);
@@ -89,7 +89,7 @@ console.log(result.text);
 from stewpot import Stewpot
 
 async with await Stewpot.spawn() as client:
-    session = await client.session.create(workspace=".", mode="manual")
+    session = await client.sessions.create(workspace=".", mode="manual")
     session.on_approval(lambda req: "allow_once")
     result = await session.run("What does the README say?")
     print(result.text)
@@ -108,12 +108,18 @@ client = await Stewpot.connect("wss://pot.example.com:7341", token, on_link=prin
 A lost connection is made again by itself, for up to ten minutes (`giveUpMs`, `give_up`), also
 when the service restarts. Events go on after the last one seen, `run` waits for the same turn,
 approvals stay answerable, and no message starts two turns. A call that is not safe to repeat,
-such as `session/fork`, fails with "may or may not have happened" when its answer was lost.
+such as `client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
 `reconnect: false` turns this off. Without TLS the SDKs only connect to this computer. For a
 certificate of your own, give its authority as `ca` (in TypeScript this needs the `ws` package).
 
-The TypeScript and Python types are generated from [`schema/stewpot.schema.json`](schema/stewpot.schema.json)
-(`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the engine in-process.
+The TypeScript, Python and Rust SDKs have a function for every method of the protocol, by group and with the same names:
+`client.schedules.create`, `session.review.get`. Your own functions can be tools of the agent, answer approvals, and be hooks that are
+asked before each tool call. What the apps can do and an SDK cannot, such as changing a setting, is closed on purpose and
+[listed](docs/sdks.md#what-the-apps-can-do-and-the-sdks-cannot).
+
+[SDKs in detail](docs/sdks.md) and [the reference](docs/sdk-reference.md) have the rest. Types and functions are generated from
+[`schema/stewpot.schema.json`](schema/stewpot.schema.json) (`cargo xtask sdk`). The Rust SDK (`crates/stewpot`) can also embed the
+engine in-process.
 
 ## Auto mode
 
@@ -572,6 +578,8 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `crates/stewpot` | Rust SDK |
 | `desktop` | The desktop app, built apart from the rest |
 | `sdk/typescript`, `sdk/python` | TypeScript and Python SDKs |
+| `sdk/conformance` | What the three SDKs are all tested with |
+| `docs/sdks.md`, `docs/sdk-reference.md` | What the SDKs do beyond the protocol, and every function of them |
 | `docs/requirements.md` | The requirements this is built against |
 | `docs/capabilities.md` | Each requirement with its state and the test that shows it |
 | `docs/credentials.md` | Keys that agents' commands use without having them |
@@ -614,7 +622,7 @@ largest gaps in order. In short, not built yet:
 - **MCP:** long-running tasks, server skills, MCP Apps,
   file uploads, and Stewpot as an MCP server.
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
-- **SDKs:** hooks from your program, one test suite for all three, and published packages.
+- **SDKs:** published packages.
 - **Other:** releases, which are [prepared but not published](docs/publishing.md),
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 

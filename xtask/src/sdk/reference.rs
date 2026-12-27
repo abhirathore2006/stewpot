@@ -149,6 +149,25 @@ mod tests {
         }
     }
 
+    /// The code on the page about the SDKs is what the tests run, and no part of the programs is left over.
+    #[test]
+    fn the_code_of_the_sdk_page_is_in_the_programs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let doc = serde_json::from_str(&std::fs::read_to_string(root.join("schema/stewpot.schema.json")).unwrap()).unwrap();
+        let all = api::functions(&super::super::parse(&doc).unwrap()).unwrap();
+        let groups: Vec<String> = api::groups(&all).into_iter().map(|(g, _)| g.to_string()).collect();
+        let page = std::fs::read_to_string(root.join("docs/sdks.md")).unwrap();
+        let mut blocks: Vec<&str> = page.split("```").skip(1).step_by(2).collect();
+        for (lang, file, mark) in EXAMPLES {
+            for (name, part) in parts(&std::fs::read_to_string(root.join(file)).unwrap(), mark).into_iter().filter(|(n, _)| !groups.contains(n)) {
+                let lang = if *lang == "rust" { "rust,ignore" } else { lang };
+                let at = blocks.iter().position(|b| *b == format!("{lang}\n{part}\n"));
+                blocks.remove(at.unwrap_or_else(|| panic!("docs/sdks.md does not have `{name}` of {file} as it is there:\n{part}")));
+            }
+        }
+        assert!(blocks.is_empty(), "docs/sdks.md has code that no program has: {blocks:?}");
+    }
+
     #[test]
     fn a_part_ends_where_the_next_begins() {
         let p = parts("x\n    // -- a\n    one\n      two\n    // -- b\n    three\n    // --\n    rest", "// -- ");

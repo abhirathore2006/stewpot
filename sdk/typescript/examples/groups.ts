@@ -1,7 +1,7 @@
 // A short example for each group of functions. The parts are in docs/sdk-reference.md, and the tests run all of it.
 // `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
 // token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
-import { Stewpot, attachment, type EventQuestionRequested } from "@stewpot/sdk";
+import { Stewpot, attachment, foldActivity, type EventQuestionRequested } from "@stewpot/sdk";
 
 /** `ask` puts a yes-or-no question to a person. */
 export async function groups(client: Stewpot, workspace: string, ask: (what: string) => Promise<boolean>): Promise<void> {
@@ -16,8 +16,33 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
     const yes = await ask(shown?.diff ?? request.summary);
     return { decision: yes ? "allow_once" : "reject", seen: shown?.state };
   });
+  // -- a tool of yours
+  await session.registerTool<{ fruit: string }>({
+    name: "app.price",
+    description: "Price of a kilo of fruit",
+    inputSchema: { type: "object", properties: { fruit: { type: "string" } }, required: ["fruit"] },
+    capabilities: { effect: "read_only" },
+    handler: ({ fruit }) => ({ fruit, euros: 3 }),
+  });
+  // -- a hook of yours
+  await session.addHook({
+    name: "careful",
+    tools: ["core.shell", "app.*"],
+    before: (call) => {
+      const { command = "" } = call.input as { command?: string };
+      if (command.includes("rm -r")) return { decision: "reject", reason: "delete files one by one" };
+      if (command.startsWith("git push")) return { decision: "ask", reason: "this leaves the computer" };
+      return "continue";
+    },
+    after: (call) => console.log(call.tool, call.outcome),
+  });
   // --
   await session.run("Change the greeting, and keep what you learned");
+  // -- activity
+  const activity = foldActivity((await session.readEvents()).events);
+  for (const c of activity.calls) console.log(`${c.tool}: ${c.state} after ${c.ms} ms, ${c.decided?.source}`);
+  for (const m of activity.modelCalls) console.log(m.model, m.usage.output_tokens, m.usage.cost_usd);
+  for (const w of activity.waiting) console.log("waits for you:", w.text);
   // -- files
   const { paths } = await session.files.find("notes");
   const file = await session.files.read({ path: paths[0]! });

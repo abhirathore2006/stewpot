@@ -138,7 +138,7 @@ async fn the_examples_of_the_reference_run() {
     let client = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
     let said = Box::pin(groups::groups(&client, pot.ws().to_str().unwrap(), |_| true)).await.unwrap().join("\n");
     // What each group gave is there. The content of the artifact is base64.
-    for part in ["Hello.", "+good morning", "menu.pdf", "look again", "Greeting: PGgxPmdvb2QgbW9ybmluZzwvaDE+", "gardener: Idle", "nightly", "[REDACTED email]"] {
+    for part in ["Hello.", "app.price: Ended(Ok)", "+good morning", "menu.pdf", "look again", "Greeting: PGgxPmdvb2QgbW9ybmluZzwvaDE+", "gardener: Idle", "nightly", "[REDACTED email]"] {
         assert!(said.contains(part), "{part} is missing in:\n{said}");
     }
     assert!(client.sessions().list(Default::default()).await.unwrap().sessions.iter().all(|s| s.name.as_deref() != Some("greeting")));
