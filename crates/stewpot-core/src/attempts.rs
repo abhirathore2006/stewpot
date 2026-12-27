@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use stewpot_protocol::{
     AttemptDiffParams, AttemptDiffResult, AttemptFile, AttemptGetParams, AttemptInfo, AttemptListParams, AttemptListResult, AttemptRef, AttemptResult, AttemptSpec, AttemptStartParams, AttemptsInfo,
-    Event, EventKind, MaskPlace, RewindAction, RpcError, SessionId, SessionState, TurnSendParams, MAX_ATTEMPTS,
+    Event, EventKind, MaskPlace, RewindAction, RpcError, SessionId, TurnSendParams, MAX_ATTEMPTS,
 };
 
 use crate::copies::start::{look_at, same, Attempt, Places};
@@ -221,8 +221,8 @@ pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: AttemptGetPara
     // Each reads its log and compares its folder, so at the same time.
     let places = Arc::new(known_places(rt, &metas));
     let all = out.attempts.iter().map(|a| {
-        let (rt, id, state, places) = (rt.clone(), a.session.session_id.clone(), a.session.state, places.clone());
-        aside(move || result(&rt, &id, state, &places))
+        let (rt, id, places) = (rt.clone(), a.session.session_id.clone(), places.clone());
+        aside(move || result(&rt, &id, &places))
     });
     for (a, r) in futures::future::join_all(all).await.into_iter().enumerate() {
         let (task, r) = r??;
@@ -245,16 +245,19 @@ fn known_places(rt: &Runtime, metas: &[SessionMeta]) -> Places {
 }
 
 /// What an attempt did: the task it was given, and the result.
-fn result(rt: &Runtime, id: &SessionId, state: SessionState, places: &Places) -> Result<(Option<String>, AttemptResult), RpcError> {
+fn result(rt: &Runtime, id: &SessionId, places: &Places) -> Result<(Option<String>, AttemptResult), RpcError> {
     let gone = || RpcError::not_found("no such session");
     let m = rt.meta(id).ok_or_else(gone)?;
+    // One that is open writes the end of each turn down. Its state would be from another moment than the log.
+    let open = rt.live(id).is_some();
     let events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
+    let open = open || rt.live(id).is_some();
     let model = m.params.model.clone().unwrap_or_else(|| m.model.clone());
     let task = events.iter().find_map(|e| match &e.kind {
         EventKind::TurnStarted { text, .. } => Some(text.clone()),
         _ => None,
     });
-    let mut r = told(&events, &model, matches!(state, SessionState::Running | SessionState::Waiting));
+    let mut r = told(&events, &model, open);
     match opened(rt, &m) {
         Ok(a) => {
             (r.changed, r.commits) = (a.changed.len() as u64, a.commits);
