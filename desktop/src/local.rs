@@ -20,7 +20,7 @@ const START: Duration = Duration::from_secs(30);
 pub fn data_dir() -> PathBuf {
     match std::env::var_os("STEWPOT_DATA_DIR").filter(|d| !d.is_empty()) {
         Some(d) => std::path::absolute(&d).unwrap_or(d.into()),
-        None => home().join(".stewpot"),
+        None => stewpot_protocol::folders::Folders::mine(&home()).data().into(),
     }
 }
 

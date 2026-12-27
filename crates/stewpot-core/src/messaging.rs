@@ -35,6 +35,15 @@ pub fn current_hops(s: &Session) -> u32 {
     hops
 }
 
+/// The hop count of a message the session sends now, or why it may not send one.
+pub(crate) fn next_hop(s: &Session) -> Result<u32, String> {
+    let hops = current_hops(s) + 1;
+    if hops > MAX_HOPS {
+        return Err(format!("Not sent: this message would be hop {hops} of a chain between sessions, over the limit of {MAX_HOPS}."));
+    }
+    Ok(hops)
+}
+
 /// Find a session of `owner` by ID or name.
 pub fn resolve(rt: &crate::runtime::Runtime, owner: &str, to: &str) -> Option<SessionMeta> {
     let id = SessionId(to.to_string());
@@ -281,12 +290,10 @@ impl Tool for MessageTool {
         if target.session_id == h.session.id {
             return Ok(ToolResult::error("You cannot send a message to yourself."));
         }
-        let hops = current_hops(&h.session) + 1;
-        if hops > MAX_HOPS {
-            return Ok(ToolResult::error(format!(
-                "Not sent: this message would be hop {hops} of a chain between sessions, over the limit of {MAX_HOPS}."
-            )));
-        }
+        let hops = match next_hop(&h.session) {
+            Ok(n) => n,
+            Err(why) => return Ok(ToolResult::error(why)),
+        };
         if let Err(why) = crate::agents::may_reach(&h.rt, &lock(&h.session.meta).clone(), target.name.as_deref().unwrap_or(&target.session_id.0)) {
             return Ok(ToolResult::error(format!("Not sent. {why}")));
         }

@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 18] = [
+const SCRIPTS: [(&str, &str); 19] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -42,6 +42,7 @@ const SCRIPTS: [(&str, &str); 18] = [
     ("/trace.js", include_str!("../web/trace.js")),
     ("/panel.js", include_str!("../web/panel.js")),
     ("/session.js", include_str!("../web/session.js")),
+    ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
@@ -456,7 +457,7 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
     for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget",
-        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "task/list", "session/fork", "attachment/read"] {
+        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "task/list", "session/fork", "session/ask", "attachment/read"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder and media types.

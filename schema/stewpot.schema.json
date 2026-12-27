@@ -1500,6 +1500,136 @@
         }
       ]
     },
+    "ContextGetResult": {
+      "description": "`context/get` result: what the next request to the model would hold, by size. Contents are not in it.",
+      "properties": {
+        "compact_at": {
+          "description": "From this estimate on the conversation is summarised, if that is on. Tools do not count for it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_call": {
+          "description": "What the provider counted for the last call: everything that went in.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "open": {
+          "description": "False when the session is not open. Then its tools are not known, and not in the parts.",
+          "type": "boolean"
+        },
+        "parts": {
+          "description": "The parts, in the order they are sent.",
+          "items": {
+            "$ref": "#/$defs/ContextPart"
+          },
+          "type": "array"
+        },
+        "tokens": {
+          "description": "All parts together, in estimated tokens (four characters each).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "parts",
+        "tokens",
+        "open"
+      ],
+      "type": "object"
+    },
+    "ContextPart": {
+      "description": "One part of a context.",
+      "properties": {
+        "count": {
+          "description": "How many there are, such as tools of a server or results of a tool.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContextPartKind",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "Which one: the file of instructions, the tool, or the MCP server of the tools.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "description": "Estimated tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "tokens",
+        "count"
+      ],
+      "type": "object"
+    },
+    "ContextPartKind": {
+      "description": "Kinds of parts of a context.",
+      "oneOf": [
+        {
+          "const": "system",
+          "description": "Stewpot's own words, skills, memory, and what the caller added.",
+          "type": "string"
+        },
+        {
+          "const": "instructions",
+          "description": "A file of instructions.",
+          "type": "string"
+        },
+        {
+          "const": "tools",
+          "description": "Descriptions of tools.",
+          "type": "string"
+        },
+        {
+          "const": "messages",
+          "description": "What was said to the agent, and summaries of earlier turns.",
+          "type": "string"
+        },
+        {
+          "const": "files",
+          "description": "Pictures and PDFs.",
+          "type": "string"
+        },
+        {
+          "const": "answers",
+          "description": "What the model said.",
+          "type": "string"
+        },
+        {
+          "const": "thinking",
+          "description": "What it thought.",
+          "type": "string"
+        },
+        {
+          "const": "calls",
+          "description": "The calls it made.",
+          "type": "string"
+        },
+        {
+          "const": "results",
+          "description": "What tools gave back.",
+          "type": "string"
+        }
+      ]
+    },
     "CopyApplyParams": {
       "description": "`copy/apply` parameters.",
       "properties": {
@@ -2345,6 +2475,17 @@
               ],
               "description": "The one model call this is about. Absent for what a subagent or an external agent used, and\nin logs written before it was kept."
             },
+            "subagent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The subagent that used this. Its own log has the calls, so do not count them twice."
+            },
             "total": {
               "$ref": "#/$defs/Usage",
               "description": "Session total."
@@ -2637,7 +2778,7 @@
           "type": "object"
         },
         {
-          "description": "The user is asked a question. Only they may answer it.",
+          "description": "The user is asked a question. Only they may answer it, except when `lead` is there. It comes again\nwith the same ID and without `lead` when the lead agent leaves it to the user.",
           "properties": {
             "fields": {
               "description": "What to fill in. When this and `url` are absent, it is a yes or no.",
@@ -2645,6 +2786,13 @@
                 "$ref": "#/$defs/FormField"
               },
               "type": "array"
+            },
+            "lead": {
+              "description": "The lead agent that was asked too, and may answer first. The user can answer all the same.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "question": {
               "description": "The question.",
@@ -2655,7 +2803,7 @@
               "type": "string"
             },
             "server": {
-              "description": "The MCP server that asks. Show its name. The question, `fields` and `url` are its own\nwords, and untrusted.",
+              "description": "The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its\nname. The question, `fields` and `url` are its own words, and untrusted.",
               "type": [
                 "string",
                 "null"
@@ -2692,6 +2840,13 @@
           "properties": {
             "answer": {
               "description": "`accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in\nis not recorded.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "by": {
+              "description": "Name of the lead agent that answered. Absent when the user did.",
               "type": [
                 "string",
                 "null"
@@ -3277,6 +3432,69 @@
           "required": [
             "type",
             "server"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The agent came to a folder of the project that has instructions of its own, and has them from here\non (CTX-7).",
+          "properties": {
+            "again": {
+              "description": "The file changed, and this is instead of what the agent was told before.",
+              "type": "boolean"
+            },
+            "cut": {
+              "description": "It is longer than what is read of one, and the rest is left out.",
+              "type": "boolean"
+            },
+            "path": {
+              "description": "The file, relative to the project.",
+              "type": "string"
+            },
+            "text": {
+              "description": "What the agent is told.",
+              "type": "string"
+            },
+            "type": {
+              "const": "instructions.loaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user asked something on the side (SID-13). It is no part of the conversation: the agent never\nsees it.",
+          "properties": {
+            "answer": {
+              "description": "The answer, if there is one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "problem": {
+              "description": "Why there is none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "What the user asked.",
+              "type": "string"
+            },
+            "type": {
+              "const": "side_question.answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "question"
           ],
           "type": "object"
         },
@@ -5072,6 +5290,103 @@
       ],
       "type": "object"
     },
+    "InboxItem": {
+      "description": "One session that has something for the user.",
+      "properties": {
+        "approvals": {
+          "default": 0,
+          "description": "Requests that wait for permission.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "at": {
+          "description": "Since when, RFC 3339.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/InboxKind",
+          "description": "Why it is here."
+        },
+        "questions": {
+          "default": 0,
+          "description": "Questions that wait for an answer.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "How its last turn ended, such as `end_turn`, `budget` or `error`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "kind",
+        "session",
+        "at"
+      ],
+      "type": "object"
+    },
+    "InboxKind": {
+      "description": "Why a session is in the inbox.",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "It waits for permission or an answer.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Its last turn did not end well, and nobody has looked at it.",
+          "type": "string"
+        },
+        {
+          "const": "finished",
+          "description": "Its last turn is over, and nobody has looked at it.",
+          "type": "string"
+        }
+      ]
+    },
+    "InboxListResult": {
+      "description": "`inbox/list` result: what is waiting for the user, in one list.",
+      "properties": {
+        "items": {
+          "description": "Sessions that wait for an answer first, then what failed, then what is finished. Newest first.",
+          "items": {
+            "$ref": "#/$defs/InboxItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "InboxSeenParams": {
+      "additionalProperties": false,
+      "description": "`inbox/seen` parameters.",
+      "properties": {
+        "sessions": {
+          "description": "The sessions that were looked at. What waits for an answer stays until it has one.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
     "InitializeParams": {
       "description": "`initialize` parameters (PROTO-3).",
       "properties": {
@@ -6001,6 +6316,11 @@
         {
           "const": "guardrail",
           "description": "A question of a guardrail.",
+          "type": "string"
+        },
+        {
+          "const": "side_question",
+          "description": "A side question of the user (SID-13).",
           "type": "string"
         }
       ]
@@ -7913,6 +8233,37 @@
         "name",
         "version",
         "channel"
+      ],
+      "type": "object"
+    },
+    "SessionAskParams": {
+      "description": "`session/ask` parameters: a side question (SID-13).",
+      "properties": {
+        "question": {
+          "description": "What to ask. The session's model answers from what the session knows, without tools. A running\nturn goes on meanwhile, and the agent sees neither the question nor the answer.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "question"
+      ],
+      "type": "object"
+    },
+    "SessionAskResult": {
+      "description": "`session/ask` result.",
+      "properties": {
+        "answer": {
+          "description": "The answer, as Markdown.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },
@@ -9983,6 +10334,175 @@
       ],
       "type": "object"
     },
+    "UsageGetParams": {
+      "additionalProperties": false,
+      "description": "`usage/get` parameters.",
+      "properties": {
+        "since": {
+          "description": "From this moment on, RFC 3339. Without it, the last 30 days.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "Before this moment, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utc_offset_minutes": {
+          "default": 0,
+          "description": "Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "workspace": {
+          "description": "Only sessions of this workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "UsageGetResult": {
+      "description": "`usage/get` result. Every model call counts once: what a subagent used is in its own rows, not again\nwith the session that started it, and what a fork took over from its parent is not in the fork's.",
+      "properties": {
+        "rows": {
+          "description": "Use by day, workspace, agent, model and purpose, newest day first.",
+          "items": {
+            "$ref": "#/$defs/UsageRow"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "The sessions that used most, at most 50. Subagents are listed by themselves.",
+          "items": {
+            "$ref": "#/$defs/UsageSession"
+          },
+          "type": "array"
+        },
+        "unreadable": {
+          "description": "Sessions whose log could not be read. Their use is missing here.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "sessions",
+        "unreadable"
+      ],
+      "type": "object"
+    },
+    "UsageRow": {
+      "description": "Use of one model on one day, for one kind of work.",
+      "properties": {
+        "agent": {
+          "description": "The agent that worked, if it has a name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "calls": {
+          "description": "Number of calls. An external agent reports a whole turn as one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "day": {
+          "description": "The day, as YYYY-MM-DD in the reader's time.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model, as `provider/model`. An external agent that does not name its model is `external/NAME`.",
+          "type": "string"
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelCallPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the calls were for. Absent in older logs and for external agents."
+        },
+        "unpriced": {
+          "description": "Calls whose price is not known. The cost does not have them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Tokens, and the cost of the calls whose price is known."
+        },
+        "workspace": {
+          "description": "Workspace of the sessions.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "day",
+        "workspace",
+        "model",
+        "usage",
+        "calls",
+        "unpriced"
+      ],
+      "type": "object"
+    },
+    "UsageSession": {
+      "description": "What one session used in the time asked for.",
+      "properties": {
+        "calls": {
+          "description": "Number of calls.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "title": {
+          "description": "Name or title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unpriced": {
+          "description": "Calls whose price is not known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Tokens and known cost."
+        },
+        "workspace": {
+          "description": "Workspace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "usage",
+        "calls",
+        "unpriced"
+      ],
+      "type": "object"
+    },
     "WebhookInfo": {
       "description": "The webhook address that is set, without the parts that may be secret.",
       "properties": {
@@ -10069,6 +10589,8 @@
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -10515,6 +11037,17 @@
       },
       "scope": "manage_config"
     },
+    "context/get": {
+      "about": "What the next request of a session would hold, by size.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/ContextGetResult"
+      },
+      "scope": "read_events"
+    },
     "copy/apply": {
       "about": "Bring the changes of a copy back into the folder, or only show what that would do.",
       "keyed": true,
@@ -10679,6 +11212,28 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "manage_config"
+    },
+    "inbox/list": {
+      "about": "Sessions that wait for the user, failed or finished.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/InboxListResult"
+      },
+      "scope": "read_events"
+    },
+    "inbox/seen": {
+      "about": "Say that the user has looked at sessions.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/InboxSeenParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
     },
     "initialize": {
       "about": "Agree on a protocol version, and learn what this client may do.",
@@ -11010,6 +11565,17 @@
       },
       "scope": "read_events"
     },
+    "session/ask": {
+      "about": "Ask something on the side. The agent sees neither the question nor the answer.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionAskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionAskResult"
+      },
+      "scope": "send_turns"
+    },
     "session/close": {
       "about": "Close a session. It can be resumed.",
       "keyed": false,
@@ -11337,6 +11903,17 @@
       },
       "result": {
         "$ref": "#/$defs/UntrustedListResult"
+      },
+      "scope": "read_events"
+    },
+    "usage/get": {
+      "about": "Tokens and cost by day, folder, agent, model and purpose.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/UsageGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/UsageGetResult"
       },
       "scope": "read_events"
     }

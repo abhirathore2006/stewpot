@@ -60,6 +60,7 @@ PAGES = [
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
         ("review.md", "Review of changes", "docs/review.md"),
+        ("usage.md", "Usage, context and inbox", "docs/usage.md"),
         ("untrusted-content.md", "Untrusted content", "docs/untrusted-content.md"),
         ("checks.md", "Project checks", "docs/checks.md"),
         ("language-servers.md", "Language servers", "docs/language-servers.md"),

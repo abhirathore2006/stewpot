@@ -13,13 +13,15 @@ function noteOf(info) {
       const by = e.timed_out ? 'Nobody answered in time' : e.decision === 'reject' ? `${e.by || 'You'} rejected it` : `${e.by || 'You'} allowed it${e.decision === 'allow_session' ? ' for this session' : ''}`;
       return e.timed_out ? loud(by) : quiet(e.reason ? `${by}: ${e.reason}` : by);
     },
-    'question.resolved': (e) => quiet({ accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question'),
+    'question.resolved': (e) => quiet(e.by ? `${e.by} answered the question` : { accepted: 'You answered', declined: 'You declined', cancelled: 'The question was closed' }[e.answer] || 'Nobody answered the question'),
     'message.received': (e) => loud(`Message from ${e.from}: ${e.text}`),
     'subagent.started': (e) => ({ text: `Started subagent ${e.name}: ${firstLine(e.task)}`, more: { session: e.subagent } }),
     'subagent.finished': (e) => ({ text: `Subagent ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, look: e.ok ? '' : 'bad', more: { session: e.subagent } }),
     'mode.changed': (e) => loud(`Mode changed from ${e.from} to ${e.to}`),
     'config.changed': (e) => (/^model: /.test(e.what) ? loud(`Model changed from ${e.what.slice(7)}`) : null),
     'lsp.diagnostics': (e) => { const text = lspText(e); return text && { text, look: e.errors.length ? 'bad' : '' }; },
+    'instructions.loaded': (e) => quiet(`Follows ${e.path}${e.again ? ', which changed' : ''}`),
+    'side_question.answered': (e) => (e.answer ? loud(`Asked on the side, and the agent does not see it: ${e.question}\n${e.answer}`) : bad(`No answer on the side: ${e.problem}`)),
     'checks.started': (e) => quiet(`Checking: ${e.names.join(', ')}`),
     'checks.finished': (e) => { const no = e.results.some((r) => r.outcome !== 'passed'); return e.when === 'done' || no ? { text: checksText(e), look: no ? 'bad' : e.results.length ? 'loud' : '' } : null; },
     'setup.started': (e) => quiet(`Setup of the copy: ${e.names.join(', ')}`),

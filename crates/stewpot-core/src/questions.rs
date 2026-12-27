@@ -41,6 +41,8 @@ pub struct Question {
 pub enum Answer {
     /// The user agreed, and filled this in.
     Accept(Map<String, Value>),
+    /// Not the user but the agent of this name answered. Only for `ask_lead_too`.
+    Lead(String, Map<String, Value>),
     /// The user said no.
     Decline,
     /// The user closed the question.
@@ -56,12 +58,18 @@ pub enum Answer {
 pub trait AskUser: Send + Sync {
     /// Ask, and wait for the answer.
     async fn ask(&self, q: Question) -> Answer;
+    /// The same for a question of an agent itself, which its lead agent may answer too (SUB-9).
+    async fn ask_lead_too(&self, q: Question) -> Answer {
+        self.ask(q).await
+    }
 }
 
 /// A question that waits for `question/respond`.
 pub struct OpenQuestion {
     answer: oneshot::Sender<Answer>,
     fields: Vec<FormField>,
+    /// Tells the one who waits that the lead agent leaves it to the user. None when it has.
+    pass: Option<oneshot::Sender<()>>,
 }
 
 /// Time spent waiting for the user, which does not count against a tool's time limit.
@@ -116,6 +124,7 @@ struct Closing<'a> {
     by: &'a Asker,
     id: String,
     answer: Option<String>,
+    lead: Option<String>,
 }
 
 impl Drop for Closing<'_> {
@@ -123,54 +132,109 @@ impl Drop for Closing<'_> {
         lock(&self.by.s.questions).remove(&self.id);
         self.by.clock.stop();
         crate::agent::goes_on(&self.by.s);
-        self.by.s.emit(EventKind::QuestionResolved { request_id: self.id.clone(), answer: self.answer.take() }, self.by.meta.clone());
+        self.by.s.emit(EventKind::QuestionResolved { request_id: self.id.clone(), answer: self.answer.take(), by: self.lead.take() }, self.by.meta.clone());
     }
 }
 
 #[async_trait]
 impl AskUser for Asker {
-    async fn ask(&self, mut q: Question) -> Answer {
-        if self.rt.cfg.answers_elsewhere {
+    async fn ask(&self, q: Question) -> Answer {
+        self.put(q, false).await
+    }
+
+    async fn ask_lead_too(&self, q: Question) -> Answer {
+        self.put(q, true).await
+    }
+}
+
+impl Asker {
+    async fn put(&self, mut q: Question, lead_too: bool) -> Answer {
+        let nobody = self.rt.cfg.answers_elsewhere;
+        if nobody && !lead_too {
             return Answer::Nobody;
         }
         // Like all that is logged, it holds nothing that is to be hidden.
         let mask = self.s.mask.at(stewpot_protocol::MaskPlace::Stored);
         let shown = q.fields.iter_mut().flat_map(|f| [&mut f.title, &mut f.description]).flatten().chain([&mut q.message]);
         shown.for_each(|t| *t = mask.text(t).into_owned());
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
+        let (pass, mut passed) = oneshot::channel();
         let id = crate::ids::new_id("req");
         let timeout = self.rt.cfg.approval_timeout;
-        lock(&self.s.questions).insert(id.clone(), OpenQuestion { answer: tx, fields: q.fields.clone() });
+        lock(&self.s.questions).insert(id.clone(), OpenQuestion { answer: tx, fields: q.fields.clone(), pass: Some(pass) });
+        let mut lead = if lead_too { crate::leads::ask(&self.rt, &self.s, &id, &q) } else { None };
+        if nobody && lead.is_none() {
+            lock(&self.s.questions).remove(&id);
+            return Answer::Nobody;
+        }
         crate::agent::waits(&self.s);
         self.clock.start();
-        let mut closing = Closing { by: self, id: id.clone(), answer: None };
-        self.s.emit(
-            EventKind::QuestionRequested {
-                request_id: id.clone(),
-                question: q.message,
-                timeout_ms: timeout.as_millis() as u64,
-                server: Some(q.server),
-                fields: q.fields,
-                url: q.url,
-            },
-            self.meta.clone(),
-        );
-        crate::notifications::question_asked(&self.rt, &self.s, &id);
-        let _ = self.s.log.sync();
-        let answer = tokio::select! {
-            biased;
-            r = rx => r.unwrap_or(Answer::Stopped),
-            _ = self.cancel.cancelled() => Answer::Stopped,
-            _ = self.rt.stopping.cancelled() => Answer::Stopped,
-            _ = tokio::time::sleep(timeout) => Answer::Nobody,
+        let mut closing = Closing { by: self, id: id.clone(), answer: None, lead: None };
+        let until = Instant::now() + timeout;
+        let answer = loop {
+            self.s.emit(
+                EventKind::QuestionRequested {
+                    request_id: id.clone(),
+                    question: q.message.clone(),
+                    timeout_ms: until.saturating_duration_since(Instant::now()).as_millis() as u64,
+                    server: Some(q.server.clone()),
+                    fields: q.fields.clone(),
+                    url: q.url.clone(),
+                    lead: lead.clone(),
+                },
+                self.meta.clone(),
+            );
+            crate::notifications::question_asked(&self.rt, &self.s, &id, lead.is_some());
+            let _ = self.s.log.sync();
+            break tokio::select! {
+                biased;
+                r = &mut rx => r.unwrap_or(Answer::Stopped),
+                _ = self.cancel.cancelled() => Answer::Stopped,
+                _ = self.rt.stopping.cancelled() => Answer::Stopped,
+                _ = tokio::time::sleep_until(until) => Answer::Nobody,
+                Ok(()) = &mut passed, if lead.is_some() => {
+                    lead = None;
+                    if !nobody {
+                        // Said again, so that everybody knows that it waits for the user now.
+                        continue;
+                    }
+                    Answer::Nobody
+                }
+            };
         };
+        if let Answer::Lead(name, _) = &answer {
+            closing.lead = Some(name.clone());
+        }
         closing.answer = match &answer {
-            Answer::Accept(_) => Some("accepted".into()),
+            Answer::Accept(_) | Answer::Lead(..) => Some("accepted".into()),
             Answer::Decline => Some("declined".into()),
             Answer::Cancel => Some("cancelled".into()),
             Answer::Nobody | Answer::Stopped => None,
         };
         answer
+    }
+}
+
+/// Take the answer of the lead agent, in words. It counts only while the question is open, so never
+/// after an answer of the user, and stays open when the answer does not fit it.
+pub(crate) fn lead_answers(s: &Session, request_id: &str, by: &str, answer: &str, secrets: &[String]) -> Result<(), RespondError> {
+    let mut open = lock(&s.questions);
+    let q = open.get(request_id).ok_or(RespondError::NotOpen)?;
+    let content: Map<String, Value> = [("answer".to_string(), answer.into())].into_iter().collect();
+    check(&q.fields, &content).map_err(RespondError::Unfit)?;
+    if secrets.iter().any(|x| x.len() >= 6 && answer.contains(x.as_str())) {
+        return Err(RespondError::Unfit("the answer holds a secret that Stewpot keeps, so it was not sent".into()));
+    }
+    if let Some(q) = open.remove(request_id) {
+        let _ = q.answer.send(Answer::Lead(by.into(), content));
+    }
+    Ok(())
+}
+
+/// The lead agent leaves a question to the user. Nothing happens when it has done so before.
+pub(crate) fn left_to_user(s: &Session, request_id: &str) {
+    if let Some(pass) = lock(&s.questions).get_mut(request_id).and_then(|q| q.pass.take()) {
+        let _ = pass.send(());
     }
 }
 

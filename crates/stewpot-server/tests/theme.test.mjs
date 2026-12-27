@@ -46,7 +46,7 @@ const TEXT = [
   ...['text', 'quiet', 'ok', 'failed', 'waiting', 'added', 'removed'].flatMap((t) => GROUNDS.map((g) => [t, g])),
   ...[...SYNTAX, 'text'].flatMap((t) => ['code', 'surface', 'ground', 'added-line', 'removed-line', 'added-word', 'removed-word'].map((g) => [t, g])),
   ...['quiet', 'added', 'removed'].flatMap((t) => ['added-line', 'removed-line'].map((g) => [t, g])),
-  ['on-strong', 'strong'], ['on-strong', 'strong-hover'], ['on-ember', 'ember'], ['on-ember', 'ember-hover'], ['on-rim', 'rim'], ['on-odd', 'odd'], ['on-side-button', 'side-button'], ['on-side-button', 'side-button-hover'],
+  ['on-strong', 'strong'], ['on-strong', 'strong-hover'], ['on-ember', 'ember'], ['on-rim', 'rim'], ['on-odd', 'odd'], ['on-side-button', 'side-button'], ['on-side-button', 'side-button-hover'],
   ...['on-rim', 'side-quiet', 'side-hot'].flatMap((t) => ['rim', 'side-hover', 'side-on'].map((g) => [t, g])),
 ];
 /** Marks, borders and bars, and what is behind them. */
@@ -89,7 +89,7 @@ test("two states never look the same, for who sees fewer colours too", () => {
 test("nothing rests on colour in monochrome", () => {
   for (const theme of THEMES) {
     const t = tokens(theme, 'monochrome');
-    for (const k of ['ok', 'failed', 'waiting', 'running', 'resting', 'added', 'removed', 'added-line', 'removed-line', 'added-word', 'removed-word', 'ember', 'ember-hover', 'ember-edge', 'side-hot', 'focus', 'side-focus', 'odd', 'bar-turn', 'bar-model', 'bar-tool', 'bar-other', ...SYNTAX]) {
+    for (const k of ['ok', 'failed', 'waiting', 'running', 'resting', 'added', 'removed', 'added-line', 'removed-line', 'added-word', 'removed-word', 'ember', 'ember-edge', 'side-hot', 'focus', 'side-focus', 'odd', 'bar-turn', 'bar-model', 'bar-tool', 'bar-other', ...SYNTAX]) {
       const [r, g, b] = rgb(t[k]);
       assert.ok(r === g && g === b, `${theme}: ${k} is ${t[k]}`);
     }

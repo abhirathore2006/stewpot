@@ -261,7 +261,7 @@ impl Run {
     }
 
     fn judge<'a>(&'a self, not: &'a HashSet<(u64, u64)>) -> judge::Judge<'a> {
-        let mut closed = closed_paths(&policy::default_deny(&to_policy_path(&self.cfg.home), &to_policy_path(&self.cfg.data_dir)));
+        let mut closed = closed_paths(&crate::paths::closed(&self.cfg.home, &self.cfg.data_dir));
         closed.extend(self.closed.clone());
         judge::Judge { sandbox: self.cfg.sandbox.clone(), closed, not, cancel: &self.cancel }
     }

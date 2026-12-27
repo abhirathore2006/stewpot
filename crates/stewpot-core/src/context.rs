@@ -70,6 +70,9 @@ fn refused(events: &[Event]) -> std::collections::HashSet<&str> {
     out
 }
 
+/// The result of a call that was cut off.
+pub(crate) const STOPPED: &str = "Outcome unknown: the harness stopped before this call finished. It may or may not have run.";
+
 /// Fold a session's events into a model context.
 pub fn assemble(events: &[Event]) -> Assembled {
     let refused = refused(events);
@@ -84,8 +87,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 msgs,
                 ContentBlock::ToolResult {
                     tool_use_id: id,
-                    content: "Outcome unknown: the harness stopped before this call finished. It may or may not have run."
-                        .into(),
+                    content: STOPPED.into(),
                     is_error: true,
                 },
             );
@@ -161,7 +163,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 push_user(&mut msgs, ContentBlock::text(format!("[{text}]")));
             }
             k => {
-                if let Some(t) = crate::checks::for_context(k) {
+                if let Some(t) = crate::checks::for_context(k).or_else(|| crate::instructions::for_context(k)) {
                     close_open(&mut msgs, &mut open_calls);
                     push_user(&mut msgs, ContentBlock::text(t));
                 }
@@ -261,20 +263,21 @@ pub fn user_requests(events: &[Event]) -> Vec<String> {
 
 /// Rough token estimate: four characters per token. `pdfs`: the model takes PDFs as they are.
 pub fn estimate_tokens(system: &str, messages: &[Message], pdfs: bool) -> u64 {
-    let mut chars = system.len();
-    for m in messages {
-        for b in &m.content {
-            chars += match b {
-                ContentBlock::Text { text } => text.len(),
-                ContentBlock::ToolUse { input, name, .. } => input.to_string().len() + name.len(),
-                ContentBlock::ToolResult { content, .. } => content.len(),
-                ContentBlock::Thinking { thinking, .. } => thinking.len(),
-                ContentBlock::Image { .. } | ContentBlock::Document { .. } => 6000,
-                ContentBlock::Attached { attachment, .. } => 4 * crate::attachments::tokens(attachment, pdfs) as usize,
-            };
-        }
-    }
+    let chars = system.len() + messages.iter().map(|m| self::chars(&m.content, pdfs)).sum::<usize>();
     (chars / 4) as u64
+}
+
+/// What these count for in an estimate, in characters.
+pub(crate) fn chars(content: &[ContentBlock], pdfs: bool) -> usize {
+    let of = |b: &ContentBlock| match b {
+        ContentBlock::Text { text } => text.len(),
+        ContentBlock::ToolUse { input, name, .. } => input.to_string().len() + name.len(),
+        ContentBlock::ToolResult { content, .. } => content.len(),
+        ContentBlock::Thinking { thinking, .. } => thinking.len(),
+        ContentBlock::Image { .. } | ContentBlock::Document { .. } => 6000,
+        ContentBlock::Attached { attachment, .. } => 4 * crate::attachments::tokens(attachment, pdfs) as usize,
+    };
+    content.iter().map(of).sum()
 }
 
 #[cfg(test)]

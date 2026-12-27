@@ -246,6 +246,35 @@ impl SessionConfig<'_> {
     }
 }
 
+/// `client.context()`
+#[derive(Clone, Copy, Debug)]
+pub struct Context<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Context<'_> {
+    /// What the next request of a session would hold, by size.
+    /// `context/get`, needs the `read_events` scope.
+    pub async fn get(&self, session_id: &p::SessionId) -> Result<p::ContextGetResult, Error> {
+        self.client.ask("context/get", json!({"session_id": session_id})).await
+    }
+}
+
+/// `session.context()`
+#[derive(Clone, Copy, Debug)]
+pub struct SessionContext<'a> {
+    client: &'a Client,
+    id: &'a p::SessionId,
+}
+
+impl SessionContext<'_> {
+    /// What the next request of a session would hold, by size.
+    /// `context/get`, needs the `read_events` scope.
+    pub async fn get(&self) -> Result<p::ContextGetResult, Error> {
+        self.client.ask("context/get", json!({"session_id": self.id})).await
+    }
+}
+
 /// `client.copies()`
 #[derive(Clone, Copy, Debug)]
 pub struct Copies<'a> {
@@ -370,6 +399,26 @@ impl Guardrails<'_> {
     /// `guardrails/try`, needs the `read_events` scope.
     pub async fn check(&self, params: p::GuardrailsTryParams) -> Result<p::GuardrailsTryResult, Error> {
         self.client.ask("guardrails/try", serde_json::to_value(params)?).await
+    }
+}
+
+/// `client.inbox()`
+#[derive(Clone, Copy, Debug)]
+pub struct Inbox<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Inbox<'_> {
+    /// Sessions that wait for the user, failed or finished.
+    /// `inbox/list`, needs the `read_events` scope.
+    pub async fn list(&self) -> Result<p::InboxListResult, Error> {
+        self.client.ask("inbox/list", json!({})).await
+    }
+
+    /// Say that the user has looked at sessions.
+    /// `inbox/seen`, needs the `send_turns` scope.
+    pub async fn seen(&self, params: p::InboxSeenParams) -> Result<(), Error> {
+        self.client.ask("inbox/seen", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
     }
 }
 
@@ -738,6 +787,12 @@ impl Sessions<'_> {
         self.client.ask("mode/set", serde_json::to_value(params)?).await
     }
 
+    /// Ask something on the side. The agent sees neither the question nor the answer.
+    /// `session/ask`, needs the `send_turns` scope.
+    pub async fn ask(&self, params: p::SessionAskParams) -> Result<p::SessionAskResult, Error> {
+        self.client.ask("session/ask", serde_json::to_value(params)?).await
+    }
+
     /// Close a session. It can be resumed.
     /// `session/close`, needs the `send_turns` scope.
     pub async fn close(&self, session_id: &p::SessionId) -> Result<(), Error> {
@@ -1008,6 +1063,20 @@ impl Untrusted<'_> {
     }
 }
 
+/// `client.usage()`
+#[derive(Clone, Copy, Debug)]
+pub struct Usage<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Usage<'_> {
+    /// Tokens and cost by day, folder, agent, model and purpose.
+    /// `usage/get`, needs the `read_events` scope.
+    pub async fn get(&self, params: p::UsageGetParams) -> Result<p::UsageGetResult, Error> {
+        self.client.ask("usage/get", serde_json::to_value(params)?).await
+    }
+}
+
 impl Client {
     /// The functions about agents.
     pub fn agents(&self) -> Agents<'_> {
@@ -1034,6 +1103,11 @@ impl Client {
         Config { client: self }
     }
 
+    /// The functions about context.
+    pub fn context(&self) -> Context<'_> {
+        Context { client: self }
+    }
+
     /// The functions about copies.
     pub fn copies(&self) -> Copies<'_> {
         Copies { client: self }
@@ -1057,6 +1131,11 @@ impl Client {
     /// The functions about guardrails.
     pub fn guardrails(&self) -> Guardrails<'_> {
         Guardrails { client: self }
+    }
+
+    /// The functions about inbox.
+    pub fn inbox(&self) -> Inbox<'_> {
+        Inbox { client: self }
     }
 
     /// The functions about masking.
@@ -1153,6 +1232,11 @@ impl Client {
     pub fn untrusted(&self) -> Untrusted<'_> {
         Untrusted { client: self }
     }
+
+    /// The functions about usage.
+    pub fn usage(&self) -> Usage<'_> {
+        Usage { client: self }
+    }
 }
 
 impl Session {
@@ -1169,6 +1253,11 @@ impl Session {
     /// The functions about config of this session.
     pub fn config(&self) -> SessionConfig<'_> {
         SessionConfig { client: self.client(), id: self.id() }
+    }
+
+    /// The functions about context of this session.
+    pub fn context(&self) -> SessionContext<'_> {
+        SessionContext { client: self.client(), id: self.id() }
     }
 
     /// The functions about files of this session.
@@ -1215,6 +1304,12 @@ impl Session {
     /// `events/read`, needs the `read_events` scope.
     pub async fn read_events(&self, params: args::ReadEvents) -> Result<p::EventsReadResult, Error> {
         self.client().ask("events/read", with_session(self.id(), &params)?).await
+    }
+
+    /// Ask something on the side. The agent sees neither the question nor the answer.
+    /// `session/ask`, needs the `send_turns` scope.
+    pub async fn ask(&self, question: impl Into<String>) -> Result<p::SessionAskResult, Error> {
+        self.client().ask("session/ask", json!({"session_id": self.id(), "question": Into::<String>::into(question)})).await
     }
 
     /// What is known of a session now: state, model, mode and use.
@@ -1424,6 +1519,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("attachment/read", "attachments.read", Some("attachments.read")),
     ("config/explain", "config.explain", Some("config.explain")),
     ("config/get", "config.get", Some("config.get")),
+    ("context/get", "context.get", Some("context.get")),
     ("copy/apply", "copies.apply", None),
     ("copy/diff", "copies.diff", None),
     ("copy/discard", "copies.discard", None),
@@ -1434,6 +1530,8 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("file/read", "files.read", Some("files.read")),
     ("flags/list", "flags.list", None),
     ("guardrails/try", "guardrails.check", None),
+    ("inbox/list", "inbox.list", None),
+    ("inbox/seen", "inbox.seen", None),
     ("masking/try", "masking.check", None),
     ("mcp/list", "mcp.list", None),
     ("memory/erase", "memory.erase", None),
@@ -1464,6 +1562,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("scratch/read", "scratch.read", Some("scratch.read")),
     ("events/read", "sessions.read_events", Some("read_events")),
     ("mode/set", "sessions.set_mode", Some("set_mode")),
+    ("session/ask", "sessions.ask", Some("ask")),
     ("session/close", "sessions.close", Some("close")),
     ("session/create", "sessions.create", None),
     ("session/delete", "sessions.delete", Some("delete")),
@@ -1492,6 +1591,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("tool/list", "tools.list", Some("tools.list")),
     ("untrusted/forget", "untrusted.forget", None),
     ("untrusted/list", "untrusted.list", None),
+    ("usage/get", "usage.get", None),
 ];
 
 /// Methods without a function of their own, and what does their work.

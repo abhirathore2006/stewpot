@@ -44,10 +44,11 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `artifact/publish` | Yes: a late repeat could publish what was taken offline since | Done again, with the same link |
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |
 | `hook/result` | No: a question is answered once, and a repeat says "not found" | Safe. A restarted service asks again |
-| `hook/unregister`, `review/uncomment` | No: the second finds it done | Safe |
+| `hook/unregister`, `review/uncomment`, `inbox/seen` | No: the second finds it done | Safe |
 | `mode/set`, `session/set_model`, `agent/set_lead`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register`, `hook/register` | No: they set something to a value | Safe |
 | `notification/set` | No, and it is not repeated: each call makes a new signing secret, which is not kept in a second place | Look with `stewpot notifications show` |
 | `notification/test` | No, and it is not repeated: it would send a second test | — |
+| `session/ask` | No, and it is not repeated: it would ask, and cost, a second time | Ask again |
 | Everything that only reads | No | Safe |
 
 ## What is stored

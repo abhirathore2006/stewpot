@@ -1,0 +1,222 @@
+//! `stewpot usage`, `stewpot context` and `stewpot inbox`: what was used, what fills a session's context,
+//! and what waits for you.
+
+use std::collections::BTreeMap;
+
+use anyhow::{anyhow, Result};
+use clap::ValueEnum;
+use serde_json::json;
+use stewpot_protocol::{ContextGetResult, ContextPartKind, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
+
+use crate::tui::clean;
+use crate::{setup, Common};
+
+/// What `stewpot usage` adds up by.
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum By {
+    /// One line for each day.
+    Day,
+    /// Folder the sessions worked in.
+    Project,
+    /// Named and external agents.
+    Agent,
+    /// Provider and model.
+    Model,
+    /// Work, summaries, reviews and guardrails.
+    Purpose,
+    /// The sessions that used most.
+    Session,
+}
+
+#[derive(clap::Args)]
+pub struct UsageArgs {
+    /// How many days, today included.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=3660))]
+    days: u32,
+    /// What to add up by.
+    #[arg(long, value_enum, default_value = "day")]
+    by: By,
+    /// Only this workspace.
+    #[arg(long)]
+    workspace: Option<std::path::PathBuf>,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+fn purpose(p: Option<ModelCallPurpose>) -> &'static str {
+    match p {
+        Some(ModelCallPurpose::Turn) => "work",
+        Some(ModelCallPurpose::Compaction) => "summaries",
+        Some(ModelCallPurpose::Review) => "reviews of commands",
+        Some(ModelCallPurpose::Guardrail) => "guardrails",
+        Some(ModelCallPurpose::SideQuestion) => "side questions",
+        None => "not recorded",
+    }
+}
+
+/// `1234567` as `1.2M`: columns stay narrow.
+fn short(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// The cost of some calls. What is not known is said, so that nobody takes a part for the whole.
+fn cost(u: &Usage, calls: u32, unpriced: u32) -> String {
+    match u.cost_usd {
+        _ if unpriced == calls => "not known".into(),
+        c if unpriced > 0 => format!("${:.2} + {unpriced} not known", c.unwrap_or(0.0)),
+        c => format!("${:.2}", c.unwrap_or(0.0)),
+    }
+}
+
+type Line = (String, Usage, u32, u32);
+
+fn lines(rows: &[UsageRow], by: By) -> Vec<Line> {
+    let mut sums: BTreeMap<String, (Usage, u32, u32)> = BTreeMap::new();
+    for r in rows {
+        let name = match by {
+            By::Day => r.day.clone(),
+            By::Project => r.workspace.clone(),
+            By::Agent => r.agent.clone().unwrap_or_else(|| "(no name)".into()),
+            By::Model => r.model.clone(),
+            By::Purpose | By::Session => purpose(r.purpose).into(),
+        };
+        let s = sums.entry(name).or_default();
+        s.0.add(&r.usage);
+        (s.1, s.2) = (s.1 + r.calls, s.2 + r.unpriced);
+    }
+    let mut all: Vec<Line> = sums.into_iter().map(|(n, (u, c, p))| (n, u, c, p)).collect();
+    if by == By::Day {
+        all.reverse();
+    } else {
+        all.sort_by(|a, b| b.1.cost_usd.unwrap_or(0.0).total_cmp(&a.1.cost_usd.unwrap_or(0.0)).then(b.1.total_tokens().cmp(&a.1.total_tokens())));
+    }
+    all
+}
+
+fn print(all: &[Line]) {
+    let wide = all.iter().map(|l| clean(&l.0).chars().count()).max().unwrap_or(0).clamp(10, 60);
+    println!("{:wide$}  {:>7}  {:>8}  {:>8}  {:>8}  cost", "", "calls", "in", "cached", "out");
+    for (name, u, calls, unpriced) in all {
+        println!("{:wide$}  {calls:>7}  {:>8}  {:>8}  {:>8}  {}", clean(name), short(u.input_tokens + u.cache_write_tokens), short(u.cache_read_tokens), short(u.output_tokens), cost(u, *calls, *unpriced));
+    }
+}
+
+pub async fn usage(common: &Common, a: UsageArgs) -> Result<()> {
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let now = jiff::Zoned::now();
+    let first = now.start_of_day()?.checked_sub(jiff::Span::new().days(i64::from(a.days) - 1))?;
+    let mut p = json!({"since": first.timestamp().to_string(), "utc_offset_minutes": now.offset().seconds() / 60});
+    if let Some(w) = &a.workspace {
+        p["workspace"] = json!(backend.folder(Some(w))?);
+    }
+    let raw = backend.call("usage/get", p).await.map_err(|e| anyhow!(e.message))?;
+    if a.json {
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+        return Ok(());
+    }
+    let r: UsageGetResult = serde_json::from_value(raw)?;
+    if r.rows.is_empty() {
+        println!("nothing used in {} days", a.days);
+    } else if a.by == By::Session {
+        print(&r.sessions.iter().map(|s| (format!("{}  {}", s.session_id, s.title.as_deref().unwrap_or("").chars().take(20).collect::<String>()), s.usage, s.calls, s.unpriced)).collect::<Vec<_>>());
+    } else {
+        print(&lines(&r.rows, a.by));
+        let all = lines(&r.rows, By::Purpose).into_iter().reduce(|mut a, b| {
+            a.1.add(&b.1);
+            (a.0, a.1, a.2 + b.2, a.3 + b.3)
+        });
+        if let Some((_, u, calls, unpriced)) = all {
+            println!("\n{} tokens in {calls} calls, {}", short(u.total_tokens()), cost(&u, calls, unpriced));
+        }
+    }
+    if r.unreadable > 0 {
+        println!("The logs of {} sessions could not be read. What they used is missing here.", r.unreadable);
+    }
+    Ok(())
+}
+
+pub async fn context(common: &Common, session: &str, as_json: bool) -> Result<()> {
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let raw = backend.call("context/get", json!({"session_id": session})).await.map_err(|e| anyhow!(e.message))?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+        return Ok(());
+    }
+    let c: ContextGetResult = serde_json::from_value(raw)?;
+    for p in &c.parts {
+        let what = match p.kind {
+            ContextPartKind::System => "Stewpot's own words, skills and memory",
+            ContextPartKind::Instructions => "instructions",
+            ContextPartKind::Tools => "descriptions of tools",
+            ContextPartKind::Messages => "messages to the agent",
+            ContextPartKind::Files => "pictures and PDFs",
+            ContextPartKind::Answers => "answers",
+            ContextPartKind::Thinking => "thinking",
+            ContextPartKind::Calls => "calls of",
+            ContextPartKind::Results => "results of",
+        };
+        println!("{:>8}  {:>3} %  {what}{}", short(p.tokens), p.tokens * 100 / c.tokens.max(1), p.name.as_ref().map(|n| format!(" {}", clean(n))).unwrap_or_default());
+    }
+    println!("\nabout {} tokens, estimated", short(c.tokens));
+    if let Some(n) = c.last_call {
+        println!("{} tokens went in at the last call, as the provider counted", short(n));
+    }
+    if let Some(n) = c.compact_at {
+        println!("the conversation is summarised from about {} tokens on, without the tools", short(n));
+    }
+    if !c.open {
+        println!("The session is not open in this program, so the descriptions of its tools are not in this.");
+    }
+    Ok(())
+}
+
+pub async fn inbox(common: &Common, seen: Vec<String>, all_seen: bool, as_json: bool) -> Result<()> {
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let raw = backend.call("inbox/list", json!({})).await.map_err(|e| anyhow!(e.message))?;
+    let l: InboxListResult = serde_json::from_value(raw.clone())?;
+    if all_seen || !seen.is_empty() {
+        let ids = if all_seen { l.items.iter().filter(|i| i.kind != InboxKind::Waiting).map(|i| i.session.session_id.to_string()).collect() } else { seen };
+        backend.call("inbox/seen", json!({"sessions": ids})).await.map_err(|e| anyhow!(e.message))?;
+        return Ok(());
+    }
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&raw["items"])?);
+        return Ok(());
+    }
+    if l.items.is_empty() {
+        println!("nothing waits for you");
+    }
+    for i in &l.items {
+        let what = match i.kind {
+            InboxKind::Waiting => "waits",
+            InboxKind::Failed => "failed",
+            InboxKind::Finished => "done",
+        };
+        let why = match (i.kind, &i.reason) {
+            (InboxKind::Waiting, _) => format!("{} to approve, {} to answer", i.approvals, i.questions),
+            (InboxKind::Failed, Some(r)) => format!("ended with: {r}"),
+            _ => String::new(),
+        };
+        let s = &i.session;
+        let about = [s.name.as_ref().or(s.title.as_ref()), s.agent.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(", ");
+        println!("{what:<6}  {}  {}{}{}", s.session_id, i.at.parse().map_or_else(|_| clean(&i.at), crate::schedules::local), clean(&format!("  {about}")), if why.is_empty() { why } else { clean(&format!("  ({why})")) });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cost_says_what_is_missing() {
+        let u = |c| Usage { cost_usd: c, ..Default::default() };
+        assert_eq!((cost(&u(None), 3, 3), cost(&u(Some(1.5)), 3, 0), cost(&u(Some(1.5)), 3, 2)), ("not known".into(), "$1.50".into(), "$1.50 + 2 not known".into()));
+        assert_eq!((short(999), short(1500), short(2_500_000)), ("999".into(), "1.5k".into(), "2.5M".into()));
+    }
+}

@@ -44,7 +44,7 @@ pub(crate) async fn answer(server: &str, requests: &Value, ask: &dyn AskUser) ->
                 Answer::Accept(content) => json!({ "action": "accept", "content": content }),
                 Answer::Decline => json!({ "action": "decline" }),
                 // The specification's word for an end without a choice.
-                Answer::Cancel | Answer::Nobody => {
+                Answer::Cancel | Answer::Nobody | Answer::Lead(..) => {
                     closed = true;
                     json!({ "action": "cancel" })
                 }

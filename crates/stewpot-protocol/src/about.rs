@@ -100,6 +100,11 @@ pub fn about(method: &str) -> Option<&'static str> {
         "shared_task/remove" => "Remove a task.",
         "mcp/list" => "The MCP servers that are connected, and their state.",
         "external_agent/list" => "Other agents on that computer that can work here, such as Codex.",
+        "session/ask" => "Ask something on the side. The agent sees neither the question nor the answer.",
+        "usage/get" => "Tokens and cost by day, folder, agent, model and purpose.",
+        "context/get" => "What the next request of a session would hold, by size.",
+        "inbox/list" => "Sessions that wait for the user, failed or finished.",
+        "inbox/seen" => "Say that the user has looked at sessions.",
         _ => return None,
     })
 }

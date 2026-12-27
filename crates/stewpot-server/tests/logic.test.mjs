@@ -31,6 +31,14 @@ test("sessions that wait come first, then projects, with subagents below their s
   assert.ok(Array.isArray(L.groupSessions([sub('a', 'b'), sub('b', 'a')])));
 });
 
+test("a subagent that is gone on with is at work again until that ends", () => {
+  const e = (seq, type, more) => ({ seq, type: `subagent.${type}`, subagent: 'kid', ...more });
+  const log = [e(1, 'started', { task: 'one' }), e(2, 'started', { subagent: 'other' }), e(3, 'finished', { summary: 'first' }), e(4, 'started', { task: 'two' })];
+  assert.deepEqual([L.lastWork(log, 'kid').begun.task, L.lastWork(log, 'kid').over], ['two', undefined]);
+  assert.equal(L.lastWork([...log, e(5, 'finished', { summary: 'second' })], 'kid').over.summary, 'second');
+  assert.deepEqual(L.lastWork(log, 'nobody'), { begun: undefined, over: undefined });
+});
+
 test("a turn is what was asked, the steps and the answer", () => {
   const c = L.conversation((e) => (e.type === 'error' ? { text: e.message, look: 'bad' } : null));
   const says = (text) => ({ message: { content: [{ type: 'text', text }] } });
@@ -200,4 +208,15 @@ test("the SDKs work out the same from events as this app", () => {
   assert.deepEqual(of('turn').map((x) => x.ms), want.turns.map((t) => t.ms));
   assert.deepEqual(of('tool').map((x) => x.ms), want.calls.map((x) => x.ms));
   assert.deepEqual(of('model').filter((x) => x.usage).map((x) => [x.ms, x.usage]), want.model_calls.map((x) => [x.ms, x.usage]));
+});
+
+test("use is added up, and days without any are there", () => {
+  const row = (day, model, n, cost, unpriced = 0) => ({ day, model, workspace: '/a', calls: 1, unpriced, usage: { ...usage(n), ...(cost !== undefined && { cost_usd: cost }) } });
+  const rows = [row('2026-01-03', 'a/x', 9, 0.5), row('2026-01-01', 'a/x', 9, 0.25), row('2026-01-01', 'a/y', 99, 0.1)], now = new Date(2026, 0, 3, 12);
+  assert.deepEqual(L.sumUse(rows, (r) => r.model).map((s) => [s.name, s.calls, s.usage.cost_usd]), [['a/x', 2, 0.75], ['a/y', 1, 0.1]]);
+  const days = L.byDay(rows, 4, now);
+  assert.deepEqual([days.unit, days.list.map((d) => [d.day, d.value]), days.most], ['cost', [['2025-12-31', 0], ['2026-01-01', 0.35], ['2026-01-02', 0], ['2026-01-03', 0.5]], 0.5]);
+  // With one price missing, dollars would show too little.
+  assert.equal(L.byDay([...rows, row('2026-01-02', 'b/z', 9, undefined, 1)], 4, now).unit, 'tokens');
+  assert.deepEqual([L.sumUse([], () => ''), L.byDay([], 1, now).most], [[], 0]);
 });

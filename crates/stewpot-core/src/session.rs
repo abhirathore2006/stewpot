@@ -102,6 +102,24 @@ pub struct SessionMeta {
     /// When its last turn started or ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<String>,
+    /// How its last turn ended, when nobody was looking, until a new one begins. Not for subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<String>,
+    /// In a fork: events up to this one were copied from its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<u64>,
+    /// For a subagent: what of its use its parent was charged with. None before that was written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billed: Option<Usage>,
+    /// For a subagent: what it used while its parent was not open. The parent is charged when it opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owes: Option<Usage>,
+    /// Somebody else than its lead agent closed it, so the lead does not go on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_closed: bool,
+    /// When it last answered a side question, which is in no turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<String>,
 }
 
 /// Longest title of a session, in characters.
@@ -111,6 +129,7 @@ impl SessionMeta {
     /// A turn began with these words.
     pub(crate) fn began(&mut self, text: &str) {
         self.active_at = Some(crate::ids::now());
+        self.unseen = None;
         if self.title.is_none() {
             let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
             self.title = (!line.is_empty()).then(|| if line.chars().count() > TITLE { line.chars().take(TITLE - 1).chain(['…']).collect() } else { line.into() });
@@ -376,6 +395,10 @@ pub struct Session {
     pub(crate) external: tokio::sync::Mutex<Option<crate::external_agents::Open>>,
     /// Its language servers.
     pub(crate) lsp: crate::lsp::Lsp,
+    /// Files the calls of this step read or changed, for the instructions of their folders.
+    pub(crate) touched: Mutex<std::collections::BTreeSet<PathBuf>>,
+    /// Stops the side question that is being answered.
+    pub(crate) aside: Mutex<Option<CancellationToken>>,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -484,7 +507,7 @@ impl Session {
     /// Append an event, logging failures instead of failing the caller.
     pub fn emit(&self, mut kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
         // The other texts were counted where they came in.
-        if matches!(kind, EventKind::ModelMessage { .. }) {
+        if matches!(kind, EventKind::ModelMessage { .. } | EventKind::SideQuestionAnswered { .. }) {
             self.mask.count_event(&kind, &mut lock(&self.found));
         }
         self.mask.event(&mut kind, MaskPlace::Stored);
@@ -787,7 +810,7 @@ pub enum OpenKind {
 /// (SDK-19), of the configuration, and of the session.
 pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_protocol::RuleSpec], env: &PlanEnv) -> Vec<policy::Rule> {
     let path = crate::paths::to_policy_path;
-    let mut out: Vec<policy::Rule> = policy::default_deny(&path(&rt.cfg.home), &path(&rt.cfg.data_dir));
+    let mut out: Vec<policy::Rule> = crate::paths::closed(&rt.cfg.home, &rt.cfg.data_dir);
     for (i, d) in rt.state_dirs().iter().enumerate() {
         let under = policy::PathPattern::Under(path(d));
         out.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));
@@ -1021,6 +1044,9 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
     if stewpot_protocol::flags::is_on(&flags, "subagents") {
         builtins.push(Arc::new(crate::copies::CopyTool::new(rt, &meta)));
+        if meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent) {
+            builtins.push(Arc::new(crate::leads::AskTool));
+        }
     }
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
@@ -1101,6 +1127,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         system_prompt: prompt.clone(),
         external: Default::default(),
         lsp: crate::lsp::Lsp::new(lsp_servers),
+        touched: Default::default(),
+        aside: Default::default(),
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         client_calls: Mutex::new(HashMap::new()),

@@ -12,7 +12,7 @@ code and its tests on 27 December 2026.
 | --- | ---: | ---: | ---: | ---: |
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 11 | 0 | 1 | 0 |
-| [Session identity](#session-identity) | 10 | 1 | 1 | 0 |
+| [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
 | [SDKs](#sdks) | 14 | 0 | 5 | 1 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
@@ -21,11 +21,11 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 21 | 2 | 5 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 22 | 2 | 5 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 15 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
-| [Settings](#settings) | 13 | 0 | 0 | 0 |
+| [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Pictures and PDFs in a request](#pictures-and-pdfs-in-a-request) | 12 | 0 | 0 | 0 |
@@ -34,6 +34,8 @@ code and its tests on 27 December 2026.
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
+| [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
+| [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -48,8 +50,8 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 474** | **341** | **16** | **84** | **33** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 3 | 2 |
+| **All 487** | **354** | **16** | **85** | **32** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -146,6 +148,7 @@ What each asks for: [requirements.md](requirements.md#session-identity-and-resum
 | SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Rules and flags from files are read again, not restored as they were |
 | SID-11 | Built | `engine::dangerous_mode_is_confirmed_again_on_resume` |
 | SID-12 | Built | `engine::sessions_are_listed_by_folder_agent_and_time`, `engine::resume_in_a_new_engine_keeps_context` |
+| SID-13 | Built | `aside::a_side_question_is_answered_and_leaves_no_trace_for_the_agent`, `aside::a_side_question_does_not_wait_for_the_turn`, `aside::a_side_question_counts_for_budgets`, `aside::a_side_question_goes_through_the_same_checks`, `aside::a_side_question_ends_with_the_session`, `cli::a_side_question_from_the_command_line`. One at a time; external agents answer none |
 
 ## SDKs
 
@@ -265,7 +268,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
 | CSEC-14 | Built | `engine::several_clients_see_the_same_events` |
-| CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
+| CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME, the user's folders and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
 | CSEC-16 | Partial | Dependencies are pinned. A workflow makes archives with a bill of materials, licences and checksums, and can sign who built them. There is no release yet, so nothing is published or signed |
 | CSEC-17 | Partial | The tests run in CI: `authz::token_matrix`, `connection::random_lines_never_panic`, `websocket::host_and_origin_checked_at_upgrade`, and a minute of fuzzing. A failing one does not block a merge, because the main branch has no protection rule |
 | CSEC-18 | Built, not tested | Documents: [the disclosure policy](../SECURITY.md) and [the review checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18) |
@@ -366,12 +369,13 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-4 | Built | `openai::streams_text_with_usage` |
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
-| CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. No method shows the context (CLD-58) |
+| CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. The context is shown by size, not by content: `longrun::a_context_is_shown_by_size_and_not_by_content` |
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | CTX-5 | Partial | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`. A subagent spends its parent's budget and has none of its own |
 | CTX-6 | Built | `config::long_instructions_are_cut_and_keep_their_origin` |
+| CTX-7 | Built | `aside::instructions_of_a_folder_are_given_when_the_agent_comes_to_it`, `aside::changed_instructions_are_given_again_unless_the_agent_changed_them`, `aside::instructions_are_given_again_after_a_summary`, `aside::instructions_of_a_folder_need_trust`, `aside::instructions_of_a_folder_keep_to_the_rules`, `aside::instructions_of_folders_are_limited_together`, `aside::instructions_that_others_may_have_written_are_not_given`, `aside::instructions_of_a_folder_say_only_what_is_new`. A folder that only a shell command read is not noticed |
 | MEM-1 | Built | `memory::file_store_scopes_search_update_delete` |
 | MEM-2 | Built | `ecosystem::memory_round_trips_with_labels_and_redaction` |
 | MEM-3 | Built | `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`, `memory::changes_can_be_undone_until_erased` |
@@ -402,6 +406,9 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
 | SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
 | SUB-6 | Built | `longrun::subagent_returns_its_answer_to_the_parent` |
+| SUB-7 | Built | In the terminal, on the command line and in the web app. `tui::a_subagent_is_opened_followed_and_gone_on_with`, `cli-sessions::subagents_are_listed_below_their_session`, `tui-words::a_subagent_is_opened_while_its_lead_works` |
+| SUB-8 | Built | `subagents::a_lead_agent_goes_on_with_a_subagent`, `subagents::a_working_subagent_reads_what_its_lead_adds`, `subagents::the_user_goes_on_with_a_subagent_alone`, `subagents::the_user_steers_a_working_subagent`, `subagents::only_own_subagents_are_gone_on_with`, `subagents::a_subagent_opened_again_is_held_to_its_parent`, `subagents::a_subagent_opened_again_gets_no_other_tools_and_all_rules`, `subagents::a_used_up_budget_stops_the_users_turn_too` |
+| SUB-9 | Built | `subagents::a_lead_agent_answers_a_question`, `subagents::a_lead_agent_leaves_a_question_to_the_user`, `subagents::the_users_answer_counts_first`, `subagents::a_forgotten_question_goes_to_the_user`, `subagents::an_answer_that_does_not_fit_leaves_the_question_open`, `external-agents::it_is_not_asked_by_subagents_but_asks_the_agent_that_leads_it`. Not for subagents of `core.team`, of scripts and of external agents that lead: these ask the user alone |
 | TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
 | TASK-2 | Partial | `longrun::background_subagent_reports_later`. Progress is never filled in |
 | TASK-3 | Built | `longrun::a_task_cut_off_by_a_crash_is_reported_as_lost` |
@@ -497,6 +504,7 @@ What each asks for: [requirements.md](requirements.md#settings).
 | CFG-11 | Built | `web::a_browser_changes_settings_only_after_a_code_from_the_computer`, `web::no_method_changes_a_setting`, `web-sign-in::only_a_code_for_settings_lets_one_browser_change_them_for_a_while`, `settings::only_an_administering_client_without_limits_changes_a_setting` |
 | CFG-12 | Built | `settings::nothing_that_runs_a_program_or_names_a_file_can_be_changed`, `settings::what_the_administrator_holds_is_refused_here_and_not_only_in_the_page`, `settings::a_model_that_the_administrator_did_not_approve_is_refused`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost` |
 | CFG-13 | Built | `settings::a_change_leaves_the_rest_of_the_file_and_its_mode_alone`, `settings::a_file_that_changed_since_it_was_shown_is_not_written`, `settings::a_file_with_a_mistake_is_not_written`, `settings::a_link_is_not_followed_out_of_the_folder`, `settings-file::an_editor_that_saves_while_a_change_is_made_wins` |
+| CFG-14 | Built | `folders::the_usual_folder_counts_when_it_is_there_and_when_nobody_asked`, `folders::settings_are_apart_only_in_the_folders_of_the_convention`, `folders::two_places_with_settings_are_an_error`, `cli::folders_follow_the_convention_when_asked` |
 
 ## Sensitive information
 
@@ -617,6 +625,27 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | WEB-8 | Built | `web-theme::text and marks can be read in every theme and mode`, `web-theme::every colour is a token of theme.css`, `look::all_text_can_be_read`, `tui-words::signs_say_what_colours_say` |
 | WEB-9 | Built | `web-theme::the choice is there before the page is, and follows the system when it is left to it` |
 | WEB-10 | Built | `web-theme::the pages of the desktop app have the same colours`, `desktop-app::the_menu_and_the_look_use_names_that_the_page_knows`, `desktop-app::the_look_is_one_of_the_names_or_nothing`, `desktop-app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `desktop-smoke::a hostile page in the place of a Stewpot gets nothing`. The menu of the app is on macOS only |
+
+## Usage and inbox
+
+What each asks for: [requirements.md](requirements.md#usage-and-inbox). How it is used: [usage.md](usage.md).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| USE-1 | Built | `longrun::every_model_call_counts_once`, `longrun::use_is_told_by_day_and_only_to_its_owner`, `web-logic::use is added up, and days without any are there` |
+| USE-2 | Built | `openai-provider::only_openrouter_is_believed_about_the_cost`, `cli-usage::a_cost_says_what_is_missing`, `web-logic::use is added up, and days without any are there` |
+| USE-3 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content` |
+| USE-4 | Built | `longrun::the_inbox_has_what_waits_what_failed_and_what_is_done` |
+
+## The terminal interface
+
+What each asks for: [requirements.md](requirements.md#the-terminal-interface). How it is used: [README.md](../README.md#the-terminal-interface).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| TUI-1 | Built | `tui::what_the_program_can_do_can_be_done_in_the_interface`, `tui::copies_are_brought_back_and_deleted_in_the_interface`, `tui-words::every_command_is_listed_and_says_what_it_needs`, `tui-words::usage_adds_up_by_model_and_purpose` |
+| TUI-2 | Built | `tui-words::a_yes_takes_a_choice`, `tui::what_the_program_can_do_can_be_done_in_the_interface`, `tui::copies_are_brought_back_and_deleted_in_the_interface` |
+| TUI-3 | Built | `tui-words::a_change_to_review_hides_nothing`, `tui-words::a_long_list_is_narrowed_by_typing`, `tui-words::models_are_listed_with_the_one_in_use` |
 
 ## Language servers
 
@@ -757,7 +786,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#orchestration)
 | CLD-38 | Partial | `longrun::team_patterns_split_the_work`. Only a model can start one |
 | CLD-39 | Built | `longrun::the_team_view_shows_who_waits_for_whom_from_any_process` |
 | CLD-40 | Built | `longrun::artifacts_stay_with_their_owner_and_workspace` |
-| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions, or decide for an agent in another process |
+| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions of the agents it leads, only those of its own subagents (SUB-9), or decide for an agent in another process |
 
 ## Safe auto mode (cloud)
 
@@ -837,7 +866,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | CLD-55 | Partial | `copies::work_in_a_copy_comes_back_on_purpose`, `cli::own_copies_from_the_command_line`. Each copy is compared with the project, not with another copy. In the web app and the desktop app: `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser`; not in the terminal interface |
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
-| CLD-58 | Missing |  |
+| CLD-58 | Partial | `longrun::a_context_is_shown_by_size_and_not_by_content`. Sizes, not contents, and no part can be pinned or left out |
 | CLD-59 | Missing |  |
 | CLD-60 | Built | `cli::hooks_of_a_project_are_approved_by_hand`, `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 
@@ -845,6 +874,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | Name | File |
 | --- | --- |
+| openai-provider | [crates/stewpot-providers/src/openai.rs](../crates/stewpot-providers/src/openai.rs) |
+| cli-usage | [crates/stewpot-cli/src/usage.rs](../crates/stewpot-cli/src/usage.rs) |
 | checks | [crates/stewpot-core/tests/checks.rs](../crates/stewpot-core/tests/checks.rs) |
 | checks-words | [crates/stewpot-core/src/checks.rs](../crates/stewpot-core/src/checks.rs) |
 | setup | [crates/stewpot-core/tests/setup.rs](../crates/stewpot-core/tests/setup.rs) |
@@ -856,6 +887,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | lsp-client | [crates/stewpot-core/src/lsp/client.rs](../crates/stewpot-core/src/lsp/client.rs) |
 | lsp-folders | [crates/stewpot-core/src/lsp/folders.rs](../crates/stewpot-core/src/lsp/folders.rs) |
 | lsp-line | [crates/stewpot-protocol/src/lsp.rs](../crates/stewpot-protocol/src/lsp.rs) |
+| folders | [crates/stewpot-protocol/src/folders.rs](../crates/stewpot-protocol/src/folders.rs) |
 | settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
 | settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
@@ -872,6 +904,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | external-config | [crates/stewpot-core/src/external_agents.rs](../crates/stewpot-core/src/external_agents.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
+| subagents | [crates/stewpot-core/tests/subagents.rs](../crates/stewpot-core/tests/subagents.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
@@ -885,6 +918,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | review-words | [crates/stewpot-core/src/review.rs](../crates/stewpot-core/src/review.rs) |
 | untrusted | [crates/stewpot-core/tests/untrusted.rs](../crates/stewpot-core/tests/untrusted.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
+| aside | [crates/stewpot-core/tests/aside.rs](../crates/stewpot-core/tests/aside.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |
 | backup | [crates/stewpot-core/src/backup.rs](../crates/stewpot-core/src/backup.rs) |
 | code | [crates/stewpot-core/src/code.rs](../crates/stewpot-core/src/code.rs) |
@@ -972,6 +1006,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
 | real-service | [scripts/service-test.sh](../scripts/service-test.sh) |
 | remote | [crates/stewpot-cli/tests/remote.rs](../crates/stewpot-cli/tests/remote.rs) |
+| cli-sessions | [crates/stewpot-cli/src/sessions.rs](../crates/stewpot-cli/src/sessions.rs) |
 | tui-words | [crates/stewpot-cli/src/tui/tests.rs](../crates/stewpot-cli/src/tui/tests.rs) |
 | tui-input | [crates/stewpot-cli/src/tui/input.rs](../crates/stewpot-cli/src/tui/input.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |

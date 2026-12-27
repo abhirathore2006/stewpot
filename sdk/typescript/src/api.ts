@@ -12,6 +12,7 @@ import type {
   AttachmentReadResult,
   ConfigExplainResult,
   ConfigGetResult,
+  ContextGetResult,
   CopyApplyResult,
   CopyDiffResult,
   CopyListResult,
@@ -22,6 +23,7 @@ import type {
   FileReadResult,
   FlagsListResult,
   GuardrailsTryResult,
+  InboxListResult,
   MaskingTryResult,
   McpListResult,
   MemoryListResult,
@@ -41,6 +43,7 @@ import type {
   SchedulePreviewResult,
   ScratchListResult,
   ScratchReadResult,
+  SessionAskResult,
   SessionInfo,
   SessionListResult,
   SessionReplayResult,
@@ -57,6 +60,7 @@ import type {
   ToolListResult,
   TurnSendResult,
   UntrustedListResult,
+  UsageGetResult,
 } from "./generated.js";
 
 /** Arguments of `request(method, ...)`: params may be omitted when every field is optional. */
@@ -332,6 +336,35 @@ export class SessionConfig {
   }
 }
 
+/** `client.context` */
+export class Context {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * What the next request of a session would hold, by size.
+   * `context/get`, needs the `read_events` scope.
+   */
+  async get(params: Methods["context/get"]["params"] | string): Promise<ContextGetResult> {
+    return this.client.request("context/get", (typeof params === "string" ? { session_id: params } : params) as Methods["context/get"]["params"]);
+  }
+}
+
+/** `session.context` */
+export class SessionContext {
+  constructor(
+    private readonly client: Caller,
+    private readonly id: string,
+  ) {}
+
+  /**
+   * What the next request of a session would hold, by size.
+   * `context/get`, needs the `read_events` scope.
+   */
+  async get(): Promise<ContextGetResult> {
+    return this.client.request("context/get", { session_id: this.id });
+  }
+}
+
 /** `client.copies` */
 export class Copies {
   constructor(protected readonly client: Caller) {}
@@ -466,6 +499,27 @@ export class Guardrails {
    */
   async check(params: Methods["guardrails/try"]["params"] = {}): Promise<GuardrailsTryResult> {
     return this.client.request("guardrails/try", params);
+  }
+}
+
+/** `client.inbox` */
+export class Inbox {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Sessions that wait for the user, failed or finished.
+   * `inbox/list`, needs the `read_events` scope.
+   */
+  async list(): Promise<InboxListResult> {
+    return this.client.request("inbox/list", {});
+  }
+
+  /**
+   * Say that the user has looked at sessions.
+   * `inbox/seen`, needs the `send_turns` scope.
+   */
+  async seen(params: Methods["inbox/seen"]["params"]): Promise<void> {
+    await this.client.request("inbox/seen", params);
   }
 }
 
@@ -873,6 +927,14 @@ export class SessionsBase {
   }
 
   /**
+   * Ask something on the side. The agent sees neither the question nor the answer.
+   * `session/ask`, needs the `send_turns` scope.
+   */
+  async ask(params: Methods["session/ask"]["params"]): Promise<SessionAskResult> {
+    return this.client.request("session/ask", params);
+  }
+
+  /**
    * Close a session. It can be resumed.
    * `session/close`, needs the `send_turns` scope.
    */
@@ -1180,6 +1242,19 @@ export class Untrusted {
   }
 }
 
+/** `client.usage` */
+export class Usage {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Tokens and cost by day, folder, agent, model and purpose.
+   * `usage/get`, needs the `read_events` scope.
+   */
+  async get(params: Methods["usage/get"]["params"] = {}): Promise<UsageGetResult> {
+    return this.client.request("usage/get", params);
+  }
+}
+
 /** The groups of a client. */
 export abstract class ClientApi implements Caller {
   readonly agents: Agents = new Agents(this);
@@ -1187,11 +1262,13 @@ export abstract class ClientApi implements Caller {
   readonly artifacts: Artifacts = new Artifacts(this);
   readonly attachments: Attachments = new Attachments(this);
   readonly config: Config = new Config(this);
+  readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
   readonly externalAgents: ExternalAgents = new ExternalAgents(this);
   readonly files: Files = new Files(this);
   readonly flags: Flags = new Flags(this);
   readonly guardrails: Guardrails = new Guardrails(this);
+  readonly inbox: Inbox = new Inbox(this);
   readonly masking: Masking = new Masking(this);
   readonly mcp: Mcp = new Mcp(this);
   readonly memory: Memory = new Memory(this);
@@ -1210,6 +1287,7 @@ export abstract class ClientApi implements Caller {
   readonly timers: Timers = new Timers(this);
   readonly tools: Tools = new Tools(this);
   readonly untrusted: Untrusted = new Untrusted(this);
+  readonly usage: Usage = new Usage(this);
 
   /** Call a method by its name. */
   abstract request<M extends MethodName>(method: M, ...args: ParamsArgs<M>): Promise<Methods[M]["result"]>;
@@ -1220,6 +1298,7 @@ export abstract class SessionApi {
   readonly approvals: SessionApprovals;
   readonly attachments: SessionAttachments;
   readonly config: SessionConfig;
+  readonly context: SessionContext;
   readonly files: SessionFiles;
   readonly policy: SessionPolicy;
   readonly questions: SessionQuestions;
@@ -1236,6 +1315,7 @@ export abstract class SessionApi {
     this.approvals = new SessionApprovals(client, id);
     this.attachments = new SessionAttachments(client, id);
     this.config = new SessionConfig(client, id);
+    this.context = new SessionContext(client, id);
     this.files = new SessionFiles(client, id);
     this.policy = new SessionPolicy(client, id);
     this.questions = new SessionQuestions(client, id);
@@ -1252,6 +1332,14 @@ export abstract class SessionApi {
    */
   async readEvents(params: Omit<Methods["events/read"]["params"], "session_id"> = {}): Promise<EventsReadResult> {
     return this.client.request("events/read", { ...params, session_id: this.id });
+  }
+
+  /**
+   * Ask something on the side. The agent sees neither the question nor the answer.
+   * `session/ask`, needs the `send_turns` scope.
+   */
+  async ask(params: Omit<Methods["session/ask"]["params"], "session_id"> | string): Promise<SessionAskResult> {
+    return this.client.request("session/ask", { ...(typeof params === "string" ? { question: params } : params), session_id: this.id } as Methods["session/ask"]["params"]);
   }
 
   /**
@@ -1311,6 +1399,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "attachment/read": { client: "attachments.read", session: "attachments.read" },
   "config/explain": { client: "config.explain", session: "config.explain" },
   "config/get": { client: "config.get", session: "config.get" },
+  "context/get": { client: "context.get", session: "context.get" },
   "copy/apply": { client: "copies.apply" },
   "copy/diff": { client: "copies.diff" },
   "copy/discard": { client: "copies.discard" },
@@ -1321,6 +1410,8 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "file/read": { client: "files.read", session: "files.read" },
   "flags/list": { client: "flags.list" },
   "guardrails/try": { client: "guardrails.check" },
+  "inbox/list": { client: "inbox.list" },
+  "inbox/seen": { client: "inbox.seen" },
   "masking/try": { client: "masking.check" },
   "mcp/list": { client: "mcp.list" },
   "memory/erase": { client: "memory.erase" },
@@ -1351,6 +1442,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "scratch/read": { client: "scratch.read", session: "scratch.read" },
   "events/read": { client: "sessions.readEvents", session: "readEvents" },
   "mode/set": { client: "sessions.setMode", session: "setMode" },
+  "session/ask": { client: "sessions.ask", session: "ask" },
   "session/close": { client: "sessions.close", session: "close" },
   "session/create": { client: "sessions.create" },
   "session/delete": { client: "sessions.delete", session: "delete" },
@@ -1379,6 +1471,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "tool/list": { client: "tools.list", session: "tools.list" },
   "untrusted/forget": { client: "untrusted.forget" },
   "untrusted/list": { client: "untrusted.list" },
+  "usage/get": { client: "usage.get" },
 };
 
 /** Methods without a function of their own, and what does their work. */

@@ -289,10 +289,13 @@ async function hello(rpc: Pick<Connection, "request">, clientName?: string, toke
   return result;
 }
 
-/** PATH, HOME and the caller's variables, nothing else (CSEC-15). */
+/**
+ * PATH, HOME, where the user keeps Stewpot's folders, and the caller's variables, nothing else (CSEC-15). Without the
+ * folders the core would not know which ones to close, nor the user's deny rules.
+ */
 export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const k of ["PATH", "HOME"]) {
+  for (const k of ["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"]) {
     const v = process.env[k];
     if (v !== undefined) env[k] = v;
   }

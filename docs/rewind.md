@@ -12,6 +12,8 @@ stewpot rewind last cp_01a2… --preview
 The files go back in place, and the conversation goes on in a new session from that moment. The old session stays, and the
 answer names a checkpoint that undoes the rewind. Clients use `session/rewind`, with `preview` and `overwrite`.
 
+In the terminal interface, `/rewind` lists the same points, shows what would happen and asks.
+
 In the web app and the desktop app, open the session and choose **Details**, then **Go back**. Before anything changes, you see which files
 get their earlier content back, come back or are removed, and tick those that someone else changed if you want them put back too.
 The list then has a line to undo it.

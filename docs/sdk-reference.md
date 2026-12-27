@@ -302,6 +302,30 @@ Returns `ConfigExplainResult`: `items`, `skipped`.
 
 Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `mode`, `model`.
 
+## context
+
+```ts
+const context = await session.context.get();
+for (const p of context.parts) console.log(p.kind, p.name, p.tokens);
+```
+
+```python
+for p in (await session.context.get())["parts"]:
+    print(p["kind"], p.get("name"), p["tokens"])
+```
+
+```rust,ignore
+for p in session.context().get().await?.parts {
+    said.push(format!("{:?} {:?} {}", p.kind, p.name, p.tokens));
+}
+```
+
+**`client.context.get`, `session.context.get`**: What the next request of a session would hold, by size. Needs `read_events`.
+
+- `session_id`, `SessionId`: Session ID. A session fills it in.
+
+Returns `ContextGetResult`: `parts`, `tokens`, `open`, `compact_at`, `last_call`.
+
 ## copies
 
 ```ts
@@ -479,6 +503,37 @@ said.push(format!("{:?}", client.guardrails().check(tried).await?.tried));
 - `workspace`, text, may be left out: Folder whose configuration counts too.
 
 Returns `GuardrailsTryResult`: `guardrails`, `tried`.
+
+## inbox
+
+```ts
+const inbox = (await client.inbox.list()).items;
+for (const i of inbox) console.log(i.kind, i.session.title, i.reason ?? "waits for you");
+await client.inbox.seen({ sessions: inbox.map((i) => i.session.session_id) });
+```
+
+```python
+items = (await client.inbox.list())["items"]
+for i in items:
+    print(i["kind"], i["session"].get("title"), i.get("approvals", 0) + i.get("questions", 0))
+await client.inbox.seen(sessions=[i["session"]["session_id"] for i in items])
+```
+
+```rust,ignore
+let items = client.inbox().list().await?.items;
+said.extend(items.iter().map(|i| format!("{:?} {:?} {}", i.kind, i.session.title, i.approvals + i.questions)));
+client.inbox().seen(InboxSeenParams { sessions: items.into_iter().map(|i| i.session.session_id).collect() }).await?;
+```
+
+**`client.inbox.list`**: Sessions that wait for the user, failed or finished. Needs `read_events`.
+
+Returns `InboxListResult`: `items`.
+
+**`client.inbox.seen`**: Say that the user has looked at sessions. Needs `send_turns`.
+
+- `sessions`, list of `SessionId`: The sessions that were looked at. What waits for an answer stays until it has one.
+
+Returns nothing.
 
 ## masking
 
@@ -964,6 +1019,13 @@ Returns `EventsReadResult`: `events`.
 
 Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
+**`client.sessions.ask`, `session.ask`**: Ask something on the side. The agent sees neither the question nor the answer. Needs `send_turns`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `question`, text: What to ask. The session's model answers from what the session knows, without tools. A running turn goes on meanwhile, and the agent sees neither the question nor the answer.
+
+Returns `SessionAskResult`: `answer`.
+
 **`client.sessions.close`, `session.close`**: Close a session. It can be resumed. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
@@ -1337,6 +1399,32 @@ Returns `UntrustedListResult`: `files`.
 - `workspace`, text, may be left out: Only files in this folder. All when absent.
 
 Returns `UntrustedListResult`: `files`.
+
+## usage
+
+```ts
+const used = await client.usage.get({ workspace });
+for (const r of used.rows) console.log(r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd);
+```
+
+```python
+for r in (await client.usage.get(workspace=workspace))["rows"]:
+    print(r["day"], r["model"], r.get("purpose"), r["usage"]["output_tokens"], r["usage"].get("cost_usd"))
+```
+
+```rust,ignore
+let used = client.usage().get(UsageGetParams { workspace: Some(workspace.into()), ..Default::default() }).await?;
+said.extend(used.rows.iter().map(|r| format!("{} {} {:?} {} {:?}", r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd)));
+```
+
+**`client.usage.get`**: Tokens and cost by day, folder, agent, model and purpose. Needs `read_events`.
+
+- `since`, text, may be left out: From this moment on, RFC 3339. Without it, the last 30 days.
+- `until`, text, may be left out: Before this moment, RFC 3339.
+- `utc_offset_minutes`, integer, may be left out: Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent.
+- `workspace`, text, may be left out: Only sessions of this workspace.
+
+Returns `UsageGetResult`: `rows`, `sessions`, `unreadable`.
 
 ## Without a function
 

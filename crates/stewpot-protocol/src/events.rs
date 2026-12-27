@@ -86,6 +86,8 @@ pub enum ModelCallPurpose {
     Review,
     /// A question of a guardrail.
     Guardrail,
+    /// A side question of the user (SID-13).
+    SideQuestion,
 }
 
 /// Telemetry that the administrator set and the user cannot turn off.
@@ -343,6 +345,9 @@ pub enum EventKind {
         /// in logs written before it was kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_call: Option<ModelCallInfo>,
+        /// The subagent that used this. Its own log has the calls, so do not count them twice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<SessionId>,
     },
 
     // ---- Tools ----
@@ -453,7 +458,8 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// The user is asked a question. Only they may answer it.
+    /// The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+    /// with the same ID and without `lead` when the lead agent leaves it to the user.
     #[serde(rename = "question.requested")]
     QuestionRequested {
         /// Request ID to answer with question/respond.
@@ -462,8 +468,8 @@ pub enum EventKind {
         question: String,
         /// Timeout.
         timeout_ms: u64,
-        /// The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-        /// words, and untrusted.
+        /// The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+        /// name. The question, `fields` and `url` are its own words, and untrusted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// What to fill in. When this and `url` are absent, it is a yes or no.
@@ -472,6 +478,9 @@ pub enum EventKind {
         /// A page the user is asked to open. Show all of it, and open it only when they say so.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        /// The lead agent that was asked too, and may answer first. The user can answer all the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<String>,
     },
     /// A question was answered or timed out.
     #[serde(rename = "question.resolved")]
@@ -482,6 +491,9 @@ pub enum EventKind {
         /// is not recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<String>,
+        /// Name of the lead agent that answered. Absent when the user did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A stored credential was added to a command's request, which the command itself never saw.
     #[serde(rename = "credential.used")]
@@ -695,6 +707,34 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// The agent came to a folder of the project that has instructions of its own, and has them from here
+    /// on (CTX-7).
+    #[serde(rename = "instructions.loaded")]
+    InstructionsLoaded {
+        /// The file, relative to the project.
+        path: String,
+        /// What the agent is told.
+        text: String,
+        /// The file changed, and this is instead of what the agent was told before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+        /// It is longer than what is read of one, and the rest is left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
+    },
+    /// The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+    /// sees it.
+    #[serde(rename = "side_question.answered")]
+    SideQuestionAnswered {
+        /// What the user asked.
+        question: String,
+        /// The answer, if there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        /// Why there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
     /// Checks of the project start to run (CHK-4).
     #[serde(rename = "checks.started")]
     ChecksStarted {
@@ -903,6 +943,8 @@ impl EventKind {
             EventKind::SensitiveFound { .. } => "sensitive.found",
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
             EventKind::LspDiagnostics { .. } => "lsp.diagnostics",
+            EventKind::InstructionsLoaded { .. } => "instructions.loaded",
+            EventKind::SideQuestionAnswered { .. } => "side_question.answered",
             EventKind::ChecksStarted { .. } => "checks.started",
             EventKind::ChecksFinished { .. } => "checks.finished",
             EventKind::SetupStarted { .. } => "setup.started",
@@ -985,6 +1027,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",

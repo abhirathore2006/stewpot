@@ -21,6 +21,7 @@ from ._generated import (
     Budgets,
     ConfigExplainResult,
     ConfigGetResult,
+    ContextGetResult,
     CopyApplyResult,
     CopyDiffResult,
     CopyListResult,
@@ -34,6 +35,7 @@ from ._generated import (
     GuardMoment,
     GuardrailsSpec,
     GuardrailsTryResult,
+    InboxListResult,
     MaskingSpec,
     MaskingTryResult,
     McpListResult,
@@ -58,6 +60,7 @@ from ._generated import (
     SchedulePreviewResult,
     ScratchListResult,
     ScratchReadResult,
+    SessionAskResult,
     SessionCreateParams,
     SessionId,
     SessionInfo,
@@ -76,6 +79,7 @@ from ._generated import (
     ToolListResult,
     TurnSendResult,
     UntrustedListResult,
+    UsageGetResult,
     WebhookSpec,
 )
 
@@ -344,6 +348,33 @@ class SessionConfig:
         return cast(ConfigGetResult, await self._client.request("config/get", {"session_id": self._id}))
 
 
+class Context:
+    """``client.context``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def get(self, session_id: SessionId) -> ContextGetResult:
+        """What the next request of a session would hold, by size.
+        `context/get`, needs the `read_events` scope.
+        """
+        return cast(ContextGetResult, await self._client.request("context/get", {"session_id": session_id}))
+
+
+class SessionContext:
+    """``session.context``"""
+
+    def __init__(self, client: Caller, session_id: str) -> None:
+        self._client = client
+        self._id = session_id
+
+    async def get(self) -> ContextGetResult:
+        """What the next request of a session would hold, by size.
+        `context/get`, needs the `read_events` scope.
+        """
+        return cast(ContextGetResult, await self._client.request("context/get", {"session_id": self._id}))
+
+
 class Copies:
     """``client.copies``"""
 
@@ -480,6 +511,25 @@ class Guardrails:
         `guardrails/try`, needs the `read_events` scope.
         """
         return cast(GuardrailsTryResult, await self._client.request("guardrails/try", _given({"at": at, "guardrails": guardrails, "session_id": session_id, "text": text, "tool": tool, "workspace": workspace})))
+
+
+class Inbox:
+    """``client.inbox``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def list(self) -> InboxListResult:
+        """Sessions that wait for the user, failed or finished.
+        `inbox/list`, needs the `read_events` scope.
+        """
+        return cast(InboxListResult, await self._client.request("inbox/list", {}))
+
+    async def seen(self, *, sessions: List[SessionId]) -> None:
+        """Say that the user has looked at sessions.
+        `inbox/seen`, needs the `send_turns` scope.
+        """
+        await self._client.request("inbox/seen", {"sessions": sessions})
 
 
 class Masking:
@@ -944,6 +994,12 @@ class SessionsBase:
         """
         return cast(SessionInfo, await self._client.request("mode/set", {"session_id": session_id, "mode": mode}))
 
+    async def ask(self, *, session_id: SessionId, question: str) -> SessionAskResult:
+        """Ask something on the side. The agent sees neither the question nor the answer.
+        `session/ask`, needs the `send_turns` scope.
+        """
+        return cast(SessionAskResult, await self._client.request("session/ask", {"session_id": session_id, "question": question}))
+
     async def close(self, session_id: SessionId) -> None:
         """Close a session. It can be resumed.
         `session/close`, needs the `send_turns` scope.
@@ -1265,6 +1321,26 @@ class Untrusted:
         return cast(UntrustedListResult, await self._client.request("untrusted/list", _given({"workspace": workspace})))
 
 
+class Usage:
+    """``client.usage``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def get(
+        self,
+        *,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        utc_offset_minutes: Optional[int] = None,
+        workspace: Optional[str] = None,
+    ) -> UsageGetResult:
+        """Tokens and cost by day, folder, agent, model and purpose.
+        `usage/get`, needs the `read_events` scope.
+        """
+        return cast(UsageGetResult, await self._client.request("usage/get", _given({"since": since, "until": until, "utc_offset_minutes": utc_offset_minutes, "workspace": workspace})))
+
+
 class ClientApi:
     """The groups of a client."""
 
@@ -1274,11 +1350,13 @@ class ClientApi:
         self.artifacts = Artifacts(client)
         self.attachments = Attachments(client)
         self.config = Config(client)
+        self.context = Context(client)
         self.copies = Copies(client)
         self.external_agents = ExternalAgents(client)
         self.files = Files(client)
         self.flags = Flags(client)
         self.guardrails = Guardrails(client)
+        self.inbox = Inbox(client)
         self.masking = Masking(client)
         self.mcp = Mcp(client)
         self.memory = Memory(client)
@@ -1297,6 +1375,7 @@ class ClientApi:
         self.timers = Timers(client)
         self.tools = Tools(client)
         self.untrusted = Untrusted(client)
+        self.usage = Usage(client)
 
 
 class SessionApi:
@@ -1309,6 +1388,7 @@ class SessionApi:
         self.approvals = SessionApprovals(client, session_id)
         self.attachments = SessionAttachments(client, session_id)
         self.config = SessionConfig(client, session_id)
+        self.context = SessionContext(client, session_id)
         self.files = SessionFiles(client, session_id)
         self.policy = SessionPolicy(client, session_id)
         self.questions = SessionQuestions(client, session_id)
@@ -1323,6 +1403,12 @@ class SessionApi:
         `events/read`, needs the `read_events` scope.
         """
         return cast(EventsReadResult, await self._client.request("events/read", {"session_id": self._id, **_given({"from_seq": from_seq, "limit": limit})}))
+
+    async def ask(self, question: str) -> SessionAskResult:
+        """Ask something on the side. The agent sees neither the question nor the answer.
+        `session/ask`, needs the `send_turns` scope.
+        """
+        return cast(SessionAskResult, await self._client.request("session/ask", {"session_id": self._id, "question": question}))
 
     async def get(self) -> SessionInfo:
         """What is known of a session now: state, model, mode and use.
@@ -1394,6 +1480,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "attachment/read": ("attachments.read", "attachments.read"),
     "config/explain": ("config.explain", "config.explain"),
     "config/get": ("config.get", "config.get"),
+    "context/get": ("context.get", "context.get"),
     "copy/apply": ("copies.apply", None),
     "copy/diff": ("copies.diff", None),
     "copy/discard": ("copies.discard", None),
@@ -1404,6 +1491,8 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "file/read": ("files.read", "files.read"),
     "flags/list": ("flags.list", None),
     "guardrails/try": ("guardrails.check", None),
+    "inbox/list": ("inbox.list", None),
+    "inbox/seen": ("inbox.seen", None),
     "masking/try": ("masking.check", None),
     "mcp/list": ("mcp.list", None),
     "memory/erase": ("memory.erase", None),
@@ -1434,6 +1523,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "scratch/read": ("scratch.read", "scratch.read"),
     "events/read": ("sessions.read_events", "read_events"),
     "mode/set": ("sessions.set_mode", "set_mode"),
+    "session/ask": ("sessions.ask", "ask"),
     "session/close": ("sessions.close", "close"),
     "session/create": ("sessions.create", None),
     "session/delete": ("sessions.delete", "delete"),
@@ -1462,6 +1552,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "tool/list": ("tools.list", "tools.list"),
     "untrusted/forget": ("untrusted.forget", None),
     "untrusted/list": ("untrusted.list", None),
+    "usage/get": ("usage.get", None),
 }
 
 #: Methods without a function of their own, and what does their work.

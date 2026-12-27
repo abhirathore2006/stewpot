@@ -1,9 +1,9 @@
 'use strict';
 // The frame: the list at the side, which page is shown, finding everything, and keys.
 
-const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, notifications, settings, copies, untrusted, devices, more: morePage() };
+const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, copies, untrusted, devices, more: morePage() };
 /** The pages at the bottom of the side, and those that are found under More. */
-const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'notifications', 'settings', 'more'], EXTRA = ['copies', 'untrusted', 'devices'];
+const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['copies', 'untrusted', 'devices'];
 /** Screens about one thing. */
 const ONE = { artifact, copy, rewind };
 let screen = null, shown = '', round = 0, waitingCount = 0;
@@ -30,17 +30,17 @@ function sessionRow(n, depth, now, inNeeds) {
 function drawSide(force) {
   const [, name, id] = parts(), now = name === 'session' ? id : null;
   const groups = Logic.groupSessions(sessionsNow, side.query);
-  const is = JSON.stringify([groups.map((g) => [g.key, g.nodes]), now, name, waitingCount, side.query, [...side.more], [...side.folded], Math.floor(Date.now() / 60000), ready && usualModel, sessionsNow.some((s) => s.state === 'running')]);
+  const is = JSON.stringify([groups.map((g) => [g.key, g.nodes]), now, name, waitingCount, unseen.length, side.query, [...side.more], [...side.folded], Math.floor(Date.now() / 60000), ready && usualModel, sessionsNow.some((s) => s.state === 'running')]);
   if (is === sideWas && !force) return;
   sideWas = is;
   // The pot on the rim cooks while anything does, and is hot when somebody is needed.
   const look = waitingCount ? 'waiting' : sessionsNow.some((s) => s.state === 'running') ? 'working' : 'resting';
   if (!$('brand-pot').firstChild.classList.contains(look)) $('brand-pot').replaceChildren(pot(look));
   const need = $('side-needs');
-  need.hidden = !waitingCount;
-  need.title = plural(waitingCount, 'thing needs you', 'things need you');
+  need.hidden = !waitingCount && !unseen.length;
+  need.title = [waitingCount && plural(waitingCount, 'thing needs you', 'things need you'), unseen.length && `${plural(unseen.length, 'session')} ended while you were away`].filter(Boolean).join(', ');
   need.setAttribute('aria-label', need.title);
-  need.replaceChildren(el('span', { class: 'count' }, waitingCount));
+  need.replaceChildren(el('span', { class: waitingCount ? 'count' : 'count done' }, waitingCount || unseen.length));
   const list = $('side-list'), key = list.contains(document.activeElement) ? document.activeElement.dataset.key : null, y = list.scrollTop;
   list.replaceChildren(...(groups.length ? groups.map((g) => {
     const shut = side.folded.has(g.key) && !side.query, some = side.more.has(g.key) || side.query ? g.nodes : g.nodes.slice(0, 6);
@@ -167,10 +167,11 @@ function sessionsPage() {
 }
 function requestsPage() {
   return {
-    title: 'Needs you', load: openRequests,
-    draw: ({ approvals, questions }) => [head('Needs you'), approvals.length + questions.length
-      ? el('div', { class: 'tickets' }, questions.map((q) => questionTicket(q, refresh)), approvals.map((a) => approvalTicket(a, refresh)))
-      : empty('Nothing needs you', 'When an agent of this service needs permission or an answer, it shows up here and waits.')],
+    title: 'Inbox', cls: 'roomy', load: async () => { const [open] = await Promise.all([openRequests(), loadInbox()]); return { ...open, unseen }; },
+    draw: ({ approvals, questions }) => [head('Inbox'),
+      approvals.length + questions.length > 0 && el('section', null, el('h2', null, 'Needs you'), el('div', { class: 'tickets' }, questions.map((q) => questionTicket(q, refresh)), approvals.map((a) => approvalTicket(a, refresh)))),
+      endedParts(() => refresh(true)),
+      approvals.length + questions.length + unseen.length === 0 && empty('Nothing waits for you', 'When an agent needs permission or an answer, or its work ends while you are not looking, it shows up here.')],
   };
 }
 function morePage() {
@@ -186,7 +187,7 @@ async function palette() {
   const go = (label, hash, ic, about) => ({ label, about, icon: ic, on: () => { location.hash = hash; } });
   const commands = [
     go('New session', '#/new', 'new'), ...(id ? Object.entries(TABS).map(([k, t]) => go(t, sessionLink(id, k), k, 'of this session')) : []),
-    ...(waitingCount ? [go('What needs you', '#/requests', 'requests')] : []), ...[...PAGES, ...EXTRA].filter((k) => k !== 'more').map((k) => go(SCREENS[k].title, `#/${k}`, k)),
+    go('Inbox', '#/requests', 'requests'), ...[...PAGES, ...EXTRA].filter((k) => k !== 'more').map((k) => go(SCREENS[k].title, `#/${k}`, k)),
     { label: 'Fold or unfold the side', icon: 'side', about: `${MOD}B`, on: () => foldSide() }, { label: 'Keys of this app', icon: 'keys', about: '?', on: showKeys },
     ...Theme.THEMES.map((t) => ({ label: `Theme: ${THEME_NAMES[t]}`, icon: 'settings', on: () => Theme.set('theme', t) })), ...Theme.VISIONS.map((v) => ({ label: `Colour vision: ${VISION_NAMES[v]}`, icon: 'settings', on: () => Theme.set('vision', v) })),
   ];
@@ -281,7 +282,7 @@ window.addEventListener('resize', () => { shutMenu(); if (!$('panel').hidden) pa
 /** Ask what waits and what sessions do, for the side and the title. */
 let ticking = null;
 function tick() {
-  ticking ||= openRequests().catch(() => null).then((r) => {
+  ticking ||= Promise.all([openRequests(), loadInbox().catch(() => {})]).then(([r]) => r, () => null).then((r) => {
     ticking = null;
     if (r) waitingCount = r.approvals.length + r.questions.length;
     drawSide();
@@ -362,6 +363,7 @@ function go() {
   }
   drawSide();
   refresh();
+  sayWatching();
 }
 
 // A question belongs to the screen it was asked on.

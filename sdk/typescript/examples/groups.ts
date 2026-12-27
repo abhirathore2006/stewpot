@@ -71,6 +71,9 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
     console.log(timer.fires_at, timer.note);
     await session.timers.cancel(timer.timer_id);
   }
+  // -- context
+  const context = await session.context.get();
+  for (const p of context.parts) console.log(p.kind, p.name, p.tokens);
   // -- scratch
   const notes = await session.scratch.read("notes.md");
   console.log(notes.content);
@@ -117,6 +120,13 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- notifications
   const { notifications } = await client.notifications.list();
   for (const n of notifications) console.log(n.created_at, n.message);
+  // -- inbox
+  const inbox = (await client.inbox.list()).items;
+  for (const i of inbox) console.log(i.kind, i.session.title, i.reason ?? "waits for you");
+  await client.inbox.seen({ sessions: inbox.map((i) => i.session.session_id) });
+  // -- usage
+  const used = await client.usage.get({ workspace });
+  for (const r of used.rows) console.log(r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd);
   // -- models
   const { models, default: usual } = await client.models.list();
   console.log(usual, models.map((m) => m.model));

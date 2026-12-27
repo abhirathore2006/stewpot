@@ -593,6 +593,44 @@ export type ContentBlock =
   | ContentBlockDocument
   | ContentBlockAttached;
 
+/** `context/get` result: what the next request to the model would hold, by size. Contents are not in it. */
+export interface ContextGetResult {
+  /** The parts, in the order they are sent. */
+  parts: ContextPart[];
+  /** All parts together, in estimated tokens (four characters each). */
+  tokens: number;
+  /** False when the session is not open. Then its tools are not known, and not in the parts. */
+  open: boolean;
+  /** From this estimate on the conversation is summarised, if that is on. Tools do not count for it. */
+  compact_at?: number | null;
+  /** What the provider counted for the last call: everything that went in. */
+  last_call?: number | null;
+}
+
+/** One part of a context. */
+export interface ContextPart {
+  /** What it is. */
+  kind: ContextPartKind;
+  /** Estimated tokens. */
+  tokens: number;
+  /** How many there are, such as tools of a server or results of a tool. */
+  count: number;
+  /** Which one: the file of instructions, the tool, or the MCP server of the tools. */
+  name?: string | null;
+}
+
+/** Kinds of parts of a context. */
+export type ContextPartKind =
+  | "system" // Stewpot's own words, skills, memory, and what the caller added.
+  | "instructions" // A file of instructions.
+  | "tools" // Descriptions of tools.
+  | "messages" // What was said to the agent, and summaries of earlier turns.
+  | "files" // Pictures and PDFs.
+  | "answers" // What the model said.
+  | "thinking" // What it thought.
+  | "calls" // The calls it made.
+  | "results"; // What tools gave back.
+
 /** `copy/apply` parameters. */
 export interface CopyApplyParams {
   /** Copy ID. */
@@ -953,6 +991,8 @@ export interface EventUsageUpdated extends EventBase {
    * in logs written before it was kept.
    */
   model_call?: ModelCallInfo | null;
+  /** The subagent that used this. Its own log has the calls, so do not count them twice. */
+  subagent?: SessionId | null;
 }
 
 /** The model asked for a tool call. */
@@ -1059,7 +1099,10 @@ export interface EventApprovalResolved extends EventBase {
   timed_out?: boolean;
 }
 
-/** The user is asked a question. Only they may answer it. */
+/**
+ * The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+ * with the same ID and without `lead` when the lead agent leaves it to the user.
+ */
 export interface EventQuestionRequested extends EventBase {
   type: "question.requested";
   /** Request ID to answer with question/respond. */
@@ -1070,9 +1113,11 @@ export interface EventQuestionRequested extends EventBase {
   timeout_ms: number;
   /** What to fill in. When this and `url` are absent, it is a yes or no. */
   fields?: FormField[];
+  /** The lead agent that was asked too, and may answer first. The user can answer all the same. */
+  lead?: string | null;
   /**
-   * The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-   * words, and untrusted.
+   * The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+   * name. The question, `fields` and `url` are its own words, and untrusted.
    */
   server?: string | null;
   /** A page the user is asked to open. Show all of it, and open it only when they say so. */
@@ -1089,6 +1134,8 @@ export interface EventQuestionResolved extends EventBase {
    * is not recorded.
    */
   answer?: string | null;
+  /** Name of the lead agent that answered. Absent when the user did. */
+  by?: string | null;
 }
 
 /** A stored credential was added to a command's request, which the command itself never saw. */
@@ -1312,6 +1359,36 @@ export interface EventLspDiagnostics extends EventBase {
   unsure?: boolean;
 }
 
+/**
+ * The agent came to a folder of the project that has instructions of its own, and has them from here
+ * on (CTX-7).
+ */
+export interface EventInstructionsLoaded extends EventBase {
+  type: "instructions.loaded";
+  /** The file, relative to the project. */
+  path: string;
+  /** What the agent is told. */
+  text: string;
+  /** The file changed, and this is instead of what the agent was told before. */
+  again?: boolean;
+  /** It is longer than what is read of one, and the rest is left out. */
+  cut?: boolean;
+}
+
+/**
+ * The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+ * sees it.
+ */
+export interface EventSideQuestionAnswered extends EventBase {
+  type: "side_question.answered";
+  /** What the user asked. */
+  question: string;
+  /** The answer, if there is one. */
+  answer?: string | null;
+  /** Why there is none. */
+  problem?: string | null;
+}
+
 /** Checks of the project start to run (CHK-4). */
 export interface EventChecksStarted extends EventBase {
   type: "checks.started";
@@ -1521,6 +1598,8 @@ export type Event =
   | EventSensitiveFound
   | EventGuardrailChecked
   | EventLspDiagnostics
+  | EventInstructionsLoaded
+  | EventSideQuestionAnswered
   | EventChecksStarted
   | EventChecksFinished
   | EventSetupStarted
@@ -1996,6 +2075,40 @@ export interface HookUnregisterParams {
   name: string;
 }
 
+/** One session that has something for the user. */
+export interface InboxItem {
+  /** Why it is here. */
+  kind: InboxKind;
+  /** The session. */
+  session: SessionInfo;
+  /** Since when, RFC 3339. */
+  at: string;
+  /** Requests that wait for permission. */
+  approvals?: number;
+  /** Questions that wait for an answer. */
+  questions?: number;
+  /** How its last turn ended, such as `end_turn`, `budget` or `error`. */
+  reason?: string | null;
+}
+
+/** Why a session is in the inbox. */
+export type InboxKind =
+  | "waiting" // It waits for permission or an answer.
+  | "failed" // Its last turn did not end well, and nobody has looked at it.
+  | "finished"; // Its last turn is over, and nobody has looked at it.
+
+/** `inbox/list` result: what is waiting for the user, in one list. */
+export interface InboxListResult {
+  /** Sessions that wait for an answer first, then what failed, then what is finished. Newest first. */
+  items: InboxItem[];
+}
+
+/** `inbox/seen` parameters. */
+export interface InboxSeenParams {
+  /** The sessions that were looked at. What waits for an answer stays until it has one. */
+  sessions: SessionId[];
+}
+
 /** `initialize` parameters (PROTO-3). */
 export interface InitializeParams {
   /** Protocol version the client speaks. */
@@ -2330,7 +2443,8 @@ export type ModelCallPurpose =
   | "turn" // The next step of a turn.
   | "compaction" // Summarising the conversation.
   | "review" // Judging a tool call in auto mode.
-  | "guardrail"; // A question of a guardrail.
+  | "guardrail" // A question of a guardrail.
+  | "side_question"; // A side question of the user (SID-13).
 
 /** A model that can be chosen. */
 export interface ModelInfo {
@@ -3033,6 +3147,23 @@ export interface ServerInfo {
   version: string;
   /** Release channel: `stable`, `beta` or `nightly` (FLG-11). */
   channel: string;
+}
+
+/** `session/ask` parameters: a side question (SID-13). */
+export interface SessionAskParams {
+  /** Session. */
+  session_id: SessionId;
+  /**
+   * What to ask. The session's model answers from what the session knows, without tools. A running
+   * turn goes on meanwhile, and the agent sees neither the question nor the answer.
+   */
+  question: string;
+}
+
+/** `session/ask` result. */
+export interface SessionAskResult {
+  /** The answer, as Markdown. */
+  answer: string;
 }
 
 /** `session/create` parameters. */
@@ -3822,6 +3953,67 @@ export interface Usage {
   cost_usd?: number | null;
 }
 
+/** `usage/get` parameters. */
+export interface UsageGetParams {
+  /** From this moment on, RFC 3339. Without it, the last 30 days. */
+  since?: string | null;
+  /** Before this moment, RFC 3339. */
+  until?: string | null;
+  /** Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent. */
+  utc_offset_minutes?: number;
+  /** Only sessions of this workspace. */
+  workspace?: string | null;
+}
+
+/**
+ * `usage/get` result. Every model call counts once: what a subagent used is in its own rows, not again
+ * with the session that started it, and what a fork took over from its parent is not in the fork's.
+ */
+export interface UsageGetResult {
+  /** Use by day, workspace, agent, model and purpose, newest day first. */
+  rows: UsageRow[];
+  /** The sessions that used most, at most 50. Subagents are listed by themselves. */
+  sessions: UsageSession[];
+  /** Sessions whose log could not be read. Their use is missing here. */
+  unreadable: number;
+}
+
+/** Use of one model on one day, for one kind of work. */
+export interface UsageRow {
+  /** The day, as YYYY-MM-DD in the reader's time. */
+  day: string;
+  /** Workspace of the sessions. */
+  workspace: string;
+  /** Model, as `provider/model`. An external agent that does not name its model is `external/NAME`. */
+  model: string;
+  /** Tokens, and the cost of the calls whose price is known. */
+  usage: Usage;
+  /** Number of calls. An external agent reports a whole turn as one. */
+  calls: number;
+  /** Calls whose price is not known. The cost does not have them. */
+  unpriced: number;
+  /** The agent that worked, if it has a name. */
+  agent?: string | null;
+  /** What the calls were for. Absent in older logs and for external agents. */
+  purpose?: ModelCallPurpose | null;
+}
+
+/** What one session used in the time asked for. */
+export interface UsageSession {
+  /** Session. */
+  session_id: SessionId;
+  /** Workspace. */
+  workspace: string;
+  /** Tokens and known cost. */
+  usage: Usage;
+  /** Number of calls. */
+  calls: number;
+  /** Calls whose price is not known. */
+  unpriced: number;
+  /** Name or title. */
+  title?: string | null;
+}
+
 /** The webhook address that is set, without the parts that may be secret. */
 export interface WebhookInfo {
   /** Host and port. */
@@ -3877,6 +4069,8 @@ export const EVENT_TYPES = [
   "sensitive.found",
   "guardrail.checked",
   "lsp.diagnostics",
+  "instructions.loaded",
+  "side_question.answered",
   "checks.started",
   "checks.finished",
   "setup.started",
@@ -3927,6 +4121,7 @@ export interface Methods {
   "attachment/read": { params: AttachmentReadParams; result: AttachmentReadResult };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
+  "context/get": { params: SessionRef; result: ContextGetResult };
   "copy/apply": { params: CopyApplyParams & IdempotencyKey; result: CopyApplyResult };
   "copy/diff": { params: CopyDiffParams; result: CopyDiffResult };
   "copy/discard": { params: CopyDiscardParams & IdempotencyKey; result: Empty };
@@ -3942,6 +4137,8 @@ export interface Methods {
   "hook/register": { params: HookRegisterParams; result: Empty };
   "hook/result": { params: HookResultParams; result: Empty };
   "hook/unregister": { params: HookUnregisterParams; result: Empty };
+  "inbox/list": { params: Empty; result: InboxListResult };
+  "inbox/seen": { params: InboxSeenParams; result: Empty };
   "initialize": { params: InitializeParams; result: InitializeResult };
   "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
@@ -3972,6 +4169,7 @@ export interface Methods {
   "schedule/update": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "scratch/list": { params: SessionRef; result: ScratchListResult };
   "scratch/read": { params: ScratchReadParams; result: ScratchReadResult };
+  "session/ask": { params: SessionAskParams; result: SessionAskResult };
   "session/close": { params: SessionRef; result: Empty };
   "session/create": { params: SessionCreateParams; result: SessionInfo };
   "session/delete": { params: SessionRef & IdempotencyKey; result: Empty };
@@ -4002,6 +4200,7 @@ export interface Methods {
   "turn/steer": { params: TurnSteerParams & IdempotencyKey; result: Empty };
   "untrusted/forget": { params: UntrustedForgetParams & IdempotencyKey; result: UntrustedListResult };
   "untrusted/list": { params: UntrustedListParams; result: UntrustedListResult };
+  "usage/get": { params: UsageGetParams; result: UsageGetResult };
 }
 
 /** A method name. */
@@ -4031,6 +4230,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "attachment/read": "read_events",
   "config/explain": "manage_config",
   "config/get": "manage_config",
+  "context/get": "read_events",
   "copy/apply": "answer_approvals",
   "copy/diff": "read_events",
   "copy/discard": "manage_config",
@@ -4046,6 +4246,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "hook/register": "manage_config",
   "hook/result": "manage_config",
   "hook/unregister": "manage_config",
+  "inbox/list": "read_events",
+  "inbox/seen": "send_turns",
   "initialize": null,
   "masking/try": "read_events",
   "mcp/list": "read_events",
@@ -4076,6 +4278,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "schedule/update": "manage_schedules",
   "scratch/list": "read_events",
   "scratch/read": "read_events",
+  "session/ask": "send_turns",
   "session/close": "send_turns",
   "session/create": "send_turns",
   "session/delete": "manage_config",
@@ -4106,6 +4309,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "turn/steer": "send_turns",
   "untrusted/forget": "manage_config",
   "untrusted/list": "read_events",
+  "usage/get": "read_events",
 };
 
 /** Parameter types of every notification the core sends. */

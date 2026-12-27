@@ -27,6 +27,12 @@ const Logic = (() => {
   const rest = (now, sent) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
   const titleOf = (s) => s.name || s.title || s.agent || folder(s.workspace);
 
+  /** What the log of a lead agent says of a subagent: how it was started last, and how that ended, if it has. */
+  function lastWork(events, id) {
+    const of = (type) => events.findLast((e) => e.type === type && e.subagent === id), begun = of('subagent.started'), over = of('subagent.finished');
+    return { begun, over: over && !(begun?.seq > over.seq) ? over : undefined };
+  }
+
   /** Every word has to be somewhere in what is known of the session. */
   function matches(s, query) {
     const text = [titleOf(s), s.agent, s.workspace, s.model, s.external_agent?.name, s.session_id].join(' ').toLowerCase();
@@ -405,8 +411,36 @@ const Logic = (() => {
     return sections.map((s) => (fits(`${s.title} ${s.about || ''}`) ? s : { ...s, rows: s.rows.filter((r) => fits(`${s.title} ${r.name} ${r.key || ''} ${r.about || ''} ${r.words || ''}`)) })).filter((s) => s.rows.length || fits(`${s.title} ${s.about || ''}`));
   }
 
+  // ---------------------------------------------------------------- use
+  /** Rows of use added up by what `name` says, dearest first. */
+  function sumUse(rows, name) {
+    const sums = new Map();
+    for (const r of rows) {
+      const n = name(r), s = sums.get(n) || { name: n, usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: null }, calls: 0, unpriced: 0 };
+      for (const k of ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens']) s.usage[k] += r.usage[k] || 0;
+      if (typeof r.usage.cost_usd === 'number') s.usage.cost_usd = (s.usage.cost_usd || 0) + r.usage.cost_usd;
+      s.calls += r.calls; s.unpriced += r.unpriced;
+      sums.set(n, s);
+    }
+    const all = (s) => s.usage.input_tokens + s.usage.output_tokens + s.usage.cache_read_tokens + s.usage.cache_write_tokens;
+    return [...sums.values()].sort((a, b) => (b.usage.cost_usd || 0) - (a.usage.cost_usd || 0) || all(b) - all(a));
+  }
+  /** Every one of the last days, also those without use. In dollars only when the price of each call is known. */
+  function byDay(rows, days, now) {
+    const unit = rows.length && rows.every((r) => !r.unpriced) ? 'cost' : 'tokens', sums = new Map(), list = [];
+    for (const r of rows) {
+      const u = r.usage, v = unit === 'cost' ? u.cost_usd || 0 : u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
+      sums.set(r.day, (sums.get(r.day) || 0) + v);
+    }
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i), day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+      list.push({ day, value: sums.get(day) || 0 });
+    }
+    return { unit, list, most: Math.max(0, ...list.map((d) => d.value)) };
+  }
+
   return {
-    lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
-    KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
+    lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
+    sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };
 })();

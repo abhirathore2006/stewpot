@@ -1,5 +1,6 @@
 //! The terminal interface: connects the terminal, the engine and the [`view`].
 
+mod commands;
 pub mod form;
 mod input;
 mod screen;
@@ -13,12 +14,13 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
-use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, SessionInfo};
+use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
 use tokio::sync::mpsc;
 
 use crate::attach::{self, Message, Reader};
 use crate::remote::LINK;
 use crate::run::{open_turn, Follow};
+use crate::sessions::{self, Followed};
 use crate::setup::Backend;
 use screen::Screen;
 pub use text::{clean, fit, reveal};
@@ -175,6 +177,11 @@ struct Ui {
     reader: Reader,
     output_schema: Option<Value>,
     data_dir: std::path::PathBuf,
+    followed: Followed,
+    /// The changes that were shown, by path, with the state they were in: comments are about these.
+    reviewed: std::collections::HashMap<String, String>,
+    /// Where a side question says why it has no answer. It is asked while everything else goes on.
+    aside: mpsc::UnboundedSender<String>,
     exit: Option<ExitCode>,
 }
 
@@ -187,7 +194,29 @@ impl Ui {
         &self.app.info.session
     }
 
+    /// Hear what happens in a session from here on.
+    async fn follow(&mut self, id: &str) -> Result<()> {
+        let r = self.call("events/subscribe", json!({"session_id": id, "from_seq": self.followed.from(id)})).await?;
+        self.followed.begun(id, &r);
+        Ok(())
+    }
+
+    /// Open a closed session again.
+    async fn open(&mut self) -> Result<()> {
+        let id = self.session().to_string();
+        let s: SessionInfo = serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)?;
+        (self.app.mode, self.app.ended) = (s.mode, false);
+        self.follow(&id).await
+    }
+
     async fn send(&mut self, m: Message) {
+        if self.app.ended {
+            if let Err(e) = self.open().await {
+                self.app.error(&e.to_string());
+                self.app.input.restore(&m);
+                return;
+            }
+        }
         let mut p = json!({"session_id": self.session()});
         m.clone().into_params(&mut p);
         if let Some(s) = &self.output_schema {
@@ -311,14 +340,15 @@ impl Ui {
                 l.save(&self.data_dir).map(drop)
             }
             Action::Resume(other) => self.switch(&other).await,
-            Action::Command(c) => self.command(c).await,
+            Action::Command(c, arg) => self.command(c, &arg).await,
+            Action::Then(t) => self.then(t).await,
         };
         if let Err(e) = done {
             self.app.error(&e.to_string());
         }
     }
 
-    async fn command(&mut self, name: &str) -> Result<()> {
+    async fn command(&mut self, name: &str, arg: &str) -> Result<()> {
         let id = self.session().to_string();
         match name {
             "status" => {
@@ -348,45 +378,65 @@ impl Ui {
                 }
             }
             "sessions" => {
-                if self.app.running {
-                    self.app.error("Stop this turn first (esc), then switch.");
-                    return Ok(());
-                }
                 let r = self.call("session/list", json!({"workspace": self.app.info.project()})).await?;
-                let items: Vec<_> = r["sessions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| s["parent"]["kind"] != "subagent" && s["session_id"] != id.as_str())
-                    .map(|s| {
-                        let sid = s["session_id"].as_str().unwrap_or_default();
-                        let when = s["created_at"].as_str().unwrap_or_default().replace('T', " ").chars().take(16).collect::<String>();
-                        (sid.to_string(), s["name"].as_str().unwrap_or(sid).to_string(), format!("started {when} UTC"))
-                    })
-                    .collect();
-                if items.is_empty() {
+                let all = r["sessions"].as_array().cloned().unwrap_or_default();
+                // Its own subagents and its lead first: those are near.
+                let mut rows = sessions::tree(&all, &id);
+                if !self.app.running {
+                    let near: Vec<_> = rows.iter().map(|r| r.1["session_id"].clone()).collect();
+                    rows.extend(sessions::nested(&all).into_iter().filter(|(_, s)| !near.contains(&s["session_id"])));
+                }
+                let row = |(deep, s): (usize, &Value)| {
+                    let when = s["created_at"].as_str().unwrap_or_default().replace('T', " ").chars().take(16).collect::<String>();
+                    let state = match s["state"].as_str() {
+                        Some("closed") if deep > 0 => "ended",
+                        Some("running") => "working",
+                        Some("waiting") => "waits for an answer",
+                        _ => "",
+                    };
+                    let state = if state.is_empty() { String::new() } else { format!(", {state}") };
+                    (s["session_id"].as_str().unwrap_or_default().to_string(), sessions::label(deep, s), format!("started {when} UTC{state}"))
+                };
+                let items: Vec<_> = rows.into_iter().filter(|(_, s)| s["session_id"] != id.as_str()).map(row).collect();
+                if items.is_empty() && self.app.running {
+                    self.app.note("It has no subagents to look at. Stop this turn first (esc) to go to another session.");
+                } else if items.is_empty() {
                     self.app.note("This is the only session in this folder.");
                 } else {
                     self.app.sessions(items);
                 }
             }
-            _ => {}
+            _ => return self.more(name, arg).await,
         }
         Ok(())
     }
 
     async fn switch(&mut self, id: &str) -> Result<()> {
-        let s: SessionInfo = serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)?;
-        self.app.info = info(&s, &self.backend);
-        self.app.mode = s.mode;
-        self.history(&s).await
+        let s: SessionInfo = serde_json::from_value(self.call("session/get", json!({"session_id": id})).await?)?;
+        let subagent = s.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent);
+        // One that has ended is only read, until the user writes to it.
+        let ended = subagent && s.state == SessionState::Closed;
+        let s = if ended { s } else { serde_json::from_value(self.call("session/resume", json!({"session_id": id})).await?)? };
+        let mut to = info(&s, &self.backend);
+        if subagent {
+            to.name = to.name.or_else(|| Some(format!("subagent {}", s.agent.as_deref().filter(|a| *a != "subagent").unwrap_or_default()).trim().into()));
+        }
+        self.app.leave(to, s.mode);
+        self.app.ended = ended;
+        self.turn = None;
+        self.reviewed.clear();
+        self.history(&s).await?;
+        if subagent {
+            let what = if ended { "It has ended. If you write to it, it goes on with all it knows, and the answer is for you alone" } else { "What you write goes to it, and not to the agent that started it" };
+            self.app.note(&format!("{what}. /sessions takes you back."));
+        }
+        Ok(())
     }
 
     /// Show the end of a session's history and follow what comes next.
     async fn history(&mut self, s: &SessionInfo) -> Result<()> {
         let id = &s.session_id.0;
-        let log = self.call("events/read", json!({"session_id": id})).await?;
-        let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+        let events = self.log(id).await?;
         let turns: Vec<usize> = events.iter().enumerate().filter(|(_, e)| matches!(e.kind, EventKind::TurnStarted { .. })).map(|(i, _)| i).collect();
         let from = turns.iter().rev().nth(2).copied().unwrap_or(0);
         if let Some(e) = events.iter().rev().find(|e| matches!(e.kind, EventKind::SessionStarted { .. })) {
@@ -406,23 +456,48 @@ impl Ui {
         let running = open_turn(&events);
         self.app.running = running.is_some();
         if running.is_some() {
-            let open = self.call("approval/list", json!({})).await?;
-            for a in open["approvals"].as_array().into_iter().flatten().filter(|a| a["session_id"] == id.as_str()) {
-                let same = |e: &&Event| matches!(&e.kind, EventKind::ApprovalRequested { request_id, .. } if a["request_id"] == request_id.as_str());
-                if let Some(e) = events.iter().rev().find(same) {
-                    self.app.reopen(e);
-                }
+            self.reopen(id, &events).await?;
+        }
+        self.followed.read(id, events.last().map_or(0, |e| e.seq));
+        // Its subagents can work while it does not, also those that the user goes on with.
+        let all: SessionListResult = serde_json::from_value(self.call("session/list", json!({})).await?)?;
+        let open = all.sessions.into_iter().filter(|c| c.state != SessionState::Closed && c.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == s.session_id));
+        for c in open {
+            let (sub, name) = (c.session_id.0, c.agent.unwrap_or_else(|| "subagent".into()));
+            self.app.knows(&sub, &name);
+            let events = self.log(&sub).await?;
+            self.reopen(&sub, &events).await?;
+            self.followed.read(&sub, events.last().map_or(0, |e| e.seq));
+            self.follow(&sub).await?;
+        }
+        if self.app.ended {
+            return Ok(());
+        }
+        self.follow(id).await
+    }
+
+    async fn log(&self, id: &str) -> Result<Vec<Event>> {
+        let log = self.call("events/read", json!({"session_id": id})).await?;
+        Ok(log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect())
+    }
+
+    /// Show the requests again that are open in a session.
+    async fn reopen(&mut self, id: &str, events: &[Event]) -> Result<()> {
+        let open = self.call("approval/list", json!({})).await?;
+        for a in open["approvals"].as_array().into_iter().flatten().filter(|a| a["session_id"] == id) {
+            let same = |e: &&Event| matches!(&e.kind, EventKind::ApprovalRequested { request_id, .. } if a["request_id"] == request_id.as_str());
+            if let Some(e) = events.iter().rev().find(same) {
+                self.app.reopen(e);
             }
         }
         // A question is closed in the log however it ends, so one without an end is open.
         let closed = |id: &str| events.iter().any(|e| matches!(&e.kind, EventKind::QuestionResolved { request_id, .. } if request_id == id));
-        for e in events.iter().filter(|_| running.is_some()) {
+        for e in events {
             if matches!(&e.kind, EventKind::QuestionRequested { request_id, .. } if !closed(request_id)) {
                 self.app.reopen(e);
             }
         }
-        let last = events.last().map_or(0, |e| e.seq);
-        self.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.map(drop)
+        Ok(())
     }
 
     /// What the link to another computer says about itself.
@@ -450,9 +525,12 @@ impl Ui {
             return self.link(&n);
         }
         let Ok(ev) = serde_json::from_value::<EventNotification>(n.params) else { return };
+        if !self.followed.new_one(&ev) {
+            return;
+        }
         let e = ev.event;
         if let Some(subagent) = self.app.event(&e, true) {
-            let _ = self.call("events/subscribe", json!({"session_id": subagent, "from_seq": 1})).await;
+            let _ = self.follow(&subagent).await;
         }
         for a in self.app.automatic() {
             self.act(a).await;
@@ -468,6 +546,8 @@ impl Ui {
         if e.session_id.0 == self.app.info.session {
             if let Some(reason) = self.turn.as_mut().and_then(|t| t.event(&e)) {
                 self.ended(&reason);
+                // Whoever reads this has seen it. An older service has no such list.
+                let _ = self.call("inbox/seen", json!({"sessions": [e.session_id]})).await;
             }
         }
     }
@@ -496,12 +576,13 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
     let mut wait = backend.first_events();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, exit: None };
+    let (aside, mut unanswered) = mpsc::unbounded_channel();
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
         // The first event says which sandbox is in use.
-        ui.call("events/subscribe", json!({"session_id": session.session_id, "from_seq": 1})).await?;
+        ui.follow(&session.session_id.0).await?;
         let mut first = vec![];
         while let Ok(Some(n)) = tokio::time::timeout(wait, rx.recv()).await {
             first.push(n);
@@ -595,6 +676,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     ui.notification(n).await;
                 }
             }
+            Some(why) = unanswered.recv() => ui.app.no_answer(&why),
             _ = tick.tick() => {
                 let connected = ui.backend.remote().is_some_and(|r| r.connected());
                 if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {

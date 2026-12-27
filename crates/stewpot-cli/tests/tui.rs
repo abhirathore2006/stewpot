@@ -11,8 +11,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// A test that fails leaves none behind.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct Term {
-    child: Child,
+    child: Program,
     keys: File,
     screen: Arc<Mutex<vt100::Parser>>,
     dir: tempfile::TempDir,
@@ -48,7 +58,7 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
             Ok(())
         });
     }
-    let child = cmd.spawn().unwrap();
+    let child = Program(cmd.spawn().unwrap());
     drop(cmd);
     let keys = File::from(main);
     let mut from = keys.try_clone().unwrap();
@@ -84,13 +94,13 @@ impl Term {
     fn exit(&mut self) -> i32 {
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
-            if let Some(s) = self.child.try_wait().unwrap() {
+            if let Some(s) = self.child.0.try_wait().unwrap() {
                 std::thread::sleep(Duration::from_millis(100));
                 return s.code().unwrap_or(-1);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
+        let _ = self.child.0.kill();
         panic!("still running:\n{}", self.text());
     }
 }
@@ -117,6 +127,78 @@ fn chat_approve_and_leave() {
     assert_eq!(t.exit(), 0);
     let end = t.text();
     assert!(end.contains("stewpot resume") && !end.contains("╭"), "{end}");
+}
+
+/// SUB-7, SUB-8: open a subagent while it works, write to it, read it when it has ended, go on with it, and go back.
+#[test]
+fn a_subagent_is_opened_followed_and_gone_on_with() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look at the plums"}}]},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "while [ ! -e go ]; do sleep 0.1; done; echo went"}}]},
+        {"text": "The red ones are ripe."},
+        {"text": "The lead has it all."},
+        {"text": "Because of the sun."}
+    ]});
+    let mut t = start(script, &["run", "--mode", "dangerous", "--acknowledge-no-sandbox"]);
+    t.wait("What should Stewpot do?");
+    t.press("go\r");
+    t.wait("1 step, now: Run while");
+    t.press("/sessions\r");
+    assert!(t.wait("└ subagent").contains("working"));
+    t.press("\r");
+    let there = t.wait("What you write goes to it");
+    assert!(there.contains("subagent") && there.contains("look at the plums"), "{there}");
+    t.press("the red ones\r");
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(t.dir.path().join("ws/go"), "").unwrap();
+    let ended = t.wait("This session was closed");
+    assert!(ended.contains("❯ the red ones") && ended.contains("The red ones are ripe."), "{ended}");
+    t.press("why?\r");
+    t.wait("Because of the sun.");
+    t.press("/sessions\r");
+    t.wait("Switch to a session");
+    t.press("\r");
+    let back = t.wait("The lead has it all.");
+    assert!(!back[back.rfind("❯ go").unwrap()..].contains("Because of the sun."), "{back}");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    let list = Command::new(env!("CARGO_BIN_EXE_stewpot")).arg("--data-dir").arg(t.dir.path().join("data")).arg("--fake-model").arg(t.dir.path().join("script.json")).arg("sessions").output().unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert!(list.lines().count() == 2 && !list.lines().next().unwrap().contains('└') && list.lines().nth(1).unwrap().contains("└ subagent"), "{list}");
+}
+
+/// SUB-9: what a subagent does for the user goes on when they go back to its lead, and what it asks is shown there.
+#[test]
+fn a_subagent_can_still_ask_when_the_user_went_back() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look at the plums"}}]},
+        {"text": "They are blue."},
+        {"text": "The lead has it all."},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "while [ ! -e go ]; do sleep 0.1; done; echo went"}}]},
+        {"text": "", "tool_calls": [{"name": "core.ask", "input": {"question": "Which plums do you mean?"}}]},
+        {"text": "Thanks."}
+    ]});
+    let mut t = start(script, &["run", "--mode", "dangerous", "--acknowledge-no-sandbox"]);
+    t.wait("What should Stewpot do?");
+    t.press("go\r");
+    t.wait("The lead has it all.");
+    t.press("/sessions\r");
+    t.wait("└ subagent");
+    t.press("\r");
+    t.wait("It has ended.");
+    t.press("why?\r");
+    // Opened again, it asks where it did not have to before.
+    t.wait("Run this command?");
+    std::thread::sleep(Duration::from_millis(700));
+    t.press("y");
+    t.wait("esc to stop");
+    t.press("/sessions\r");
+    t.wait("Switch to a session");
+    t.press("\r");
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::write(t.dir.path().join("ws/go"), "").unwrap();
+    let asked = t.wait("Which plums do you mean?");
+    assert!(asked.contains("subagent"), "{asked}");
 }
 
 #[test]
@@ -686,4 +768,118 @@ fn a_dropped_file_is_attached() {
     assert_eq!(t.exit(), 0);
     let log = std::fs::read_dir(t.dir.path().join("data/sessions")).unwrap().next().unwrap().unwrap().path().join("events.jsonl");
     assert!(std::fs::read_to_string(log).unwrap().contains("\"name\":\"my shot.png\""));
+}
+
+/// A folder whose user lets agents edit, with a home of its own.
+fn may_edit() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for d in ["ws", "home", "data"] {
+        std::fs::create_dir_all(dir.path().join(d)).unwrap();
+    }
+    std::fs::write(dir.path().join("ws/old.txt"), "old\n").unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[[allow]]\nid = \"edit\"\nmatch = \"tool\"\ntool = \"core.edit\"\n").unwrap();
+    dir
+}
+
+/// The commands of the box, on one session: ask on the side, see what was used, comment on a change and send
+/// it, go back, and fork.
+#[test]
+fn what_the_program_can_do_can_be_done_in_the_interface() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "new.txt", "new_string": "one\ntwo\n"}}]},
+        {"text": "Made it."},
+        {"text": "For **fun**."},
+        {"text": "I read your comment."}
+    ]});
+    let mut t = start_in(may_edit(), script, &[]);
+    let new = t.dir.path().join("ws/new.txt");
+    t.wait("What should Stewpot do?");
+    t.press("make it\r");
+    t.wait("Made it.");
+    assert!(new.exists());
+
+    t.press("/btw why?\r");
+    let shown = t.wait("The agent sees neither");
+    assert!(shown.contains("Asked on the side: why?") && shown.contains("For fun."), "{shown}");
+    t.press("/usage\r");
+    let shown = t.wait("Context");
+    assert!(shown.contains("fake/fake-model, side questions  1 request") && shown.contains("2 requests"), "{shown}");
+
+    t.press("/review\r");
+    t.wait("What the session changed");
+    t.press("\r");
+    let shown = t.wait("❯ /comment new.txt:");
+    assert!(shown.contains("1 + one") && shown.contains("2 + two"), "{shown}");
+    t.press("2 a better word\r");
+    t.wait("Noted for new.txt:2: two");
+    t.press("/review\r");
+    t.wait("❯ Send 1 comment");
+    t.press("\r");
+    t.wait("I read your comment.");
+    t.wait("What should Stewpot do?");
+
+    t.press("/rewind\r");
+    let shown = t.wait("❯ Before new.txt");
+    assert!(shown.contains("make it"), "{shown}");
+    t.press("\r");
+    t.wait("❯ No ");
+    let shown = t.wait("would be removed: new.txt");
+    assert!(new.exists() && shown.contains("Go back to there?"), "{shown}");
+    // Enter alone is a no.
+    t.press("\r");
+    t.wait("Nothing was changed.");
+    assert!(new.exists());
+    t.press("/rewind\r");
+    t.wait("❯ Before new.txt");
+    t.press("\r");
+    t.wait("❯ No ");
+    t.press("\x1b[B\r");
+    t.wait("The conversation goes on here.");
+    assert!(!new.exists());
+
+    t.press("/fork\r");
+    t.wait("This is a new session");
+    t.press("/model\r");
+    t.wait("❯ fake/fake-model");
+    t.press("\x1b");
+    std::thread::sleep(Duration::from_millis(200));
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+}
+
+/// A copy is looked at, brought back and deleted from the list, and each step that changes something asks.
+#[test]
+fn copies_are_brought_back_and_deleted_in_the_interface() {
+    let script = json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "new.txt", "new_string": "from the copy\n"}}]},
+        {"text": "Made it."}
+    ]});
+    let mut t = start_in(may_edit(), script, &["run", "--own-copy"]);
+    let new = t.dir.path().join("ws/new.txt");
+    t.wait("What should Stewpot do?");
+    t.press("make it\r");
+    t.wait("Made it.");
+    let choose = |t: &mut Term, down: usize| {
+        t.press("/copies\r");
+        t.wait("Copies of this project");
+        t.press("\r");
+        t.wait("With this copy");
+        t.press(&("\x1b[B".repeat(down) + "\r"));
+    };
+    choose(&mut t, 0);
+    t.wait("1 + from the copy");
+    assert!(!new.exists());
+    choose(&mut t, 1);
+    let shown = t.wait("Bring this back into the project?");
+    assert!(shown.contains("would be created: new.txt") && shown.contains("Changes 1 file there"), "{shown}");
+    assert!(!new.exists());
+    t.press("\x1b[B\r");
+    t.wait("The copy is still there.");
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "from the copy\n");
+    choose(&mut t, 2);
+    t.wait("Delete this copy?");
+    t.press("\r");
+    t.wait("Nothing was changed.");
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
 }

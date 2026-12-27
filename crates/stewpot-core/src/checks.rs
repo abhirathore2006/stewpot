@@ -18,7 +18,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_policy::{self as policy, Decision};
-use stewpot_protocol::{AfterUntrusted, CheckMoment, CheckOutcome, CheckResult, Effect, Event, EventKind, Provenance, TaskKind, ToolOutcome, ToolSpec};
+use stewpot_protocol::{AfterUntrusted, CheckMoment, CheckOutcome, CheckResult, Effect, Event, EventKind, ParentKind, Provenance, TaskKind, ToolOutcome, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::LoadedConfig;
@@ -26,7 +26,7 @@ use crate::eventlog::EventMeta;
 use crate::masking::Masker;
 use crate::runtime::Runtime;
 use crate::sandbox::{CommandSpec, NetworkAccess, Reached, SandboxProfile};
-use crate::session::{lock, Session};
+use crate::session::{lock, Session, SessionMeta};
 use crate::tool::{policy_capabilities, to_action, PlanEnv, Tool, ToolContext, ToolResult};
 use crate::tools::ShellTool;
 
@@ -245,11 +245,73 @@ pub(crate) fn changes(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
 
 /// As [`changes`], and on demand with what the checks changed.
 fn changed_by(rt: &Runtime, s: &Session, events: &[Event], checks_too: bool) -> Changed {
-    let root = &s.env.workspace;
-    let mut out = Changed::default();
-    let known = stewpot_protocol::flags::is_on(&s.flags, "checkpoints");
-    let mut writes: BTreeSet<&str> = BTreeSet::new();
     let own = lock(&s.meta).copy.clone();
+    changed_in(rt, (&s.env.workspace, &own), stewpot_protocol::flags::is_on(&s.flags, "checkpoints"), events, checks_too)
+}
+
+/// What a session and those it works with changed: its lead, and all the subagents of that. By the path in
+/// the folder of each, since what is in a copy came from the project or goes there. Unknown while one of
+/// them has something at work that may change files.
+pub(crate) fn changes_together(rt: &Runtime, s: &Session, events: &[Event]) -> Changed {
+    let mut out = changes(rt, s, events);
+    let known = stewpot_protocol::flags::is_on(&s.flags, "checkpoints");
+    let all = rt.all_meta();
+    let lead = |m: &SessionMeta| m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent).map(|p| p.session_id.clone());
+    let mut top = s.id.clone();
+    let mut seen = BTreeSet::from([top.0.clone()]);
+    while let Some(up) = all.iter().find(|m| m.session_id == top).and_then(lead).filter(|p| seen.insert(p.0.clone())) {
+        top = up;
+    }
+    let (mut look, mut with) = (vec![top.clone()], BTreeSet::from([top.0]));
+    while let Some(id) = look.pop() {
+        for m in all.iter().filter(|m| lead(m).as_ref() == Some(&id)) {
+            if with.insert(m.session_id.0.clone()) {
+                look.push(m.session_id.clone());
+            }
+        }
+    }
+    for m in all.iter().filter(|m| with.contains(&m.session_id.0)) {
+        let live = rt.live(&m.session_id);
+        let at_work = live.as_ref().is_some_and(|l| crate::checkpoint::others_run(l))
+            || !known && lock(&rt.longrun.tasks).values().any(|t| t.0 == m.session_id);
+        if at_work {
+            out.unknown = Some(0);
+        }
+        if m.session_id == s.id {
+            continue;
+        }
+        let Ok(theirs) = rt.events(&m.session_id) else {
+            out.unknown = Some(0);
+            continue;
+        };
+        if live.is_some_and(|l| lock(&l.turn).is_some()) && (crate::external_agents::name_in(&m.model).is_some() || open_write(&theirs)) {
+            out.unknown = Some(0);
+        }
+        let root = m.copy.as_ref().map_or(Path::new(&m.workspace), |c| Path::new(&c.path));
+        let theirs = changed_in(rt, (root, &m.copy), known, &theirs, true);
+        out.files.extend(theirs.files);
+        out.unknown = out.unknown.or(theirs.unknown);
+    }
+    out
+}
+
+/// Whether a call that may change files has not ended.
+fn open_write(events: &[Event]) -> bool {
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for e in events {
+        match (&e.kind, e.call_id.as_deref()) {
+            (EventKind::PolicyDecided { effect, .. }, Some(c)) if *effect != Effect::ReadOnly => _ = open.insert(c),
+            (EventKind::ToolFinished { .. }, Some(c)) => _ = open.remove(c),
+            (EventKind::TurnFinished { .. }, _) => open.clear(),
+            _ => {}
+        }
+    }
+    !open.is_empty()
+}
+
+fn changed_in(rt: &Runtime, (root, own): (&Path, &Option<crate::copies::InCopy>), known: bool, events: &[Event], checks_too: bool) -> Changed {
+    let mut out = Changed::default();
+    let mut writes: BTreeSet<&str> = BTreeSet::new();
     for e in events.iter().filter(|e| checks_too || e.cause.as_deref() != Some(CAUSE)) {
         match &e.kind {
             EventKind::FileChanged { change } => out.file(root, &change.path, e.seq),
@@ -272,9 +334,9 @@ fn changed_by(rt: &Runtime, s: &Session, events: &[Event], checks_too: bool) -> 
             EventKind::TaskUpdated { task } if !known && task.kind == TaskKind::Shell && task.state.is_terminal() => out.unknown = Some(e.seq),
             // One that ran in the background in this same folder left its changes in its own log.
             // Without checkpoints, so did one that this session waited for.
-            EventKind::SubagentFinished { subagent, .. } if (e.call_id.is_none() || !known) && rt.meta(subagent).is_some_and(|m| m.copy == own) => match rt.events(subagent) {
+            EventKind::SubagentFinished { subagent, .. } if (e.call_id.is_none() || !known) && rt.meta(subagent).is_some_and(|m| m.copy == *own) => match rt.events(subagent) {
                 Ok(theirs) => {
-                    let theirs = changed_by(rt, s, &theirs, checks_too);
+                    let theirs = changed_in(rt, (root, own), known, &theirs, checks_too);
                     out.files.extend(theirs.files.into_keys().map(|f| (f, e.seq)));
                     out.unknown = theirs.unknown.map(|_| e.seq).or(out.unknown);
                 }
@@ -562,8 +624,11 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
 }
 
 /// Whether a session runs no checks of its own, because the one that started it works in the same
-/// folder and looks at everything when it is done.
+/// folder and looks at everything when it is done. When it works for the user, nobody else looks.
 fn left_to_parent(rt: &Runtime, s: &Session) -> bool {
+    if crate::subagent::working(rt, &s.id).is_none() {
+        return false;
+    }
     let meta = lock(&s.meta).clone();
     let parent = meta.parent.filter(|_| crate::hooks::is_subagent(s));
     parent.and_then(|p| rt.meta(&p.session_id)).is_some_and(|p| p.copy == meta.copy)

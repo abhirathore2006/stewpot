@@ -33,6 +33,8 @@ pub struct Form {
     pub request: String,
     /// The subagent whose call it is.
     pub who: Option<String>,
+    /// The lead agent that was asked too.
+    pub lead: Option<String>,
     server: String,
     message: String,
     fields: Vec<FormField>,
@@ -89,6 +91,7 @@ impl Form {
             session: session.into(),
             request: request.into(),
             who,
+            lead: None,
             server: clean(server.unwrap_or("A tool")),
             message: message.into(),
             values: fields.iter().map(|f| f.default.clone()).collect(),
@@ -277,8 +280,11 @@ impl Form {
     /// Lines of the panel, and where the cursor is.
     pub fn panel(&self, w: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
         let mut lines: Vec<Line> = vec![vec![bold(crate::run::asks(&self.server))]];
-        if let Some(who) = &self.who {
+        if let Some(who) = self.who.as_ref().filter(|_| !self.server.starts_with("subagent")) {
             lines[0].push(dim(format!("  in a call of {}", clean(who))));
+        }
+        if let Some(lead) = &self.lead {
+            lines[0].push(dim(format!("  {} was asked too", clean(lead))));
         }
         let cursor;
         if let Some(f) = self.field() {

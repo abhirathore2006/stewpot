@@ -70,8 +70,11 @@ _DECISIONS = ("allow_once", "allow_session", "reject")
 
 
 def clean_env(extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
-    """PATH, HOME and the caller's variables, nothing else (CSEC-15)."""
-    env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
+    """PATH, HOME, where the user keeps Stewpot's folders, and the caller's variables, nothing else (CSEC-15).
+
+    Without the folders the core would not know which ones to close, nor the user's deny rules.
+    """
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME") if k in os.environ}
     env.update(extra or {})
     return env
 

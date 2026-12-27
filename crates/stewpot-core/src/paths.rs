@@ -65,6 +65,29 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
     p
 }
 
+/// The built-in deny rules: folders with credentials, and Stewpot's own. Those that could count as its own
+/// one day are closed too, or an agent could write settings there that then count.
+pub fn closed(home: &Path, data_dir: &Path) -> Vec<stewpot_policy::Rule> {
+    use stewpot_policy::{Layer, Matcher, PathPattern, Rule};
+    let mut out = stewpot_policy::default_deny(&to_policy_path(home), &to_policy_path(data_dir));
+    for d in stewpot_protocol::folders::Folders::mine(home).all().map(normalize).iter().filter(|d| !d.starts_with(normalize(data_dir))) {
+        out.push(Rule::new(format!("default.state.{}", d.display()), Layer::System, Matcher::Path(PathPattern::Under(to_policy_path(d)))));
+    }
+    out
+}
+
+/// What a file is on its disk, whatever name leads to it.
+#[cfg(unix)]
+pub(crate) fn file_id(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn file_id(p: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(p).ok()
+}
+
 /// The forward-slash string form the policy crate matches on.
 pub fn to_policy_path(p: &Path) -> String {
     #[allow(unused_mut)]

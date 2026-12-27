@@ -90,6 +90,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         }
         "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
+        "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "session/trace" => {
             let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
@@ -125,8 +126,19 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             }
             let s = live_session(rt, client, &r.session_id).await?;
             taken(&s, &r.text)?;
+            // These words start a turn.
+            if !s.at_work().await {
+                crate::subagent::may_start(rt, &s).map_err(RpcError::conflict)?;
+            }
             let files = crate::attachments::admit(rt, &s, r.attachments).await?;
-            s.queue_with(r.text, files, client.client_id.clone());
+            {
+                // A subagent is closed when its work is done, and what comes after that would be lost.
+                let _turn = lock(&s.turn);
+                if lock(&s.meta).closed {
+                    return Err(RpcError::conflict("the session is closed; resume it first"));
+                }
+                s.queue_with(r.text, files, client.client_id.clone());
+            }
             // The turn may have just ended.
             crate::extras::settle(rt, &s, None);
             ok(Empty {})
@@ -219,6 +231,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: ModeSetParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             let cur = lock(&s.live).policy.mode().into_protocol();
+            crate::subagent::may_have(rt, &s, r.mode).map_err(RpcError::forbidden)?;
             if r.mode.strictness() < cur.strictness() {
                 // Loosening needs its own scope (CSEC-9, POL-18).
                 if !client.has(Scope::ChangeMode) {
@@ -348,6 +361,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
         }
         m if m.starts_with("notification/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
+        "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
+        "inbox/list" => ok(crate::inbox::list(rt, client)),
+        "inbox/seen" => {
+            crate::inbox::seen(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
         "notification/list" => ok(crate::notifications::list(rt, &client.owner)),
         "notification/set" => ok(crate::notifications::set(rt, &client.owner, params(p)?).await?),
         "notification/test" => {
@@ -510,14 +530,25 @@ pub async fn live_session(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId)
     resume_inner(rt, client, m, false).await
 }
 
-async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta, confirm_dangerous: bool) -> Result<Arc<Session>, RpcError> {
+pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta, confirm_dangerous: bool) -> Result<Arc<Session>, RpcError> {
+    // One that is just being closed is opened again when that is done.
+    for _ in 0..100 {
+        if !rt.live(&m.session_id).is_some_and(|s| lock(&s.meta).closed) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let _g = rt.open_lock.lock().await;
     if let Some(s) = rt.live(&m.session_id) {
         return Ok(s);
     }
-    m.closed = false;
+    // It may have been closed since it was looked up, with more in it.
+    m = rt.meta(&m.session_id).unwrap_or(m);
+    (m.closed, m.kept_closed) = (false, false);
     let s = open_session(rt, m, OpenKind::Resume { confirm_dangerous }, Some(client.client_id.clone())).await?;
+    crate::subagent::hold(rt, &s);
     crate::untrusted::enter(rt, &s);
+    crate::subagent::collect(rt, &s);
     Ok(s)
 }
 
@@ -622,6 +653,12 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         external_agent: None,
         title: None,
         active_at: None,
+        unseen: None,
+        copied: None,
+        billed: None,
+        owes: None,
+        kept_closed: false,
+        asked_at: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -677,7 +714,8 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
     if p.confirm_dangerous && !client.has(Scope::ChangeMode) {
         return Err(RpcError::forbidden("confirming dangerous mode needs the change_mode scope (SID-11)"));
     }
-    if let Some(s) = rt.live(&id) {
+    // One that is being closed takes nothing more.
+    if let Some(s) = rt.live(&id).filter(|s| !lock(&s.meta).closed) {
         return Ok(s.info());
     }
     Ok(resume_inner(rt, client, m, p.confirm_dangerous).await?.info())
@@ -722,8 +760,10 @@ async fn fork_from(
     meta.unfinished = false;
     meta.answerable = false;
     meta.crashes = 0;
+    (meta.billed, meta.owes, meta.kept_closed, meta.asked_at) = (None, None, false, None);
     meta.parent = Some(ParentRef { session_id: parent.session_id.clone(), seq: Some(upto), kind: ParentKind::Fork });
     meta.last_seq = 0;
+    (meta.unseen, meta.copied) = (None, None);
     let mut prepared = None;
     if own_copy {
         let from = meta.copy.as_ref().map_or(meta.workspace.clone(), |c| c.path.clone());
@@ -755,6 +795,7 @@ async fn fork_from(
             EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() },
         );
     }
+    lock(&s.meta).copied = Some(s.log.last_seq());
     crate::agent::recover(&s, crate::agent::Cut::Fork);
     // An older log implies marks without holding them.
     let read: Vec<Event> = events.iter().filter(|e| e.seq <= upto).cloned().collect();
@@ -838,6 +879,12 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         external_agent: None,
         title: None,
         active_at: None,
+        unseen: None,
+        copied: None,
+        billed: None,
+        owes: None,
+        kept_closed: false,
+        asked_at: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));
@@ -1048,15 +1095,22 @@ fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> 
 
 async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
+    let by_lead = crate::subagent::is_lead(client);
     let Some(s) = rt.live(id) else {
         if let Some(mut m) = rt.meta(id) {
             m.closed = true;
+            m.kept_closed |= !by_lead;
             let _ = m.save(&*rt.store);
         }
         return Ok(());
     };
+    // Before anything is waited for: its lead may be closing it at the same time.
+    lock(&s.meta).kept_closed |= !by_lead;
     if let Some(t) = lock(&s.turn).as_ref() {
         t.cancel.cancel();
+    }
+    if let Some(c) = lock(&s.aside).as_ref() {
+        c.cancel();
     }
     let moment = crate::hooks::Moment {
         own: Some(("session_end", serde_json::json!({"event": "session_end", "session_id": id}), None)),
@@ -1142,6 +1196,7 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
         return Err(RpcError::conflict("this agent is paused; resume it first"));
     }
     let s = live_session(rt, client, &p.session_id).await?;
+    crate::subagent::may_start(rt, &s).map_err(RpcError::conflict)?;
     if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
@@ -1168,6 +1223,9 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
         }
         if t.is_some() {
             return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
+        }
+        if lock(&s.meta).closed {
+            return Err(RpcError::conflict("the session is closed; resume it first"));
         }
         *t = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
         if let Some(key) = &p.idempotency_key {

@@ -499,6 +499,23 @@ pub struct SessionSetModelParams {
     pub model: String,
 }
 
+/// `session/ask` parameters: a side question (SID-13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAskParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// What to ask. The session's model answers from what the session knows, without tools. A running
+    /// turn goes on meanwhile, and the agent sees neither the question nor the answer.
+    pub question: String,
+}
+
+/// `session/ask` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAskResult {
+    /// The answer, as Markdown.
+    pub answer: String,
+}
+
 /// `session/rewind` parameters (STB-3).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRewindParams {
@@ -2564,6 +2581,179 @@ pub struct ExternalListResult {
     pub agents: Vec<crate::ExternalAgentInfo>,
 }
 
+/// `usage/get` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsageGetParams {
+    /// From this moment on, RFC 3339. Without it, the last 30 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Before this moment, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Only sessions of this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent.
+    #[serde(default)]
+    pub utc_offset_minutes: i32,
+}
+
+/// `usage/get` result. Every model call counts once: what a subagent used is in its own rows, not again
+/// with the session that started it, and what a fork took over from its parent is not in the fork's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageGetResult {
+    /// Use by day, workspace, agent, model and purpose, newest day first.
+    pub rows: Vec<UsageRow>,
+    /// The sessions that used most, at most 50. Subagents are listed by themselves.
+    pub sessions: Vec<UsageSession>,
+    /// Sessions whose log could not be read. Their use is missing here.
+    pub unreadable: u32,
+}
+
+/// Use of one model on one day, for one kind of work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageRow {
+    /// The day, as YYYY-MM-DD in the reader's time.
+    pub day: String,
+    /// Workspace of the sessions.
+    pub workspace: String,
+    /// The agent that worked, if it has a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Model, as `provider/model`. An external agent that does not name its model is `external/NAME`.
+    pub model: String,
+    /// What the calls were for. Absent in older logs and for external agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<crate::ModelCallPurpose>,
+    /// Tokens, and the cost of the calls whose price is known.
+    pub usage: Usage,
+    /// Number of calls. An external agent reports a whole turn as one.
+    pub calls: u32,
+    /// Calls whose price is not known. The cost does not have them.
+    pub unpriced: u32,
+}
+
+/// What one session used in the time asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageSession {
+    /// Session.
+    pub session_id: SessionId,
+    /// Name or title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Workspace.
+    pub workspace: String,
+    /// Tokens and known cost.
+    pub usage: Usage,
+    /// Number of calls.
+    pub calls: u32,
+    /// Calls whose price is not known.
+    pub unpriced: u32,
+}
+
+/// `context/get` result: what the next request to the model would hold, by size. Contents are not in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextGetResult {
+    /// The parts, in the order they are sent.
+    pub parts: Vec<ContextPart>,
+    /// All parts together, in estimated tokens (four characters each).
+    pub tokens: u64,
+    /// From this estimate on the conversation is summarised, if that is on. Tools do not count for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
+    /// What the provider counted for the last call: everything that went in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_call: Option<u64>,
+    /// False when the session is not open. Then its tools are not known, and not in the parts.
+    pub open: bool,
+}
+
+/// One part of a context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextPart {
+    /// What it is.
+    pub kind: ContextPartKind,
+    /// Which one: the file of instructions, the tool, or the MCP server of the tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Estimated tokens.
+    pub tokens: u64,
+    /// How many there are, such as tools of a server or results of a tool.
+    pub count: u32,
+}
+
+/// Kinds of parts of a context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextPartKind {
+    /// Stewpot's own words, skills, memory, and what the caller added.
+    System,
+    /// A file of instructions.
+    Instructions,
+    /// Descriptions of tools.
+    Tools,
+    /// What was said to the agent, and summaries of earlier turns.
+    Messages,
+    /// Pictures and PDFs.
+    Files,
+    /// What the model said.
+    Answers,
+    /// What it thought.
+    Thinking,
+    /// The calls it made.
+    Calls,
+    /// What tools gave back.
+    Results,
+}
+
+/// `inbox/list` result: what is waiting for the user, in one list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxListResult {
+    /// Sessions that wait for an answer first, then what failed, then what is finished. Newest first.
+    pub items: Vec<InboxItem>,
+}
+
+/// One session that has something for the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItem {
+    /// Why it is here.
+    pub kind: InboxKind,
+    /// The session.
+    pub session: crate::SessionInfo,
+    /// Requests that wait for permission.
+    #[serde(default)]
+    pub approvals: u32,
+    /// Questions that wait for an answer.
+    #[serde(default)]
+    pub questions: u32,
+    /// How its last turn ended, such as `end_turn`, `budget` or `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Since when, RFC 3339.
+    pub at: String,
+}
+
+/// Why a session is in the inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxKind {
+    /// It waits for permission or an answer.
+    Waiting,
+    /// Its last turn did not end well, and nobody has looked at it.
+    Failed,
+    /// Its last turn is over, and nobody has looked at it.
+    Finished,
+}
+
+/// `inbox/seen` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxSeenParams {
+    /// The sessions that were looked at. What waits for an answer stays until it has one.
+    pub sessions: Vec<SessionId>,
+}
+
 methods! {
     Initialize = "initialize", None, InitializeParams => InitializeResult;
     SessionCreate = "session/create", Some(Scope::SendTurns), SessionCreateParams => SessionInfo;
@@ -2574,6 +2764,7 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
+    SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     SessionTrace = "session/trace", Some(Scope::ReadEvents), SessionRef => SessionTraceResult;
@@ -2662,6 +2853,10 @@ methods! {
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
     ExternalList = "external_agent/list", Some(Scope::ReadEvents), Empty => ExternalListResult;
+    UsageGet = "usage/get", Some(Scope::ReadEvents), UsageGetParams => UsageGetResult;
+    ContextGet = "context/get", Some(Scope::ReadEvents), SessionRef => ContextGetResult;
+    InboxList = "inbox/list", Some(Scope::ReadEvents), Empty => InboxListResult;
+    InboxSeen = "inbox/seen", Some(Scope::SendTurns), InboxSeenParams => Empty;
 }
 
 #[cfg(test)]

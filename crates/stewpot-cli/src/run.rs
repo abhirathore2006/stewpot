@@ -362,6 +362,7 @@ impl Client {
         let mut at_line_start = true;
         // Answer text printed since the last whole message.
         let mut streamed = String::new();
+        let mut followed = crate::sessions::Followed::default();
         let mut interrupted = false;
         loop {
             let held = self.held.pop_front();
@@ -391,6 +392,9 @@ impl Client {
                 continue;
             }
             let ev: EventNotification = serde_json::from_value(n.params)?;
+            if !followed.new_one(&ev) {
+                continue;
+            }
             let e = ev.event;
             let ours = e.session_id.0 == self.session;
             if opts.json {
@@ -398,7 +402,8 @@ impl Client {
             }
             if let EventKind::SubagentStarted { subagent, .. } = &e.kind {
                 // Its approval requests arrive on its own session.
-                self.call("events/subscribe", json!({"session_id": subagent, "from_seq": 1})).await?;
+                let r = self.call("events/subscribe", json!({"session_id": subagent, "from_seq": followed.from(&subagent.0)})).await?;
+                followed.begun(&subagent.0, &r);
             }
             if let EventKind::ApprovalRequested { request_id, tool, input, reason, lead, .. } = &e.kind {
                 let decision = if !self.still_open(request_id).await? {
@@ -438,6 +443,8 @@ impl Client {
                         }
                     }
                 }
+                // Whoever reads this has seen it. An older service has no such list.
+                let _ = self.try_call("inbox/seen", json!({"sessions": [e.session_id]})).await;
                 return Ok(reason);
             }
         }
@@ -509,13 +516,15 @@ impl Client {
     /// Put a question of an MCP server to the user (MCP-5). Only a person at a terminal answers it:
     /// not `--approve-all`, and not a script on standard input.
     async fn question(&mut self, e: &Event, at_line_start: &mut bool) -> Result<()> {
-        let EventKind::QuestionRequested { request_id, question, server, fields, url, .. } = &e.kind else { return Ok(()) };
-        if self.backend.remote().is_some() {
-            // It may be an old one, seen again.
-            let later = self.call("events/read", json!({"session_id": e.session_id, "from_seq": e.seq})).await?;
-            if later["events"].as_array().into_iter().flatten().any(|x| x["type"] == "question.resolved" && x["request_id"] == request_id.as_str()) {
-                return Ok(());
-            }
+        let EventKind::QuestionRequested { request_id, question, server, fields, url, lead, .. } = &e.kind else { return Ok(()) };
+        // It may be an old one, seen again, or was asked again while it was being answered.
+        let later = self.call("events/read", json!({"session_id": e.session_id, "from_seq": e.seq})).await?;
+        if later["events"].as_array().into_iter().flatten().any(|x| x["type"] == "question.resolved" && x["request_id"] == request_id.as_str()) {
+            return Ok(());
+        }
+        // It comes again when the lead agent does not answer.
+        if lead.is_some() && !std::io::stdin().is_terminal() {
+            return Ok(());
         }
         if !*at_line_start {
             eprintln!();
@@ -524,6 +533,9 @@ impl Client {
         let from = clean(server.as_deref().unwrap_or("A tool"));
         eprintln!("{} {}", self.term.ember("?"), self.term.ember(&asks(&from)));
         eprintln!("  {}", reveal(question).replace('\n', "\n  "));
+        if let Some(l) = lead {
+            eprintln!("  {}", self.term.dim(&format!("{} was asked too", clean(l))));
+        }
         let mut answer = json!({"session_id": e.session_id, "request_id": request_id, "action": "cancel"});
         if !std::io::stdin().is_terminal() {
             eprintln!("  {}", self.term.dim("nobody is here to answer: closing the question"));
@@ -754,6 +766,7 @@ impl Client {
                     line(t.dim(&format!("  Guardrail, {told}")));
                 }
             }
+            EventKind::InstructionsLoaded { path, again, .. } => line(t.dim(&format!("  Follows {}{}", clean(path), if *again { ", which changed" } else { "" }))),
             EventKind::ChecksStarted { names, .. } => line(t.dim(&format!("  Checking: {}", clean(&names.join(", "))))),
             k @ (EventKind::ChecksFinished { .. } | EventKind::LspDiagnostics { .. }) => {
                 if let Some((told, bad)) = stewpot_protocol::checks_shown(k).or_else(|| stewpot_protocol::lsp_shown(k)) {
@@ -1139,6 +1152,21 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
     Told::new(&info).after(Ok(exit_for(&reason)))
 }
 
+/// `stewpot btw`.
+pub async fn btw(common: &Common, session: String, question: String) -> Result<ExitCode> {
+    let backend = Backend::open(common, Patience::Waiting).await?.0;
+    let id = find(&backend, session).await?;
+    let call = |method: &'static str, p: Value| {
+        let backend = &backend;
+        async move { backend.call(method, p).await.map_err(|e| anyhow!("{}", e.message)) }
+    };
+    call("session/resume", json!({"session_id": id})).await?;
+    let r = call("session/ask", json!({"session_id": id, "question": question})).await?;
+    println!("{}", clean(r["answer"].as_str().unwrap_or_default()));
+    backend.shutdown().await;
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `stewpot explain`.
 pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
     let backend = Backend::open(common, Patience::Waiting).await?.0;
@@ -1176,6 +1204,8 @@ pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, w
 pub(crate) fn asks(from: &str) -> String {
     match from.strip_prefix("external/") {
         Some(agent) => format!("The external agent {agent} asks you"),
+        None if from == "subagent" => "A subagent asks you".into(),
+        None if from.starts_with("subagent ") => format!("The {from} asks you"),
         None => format!("The MCP server {from} asks you"),
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use stewpot_protocol::{Attachment, ContentBlock, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
+use stewpot_protocol::{Attachment, ContentBlock, CopyInfo, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
 
 use super::form::{Form, Reply};
 use super::input::Input;
@@ -26,10 +26,17 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "Keys and commands"),
     ("attach", "Add a picture or a PDF: /attach shot.png"),
     ("mode", "Choose how much Stewpot may do without asking"),
-    ("model", "Show the model, or change it: /model provider/name"),
+    ("model", "Choose the model, or name it: /model provider/name"),
+    ("btw", "Ask something on the side; the agent does not see it"),
+    ("review", "What the session changed, file by file, with your comments"),
+    ("comment", "Comment on a line of a change: /comment a.rs:12 text"),
+    ("rewind", "Go back to before a change, with files and conversation"),
+    ("copies", "Own copies of this project: look, bring back, delete"),
+    ("fork", "Go on in a new session from here; /fork copy: in an own copy"),
+    ("usage", "Tokens, cost, and how full the context is"),
     ("theme", "Choose light, dark or high contrast"),
     ("vision", "Choose colors for color blindness"),
-    ("sessions", "Switch to another session in this folder"),
+    ("sessions", "Switch to another session in this folder, or to a subagent"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
     ("team", "What your named agents are doing, and what they cost"),
@@ -56,8 +63,32 @@ pub enum Action {
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
     Answer { session: String, request: String, reply: Reply },
-    /// A command that needs the engine: `sessions`, `status`, `tasks` or `team`.
-    Command(&'static str),
+    /// A command that needs the engine, and what was typed after it.
+    Command(&'static str, String),
+    /// What follows on a choice in one of the lists.
+    Then(Then),
+}
+
+/// The steps after the first of the commands that take several.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// Nothing: the answer was no.
+    Leave,
+    /// Show what going back to a checkpoint would do.
+    Rewind(String),
+    RewindNow(String),
+    /// What to do with a copy.
+    Copy(Box<CopyInfo>),
+    CopyDiff(String),
+    CopyApply(String),
+    CopyApplyNow(String),
+    CopyDiscard(Box<CopyInfo>),
+    /// `true`: also with work in it that was not brought back.
+    CopyDiscardNow(String, bool),
+    ReviewFile(String),
+    ReviewSend,
+    /// Take a comment out again.
+    Uncomment(String),
 }
 
 /// A message with its files. Those that its text does not name are named after it.
@@ -115,7 +146,6 @@ struct Step {
 }
 
 struct Subagent {
-    name: String,
     steps: usize,
     doing: String,
 }
@@ -125,7 +155,15 @@ enum Block {
     Text(String),
     Step(Box<Step>),
     Lines(Vec<Line>),
+    /// A change that somebody wants to read: all of it, with what is hidden in it.
+    Diff(String),
 }
+
+/// A choice in a list: its name, what it is, and what follows.
+pub type Choice = (String, String, Action);
+
+/// Lists longer than this can be narrowed by typing.
+const LONG: usize = 8;
 
 #[derive(Clone)]
 struct Ask {
@@ -158,9 +196,19 @@ impl Answered {
 }
 
 struct Pick {
-    title: &'static str,
-    items: Vec<(String, String, Action)>,
+    title: String,
+    items: Vec<Choice>,
+    /// Place in the items that are shown.
     sel: usize,
+    /// What the items are narrowed to.
+    typed: String,
+}
+
+impl Pick {
+    fn shown(&self) -> Vec<&Choice> {
+        let typed = self.typed.to_lowercase();
+        self.items.iter().filter(|(n, d, _)| typed.split_whitespace().all(|t| n.to_lowercase().contains(t) || d.to_lowercase().contains(t))).collect()
+    }
 }
 
 /// Facts shown in the header and status line.
@@ -211,9 +259,15 @@ pub struct App {
     /// The request answered last, until the answer has arrived.
     answered: Option<Answered>,
     pick: Option<Pick>,
+    /// Why the last side question has no answer. It is said by the log and by the call.
+    unanswered: Option<String>,
     pub look: Look,
     palette: usize,
-    subagents: HashMap<String, String>,
+    /// The other sessions whose requests are shown here, with the call that shows what each does, if there
+    /// is one, and its name.
+    subagents: HashMap<String, (String, String)>,
+    /// This session is closed: it is read, and opened again when something is written.
+    pub ended: bool,
     queued: Vec<Message>,
     turn_started: Instant,
     turn_usage: Usage,
@@ -254,7 +308,7 @@ fn mode_color(m: Mode) -> Color {
     }
 }
 
-fn count(n: u64) -> String {
+pub fn count(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=999_999 => format!("{:.1}k", n as f64 / 1000.0),
@@ -271,7 +325,7 @@ fn duration(ms: u64) -> String {
     }
 }
 
-fn tokens_in(u: &Usage) -> u64 {
+pub fn tokens_in(u: &Usage) -> u64 {
     u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
 }
 
@@ -279,8 +333,8 @@ fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// Line numbers and changes of a unified diff.
-fn diff_lines(diff: &str, width: usize, max: usize) -> Vec<Line> {
+/// Line numbers and changes of a unified diff. `whole`: long lines go on below, and are not cut.
+fn diff_lines(diff: &str, width: usize, max: usize, whole: bool) -> Vec<Line> {
     let mut out = vec![];
     let (mut old, mut new) = (0usize, 0usize);
     let digits = diff.lines().count().max(100).to_string().len().max(4);
@@ -310,11 +364,14 @@ fn diff_lines(diff: &str, width: usize, max: usize) -> Vec<Line> {
             new += 1;
         }
         let room = width.saturating_sub(digits + 3);
-        let body = fit(&clean(body), room);
-        let pad = " ".repeat(room.saturating_sub(unicode_width::UnicodeWidthStr::width(body.as_str())));
-        let st = Style { bg, ..Style::default() };
-        let num = Style { bg, dim: bg.is_none(), ..Style::default() };
-        out.push(vec![span(format!("{n:>digits$} {sign} "), num), span(if bg.is_some() { body + &pad } else { body }, st)]);
+        let parts = if whole { chop(&[plain(clean(body))], room.max(1)).iter().map(|l| flatten(l)).collect() } else { vec![fit(&clean(body), room)] };
+        for (i, body) in parts.into_iter().enumerate() {
+            let pad = " ".repeat(room.saturating_sub(unicode_width::UnicodeWidthStr::width(body.as_str())));
+            let st = Style { bg, ..Style::default() };
+            let num = Style { bg, dim: bg.is_none(), ..Style::default() };
+            let n = if i == 0 { n.to_string() } else { String::new() };
+            out.push(vec![span(format!("{n:>digits$} {sign} "), num), span(if bg.is_some() { body + &pad } else { body }, st)]);
+        }
     }
     if out.len() > max {
         let more = out.len() - max;
@@ -324,7 +381,7 @@ fn diff_lines(diff: &str, width: usize, max: usize) -> Vec<Line> {
     out
 }
 
-fn diff_stat(diff: &str) -> (usize, usize) {
+pub fn diff_stat(diff: &str) -> (usize, usize) {
     let body = || diff.lines().skip_while(|l| !l.starts_with("@@"));
     (body().filter(|l| l.starts_with('+')).count(), body().filter(|l| l.starts_with('-')).count())
 }
@@ -349,9 +406,11 @@ impl App {
             questions: VecDeque::new(),
             answered: None,
             pick: None,
+            unanswered: None,
             look: Look::default(),
             palette: 0,
             subagents: HashMap::new(),
+            ended: false,
             queued: vec![],
             turn_started: Instant::now(),
             turn_usage: Usage::default(),
@@ -441,8 +500,34 @@ impl App {
         self.blocks.push_back(Block::Lines(lines));
     }
     pub fn sessions(&mut self, items: Vec<(String, String, String)>) {
-        let items = items.into_iter().map(|(id, name, when)| (clean(&name), when, Action::Resume(id))).collect();
-        self.pick = Some(Pick { title: "Switch to a session", items, sel: 0 });
+        self.pick("Switch to a session", items.into_iter().map(|(id, name, when)| (name, when, Action::Resume(id))).collect(), 0);
+    }
+
+    /// Let the user choose one of these. The texts may be of anyone.
+    pub fn pick(&mut self, title: &str, items: Vec<Choice>, sel: usize) {
+        let items = items.into_iter().map(|(n, d, a)| (reveal(&n), reveal(&d), a)).collect();
+        self.pick = Some(Pick { title: clean(title), items, sel, typed: String::new() });
+    }
+
+    /// Ask for a yes. The no comes first, so a key that was meant for something else does no harm.
+    pub fn confirm(&mut self, title: &str, yes: &str, then: Then) {
+        self.pick(title, vec![("No".into(), "Leave everything as it is".into(), Action::Then(Then::Leave)), ("Yes".into(), yes.into(), Action::Then(then))], 0);
+    }
+
+    /// A change to read, under a line that says of what.
+    pub fn diff(&mut self, of: &str, diff: &str) {
+        self.say(vec![bold(clean(of))]);
+        if !diff.trim().is_empty() {
+            self.blocks.push_back(Block::Diff(crate::review::lines(diff)));
+        }
+    }
+
+    /// There is no answer to a side question. Said once, although it comes twice.
+    pub fn no_answer(&mut self, why: &str) {
+        if self.unanswered.take_if(|w| w == why).is_none() {
+            self.error(&format!("No answer on the side: {why}"));
+            self.unanswered = Some(why.into());
+        }
     }
 
     fn step(&mut self, call: Option<&str>) -> Option<&mut Step> {
@@ -470,8 +555,7 @@ impl App {
             self.answered.take_if(|a| a.request() == request_id);
         }
         if e.session_id.0 != self.info.session {
-            self.subagent_event(e);
-            return None;
+            return self.subagent_event(e, live);
         }
         let call = e.call_id.as_deref();
         match &e.kind {
@@ -608,17 +692,19 @@ impl App {
                     self.note("Nobody answered in time, so the call was refused.");
                 }
             }
-            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            EventKind::QuestionResolved { request_id, by, .. } => self.answered(request_id, by.as_deref()),
             EventKind::SubagentStarted { subagent, name, .. } => {
                 if let Some(s) = self.step(call) {
-                    s.subagent = Some(Subagent { name: clean(name), steps: 0, doing: "starting".into() });
+                    s.subagent = Some(Subagent { steps: 0, doing: "starting".into() });
                 }
-                self.subagents.insert(subagent.0.clone(), call.unwrap_or_default().into());
+                self.subagents.insert(subagent.0.clone(), (call.unwrap_or_default().into(), clean(name)));
                 return live.then(|| subagent.0.clone());
             }
-            EventKind::SubagentFinished { subagent, .. } => {
-                self.asks.retain(|a| a.session != subagent.0);
-                self.subagents.remove(&subagent.0);
+            EventKind::SessionClosed {} if live => {
+                self.ended = true;
+                if self.chat {
+                    self.note("This session was closed. Write to it to go on.");
+                }
             }
             EventKind::ModeChanged { to, .. } => self.mode = *to,
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => self.note(&clean(&crate::rewind::not_kept(not_kept))),
@@ -648,6 +734,18 @@ impl App {
                 }
             }
             EventKind::ChecksStarted { .. } => self.checking = true,
+            EventKind::InstructionsLoaded { path, again, .. } => self.note(&format!("Follows {path}{}", if *again { ", which changed" } else { "" })),
+            EventKind::SideQuestionAnswered { question, answer, problem } => {
+                match (answer, problem) {
+                    (Some(a), _) => {
+                        self.say(vec![bold("Asked on the side: "), plain(fit(&clean(question), 200))]);
+                        self.blocks.push_back(Block::Text(a.clone()));
+                        self.note("The agent sees neither the question nor the answer.");
+                    }
+                    (None, Some(why)) if live => self.no_answer(why),
+                    _ => {}
+                }
+            }
             EventKind::SetupStarted { .. } => self.setting_up = true,
             k @ EventKind::SetupFinished { results, .. } => {
                 self.setting_up = false;
@@ -723,9 +821,42 @@ impl App {
         }
     }
 
-    fn subagent_event(&mut self, e: &Event) {
-        let Some(call) = self.subagents.get(&e.session_id.0).cloned() else { return };
+    /// Go to another session. Requests of this one stay, as those of its subagents do.
+    pub fn leave(&mut self, to: Info, mode: Mode) {
+        self.finish_stream();
+        // What still runs is shown again on coming back.
+        self.blocks.retain(|b| !matches!(b, Block::Step(s) if s.outcome.is_none()));
+        let (from, name) = (self.info.session.clone(), clean(self.info.name.as_deref().unwrap_or("the other session")));
+        self.asks.iter_mut().filter(|a| a.session == from).for_each(|a| a.who = Some(name.clone()));
+        self.questions.iter_mut().filter(|q| q.session == from).for_each(|q| q.who = Some(name.clone()));
+        self.subagents.insert(from, (String::new(), name));
+        self.subagents.remove(&to.session);
+        // Its history brings its own back.
+        self.asks.retain(|a| a.session != to.session);
+        self.questions.retain(|q| q.session != to.session);
+        (self.info, self.mode) = (to, mode);
+        (self.running, self.ended, self.thinking, self.checking, self.setting_up) = (false, false, false, false, false);
+        (self.total, self.turn_usage) = (Usage::default(), Usage::default());
+        self.queued.clear();
+        self.streamed.clear();
+    }
+
+    /// A subagent that works, from before this session was shown here.
+    pub fn knows(&mut self, session: &str, name: &str) {
+        self.subagents.entry(session.into()).or_insert_with(|| (String::new(), clean(name)));
+    }
+
+    fn subagent_event(&mut self, e: &Event, live: bool) -> Option<String> {
+        let (call, name) = self.subagents.get(&e.session_id.0).cloned()?;
         match &e.kind {
+            EventKind::SubagentStarted { subagent, name, .. } if live => {
+                if subagent.0 == self.info.session {
+                    self.ended = false;
+                } else {
+                    self.knows(&subagent.0, name);
+                }
+                return Some(subagent.0.clone());
+            }
             EventKind::ToolRequested { tool, input, .. } => {
                 let (verb, what) = self.describe(tool, input);
                 let doing = format!("{verb} {}", fit(&what, 200));
@@ -740,18 +871,31 @@ impl App {
                 }
             }
             EventKind::ApprovalRequested { .. } | EventKind::QuestionRequested { .. } => {
-                let who = self.step(Some(&call)).and_then(|s| s.subagent.as_ref()).map_or("a subagent".into(), |c| c.name.clone());
-                self.ask(e, Some(who));
+                self.ask(e, Some(name));
             }
             EventKind::ApprovalResolved { request_id, .. } => self.asks.retain(|a| a.request != *request_id),
-            EventKind::QuestionResolved { request_id, .. } => self.questions.retain(|a| a.request != *request_id),
+            EventKind::QuestionResolved { request_id, by, .. } => self.answered(request_id, by.as_deref()),
+            // Not when its work for its lead ends: the user may have it do more.
+            EventKind::SessionClosed {} => {
+                self.asks.retain(|a| a.session != e.session_id.0);
+                self.questions.retain(|q| q.session != e.session_id.0);
+            }
             _ => {}
+        }
+        None
+    }
+
+    fn answered(&mut self, request: &str, by: Option<&str>) {
+        self.questions.retain(|a| a.request != *request);
+        if let Some(by) = by {
+            self.note(&format!("{} answered the question.", clean(by)));
         }
     }
 
     /// A request that was open before this session was shown here.
     pub fn reopen(&mut self, e: &Event) {
-        self.ask(e, None);
+        let who = self.subagents.get(&e.session_id.0).map(|s| s.1.clone());
+        self.ask(e, who);
     }
 
     /// The last answer arrived, or (`false`) it may not have: then the request is shown again.
@@ -802,8 +946,15 @@ impl App {
                     sel: 0,
                 });
             }
-            EventKind::QuestionRequested { request_id, question, server, fields, url, .. } => {
-                self.questions.push_back(Form::new(&session, request_id, who, server.as_deref(), question, fields, url.as_deref()));
+            EventKind::QuestionRequested { request_id, question, server, fields, url, lead, .. } => {
+                // Its lead agent left it to the user. What they have filled in stays.
+                if let Some(q) = self.questions.iter_mut().find(|q| q.request == *request_id) {
+                    q.lead = lead.clone();
+                    return;
+                }
+                let mut q = Form::new(&session, request_id, who, server.as_deref(), question, fields, url.as_deref());
+                q.lead = lead.clone();
+                self.questions.push_back(q);
             }
             _ => return,
         }
@@ -911,7 +1062,7 @@ impl App {
         }
         let mut out = vec![];
         for (_, d) in &s.diffs {
-            out.extend(diff_lines(d, w, DIFF_LINES));
+            out.extend(diff_lines(d, w, DIFF_LINES, false));
         }
         if let Some(c) = &s.subagent {
             if s.outcome.is_none() {
@@ -980,6 +1131,7 @@ impl App {
             }
             Block::Text(t) => prefix(markdown(t, w.saturating_sub(2)), gutter(), gutter()),
             Block::Step(s) => self.render_step(s, w, live),
+            Block::Diff(d) => diff_lines(d, w, usize::MAX, true),
             Block::Lines(l) => l.iter().flat_map(|l| prefix(wrap(l, w.saturating_sub(2)), gutter(), gutter())).collect(),
         }
     }
@@ -1138,13 +1290,23 @@ impl App {
             (out, c)
         } else if let Some(p) = &self.pick {
             let from = p.sel.saturating_sub(7);
-            let mut l = vec![vec![bold(p.title), dim("  enter to choose, esc to go back")]];
+            let shown = p.shown();
+            let mut l = vec![vec![bold(fit(&p.title, w.saturating_sub(38))), dim("  enter to choose, esc to go back")]];
+            if p.items.len() > LONG {
+                let more = shown.len().saturating_sub(from + LONG);
+                let more = if more > 0 { format!("  {more} more below") } else { String::new() };
+                l.push(match p.typed.as_str() {
+                    "" => vec![dim(format!("Type to narrow it down{more}"))],
+                    t => vec![dim("Only: "), plain(fit(t, w / 2)), dim(if shown.is_empty() { "  nothing fits".into() } else { more })],
+                });
+            }
+            let above = l.len();
             let name_w = p.items.iter().map(|i| i.0.chars().count()).max().unwrap_or(0).min(w / 2);
-            for (i, (name, desc, _)) in p.items.iter().enumerate().skip(from).take(8) {
+            for (i, (name, desc, _)) in shown.into_iter().enumerate().skip(from).take(LONG) {
                 let name = fit(name, name_w);
                 l.push(choice(i == p.sel, vec![plain(format!("{name:name_w$}  ")), dim(fit(desc, w.saturating_sub(name_w + 10)))], None));
             }
-            framed(l, (1 + p.sel - from, 0), w, Color::Ember, "")
+            framed(l, (above + p.sel - from, 0), w, Color::Ember, "")
         } else if self.chat {
             self.message_box(w, height)
         } else {
@@ -1237,9 +1399,12 @@ impl App {
         let (mut out, cursor) = framed(lines, (row - from, 2 + col), w, mode_color(self.mode), mode_name(self.mode));
 
         let found = self.matches();
-        for (i, (n, d)) in found.iter().enumerate() {
+        // As many as fit, with the chosen one among them.
+        let room = height.saturating_sub(out.len()).max(1);
+        let chosen = self.palette.min(found.len().saturating_sub(1));
+        for (i, (n, d)) in found.iter().enumerate().skip((chosen + 1).saturating_sub(room)).take(room) {
             let mut l = vec![plain("  ")];
-            l.extend(choice(i == self.palette.min(found.len() - 1), vec![plain(format!("/{n:<10}")), dim(*d)], None));
+            l.extend(choice(i == chosen, vec![plain(format!("/{n:<10}")), dim(*d)], None));
             out.push(l);
         }
         if found.is_empty() {
@@ -1360,13 +1525,23 @@ impl App {
             return Some(done);
         }
         if let Some(p) = &mut self.pick {
+            let long = p.items.len() > LONG;
             match k {
                 Key::Up => p.sel = p.sel.saturating_sub(1),
-                Key::Down => p.sel = (p.sel + 1).min(p.items.len().saturating_sub(1)),
+                Key::Down => p.sel = (p.sel + 1).min(p.shown().len().saturating_sub(1)),
                 Key::Esc => self.pick = None,
                 Key::Enter => {
-                    let p = self.pick.take()?;
-                    return p.items.into_iter().nth(p.sel).map(|i| i.2);
+                    let chosen = p.shown().get(p.sel).map(|i| i.2.clone())?;
+                    self.pick = None;
+                    return Some(chosen);
+                }
+                Key::Char(c) if long => {
+                    p.typed.push(c);
+                    p.sel = 0;
+                }
+                Key::Backspace if long => {
+                    p.typed.pop();
+                    p.sel = 0;
                 }
                 _ => {}
             }
@@ -1461,7 +1636,7 @@ impl App {
         let all = T::value_variants();
         if typed.is_empty() {
             let items = all.iter().map(|v| (look::name(*v), look::help(*v), Action::SetLook(with(*v, self.look)))).collect();
-            self.pick = Some(Pick { title, items, sel: all.iter().position(|v| *v == now).unwrap_or(0) });
+            self.pick(title, items, all.iter().position(|v| *v == now).unwrap_or(0));
             return None;
         }
         let found = T::from_str(typed, true).ok();
@@ -1500,13 +1675,18 @@ impl App {
             "mode" => {
                 let items = modes.iter().map(|m| (mode_name(*m).to_string(), mode_help(*m).to_string(), Action::SetMode(*m))).collect();
                 let sel = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
-                self.pick = Some(Pick { title: "How much may Stewpot do without asking?", items, sel });
+                self.pick("How much may Stewpot do without asking?", items, sel);
             }
             "theme" => return self.choose("Theme", arg, self.look.theme, |theme, l| Look { theme, ..l }),
             "vision" => return self.choose("Colors for", arg, self.look.color_vision, |color_vision, l| Look { color_vision, ..l }),
             "model" if !arg.is_empty() => return Some(Action::SetModel(arg.to_string())),
-            "model" => self.note(&format!("Model: {}. Change it with /model provider/name", self.info.model)),
-            n => return Some(Action::Command(n)),
+            // The rest of the line is missing.
+            "btw" | "comment" if arg.is_empty() => {
+                self.note(if name == "btw" { "Write your question after /btw." } else { "Write the file, the line and what you want to say: /comment a.rs:12 text. /review shows the lines." });
+                self.input.set(&format!("/{name} "));
+            }
+            "rewind" | "fork" if self.running => self.error("Stop this turn first (esc)."),
+            n => return Some(Action::Command(n, arg.into())),
         }
         None
     }

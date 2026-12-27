@@ -759,7 +759,7 @@ fn fields(shared: &str) -> &'static [(&'static str, &'static str)] {
         "Read" => &[("path", "file_path"), ("offset", "offset"), ("limit", "limit")],
         "LSP" => &[("operation", "operation"), ("path", "filePath"), ("line", "line")],
         "Grep" => &[("pattern", "pattern"), ("path", "path"), ("glob", "glob")],
-        "Agent" => &[("task", "prompt"), ("agent", "subagent_type"), ("background", "run_in_background")],
+        "Agent" => &[("task", "prompt"), ("agent", "subagent_type"), ("background", "run_in_background"), ("resume", "resume")],
         "Skill" => &[("name", "skill")],
         _ => &[],
     }

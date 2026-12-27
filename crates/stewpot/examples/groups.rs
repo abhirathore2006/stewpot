@@ -99,6 +99,10 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
         said.push(format!("{} {}", timer.fires_at, timer.note));
         session.timers().cancel(timer.timer_id).await?;
     }
+    // -- context
+    for p in session.context().get().await?.parts {
+        said.push(format!("{:?} {:?} {}", p.kind, p.name, p.tokens));
+    }
     // -- scratch
     let notes = session.scratch().read("notes.md").await?;
     said.push(notes.content);
@@ -166,6 +170,13 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     for n in client.notifications().list().await?.notifications {
         said.push(format!("{} {}", n.created_at, n.message));
     }
+    // -- inbox
+    let items = client.inbox().list().await?.items;
+    said.extend(items.iter().map(|i| format!("{:?} {:?} {}", i.kind, i.session.title, i.approvals + i.questions)));
+    client.inbox().seen(InboxSeenParams { sessions: items.into_iter().map(|i| i.session.session_id).collect() }).await?;
+    // -- usage
+    let used = client.usage().get(UsageGetParams { workspace: Some(workspace.into()), ..Default::default() }).await?;
+    said.extend(used.rows.iter().map(|r| format!("{} {} {:?} {} {:?}", r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd)));
     // -- models
     let models = client.models().list().await?;
     said.push(format!("{:?} {}", models.default, models.models.len()));

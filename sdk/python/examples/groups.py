@@ -103,6 +103,9 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     for timer in (await session.timers.list())["timers"]:
         print(timer["fires_at"], timer["note"])
         await session.timers.cancel(timer["timer_id"])
+    # -- context
+    for p in (await session.context.get())["parts"]:
+        print(p["kind"], p.get("name"), p["tokens"])
     # -- scratch
     notes = await session.scratch.read("notes.md")
     print(notes["content"])
@@ -150,6 +153,14 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- notifications
     for n in (await client.notifications.list())["notifications"]:
         print(n["created_at"], n["message"])
+    # -- inbox
+    items = (await client.inbox.list())["items"]
+    for i in items:
+        print(i["kind"], i["session"].get("title"), i.get("approvals", 0) + i.get("questions", 0))
+    await client.inbox.seen(sessions=[i["session"]["session_id"] for i in items])
+    # -- usage
+    for r in (await client.usage.get(workspace=workspace))["rows"]:
+        print(r["day"], r["model"], r.get("purpose"), r["usage"]["output_tokens"], r["usage"].get("cost_usd"))
     # -- models
     models = await client.models.list()
     print(models.get("default"), [m["model"] for m in models["models"]])

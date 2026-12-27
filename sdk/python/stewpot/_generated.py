@@ -803,6 +803,59 @@ ContentBlock = Union[
 ]
 
 
+class _ContextGetResultOptional(TypedDict, total=False):
+    #: From this estimate on the conversation is summarised, if that is on. Tools do not count for it.
+    compact_at: Optional[int]
+
+    #: What the provider counted for the last call: everything that went in.
+    last_call: Optional[int]
+
+
+class ContextGetResult(_ContextGetResultOptional):
+    """`context/get` result: what the next request to the model would hold, by size. Contents are not in it."""
+
+    #: The parts, in the order they are sent.
+    parts: List[ContextPart]
+
+    #: All parts together, in estimated tokens (four characters each).
+    tokens: int
+
+    #: False when the session is not open. Then its tools are not known, and not in the parts.
+    open: bool
+
+
+class _ContextPartOptional(TypedDict, total=False):
+    #: Which one: the file of instructions, the tool, or the MCP server of the tools.
+    name: Optional[str]
+
+
+class ContextPart(_ContextPartOptional):
+    """One part of a context."""
+
+    #: What it is.
+    kind: ContextPartKind
+
+    #: Estimated tokens.
+    tokens: int
+
+    #: How many there are, such as tools of a server or results of a tool.
+    count: int
+
+
+# Kinds of parts of a context.
+ContextPartKind = Literal[
+    "system",  # Stewpot's own words, skills, memory, and what the caller added.
+    "instructions",  # A file of instructions.
+    "tools",  # Descriptions of tools.
+    "messages",  # What was said to the agent, and summaries of earlier turns.
+    "files",  # Pictures and PDFs.
+    "answers",  # What the model said.
+    "thinking",  # What it thought.
+    "calls",  # The calls it made.
+    "results",  # What tools gave back.
+]
+
+
 class _CopyApplyParamsOptional(TypedDict, total=False):
     #: Only these files. Empty means all.
     files: List[str]
@@ -1263,6 +1316,9 @@ class _EventUsageUpdatedOptional(TypedDict, total=False):
     #: in logs written before it was kept.
     model_call: Optional[ModelCallInfo]
 
+    #: The subagent that used this. Its own log has the calls, so do not count them twice.
+    subagent: Optional[SessionId]
+
 
 class EventUsageUpdated(EventBase, _EventUsageUpdatedOptional):
     """Usage after a model call."""
@@ -1434,8 +1490,11 @@ class _EventQuestionRequestedOptional(TypedDict, total=False):
     #: What to fill in. When this and `url` are absent, it is a yes or no.
     fields: List[FormField]
 
-    #: The MCP server that asks. Show its name. The question, `fields` and `url` are its own
-    #: words, and untrusted.
+    #: The lead agent that was asked too, and may answer first. The user can answer all the same.
+    lead: Optional[str]
+
+    #: The MCP server that asks, `external/NAME` for an external agent, or `subagent NAME`. Show its
+    #: name. The question, `fields` and `url` are its own words, and untrusted.
     server: Optional[str]
 
     #: A page the user is asked to open. Show all of it, and open it only when they say so.
@@ -1443,7 +1502,9 @@ class _EventQuestionRequestedOptional(TypedDict, total=False):
 
 
 class EventQuestionRequested(EventBase, _EventQuestionRequestedOptional):
-    """The user is asked a question. Only they may answer it."""
+    """The user is asked a question. Only they may answer it, except when `lead` is there. It comes again
+    with the same ID and without `lead` when the lead agent leaves it to the user.
+    """
 
     type: Literal["question.requested"]
 
@@ -1461,6 +1522,9 @@ class _EventQuestionResolvedOptional(TypedDict, total=False):
     #: `accepted`, `declined` or `cancelled`; absent when nobody answered. What was filled in
     #: is not recorded.
     answer: Optional[str]
+
+    #: Name of the lead agent that answered. Absent when the user did.
+    by: Optional[str]
 
 
 class EventQuestionResolved(EventBase, _EventQuestionResolvedOptional):
@@ -1780,6 +1844,47 @@ class EventLspDiagnostics(EventBase, _EventLspDiagnosticsOptional):
     server: str
 
 
+class _EventInstructionsLoadedOptional(TypedDict, total=False):
+    #: The file changed, and this is instead of what the agent was told before.
+    again: bool
+
+    #: It is longer than what is read of one, and the rest is left out.
+    cut: bool
+
+
+class EventInstructionsLoaded(EventBase, _EventInstructionsLoadedOptional):
+    """The agent came to a folder of the project that has instructions of its own, and has them from here
+    on (CTX-7).
+    """
+
+    type: Literal["instructions.loaded"]
+
+    #: The file, relative to the project.
+    path: str
+
+    #: What the agent is told.
+    text: str
+
+
+class _EventSideQuestionAnsweredOptional(TypedDict, total=False):
+    #: The answer, if there is one.
+    answer: Optional[str]
+
+    #: Why there is none.
+    problem: Optional[str]
+
+
+class EventSideQuestionAnswered(EventBase, _EventSideQuestionAnsweredOptional):
+    """The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+    sees it.
+    """
+
+    type: Literal["side_question.answered"]
+
+    #: What the user asked.
+    question: str
+
+
 class EventChecksStarted(EventBase):
     """Checks of the project start to run (CHK-4)."""
 
@@ -2056,6 +2161,8 @@ Event = Union[
     "EventSensitiveFound",
     "EventGuardrailChecked",
     "EventLspDiagnostics",
+    "EventInstructionsLoaded",
+    "EventSideQuestionAnswered",
     "EventChecksStarted",
     "EventChecksFinished",
     "EventSetupStarted",
@@ -2692,6 +2799,52 @@ class HookUnregisterParams(TypedDict):
     name: str
 
 
+class _InboxItemOptional(TypedDict, total=False):
+    #: Requests that wait for permission.
+    approvals: int
+
+    #: Questions that wait for an answer.
+    questions: int
+
+    #: How its last turn ended, such as `end_turn`, `budget` or `error`.
+    reason: Optional[str]
+
+
+class InboxItem(_InboxItemOptional):
+    """One session that has something for the user."""
+
+    #: Why it is here.
+    kind: InboxKind
+
+    #: The session.
+    session: SessionInfo
+
+    #: Since when, RFC 3339.
+    at: str
+
+
+# Why a session is in the inbox.
+InboxKind = Literal[
+    "waiting",  # It waits for permission or an answer.
+    "failed",  # Its last turn did not end well, and nobody has looked at it.
+    "finished",  # Its last turn is over, and nobody has looked at it.
+]
+
+
+class InboxListResult(TypedDict):
+    """`inbox/list` result: what is waiting for the user, in one list."""
+
+    #: Sessions that wait for an answer first, then what failed, then what is finished. Newest first.
+    items: List[InboxItem]
+
+
+class InboxSeenParams(TypedDict):
+    """`inbox/seen` parameters."""
+
+    #: The sessions that were looked at. What waits for an answer stays until it has one.
+    sessions: List[SessionId]
+
+
 class _InitializeParamsOptional(TypedDict, total=False):
     #: Client capabilities.
     capabilities: ClientCapabilities
@@ -3144,6 +3297,7 @@ ModelCallPurpose = Literal[
     "compaction",  # Summarising the conversation.
     "review",  # Judging a tool call in auto mode.
     "guardrail",  # A question of a guardrail.
+    "side_question",  # A side question of the user (SID-13).
 ]
 
 
@@ -4101,6 +4255,24 @@ class ServerInfo(TypedDict):
 
     #: Release channel: `stable`, `beta` or `nightly` (FLG-11).
     channel: str
+
+
+class SessionAskParams(TypedDict):
+    """`session/ask` parameters: a side question (SID-13)."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: What to ask. The session's model answers from what the session knows, without tools. A running
+    #: turn goes on meanwhile, and the agent sees neither the question nor the answer.
+    question: str
+
+
+class SessionAskResult(TypedDict):
+    """`session/ask` result."""
+
+    #: The answer, as Markdown.
+    answer: str
 
 
 class _SessionCreateParamsOptional(TypedDict, total=False):
@@ -5124,6 +5296,91 @@ class Usage(_UsageOptional):
     output_tokens: int
 
 
+class UsageGetParams(TypedDict, total=False):
+    """`usage/get` parameters."""
+
+    #: From this moment on, RFC 3339. Without it, the last 30 days.
+    since: Optional[str]
+
+    #: Before this moment, RFC 3339.
+    until: Optional[str]
+
+    #: Minutes the reader's clock is ahead of UTC, which decides where a day begins. 0 when absent.
+    utc_offset_minutes: int
+
+    #: Only sessions of this workspace.
+    workspace: Optional[str]
+
+
+class UsageGetResult(TypedDict):
+    """`usage/get` result. Every model call counts once: what a subagent used is in its own rows, not again
+    with the session that started it, and what a fork took over from its parent is not in the fork's.
+    """
+
+    #: Use by day, workspace, agent, model and purpose, newest day first.
+    rows: List[UsageRow]
+
+    #: The sessions that used most, at most 50. Subagents are listed by themselves.
+    sessions: List[UsageSession]
+
+    #: Sessions whose log could not be read. Their use is missing here.
+    unreadable: int
+
+
+class _UsageRowOptional(TypedDict, total=False):
+    #: The agent that worked, if it has a name.
+    agent: Optional[str]
+
+    #: What the calls were for. Absent in older logs and for external agents.
+    purpose: Optional[ModelCallPurpose]
+
+
+class UsageRow(_UsageRowOptional):
+    """Use of one model on one day, for one kind of work."""
+
+    #: The day, as YYYY-MM-DD in the reader's time.
+    day: str
+
+    #: Workspace of the sessions.
+    workspace: str
+
+    #: Model, as `provider/model`. An external agent that does not name its model is `external/NAME`.
+    model: str
+
+    #: Tokens, and the cost of the calls whose price is known.
+    usage: Usage
+
+    #: Number of calls. An external agent reports a whole turn as one.
+    calls: int
+
+    #: Calls whose price is not known. The cost does not have them.
+    unpriced: int
+
+
+class _UsageSessionOptional(TypedDict, total=False):
+    #: Name or title.
+    title: Optional[str]
+
+
+class UsageSession(_UsageSessionOptional):
+    """What one session used in the time asked for."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Workspace.
+    workspace: str
+
+    #: Tokens and known cost.
+    usage: Usage
+
+    #: Number of calls.
+    calls: int
+
+    #: Calls whose price is not known.
+    unpriced: int
+
+
 class WebhookInfo(TypedDict):
     """The webhook address that is set, without the parts that may be secret."""
 
@@ -5186,6 +5443,8 @@ EVENT_TYPES: Tuple[str, ...] = (
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -5241,6 +5500,8 @@ EventType = Literal[
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -5292,6 +5553,7 @@ METHODS: Dict[str, MethodSpec] = {
     "attachment/read": MethodSpec("AttachmentReadParams", "AttachmentReadResult", "read_events"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
+    "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
     "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
     "copy/diff": MethodSpec("CopyDiffParams", "CopyDiffResult", "read_events"),
     "copy/discard": MethodSpec("CopyDiscardParams", "Empty", "manage_config"),
@@ -5307,6 +5569,8 @@ METHODS: Dict[str, MethodSpec] = {
     "hook/register": MethodSpec("HookRegisterParams", "Empty", "manage_config"),
     "hook/result": MethodSpec("HookResultParams", "Empty", "manage_config"),
     "hook/unregister": MethodSpec("HookUnregisterParams", "Empty", "manage_config"),
+    "inbox/list": MethodSpec("Empty", "InboxListResult", "read_events"),
+    "inbox/seen": MethodSpec("InboxSeenParams", "Empty", "send_turns"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
     "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
@@ -5337,6 +5601,7 @@ METHODS: Dict[str, MethodSpec] = {
     "schedule/update": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
     "scratch/list": MethodSpec("SessionRef", "ScratchListResult", "read_events"),
     "scratch/read": MethodSpec("ScratchReadParams", "ScratchReadResult", "read_events"),
+    "session/ask": MethodSpec("SessionAskParams", "SessionAskResult", "send_turns"),
     "session/close": MethodSpec("SessionRef", "Empty", "send_turns"),
     "session/create": MethodSpec("SessionCreateParams", "SessionInfo", "send_turns"),
     "session/delete": MethodSpec("SessionRef", "Empty", "manage_config"),
@@ -5367,6 +5632,7 @@ METHODS: Dict[str, MethodSpec] = {
     "turn/steer": MethodSpec("TurnSteerParams", "Empty", "send_turns"),
     "untrusted/forget": MethodSpec("UntrustedForgetParams", "UntrustedListResult", "manage_config"),
     "untrusted/list": MethodSpec("UntrustedListParams", "UntrustedListResult", "read_events"),
+    "usage/get": MethodSpec("UsageGetParams", "UsageGetResult", "read_events"),
 }
 
 #: Parameter type of every notification the core sends.
@@ -5493,6 +5759,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["context/get"], params: SessionRef
+    ) -> ContextGetResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["copy/apply"], params: CopyApplyParams
     ) -> CopyApplyResult: ...
 
@@ -5564,6 +5835,16 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["hook/unregister"], params: HookUnregisterParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["inbox/list"], params: Optional[Empty] = None
+    ) -> InboxListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["inbox/seen"], params: InboxSeenParams
     ) -> Empty: ...
 
     @overload
@@ -5718,6 +5999,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["session/ask"], params: SessionAskParams
+    ) -> SessionAskResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["session/close"], params: SessionRef
     ) -> Empty: ...
 
@@ -5865,6 +6151,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["untrusted/list"], params: Optional[UntrustedListParams] = None
     ) -> UntrustedListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["usage/get"], params: Optional[UsageGetParams] = None
+    ) -> UsageGetResult: ...
 
     @overload
     async def request(self, method: str, params: Any = None) -> Any: ...

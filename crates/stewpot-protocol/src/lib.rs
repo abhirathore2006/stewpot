@@ -18,6 +18,7 @@ pub mod content;
 pub mod error;
 pub mod events;
 pub mod flags;
+pub mod folders;
 pub mod jsonrpc;
 pub mod limits;
 pub mod lsp;
