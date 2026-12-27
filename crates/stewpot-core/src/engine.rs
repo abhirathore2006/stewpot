@@ -81,6 +81,8 @@ pub struct EngineConfig {
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
     /// Extra tools every session may enable by name.
     pub extra_tools: Vec<Arc<dyn Tool>>,
+    /// Where the administrator's file is. It is the same for every program on a system.
+    pub admin: crate::admin::Place,
     /// Administrator deny rules; apply to every session, SDK ones included (SDK-19).
     pub admin_deny: Vec<policy::Rule>,
     /// Release channel.
@@ -143,6 +145,7 @@ impl EngineConfig {
             notice_worth: std::time::Duration::from_secs(60),
             telemetry: vec![],
             extra_tools: vec![],
+            admin: Default::default(),
             admin_deny: vec![],
             channel: "nightly".into(),
             approval_timeout: std::time::Duration::from_secs(300),

@@ -546,6 +546,19 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-13 |Only the user and the administrator MAY say which outside agents can be started or called. A project, a plugin or a model MUST NOT add one. |
 |ADP-14 |The harness MUST NOT read, copy or send the sign-in of another agent's program. That program signs in by itself, by the rules of its maker. |
 
+## Settings
+One file for the user and one for the administrator. The program that people run enforces them; a program they built themselves does not.
+|ID |Requirement |
+|CFG-1 |What a user sets MUST be in one file, `config.toml` in Stewpot’s folder in their home. Settings that earlier versions kept elsewhere MUST be moved without losing any. |
+|CFG-2 |Commands that change that file MUST keep the user’s comments and order. |
+|CFG-3 |Keys and values of headers MUST NOT be in it. It names them. |
+|CFG-4 |An administrator MUST be able to have a file that holds for everybody on the computer, at one fixed place. No option, variable, folder or client MUST be able to name another. |
+|CFG-5 |That file MUST count only when nobody but the administrator can change it, its folders or the links to it. If it is there but is not protected, cannot be read or has a mistake, no session starts, and the reason is said. |
+|CFG-6 |The administrator MUST be able to say for every setting, in one way, whether it is a default, locked, or a limit that users can only make stricter. |
+|CFG-7 |What is locked or limited MUST hold for every way to start or continue a session. |
+|CFG-8 |A command MUST show every setting that counts, where it comes from and whether it is locked. |
+|CFG-9 |A command MUST check an administrator’s file before it is put in place. |
+
 ## Sensitive information
 Credentials that Stewpot was given are hidden already (SEC-2). This is about what nobody told it of: a key in a file, a customer's address in a log.
 |ID |Requirement |

@@ -6,6 +6,7 @@
 
 #![warn(missing_docs)]
 
+pub mod admin;
 pub mod agent;
 pub mod agent_plugins;
 pub mod agents;
@@ -20,6 +21,7 @@ pub mod context;
 mod copies;
 pub mod declarative;
 pub mod denied;
+pub mod effective;
 pub mod engine;
 pub mod evaluation;
 pub mod eventlog;
@@ -46,6 +48,7 @@ pub mod shellparse;
 pub mod skills;
 pub mod tool;
 pub mod tools;
+pub mod user_config;
 pub mod webhooks;
 
 mod code;

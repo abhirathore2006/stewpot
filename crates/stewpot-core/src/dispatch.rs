@@ -59,6 +59,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             if crate::outside_agents::name_in(&lock(&s.meta).model).is_some() {
                 return Err(RpcError::conflict("an outside agent works in this session; start a new one for a model"));
             }
+            s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
             let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
             if old != r.model {
                 let what = format!("model: {old} to {}", r.model);
@@ -411,7 +412,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::agents::delete(rt, client, &params::<AgentRef>(p)?.name).await?;
             ok(Empty {})
         }
-        "outside/list" => ok(OutsideListResult { agents: crate::outside_agents::list(rt) }),
+        "outside/list" => ok(OutsideListResult { agents: crate::outside_agents::list(rt).map_err(RpcError::conflict)? }),
         "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
     }
@@ -490,20 +491,23 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     if !ws.is_dir() {
         return Err(RpcError::invalid_params("workspace does not exist or is not a directory"));
     }
+    let admin = rt.admin().map_err(RpcError::conflict)?;
+    let asked_copy = p.own_copy;
     // What the client left out comes from the config files it asked to load.
     if !p.config_sources.is_empty() {
         let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
-        let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
+        let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
         let cfg = loader.load(&p.config_sources);
         // A client that may not loosen the mode does not get a looser one from config either.
         p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
         p.model = p.model.or(cfg.model);
         let outside = p.model.as_deref().and_then(crate::outside_agents::name_in).and_then(|n| cfg.outside_agents.agents.get(n));
-        p.own_copy = p.own_copy.or(Some(cfg.own_copy || outside.is_some_and(|a| a.own_copy)));
+        p.own_copy = p.own_copy.or((cfg.own_copy || outside.is_some_and(|a| a.own_copy)).then_some(true));
         if let Some(b) = cfg.budgets {
             p.budgets.fill_from(&b);
         }
     }
+    p.own_copy = Some(admin.own_copy(p.own_copy).or_else(|e| if asked_copy.is_some() { Err(RpcError::forbidden(e)) } else { Ok(admin.cfg.own_copy) })?);
     if let Some(m) = &p.reviewer_model {
         if rt.cfg.providers.resolve(m).is_none() {
             return Err(RpcError::invalid_params(format!("no provider for reviewer model {m}")));

@@ -459,9 +459,10 @@ pub struct Setup {
 }
 
 /// `outside/list`.
-pub(crate) fn list(rt: &Runtime) -> Vec<OutsideAgentInfo> {
+pub(crate) fn list(rt: &Runtime) -> Result<Vec<OutsideAgentInfo>, String> {
+    let admin = rt.admin()?;
     let env = PlanEnv { workspace: rt.cfg.home.clone(), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
-    let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
+    let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
     let setup = loader.load(&[stewpot_protocol::ConfigSource::User]).outside_agents;
     let enforcing = rt.cfg.sandbox.is_enforcing();
     let mut out: Vec<OutsideAgentInfo> = setup.agents.values().map(|a| a.info(enforcing)).collect();
@@ -479,7 +480,7 @@ pub(crate) fn list(rt: &Runtime) -> Vec<OutsideAgentInfo> {
             note: Some(k.note.into()),
         });
     }
-    out
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ the interface to a protocol

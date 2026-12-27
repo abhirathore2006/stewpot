@@ -11,6 +11,8 @@ stewpot telemetry show
 stewpot telemetry off                                                         # forgets the address and headers
 ```
 
+The settings are `[telemetry]` in [`config.toml`](settings.md). The values of headers are kept apart from it, in the `auth` folder.
+
 Every Stewpot process started after that sends its own: `run`, `serve`, `service` and `acp`. Only this command sets the
 address. A project's configuration cannot, and `OTEL_EXPORTER_OTLP_ENDPOINT` and the other usual variables are ignored,
 because they are often set for other programs.

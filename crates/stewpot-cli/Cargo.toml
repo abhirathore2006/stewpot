@@ -48,6 +48,7 @@ unicode-width = "0.2"
 libc = "0.2"
 
 [dev-dependencies]
+stewpot-core = { workspace = true, features = ["test-seam"] }
 tempfile.workspace = true
 serde_json.workspace = true
 vt100 = "0.15"

@@ -1,8 +1,8 @@
 //! Telemetry export: OTLP over HTTP with JSON, using OpenTelemetry's conventions for generative AI
 //! (TEL-1 to TEL-4, TEL-6).
 //!
-//! Off until the user names a collector with `stewpot telemetry send-to`. The settings are kept in
-//! the `auth` folder, out of reach of every tool. Neither a project nor the environment can turn
+//! Off until the user names a collector with `stewpot telemetry send-to`. The settings are `[telemetry]`
+//! in `config.toml` and the values of headers are in the `auth` folder, both out of reach of every tool. Neither a project nor the environment can turn
 //! this on: `OTEL_EXPORTER_OTLP_ENDPOINT` is often set for other programs.
 //!
 //! An agent only ever adds to a list in memory. One task sends the list; when the collector is slow
@@ -19,11 +19,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use reqwest::header::{HeaderName, HeaderValue};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use stewpot_core::interfaces::{CallPurpose, ModelCall, TelemetrySink};
 use stewpot_core::secrets::{redact, SecretsBroker};
-use stewpot_core::store::{self, FileStore, Store};
+use stewpot_core::admin::Admin;
+use stewpot_core::config::TelemetryToml;
+use stewpot_core::user_config::Telemetry;
 use stewpot_net::{cause, guarded};
 use stewpot_protocol::{ApprovalDecision, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
 use time::format_description::well_known::Rfc3339;
@@ -32,7 +33,6 @@ use tokio::sync::Notify;
 
 use crate::webhook::retry_after;
 
-const SETTINGS: &str = "telemetry.json";
 /// How often spans are sent, and metrics.
 const SPANS_EVERY: Duration = Duration::from_secs(5);
 const METRICS_EVERY: Duration = Duration::from_secs(60);
@@ -57,35 +57,35 @@ const LONG_SECONDS: &[f64] =
 const COUNTS: &[f64] = &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
 
 /// Where telemetry goes.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct OtlpSettings {
     /// Base address of the collector; `/v1/traces` and `/v1/metrics` are added.
     pub endpoint: String,
     /// The address may be on this computer or a private network.
-    #[serde(default)]
     pub allow_internal: bool,
     /// Also send prompts, answers, and tool input and output.
-    #[serde(default)]
     pub include_content: bool,
     /// Headers for the collector, such as a key.
-    #[serde(default)]
     pub headers: BTreeMap<String, String>,
 }
 
 impl OtlpSettings {
     /// What the user set, if anything.
-    pub fn load(data_dir: &Path) -> Option<Self> {
-        store::get_json(&FileStore::new(data_dir.join("auth")), SETTINGS)
+    pub fn load(data_dir: &Path, admin: &Admin) -> std::io::Result<Option<Self>> {
+        Ok(Telemetry::load(data_dir, admin)?.and_then(|t| {
+            Some(OtlpSettings { endpoint: t.set.endpoint?, allow_internal: t.set.allow_internal, include_content: t.set.include_content, headers: t.values })
+        }))
     }
 
-    /// Keep it for this data folder.
-    pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
-        FileStore::new(data_dir.join("auth")).put(SETTINGS, &serde_json::to_vec_pretty(self)?)
+    /// Keep it in the user's config.
+    pub fn save(&self, data_dir: &Path, admin: &Admin) -> std::io::Result<()> {
+        let set = TelemetryToml { endpoint: Some(self.endpoint.clone()), allow_internal: self.allow_internal, include_content: self.include_content, ..Default::default() };
+        Telemetry { set, values: self.headers.clone() }.save(data_dir, admin)
     }
 
     /// Forget it. True when there was something to forget.
-    pub fn forget(data_dir: &Path) -> std::io::Result<bool> {
-        FileStore::new(data_dir.join("auth")).delete(SETTINGS)
+    pub fn forget(data_dir: &Path, admin: &Admin) -> std::io::Result<bool> {
+        Telemetry::forget(data_dir, admin)
     }
 
     /// The host, for showing. The rest of the address can hold a password.

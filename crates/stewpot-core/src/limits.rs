@@ -85,18 +85,26 @@ fn time(s: u64) -> String {
 #[serde(deny_unknown_fields)]
 pub struct LimitsToml {
     /// Memory, such as `"6 GB"`, or `"off"`.
-    #[serde(default, deserialize_with = "memory", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "memory", serialize_with = "off", skip_serializing_if = "Option::is_none")]
     pub memory: Option<u64>,
     /// Processor time over all cores, such as `"90m"`, or `"off"`.
-    #[serde(default, deserialize_with = "cpu", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "cpu", serialize_with = "off", skip_serializing_if = "Option::is_none")]
     pub cpu: Option<u64>,
     /// Processes at once, or `"off"`.
-    #[serde(default, deserialize_with = "count", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "count", serialize_with = "off", skip_serializing_if = "Option::is_none")]
     pub processes: Option<u64>,
 }
 
 /// Stands for `"off"`.
 pub(crate) const OFF: u64 = u64::MAX;
+
+/// TOML has no number that large.
+pub(crate) fn off<S: serde::Serializer>(n: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+    match n {
+        Some(OFF) | None => s.serialize_str("off"),
+        Some(n) => s.serialize_u64(*n),
+    }
+}
 
 fn read<'de, D: serde::Deserializer<'de>>(d: D, parse: fn(&str) -> Option<u64>, hint: &str) -> Result<Option<u64>, D::Error> {
     #[derive(serde::Deserialize)]
