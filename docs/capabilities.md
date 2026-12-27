@@ -490,7 +490,7 @@ What each asks for: [requirements.md](requirements.md#network-control).
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | NET-1 | Missing | There is a list of allowed hosts, and every user can add to it |
-| NET-2 | Partial | The policy checks blocked hosts when a call names them: `pattern::hosts`. Commands in the sandbox are not covered, see POL-5 |
+| NET-2 | Partial | The policy checks blocked hosts when a call names them: `pattern::hosts`. Commands in the sandbox cannot reach them either: `denied::a_denied_host_is_out_of_reach_however_it_is_asked_for`. Stewpot's own connections are not covered |
 | NET-3 | Missing |  |
 | NET-4 | Missing |  |
 | NET-5 | Missing | `stewpot explain` does this for calls, not for addresses |
