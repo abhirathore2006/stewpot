@@ -284,6 +284,9 @@ pub struct SessionCreateParams {
     /// change_mode scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masking: Option<crate::masking::MaskingSpec>,
+    /// Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<crate::guardrails::GuardrailsSpec>,
     /// Somebody other than the user writes the turns, such as another company's agent. The session
     /// then counts as having read outside text from its start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2086,6 +2089,38 @@ pub struct MaskingTryResult {
     pub places: Vec<MaskingPlace>,
 }
 
+/// `guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardrailsTryParams {
+    /// A text to look at. For a call it can be the JSON of the input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The moment the text is for; `request` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<crate::guardrails::GuardMoment>,
+    /// The tool, for a call and a result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// A session to look at, as it is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// Folder whose configuration counts too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// More guardrails to try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<crate::guardrails::GuardrailsSpec>,
+}
+
+/// `guardrails/try` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardrailsTryResult {
+    /// The guardrails that hold.
+    pub guardrails: Vec<crate::guardrails::GuardInfo>,
+    /// What they would decide. For a session, the first 500 places where one finds or skips something.
+    pub tried: Vec<crate::guardrails::GuardTried>,
+}
+
 /// `mcp/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct McpListResult {
@@ -2160,6 +2195,7 @@ methods! {
     MemoryUndo = "memory/undo", Some(Scope::ManageConfig), MemoryRef => Empty;
     UntrustedList = "untrusted/list", Some(Scope::ReadEvents), UntrustedListParams => UntrustedListResult;
     UntrustedForget = "untrusted/forget", Some(Scope::ManageConfig), UntrustedForgetParams => UntrustedListResult;
+    GuardrailsTry = "guardrails/try", Some(Scope::ReadEvents), GuardrailsTryParams => GuardrailsTryResult;
     MaskingTry = "masking/try", Some(Scope::ReadEvents), MaskingTryParams => MaskingTryResult;
     BoardList = "board/list", Some(Scope::ReadEvents), BoardListParams => BoardListResult;
     BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;

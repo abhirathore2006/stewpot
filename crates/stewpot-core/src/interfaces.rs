@@ -83,6 +83,8 @@ pub enum CallPurpose {
     Compaction,
     /// Judging a tool call in auto mode.
     Review,
+    /// A question of a guardrail.
+    Guardrail,
 }
 
 /// A finished model call, including its retries.

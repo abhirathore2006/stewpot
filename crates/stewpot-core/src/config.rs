@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MaskingSpec, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
+    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, GuardrailsSpec, MaskingSpec, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
 };
 
 use crate::confine::{AllowToml, Loaded, Whose};
 use crate::limits::LimitsToml;
+use crate::guardrails::{Guards, Source as GuardSource};
 use crate::masking::{Layer as MaskLayer, Rules};
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
@@ -361,6 +362,29 @@ fn edit_config(data_dir: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut)
     Ok(path)
 }
 
+/// Add a ready-made set of guardrails to the user's `config.toml`, or take it out (GRD-1). Returns
+/// whether that changed something.
+pub fn use_guardrails(data_dir: &Path, set: &str, on: bool) -> std::io::Result<(PathBuf, bool)> {
+    use toml_edit::{Array, Item, Table};
+    if on {
+        Guards::default().add(&GuardrailsSpec { sets: vec![set.into()], ..Default::default() }, GuardSource::User).map_err(bad)?;
+    }
+    let mut changed = false;
+    let path = edit_config(data_dir, |doc| {
+        let part = doc.entry("guardrails").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("guardrails in config.toml is not a table".into()))?;
+        let sets = part.entry("use").or_insert(toml_edit::value(Array::new())).as_array_mut().ok_or_else(|| bad("guardrails.use in config.toml is not a list".into()))?;
+        let had = sets.iter().position(|v| v.as_str() == Some(set));
+        changed = had.is_some() != on;
+        match had {
+            Some(i) if !on => _ = sets.remove(i),
+            None if on => sets.push(set),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok((path, changed))
+}
+
 /// Write a rule of masking into the user's `config.toml`; without an action, take it out (MSK-3).
 pub fn set_masking(data_dir: &Path, kind: &str, action: Option<stewpot_protocol::MaskAction>) -> std::io::Result<PathBuf> {
     use toml_edit::{value, Item, Table};
@@ -404,6 +428,9 @@ pub struct ConfigFile {
     /// file says, and a project can only make it stricter.
     #[serde(default)]
     pub masking: MaskingSpec,
+    /// Checks of what goes in and out (GRD-1).
+    #[serde(default)]
+    pub guardrails: GuardrailsSpec,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -546,6 +573,8 @@ pub struct LoadedConfig {
     pub after_untrusted_floor: AfterUntrusted,
     /// What is hidden of sensitive information.
     pub masking: Rules,
+    /// Checks of what goes in and out.
+    pub guardrails: Guards,
     /// The administrator's part of that. Nothing goes below it.
     pub masking_floor: Rules,
     /// What is wrong with rules for safety. A session does not start with them left out.
@@ -733,6 +762,8 @@ impl Loader<'_> {
             if sources.contains(&ConfigSource::UserLimits) {
                 out.masking_floor.join(&rest.masking.above_default());
             }
+            // They only make things stricter, so all that were read count.
+            out.guardrails = rest.guardrails;
             out.unsafe_config = rest.unsafe_config;
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
@@ -822,6 +853,21 @@ impl Loader<'_> {
             if v < least {
                 let why = if weak { "project config can only make this stricter" } else { "the administrator set a stricter one" };
                 out.skipped.push(item("after_untrusted", &format!("{v:?}").to_lowercase(), origin, Some(why.into())));
+            }
+        }
+        if cfg.guardrails != GuardrailsSpec::default() {
+            let whose = match layer {
+                policy::Layer::System => GuardSource::Administrator,
+                policy::Layer::User => GuardSource::User,
+                _ => GuardSource::Project(path.parent().and_then(Path::parent).unwrap_or(path).to_path_buf()),
+            };
+            match out.guardrails.add(&cfg.guardrails, whose) {
+                Ok(skipped) => {
+                    out.items.push(item("guardrails", "guardrails", origin, None));
+                    skipped.into_iter().for_each(|(name, why)| out.skipped.push(item("guardrails", &name, origin, Some(why))));
+                }
+                Err(why) if weak => out.skipped.push(item("guardrails", "guardrails", origin, Some(why))),
+                Err(why) => _ = out.unsafe_config.get_or_insert(format!("{}: {why}", path.display())),
             }
         }
         if cfg.masking != MaskingSpec::default() {
@@ -1098,6 +1144,41 @@ mod tests {
         std::fs::write(&system, "[masking.kinds]\nnothing = \"hide\"\n").unwrap();
         let e = env(&ws);
         assert!(Loader { data_dir: dir.path(), system_path: Some(system), env: &e }.load(&[]).unsafe_config.is_some());
+    }
+
+    /// Guardrails of all layers add up, and one that is wrong in a file of the user or the
+    /// administrator stops the session.
+    #[test]
+    fn nobody_takes_a_guardrail_of_the_administrator_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let system = dir.path().join("system.toml");
+        let rule = |name: &str, check: &str| format!("[guardrails]\nuse = [\"publishing\"]\n[[guardrails.rule]]\nname = \"{name}\"\nat = [\"call\"]\n{check}\n");
+        let user = dir.path().join("config.toml");
+        let project = ws.join(".stewpot/config.toml");
+        std::fs::write(&system, rule("a", "words = [\"x\"]")).unwrap();
+        std::fs::write(&user, rule("a", "words = [\"y\"]\nthen = \"report\"")).unwrap();
+        std::fs::write(&project, rule("p", "run = \"true\"")).unwrap();
+        let e = env(&ws);
+        let load = |s: &[ConfigSource]| Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(s);
+        let names = |c: &LoadedConfig| c.guardrails.list().iter().map(|g| format!("{} {}", g.from, g.rule.name)).collect::<Vec<_>>();
+        let all = load(&[ConfigSource::User, ConfigSource::Project]);
+        assert_eq!(names(&all), ["administrator publishing", "administrator a", "user a", "project p"]);
+        assert_eq!(names(&load(&[])), ["administrator publishing", "administrator a"]);
+        assert_eq!(names(&load(&[ConfigSource::UserLimits])), ["administrator publishing", "administrator a", "user a"]);
+        // A replay runs no programs.
+        let mut replayed = all;
+        crate::replay::contain(&mut replayed);
+        assert_eq!(names(&replayed), ["administrator publishing", "administrator a", "user a"]);
+
+        // Wrong in a project, it is left out and named; elsewhere nothing starts.
+        std::fs::write(&project, rule("p", "")).unwrap();
+        let c = load(&[ConfigSource::User, ConfigSource::Project]);
+        assert!(c.unsafe_config.is_none() && c.skipped.iter().any(|i| i.note.as_ref().is_some_and(|n| n.contains("guardrail p"))));
+        std::fs::write(&system, rule("a", "pattern = \"(\"")).unwrap();
+        assert!(load(&[]).unsafe_config.is_some_and(|w| w.contains("guardrail a")));
     }
 
     fn env(ws: &Path) -> PlanEnv {

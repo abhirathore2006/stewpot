@@ -841,6 +841,34 @@ fn text_from_outside_makes_a_run_stricter() {
 
 /// `stewpot masking` shows, tries and writes the rules (MSK-3, MSK-6).
 #[test]
+fn guardrails_are_shown_tried_and_turned_on() {
+    let f = Fixture::new(json!({"steps": [{"text": "Pay with 4111 1111 1111 1111"}]}));
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    assert!(run(&["guardrails"]).1.contains("No guardrails"));
+    assert!(run(&["guardrails", "sets"]).1.contains("destructive-commands"));
+    let config = f.dir.path().join("data/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "# mine\nversion = 1\n").unwrap();
+    assert!(run(&["guardrails", "use", "personal-data"]).0);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "# mine\nversion = 1\n\n[guardrails]\nuse = [\"personal-data\"]\n");
+    assert!(run(&["guardrails", "use", "personal-data"]).1.contains("already on"));
+    let (ok, wrong) = run(&["guardrails", "use", "nothing"]);
+    assert!(!ok && wrong.contains("no set of guardrails"), "{wrong}");
+    let (_, shown) = run(&["guardrails", "show"]);
+    assert!(shown.contains("personal-data.answer") && shown.contains("user") && shown.contains("hide"), "{shown}");
+    let (_, tried) = run(&["guardrails", "try", "--at", "call", "--tool", "core.shell", "--guardrail", "destructive-commands", "rm -rf build"]);
+    assert!(tried.contains("the call of core.shell: destructive-commands wants a person to decide"), "{tried}");
+    let (_, said) = run(&["run", "hi"]);
+    assert!(said.contains("Pay with [hidden by guardrail personal-data.answer]") && said.contains("Guardrail, the answer: personal-data.answer hid a part of it"), "{said}");
+    assert!(!said.contains("4111"), "{said}");
+    assert!(run(&["guardrails", "drop", "personal-data"]).0);
+    assert!(run(&["guardrails"]).1.contains("No guardrails"));
+}
+
+#[test]
 fn masking_is_shown_tried_and_written() {
     let f = Fixture::new(json!({"steps": [{"text": "Hello ann@corp-mail.org"}]}));
     let run = |args: &[&str]| {

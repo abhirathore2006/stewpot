@@ -69,7 +69,8 @@ pub fn own_pattern(pattern: Option<&str>, words: &[String]) -> Result<Regex, Str
     let mut parts: Vec<String> = pattern.iter().map(|p| format!("(?:{p})")).collect();
     for w in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
         let edge = |c: Option<char>| if c.is_some_and(|c| c.is_alphanumeric() || c == '_') { r"\b" } else { "" };
-        parts.push(format!("(?i:{}{}{})", edge(w.chars().next()), regex::escape(w), edge(w.chars().next_back())));
+        let spaced = w.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"\s+");
+        parts.push(format!("(?i:{}{spaced}{})", edge(w.chars().next()), edge(w.chars().next_back())));
     }
     if parts.is_empty() {
         return Err("it has neither a pattern nor words".into());

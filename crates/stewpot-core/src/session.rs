@@ -233,6 +233,9 @@ pub struct Input {
     /// The prompt hooks let it through.
     #[serde(skip)]
     pub(crate) vetted: bool,
+    /// The guardrails let it through.
+    #[serde(skip)]
+    pub(crate) guarded: bool,
 }
 
 impl Input {
@@ -266,6 +269,8 @@ pub struct Session {
     pub mask: Arc<crate::masking::Masker>,
     /// What was found and is not in the log yet.
     pub(crate) found: Mutex<crate::masking::Counts>,
+    /// What questions of guardrails to a model took so far.
+    pub(crate) guard_usage: Mutex<stewpot_protocol::Usage>,
     /// Planning environment.
     pub env: PlanEnv,
     /// Persisted meta.
@@ -544,7 +549,7 @@ impl Session {
             false => self.clean(&text),
         };
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -562,7 +567,7 @@ impl Session {
         }
     }
 
-    fn save_inbox(&self, inbox: &VecDeque<Input>) {
+    pub(crate) fn save_inbox(&self, inbox: &VecDeque<Input>) {
         let key = record_key(&self.id, INBOX);
         let kept: Vec<&Input> = inbox.iter().filter(|i| i.lasting()).collect();
         let done = if kept.is_empty() { self.store.delete(&key).map(drop) } else { store::put_json(&*self.store, &key, &kept) };
@@ -580,7 +585,7 @@ impl Session {
         let mut inbox = lock(&self.inbox);
         for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession && !i.event) {
             let seen = events.iter().find(|e| {
-                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text)
+                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text || e.provenance == i.from && crate::guardrails::has_mark(text))
             });
             match seen {
                 Some(e) => _ = read.insert(e.seq),
@@ -588,7 +593,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }
@@ -783,6 +788,11 @@ pub async fn open_session(
     if let Some(m) = &meta.params.masking {
         cfg.choose_masking(m).map_err(RpcError::invalid_params)?;
     }
+    if let Some(g) = &meta.params.guardrails {
+        for (name, why) in cfg.guardrails.add(g, crate::guardrails::Source::Session).map_err(RpcError::invalid_params)? {
+            cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "guardrails".into(), name, origin: "session".into(), note: Some(why) });
+        }
+    }
     if let Some(why) = &cfg.unsafe_config {
         return Err(RpcError::conflict(format!("the configuration cannot be used, because rules for safety in it are wrong: {why}")));
     }
@@ -924,6 +934,7 @@ pub async fn open_session(
         secrets: rt.cfg.secrets.clone(),
         mask,
         found: Default::default(),
+        guard_usage: Default::default(),
         env,
         live: Mutex::new(Live {
             policy: pol,

@@ -588,6 +588,11 @@ impl App {
             }
             EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
             EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::outside(source, *after_untrusted)),
+            EventKind::GuardrailChecked { at, tool, results, .. } => {
+                if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
+                    self.note(&format!("Guardrail, {told}."));
+                }
+            }
             EventKind::SensitiveFound { found } => self.note(&format!("Sensitive: {}.", crate::masking::told(found))),
             EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {

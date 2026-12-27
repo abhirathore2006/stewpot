@@ -362,6 +362,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let gone = crate::outside::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
             ok(UntrustedListResult { files: gone.map_err(|e| RpcError::internal(e.to_string()))? })
         }
+        "guardrails/try" => ok(guardrails_try(rt, client, params(p)?).await?),
         "masking/try" => ok(masking_try(rt, client, params(p)?)?),
         "board/list" => {
             let r: BoardListParams = params(p)?;
@@ -799,6 +800,73 @@ fn masking_try(rt: &Arc<Runtime>, client: &ClientCtx, p: MaskingTryParams) -> Re
     }
     let text = p.text.map(|t| mask.at(MaskPlace::Stored).text(&t).into_owned());
     Ok(MaskingTryResult { rules: mask.rules().effective(), text, found: mask.named(&all), places })
+}
+
+/// Show what the guardrails would do with a text or a session (GRD-5).
+async fn guardrails_try(rt: &Arc<Runtime>, client: &ClientCtx, p: GuardrailsTryParams) -> Result<GuardrailsTryResult, RpcError> {
+    use crate::guardrails::{dry, Source, What};
+    let mut workspace = p.workspace.clone();
+    let mut events = vec![];
+    if let Some(id) = &p.session_id {
+        let meta = check_visible(rt, client, id)?;
+        workspace = workspace.or(Some(meta.workspace));
+        events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
+    }
+    let mut cfg = rt.config_for(workspace.as_deref());
+    if let Some(g) = &p.guardrails {
+        cfg.guardrails.add(g, Source::Session).map_err(RpcError::invalid_params)?;
+    }
+    if let Some(why) = cfg.unsafe_config {
+        return Err(RpcError::conflict(why));
+    }
+    // Without the call only the name tells whether a tool reaches out.
+    let outside = |tool: &str| !tool.starts_with("core.");
+    // Masking comes first, as in a session.
+    let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking, rt.mask_key);
+    let mask = mask.at(MaskPlace::Stored);
+    let mut tried = vec![];
+    if let Some(t) = &p.text {
+        let at = p.at.unwrap_or(GuardMoment::Request);
+        let tool = p.tool.as_deref();
+        let what = match (at, serde_json::from_str::<Value>(t)) {
+            (GuardMoment::Call, Ok(mut input @ Value::Object(_))) => {
+                mask.json(&mut input);
+                What::Input(input)
+            }
+            (GuardMoment::Call, _) if tool == Some("core.shell") => What::Input(serde_json::json!({"command": mask.text(t)})),
+            _ => What::Text(mask.text(t).into_owned()),
+        };
+        tried.push(dry(&cfg.guardrails, at, tool.map(|t| (t, outside(t))), what, true).await);
+    }
+    for e in events {
+        let text = |t: &str| What::Text(mask.text(t).into_owned());
+        let (at, tool, what, last) = match &e.kind {
+            EventKind::TurnStarted { text: t, .. } | EventKind::InputAdded { text: t } => match crate::agent::moment_of(e.provenance) {
+                Some(at) => (at, None, text(t), true),
+                None => continue,
+            },
+            EventKind::ToolRequested { tool, input, .. } => {
+                let mut input = input.clone();
+                mask.json(&mut input);
+                (GuardMoment::Call, Some(tool), What::Input(input), true)
+            }
+            EventKind::ToolFinished { tool, output, .. } => (GuardMoment::Result, Some(tool), text(output), true),
+            EventKind::ModelMessage { message, .. } => (GuardMoment::Answer, None, text(&message.text()), message.tool_uses().is_empty()),
+            _ => continue,
+        };
+        if matches!(&what, What::Text(t) if t.trim().is_empty()) {
+            continue;
+        }
+        let mut one = dry(&cfg.guardrails, at, tool.map(|t| (t.as_str(), outside(t))), what, last).await;
+        if one.results.iter().any(|r| r.outcome != GuardOutcome::Passed) {
+            one.seq = Some(e.seq);
+            tried.push(one);
+        }
+        if tried.len() >= 500 {
+            break;
+        }
+    }
+    Ok(GuardrailsTryResult { guardrails: cfg.guardrails.list(), tried })
 }
 
 async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindParams) -> Result<SessionRewindResult, RpcError> {

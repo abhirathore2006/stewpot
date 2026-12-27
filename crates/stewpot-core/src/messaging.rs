@@ -202,7 +202,7 @@ async fn answer(events: &mut tokio::sync::broadcast::Receiver<Event>, seen_as: &
             Err(RecvError::Closed) => return "The other session closed without answering.".into(),
         };
         match e.kind {
-            EventKind::InputAdded { text } if text == seen_as => turn = e.turn_id,
+            EventKind::InputAdded { text } if text == seen_as || e.provenance == stewpot_protocol::Provenance::OtherSession && crate::guardrails::has_mark(&text) => turn = e.turn_id,
             EventKind::ApprovalRequested { summary, .. } if turn.is_some() && e.turn_id == turn => {
                 stuck = Some((tokio::time::Instant::now() + patience, summary));
             }

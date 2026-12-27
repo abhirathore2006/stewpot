@@ -87,6 +87,9 @@ pub struct RunArgs {
     /// (default: from config, or review).
     #[arg(long, value_name = "HOW", value_parser = ["off", "review", "ask"])]
     pub after_untrusted: Option<String>,
+    /// Use a ready-made set of guardrails in this session (see `stewpot guardrails sets`). May be repeated.
+    #[arg(long = "guardrail", value_name = "SET")]
+    pub guardrail: Vec<String>,
     /// Hide something in this session, such as `email=hide` (see `stewpot masking`). May be repeated.
     #[arg(long = "mask", value_name = "KIND=ACTION")]
     pub mask: Vec<String>,
@@ -703,6 +706,11 @@ impl Client {
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
             EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
             EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", outside(source, *after_untrusted)))),
+            EventKind::GuardrailChecked { at, tool, results, .. } => {
+                if let Some(told) = crate::guardrails::told(*at, tool.as_deref(), results) {
+                    line(t.dim(&format!("  Guardrail, {told}")));
+                }
+            }
             EventKind::SensitiveFound { found } => line(t.dim(&format!("  Sensitive: {}", crate::masking::told(found)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
@@ -849,6 +857,9 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         if let Some(v) = value {
             p[key] = json!(v);
         }
+    }
+    if let Some(g) = crate::guardrails::sets(&a.guardrail) {
+        p["guardrails"] = g;
     }
     if let Some(m) = crate::masking::rules(&a.mask)? {
         p["masking"] = m;

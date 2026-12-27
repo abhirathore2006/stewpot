@@ -26,7 +26,7 @@ code and its tests on 27 December 2026.
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
-| [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
+| [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 5 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
@@ -41,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 390** | **236** | **15** | **93** | **46** |
+| **All 390** | **241** | **15** | **93** | **41** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -58,7 +58,7 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
-| 2 | **No common control of content and network for an organisation:** guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
+| 2 | **No common control of the network for an organisation:** one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -477,11 +477,11 @@ What each asks for: [requirements.md](requirements.md#guardrails).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| GRD-1 | Missing | Hooks can look at some of these moments, each with a program of its own |
-| GRD-2 | Missing | A hook can run a program |
-| GRD-3 | Missing |  |
-| GRD-4 | Missing | Deny rules and limits work this way |
-| GRD-5 | Missing |  |
+| GRD-1 | Built | `guardrails::a_request_is_refused_hidden_or_asked_about` `guardrails::a_call_is_refused_however_it_is_written` `guardrails::a_result_is_held_back_until_it_was_looked_at` `guardrails::an_answer_is_held_back_until_it_was_looked_at` `guardrails::text_added_in_the_middle_of_a_turn_is_looked_at` `guardrails::side_ways_are_looked_at_too`. [What is not looked at](guardrails.md#what-it-finds-and-what-it-misses) is written down |
+| GRD-2 | Built | `guardrails::a_question_to_a_model_fails_closed` `guardrails::questions_have_a_limit_of_their_own` `guardrails::a_program_decides_by_how_it_ends` `guardrails::the_ready_made_sets_are_useful_as_they_are`. Questions were tried with a scripted model, not a real one |
+| GRD-3 | Built | `guardrails::a_guardrail_asks_a_person_in_every_mode` `guardrails::a_guardrail_never_allows_what_policy_refuses` `guardrails::a_part_of_a_call_is_hidden_only_where_that_is_safe` `guardrails::a_program_decides_by_how_it_ends` |
+| GRD-4 | Built | `config::nobody_takes_a_guardrail_of_the_administrator_away` `guardrails::nobody_loosens_what_another_layer_set` |
+| GRD-5 | Built | `guardrails::the_log_has_every_decision_and_holds_up` `guardrails::guardrails_can_be_tried_on_a_text_and_on_a_session` `cli::guardrails_are_shown_tried_and_turned_on` |
 
 ## Network control
 
@@ -695,6 +695,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| guardrails | [crates/stewpot-core/tests/guardrails.rs](../crates/stewpot-core/tests/guardrails.rs) |
 | masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
 | masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
 | detect | [crates/stewpot-core/src/detect.rs](../crates/stewpot-core/src/detect.rs) |

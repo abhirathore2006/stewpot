@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod ids;
 pub mod import;
 pub mod interfaces;
+pub mod guardrails;
 pub mod masking;
 pub mod memory;
 pub mod limits;

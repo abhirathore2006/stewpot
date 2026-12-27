@@ -1146,6 +1146,22 @@ export interface EventSensitiveFound extends EventBase {
   found: MaskCount[];
 }
 
+/**
+ * Guardrails looked at something (GRD-5). It comes before the event with that text, or before
+ * the policy decides about that call.
+ */
+export interface EventGuardrailChecked extends EventBase {
+  type: "guardrail.checked";
+  /** The moment. */
+  at: GuardMoment;
+  /** What each decided. Never what was found. */
+  results: GuardResult[];
+  /** The tool, for a call and its result. */
+  tool?: string | null;
+  /** Tokens and cost of all questions to a model in this session so far. */
+  usage?: Usage | null;
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1303,6 +1319,7 @@ export type Event =
   | EventWorkspaceConflict
   | EventContextUntrusted
   | EventSensitiveFound
+  | EventGuardrailChecked
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -1474,6 +1491,143 @@ export interface FormOption {
   value: string;
   /** Name to show, when it differs. */
   title?: string | null;
+}
+
+/** What a guardrail does when it finds something. */
+export type GuardAction =
+  | "refuse" // The text or the call goes no further.
+  | "ask" // A person decides.
+  | "hide" // The found part is hidden. Where that cannot be done, it is refused.
+  | "report"; // Only the log says so.
+
+/** A guardrail that holds. */
+export interface GuardInfo {
+  /** Whose it is. */
+  from: string;
+  /** The guardrail. */
+  rule: GuardrailRule;
+}
+
+/** When a guardrail looks. */
+export type GuardMoment =
+  | "request" // Text that asks something of the agent, before the model gets it.
+  | "call" // A tool call, before it runs.
+  | "result" // What a tool gave, before the model gets it.
+  | "answer"; // What the model says, before it is stored and shown.
+
+/** What a guardrail decided. */
+export type GuardOutcome =
+  | "passed" // It found nothing.
+  | "reported" // It found something, and only says so.
+  | "hidden" // The found part was hidden.
+  | "asked" // A person is asked.
+  | "refused" // It refused.
+  | "failed" // It could not check, which counts as refusing unless it only reports.
+  | "not_tried"; // Only when guardrails are tried: a question or a program, which would cost or run something.
+
+/** The decision of one guardrail. */
+export interface GuardResult {
+  /** The guardrail. */
+  name: string;
+  /** Whose it is: `administrator`, `user`, `project` or `session`. */
+  from: string;
+  /** The decision. */
+  outcome: GuardOutcome;
+  /** Why, without what was found. */
+  why?: string | null;
+}
+
+/** What guardrails would decide at one place of a text or a session. */
+export interface GuardTried {
+  /** The moment. */
+  at: GuardMoment;
+  /** The decisions. */
+  results: GuardResult[];
+  /** The event, for a session. */
+  seq?: number | null;
+  /** The text as it would go on, when a part of it is hidden. */
+  text?: string | null;
+  /** The tool. */
+  tool?: string | null;
+}
+
+/** One guardrail. It has one check: `words` and `pattern`, `sensitive`, `longer_than`, `ask` or `run`. */
+export interface GuardrailRule {
+  /** Its name, for the log and for people: letters, digits, `-`, `_` and `.`. */
+  name: string;
+  /** When it looks. */
+  at: GuardMoment[];
+  /** A question about the text, in plain words, that a model answers with yes or no. Yes counts as found. */
+  ask?: string | null;
+  /** More characters than this. */
+  longer_than?: number | null;
+  /** A regular expression, in the syntax of Rust's `regex`. */
+  pattern?: string | null;
+  /**
+   * A program, started by the shell, that gets JSON on standard input. It ends with 0 when all
+   * is well and with 2 when it found something. Only in configuration files.
+   */
+  run?: string | null;
+  /**
+   * Kinds or forms of sensitive information, named as in `[masking.kinds]`. What masking hid
+   * before is not in the text any more.
+   */
+  sensitive?: string[];
+  /** What happens then. */
+  then?: GuardAction;
+  /** How long the model or the program may take, in milliseconds. */
+  timeout_ms?: number | null;
+  /**
+   * For calls and results: which tools, as names with `*`. `@outside` is every tool that reaches
+   * out of this computer. Every tool when absent.
+   */
+  tools?: string[];
+  /** Words or phrases, found in any letter case. */
+  words?: string[];
+}
+
+/** `[guardrails]` in `config.toml`, and `guardrails` in `session/create`. */
+export interface GuardrailsSpec {
+  /** Most cost for questions in one session, in USD. */
+  max_cost_usd?: number | null;
+  /**
+   * Most tokens for questions in one session; 200000 when nobody says. When they are used up,
+   * questions fail.
+   */
+  max_tokens?: number | null;
+  /**
+   * The model that answers questions, as `provider/model`. Without one it is the reviewer's, or
+   * the session's.
+   */
+  model?: string | null;
+  /** The guardrails. */
+  rule?: GuardrailRule[];
+  /** Ready-made sets. */
+  use?: string[];
+}
+
+/** `guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails. */
+export interface GuardrailsTryParams {
+  /** The moment the text is for; `request` when absent. */
+  at?: GuardMoment | null;
+  /** More guardrails to try. */
+  guardrails?: GuardrailsSpec | null;
+  /** A session to look at, as it is stored. */
+  session_id?: SessionId | null;
+  /** A text to look at. For a call it can be the JSON of the input. */
+  text?: string | null;
+  /** The tool, for a call and a result. */
+  tool?: string | null;
+  /** Folder whose configuration counts too. */
+  workspace?: string | null;
+}
+
+/** `guardrails/try` result. */
+export interface GuardrailsTryResult {
+  /** The guardrails that hold. */
+  guardrails: GuardInfo[];
+  /** What they would decide. For a session, the first 500 places where one finds or skips something. */
+  tried: GuardTried[];
 }
 
 /** `initialize` parameters (PROTO-3). */
@@ -2354,6 +2508,8 @@ export interface SessionCreateParams {
   deny?: RuleSpec[];
   /** Flag settings (SDK session option). */
   flags?: FlagSetting[];
+  /** Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs. */
+  guardrails?: GuardrailsSpec | null;
   /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
   idempotency_key?: string | null;
   /**
@@ -2906,6 +3062,7 @@ export const EVENT_TYPES = [
   "workspace.conflict",
   "context.untrusted",
   "sensitive.found",
+  "guardrail.checked",
   "copy.created",
   "copy.applied",
   "copy.discarded",
@@ -2961,6 +3118,7 @@ export interface Methods {
   "events/read": { params: EventsReadParams; result: EventsReadResult };
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "flags/list": { params: Empty; result: FlagsListResult };
+  "guardrails/try": { params: GuardrailsTryParams; result: GuardrailsTryResult };
   "initialize": { params: InitializeParams; result: InitializeResult };
   "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
@@ -3046,6 +3204,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "events/read": "read_events",
   "events/subscribe": "read_events",
   "flags/list": "read_events",
+  "guardrails/try": "read_events",
   "initialize": null,
   "masking/try": "read_events",
   "mcp/list": "read_events",

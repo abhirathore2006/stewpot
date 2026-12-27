@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
-use stewpot_protocol::{
+use stewpot_protocol::{ContentBlock, GuardMoment, 
     ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, MaskPlace, Mode, ParentKind, Provenance,
     SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
 };
@@ -22,6 +22,7 @@ use crate::loops::{Circle, Seen, Watch};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
+use crate::guardrails;
 use crate::masking::{has_mark_in, Stream};
 use crate::session::{lock, IntoProtocol, Session};
 use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
@@ -71,6 +72,7 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
 pub fn recover(s: &Session) {
     let Ok(events) = s.log.read_from(1) else { return };
     crate::outside::restore(s, &events);
+    *lock(&s.guard_usage) = crate::guardrails::used(&events);
     let mut open: Vec<(String, String, Option<String>)> = vec![];
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
     let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
@@ -95,7 +97,9 @@ pub fn recover(s: &Session) {
                 unread.push((crate::extras::as_input(from, text), e.provenance));
             }
             EventKind::InputAdded { text } => {
-                if let Some(i) = unread.iter().position(|(u, _)| u == text) {
+                // A guardrail may have changed it on the way.
+                let changed = |from: &Provenance| crate::guardrails::has_mark(text) && *from == e.provenance;
+                if let Some(i) = unread.iter().position(|(u, _)| u == text).or_else(|| unread.iter().position(|(_, from)| changed(from))) {
                     unread.remove(i);
                 }
             }
@@ -204,17 +208,17 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
 }
 
 /// When a model call started, for telemetry.
-struct CallClock {
+pub(crate) struct CallClock {
     started: std::time::SystemTime,
     at: Instant,
 }
 
 impl CallClock {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         CallClock { started: std::time::SystemTime::now(), at: Instant::now() }
     }
 
-    fn tell<'a>(&self, s: &'a Session, meta: &'a EventMeta, fill: impl FnOnce(ModelCall<'a>) -> ModelCall<'a>) {
+    pub(crate) fn tell<'a>(&self, s: &'a Session, meta: &'a EventMeta, fill: impl FnOnce(ModelCall<'a>) -> ModelCall<'a>) {
         if s.telemetry.is_empty() {
             return;
         }
@@ -387,10 +391,19 @@ pub async fn run_turn(
         Some(why) => Err(why),
         None => prompt_hooks(&rt, &s, &tmeta, &cancel, &text, from.provenance).await,
     };
+    // Then the guardrails, for what does not come from Stewpot itself.
+    let original = text.clone();
+    let (text, refused) = match refused {
+        Ok(said) if from.provenance != Provenance::System => {
+            let c = guardrails::text(&rt, &s, &tmeta, &cancel, GuardMoment::Request, None, text, true).await;
+            (c.text, c.refused.map_or(Ok(said), Err))
+        }
+        other => (text, other),
+    };
     let said = match refused {
         Ok(said) => said,
         Err(why) => {
-            begun(&s, &tmeta, text, output_schema, from.key, from.provenance, from.queued);
+            begun(&s, &tmeta, (text, &original), output_schema, from.key, from.provenance, from.queued);
             // An event is refused together with the instruction for it.
             s.take_input(|i| i.event, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, tmeta.clone().with_provenance(i.from)).is_some());
             // A hook that refuses the harness's own turns would refuse the next one too.
@@ -400,7 +413,7 @@ pub async fn run_turn(
         }
     };
 
-    begun(&s, &tmeta, text, output_schema.clone(), from.key, from.provenance, from.queued);
+    begun(&s, &tmeta, (text, &original), output_schema.clone(), from.key, from.provenance, from.queued);
     // Only the service continues turns: one that a person ran and stopped stays stopped.
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;
@@ -504,12 +517,14 @@ pub async fn run_turn(
         let s2 = s.clone();
         let m2 = tmeta.clone();
         let clock = CallClock::start();
+        // What a guardrail could still change is shown once it was looked at.
+        let holds = s.cfg.guardrails.holds(GuardMoment::Answer, None);
         let fwd = tokio::spawn(async move {
             let mut first = None;
             let mut last = false;
             let mut cleaner = s2.mask.stream();
             let show = |text: String, thinking| {
-                if !text.is_empty() {
+                if !text.is_empty() && !holds {
                     s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
                 }
             };
@@ -533,7 +548,7 @@ pub async fn run_turn(
         let took = clock.at.elapsed();
         let first = fwd.await.ok().flatten();
         clock.report(&s, &tmeta, CallPurpose::Turn, chain.asked(), took, first, &resp, cancel.is_cancelled());
-        let resp = match resp {
+        let mut resp = match resp {
             Ok(r) => r,
             Err(e) => {
                 if cancel.is_cancelled() {
@@ -558,6 +573,17 @@ pub async fn run_turn(
             (live.usage, broken)
         };
         crate::agents::charge(&rt, &meta, &resp.usage);
+        let refused = guardrails::answer(&rt, &s, &tmeta, &cancel, &mut resp.message).await;
+        if holds {
+            let of = |b: &ContentBlock| match b {
+                ContentBlock::Text { text } => Some((text.clone(), false)),
+                ContentBlock::Thinking { thinking, .. } => Some((thinking.clone(), true)),
+                _ => None,
+            };
+            for (text, thinking) in resp.message.content.iter().filter_map(of).filter(|t| !t.0.is_empty()) {
+                s.emit(EventKind::ModelDelta { text, thinking }, tmeta.clone());
+            }
+        }
         s.emit(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
@@ -570,6 +596,9 @@ pub async fn run_turn(
         let uses: Vec<(String, String, Value)> =
             resp.message.tool_uses().into_iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.clone())).collect();
         if uses.is_empty() {
+            if let Some(why) = refused {
+                break 'turn ("rejected", Some(why), None);
+            }
             let final_text = resp.message.text();
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
@@ -791,19 +820,63 @@ async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta
     false
 }
 
-fn begun(s: &Session, meta: &EventMeta, text: String, output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) {
-    let logged = s.emit(EventKind::TurnStarted { text: text.clone(), output_schema, idempotency_key }, meta.clone().with_provenance(from)).is_some();
+/// `original` is the text before a guardrail changed it, as it waits in the inbox.
+fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) {
+    let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key }, meta.clone().with_provenance(from)).is_some();
     if queued && logged {
         let taken = std::cell::Cell::new(false);
-        s.take_input(|i| i.from == Provenance::User && i.text == text && !taken.replace(true), |_| true);
+        s.take_input(|i| i.from == Provenance::User && i.text == original && !taken.replace(true), |_| true);
     }
 }
 
-/// Run the prompt hooks on what the user added during a turn, and drop what they refuse.
-async fn vet_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
-    if !hooks::any(s, PROMPT_EVENTS) {
+/// At which moment guardrails look at something that comes in during a turn. The result of a
+/// command in the background is a result, and what Stewpot and hooks say is not looked at.
+pub(crate) fn moment_of(from: Provenance) -> Option<GuardMoment> {
+    match from {
+        Provenance::System | Provenance::Hook => None,
+        Provenance::Tool | Provenance::Web | Provenance::McpServer | Provenance::ClientTool => Some(GuardMoment::Result),
+        _ => Some(GuardMoment::Request),
+    }
+}
+
+/// Run the guardrails on what waits to be read. What they refuse of the user is dropped; of others a
+/// note stays, so that the agent knows that something came.
+async fn guard_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
+    if s.cfg.guardrails.is_empty() {
         return;
     }
+    let next = |i: &crate::session::Input| !i.guarded && moment_of(i.from).is_some();
+    loop {
+        // Only this turn takes input away, so the first one stays the first.
+        let Some((text, from)) = lock(&s.inbox).iter().find(|i| next(i)).map(|i| (i.text.clone(), i.from)) else { return };
+        let c = guardrails::text(rt, s, meta, cancel, moment_of(from).unwrap_or(GuardMoment::Request), None, text, true).await;
+        if let (Some(why), Provenance::User) = (&c.refused, from) {
+            let one = std::cell::Cell::new(false);
+            s.take_input(|i| next(i) && !one.replace(true), |_| true);
+            s.emit(EventKind::Error { code: ErrorCode::Forbidden, message: format!("Your message was not given to the agent. {why}"), retryable: false }, meta.clone());
+            continue;
+        }
+        let mut inbox = lock(&s.inbox);
+        if let Some(i) = inbox.iter_mut().find(|i| next(i)) {
+            i.guarded = true;
+            if c.changed {
+                i.text = c.text;
+                s.save_inbox(&inbox);
+            }
+        }
+    }
+}
+
+/// Run the prompt hooks on what the user added during a turn, and drop what they refuse. Then the
+/// guardrails.
+async fn vet_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
+    if hooks::any(s, PROMPT_EVENTS) {
+        hook_input(rt, s, meta, cancel).await;
+    }
+    guard_input(rt, s, meta, cancel).await;
+}
+
+async fn hook_input(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
     let next = |i: &crate::session::Input| i.from == Provenance::User && !i.vetted;
     loop {
         // Only this turn takes input away, so the first one stays the first.
@@ -831,7 +904,10 @@ const PROMPT_EVENTS: &[&str] = &["user_prompt", "UserPromptSubmit"];
 async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken) {
     vet_input(rt, s, meta, cancel).await;
     let checked = hooks::any(s, PROMPT_EVENTS);
-    s.take_input(|i| !checked || i.vetted || i.from != Provenance::User, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
+    let guarded = !s.cfg.guardrails.is_empty();
+    // What came in since then waits for the next step.
+    let ready = |i: &crate::session::Input| (!checked || i.vetted || i.from != Provenance::User) && (!guarded || i.guarded || moment_of(i.from).is_none());
+    s.take_input(ready, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
 }
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
@@ -1206,8 +1282,28 @@ async fn handle_call(
         }
         verdicts.push(v);
     }
-    let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
+    // Guardrails come last of those that can only refuse or ask (GRD-3). What is refused anyway is
+    // not shown to a model or a program.
+    if !s.cfg.guardrails.is_empty() {
+        let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
+        let pol = lock(&s.live).policy.clone();
+        if !matches!(policy::decide(&pol, &caps, &action, &verdicts), Decision::Rejected(_)) {
+            let (found, hidden) = guardrails::call(rt, s, &meta, cancel, &spec, &input).await;
+            verdicts.extend(found);
+            if let Some(i) = hidden {
+                match validate_input(&spec.input_schema, &i).and_then(|_| tool.plan(&i, &s.env)) {
+                    Ok(p) => {
+                        (input, plan) = (i, p);
+                        call = hooks::shared_call(&spec, &input, &s.env);
+                        s.queue(format!("[Stewpot: a guardrail hid a part of the input of your call to {} before it was made.]", spec.name), Provenance::System, None);
+                    }
+                    Err(e) => verdicts.push(policy::HookVerdict { name: "guardrail".into(), outcome: policy::HookOutcome::Reject(format!("without the hidden part the call cannot be made: {e}")) }),
+                }
+            }
+        }
+    }
+    let action = to_action(call_id, &spec.name, &plan, &spec.capabilities);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let allowed_as = signature(&spec.name, &input);
 
@@ -1385,6 +1481,8 @@ async fn handle_call(
     // A replay does not do again what reaches out of it (TEL-7).
     if let Some(r) = s.replay.as_ref().filter(|r| !r.runs(&spec.name)) {
         let (output, outcome, from) = r.answer(s, &spec, &recorded_as(s, &spec.name, &input), effect == Effect::ReadOnly);
+        let of = Some((spec.name.as_str(), guardrails::reaches_out(s, &spec)));
+        let output = guardrails::text(rt, s, &meta, cancel, GuardMoment::Result, of, output, true).await.text;
         let output = finished(s, &meta.with_provenance(from), &spec.name, outcome, output, started);
         let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
         return CallDone { ok, kind: Some(spec.kind), ..CallDone::unrun(sig, output) };
@@ -1420,7 +1518,7 @@ async fn handle_call(
     crate::checkpoint::after(rt, s, guard, ok, result.as_ref().ok().and_then(|r| r.task_id.clone())).await;
     let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
     let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
-    let output = deliver(s, &meta, &spec, result, outcome, started, call_id);
+    let output = deliver(rt, s, &meta, &spec, result, outcome, started, cancel).await;
 
     let mut result = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id, "tool_result": output});
     if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), Some((&output, ok))) {
@@ -1619,10 +1717,11 @@ async fn execute(
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
     let s2 = s.clone();
     let m2 = meta.clone();
+    let holds = s.cfg.guardrails.holds(GuardMoment::Result, Some((&spec.name, guardrails::reaches_out(s, spec))));
     let fwd = tokio::spawn(async move {
         let mut cleaner = s2.mask.stream();
         let show = |chunk: String| {
-            if !chunk.is_empty() {
+            if !chunk.is_empty() && !holds {
                 s2.emit(EventKind::ToolOutputChunk { chunk }, m2.clone());
             }
         };
@@ -1682,23 +1781,30 @@ async fn execute(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn deliver(
+async fn deliver(
+    rt: &Arc<Runtime>,
     s: &Arc<Session>,
     meta: &EventMeta,
     spec: &ToolSpec,
     result: Result<ToolResult, ToolError>,
     outcome: ToolOutcome,
     started: Instant,
-    call_id: &str,
+    cancel: &CancellationToken,
 ) -> String {
+    // What Stewpot says itself about a call that ended is no result.
+    let own = matches!(result, Err(ToolError::Timeout | ToolError::Cancelled));
     let (raw, changes, task_id, provenance) = match result {
         Ok(r) => (r.output, r.changes, r.task_id, r.provenance),
         Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None),
         Err(e) => (e.to_string(), vec![], None, None),
     };
-    let text = s.clean(&raw);
+    let mut text = s.clean(&raw);
+    if !own {
+        let of = Some((spec.name.as_str(), guardrails::reaches_out(s, spec)));
+        text = guardrails::text(rt, s, meta, cancel, GuardMoment::Result, of, text, true).await.text;
+    }
     let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
-    let (output, output_ref) = truncate_output(s, &text, cap, call_id);
+    let (output, output_ref) = truncate_output(s, &text, cap, meta.call_id.as_deref().unwrap_or_default());
     for c in changes {
         s.emit(EventKind::FileChanged { change: c }, meta.clone());
     }
