@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
 use stewpot_protocol::{
-    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, Mode, ParentKind, Provenance,
+    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, MaskPlace, Mode, ParentKind, Provenance,
     SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -22,7 +22,7 @@ use crate::loops::{Circle, Seen, Watch};
 use crate::provider::{wire_name, ModelRequest, StreamDelta, ToolDef};
 use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
-use crate::secrets::{redact, Cleaner};
+use crate::masking::{has_mark_in, Stream};
 use crate::session::{lock, IntoProtocol, Session};
 use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
@@ -371,6 +371,8 @@ pub async fn run_turn(
     from: TurnOrigin,
     cancel: CancellationToken,
 ) {
+    // What is queued was looked at when it came in, and is compared with what is logged here.
+    let text = if from.queued { text } else { s.clean(&text) };
     let tmeta = EventMeta::turn(&turn_id).with_client(from.client.clone()).with_cause(from.cause);
     if tmeta.cause.as_deref() != Some(WAITED) {
         // Something else is said first, so calls left waiting by a restart are over.
@@ -486,7 +488,7 @@ pub async fn run_turn(
             );
             break 'turn ("error", Some(format!("No model provider is configured for {model_spec}.")), None);
         };
-        let req = ModelRequest {
+        let mut req = ModelRequest {
             model: String::new(),
             system: ctx.system,
             messages: ctx.messages,
@@ -495,6 +497,7 @@ pub async fn run_turn(
             temperature: None,
             thinking_budget: None,
         };
+        s.mask.request(&mut req);
         let own = ("pre_model", json!({"event": "pre_model", "session_id": s.id}), None);
         hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
         let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -504,7 +507,7 @@ pub async fn run_turn(
         let fwd = tokio::spawn(async move {
             let mut first = None;
             let mut last = false;
-            let mut cleaner = Cleaner::new(&s2.secrets.known_values());
+            let mut cleaner = s2.mask.stream();
             let show = |text: String, thinking| {
                 if !text.is_empty() {
                     s2.emit(EventKind::ModelDelta { text, thinking }, m2.clone());
@@ -950,7 +953,8 @@ async fn compact(
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
          decisions made, open tasks and next steps, and the files changed. Be concise but complete.",
     )));
-    let req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
+    let mut req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
+    s.mask.request(&mut req);
     let (tx, _rx) = mpsc::unbounded_channel();
     let clock = CallClock::start();
     let resp = chain.complete(&req, &tx, cancel).await;
@@ -1016,6 +1020,34 @@ pub fn signature(tool: &str, input: &Value) -> String {
     format!("{tool}|{}", serde_json::to_string(input).unwrap_or_default())
 }
 
+/// The signature of a call as the log has it, for finding it in a recorded session.
+fn recorded_as(s: &Session, tool: &str, input: &Value) -> String {
+    let mut input = input.clone();
+    s.mask.at(MaskPlace::Stored).json(&mut input);
+    signature(tool, &input)
+}
+
+/// Whether what a call gives to the tool leaves this computer, or may.
+pub(crate) fn goes_outside(spec: &ToolSpec) -> bool {
+    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || spec.name != "core.shell" && !spec.capabilities.network.is_empty()
+}
+
+/// Hide in the input what may not go out (MSK-5), or say why the call cannot be made. This is before
+/// anything looks at the call, so what is approved is what is sent.
+fn for_the_call(s: &Session, spec: &ToolSpec, input: &mut Value) -> Result<(), String> {
+    if goes_outside(spec) {
+        if let Some(why) = s.mask.refuses_in(MaskPlace::Outside, input) {
+            return Err(format!("Refused by masking: what the call would send out cannot go there, because {why}."));
+        }
+        s.mask.at(MaskPlace::Outside).json(input);
+    }
+    // Where a command takes a value cannot be known, so none is put back into one (MSK-4).
+    if spec.name == "core.shell" && has_mark_in(input) {
+        return Err("Not run: the command holds a mark or a stand-in for a hidden value. Stewpot does not put values back into commands. Write the command so that it takes the value from where it is, such as a file or a variable.".into());
+    }
+    Ok(())
+}
+
 /// Record a call that ended without running, and return its text.
 fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, output: String, started: Instant) -> String {
     s.emit(
@@ -1075,11 +1107,20 @@ async fn handle_call(
         return CallDone::unrun(signature(name, &input), output);
     };
     let spec = tool.spec();
+    let mut input = input;
+    let given = for_the_call(s, &spec, &mut input);
     let sig = signature(&spec.name, &input);
     lock(&s.live).loaded.insert(spec.name.clone());
     let client_side = spec.kind == ToolKind::Client && s.replay.is_none();
     if !client_side {
         s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+    }
+    if let Err(why) = given {
+        if client_side {
+            s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
+        }
+        let output = finished(s, &meta, &spec.name, ToolOutcome::Rejected, why, started);
+        return CallDone { refused: true, ..CallDone::unrun(sig, output) };
     }
     if let Err(e) = validate_input(&spec.input_schema, &input) {
         if client_side {
@@ -1098,7 +1139,6 @@ async fn handle_call(
 
     // Hooks (HOOK-2): may reject, have the user asked or add labelled context, never grant. One
     // that changes the input starts all of this again with the new input, once.
-    let mut input = input;
     let mut verdicts: Vec<policy::HookVerdict> = vec![];
     let mut stop = None;
     let mut said: Vec<String> = vec![];
@@ -1136,6 +1176,7 @@ async fn handle_call(
             Err("hooks want different inputs".to_string())
         } else {
             hooks::own_input(&spec, &input, &call, &new)
+                .and_then(|mut i| for_the_call(s, &spec, &mut i).map(|_| i))
                 .and_then(|i| validate_input(&spec.input_schema, &i).and_then(|_| tool.plan(&i, &s.env)).map(|p| (i, p)).map_err(|e| e.to_string()))
                 .map_err(|e| format!("the input the hook wants cannot be used: {e}"))
         };
@@ -1188,12 +1229,15 @@ async fn handle_call(
                 Decision::NeedsReview(p) => {
                     let verdict = match &rt.cfg.reviewer {
                         Some(r) => {
+                            let for_model = s.mask.at(MaskPlace::Model);
+                            let mut shown = input.clone();
+                            for_model.json(&mut shown);
                             let req = ReviewRequest {
                                 model: s.cfg.reviewer_model.clone().unwrap_or_else(|| lock(&s.meta).model.clone()),
-                                user_requests: requests_for_review(rt, s),
+                                user_requests: requests_for_review(rt, s).iter().map(|r| for_model.text(r).into_owned()).collect(),
                                 tool: spec.name.clone(),
-                                input: input.clone(),
-                                summary: plan.summary.clone(),
+                                input: shown,
+                                summary: for_model.text(&plan.summary).into_owned(),
                                 capabilities: spec.capabilities.clone(),
                                 effect,
                                 workspace: s.env.workspace.display().to_string(),
@@ -1229,7 +1273,7 @@ async fn handle_call(
                 }
                 Decision::NeedsUser(p) => {
                     let allowed_as = crate::outside::approved_as(p.care().is_some(), &allowed_as);
-                    let in_record = s.replay.as_ref().is_some_and(|r| r.allowed(&spec.name, &signature(&spec.name, &input)));
+                    let in_record = s.replay.as_ref().is_some_and(|r| r.allowed(&spec.name, &recorded_as(s, &spec.name, &input)));
                     let approved_before = in_record || !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
                     let answer = if approved_before {
                         UserAnswer::Allow
@@ -1340,7 +1384,7 @@ async fn handle_call(
 
     // A replay does not do again what reaches out of it (TEL-7).
     if let Some(r) = s.replay.as_ref().filter(|r| !r.runs(&spec.name)) {
-        let (output, outcome, from) = r.answer(s, &spec, &signature(&spec.name, &input), effect == Effect::ReadOnly);
+        let (output, outcome, from) = r.answer(s, &spec, &recorded_as(s, &spec.name, &input), effect == Effect::ReadOnly);
         let output = finished(s, &meta.with_provenance(from), &spec.name, outcome, output, started);
         let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
         return CallDone { ok, kind: Some(spec.kind), ..CallDone::unrun(sig, output) };
@@ -1372,12 +1416,11 @@ async fn handle_call(
         execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
     };
     let ran = running.elapsed();
-    let secrets = rt.cfg.secrets.known_values();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
     crate::checkpoint::after(rt, s, guard, ok, result.as_ref().ok().and_then(|r| r.task_id.clone())).await;
     let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
     let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
-    let output = deliver(s, &meta, &spec, result, outcome, started, call_id, &secrets);
+    let output = deliver(s, &meta, &spec, result, outcome, started, call_id);
 
     let mut result = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id, "tool_result": output});
     if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), Some((&output, ok))) {
@@ -1548,7 +1591,7 @@ async fn client_call(
 const QUIET: Duration = Duration::from_millis(150);
 
 /// The next piece of a stream. When none comes for a moment, `show` gets what may be shown by then.
-async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Cleaner, show: impl Fn(String)) -> Option<T> {
+async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stream<'_>, show: impl Fn(String)) -> Option<T> {
     if cleaner.waits() {
         match tokio::time::timeout(QUIET, from.recv()).await {
             Ok(piece) => return piece,
@@ -1577,7 +1620,7 @@ async fn execute(
     let s2 = s.clone();
     let m2 = meta.clone();
     let fwd = tokio::spawn(async move {
-        let mut cleaner = Cleaner::new(&s2.secrets.known_values());
+        let mut cleaner = s2.mask.stream();
         let show = |chunk: String| {
             if !chunk.is_empty() {
                 s2.emit(EventKind::ToolOutputChunk { chunk }, m2.clone());
@@ -1607,6 +1650,7 @@ async fn execute(
         env_allow: vec![],
         traceparent: None,
         ask: Some(Arc::new(asker)),
+        mask: Some(s.mask.clone()),
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));
@@ -1646,14 +1690,13 @@ fn deliver(
     outcome: ToolOutcome,
     started: Instant,
     call_id: &str,
-    secrets: &[String],
 ) -> String {
     let (raw, changes, task_id, provenance) = match result {
         Ok(r) => (r.output, r.changes, r.task_id, r.provenance),
         Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None),
         Err(e) => (e.to_string(), vec![], None, None),
     };
-    let text = redact(&raw, secrets);
+    let text = s.clean(&raw);
     let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
     let (output, output_ref) = truncate_output(s, &text, cap, call_id);
     for c in changes {

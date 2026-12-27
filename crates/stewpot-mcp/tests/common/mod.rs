@@ -75,6 +75,7 @@ pub fn ctx() -> ToolContext {
         env_allow: vec![],
         traceparent: None,
         ask: None,
+        mask: None,
     }
 }
 

@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
+    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MaskingSpec, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
 };
 
 use crate::confine::{AllowToml, Loaded, Whose};
 use crate::limits::LimitsToml;
+use crate::masking::{Layer as MaskLayer, Rules};
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
 /// Current config schema version (STB-9).
@@ -299,53 +300,84 @@ impl Destination {
     /// `now` are the settings in use, of which the system's config may hold a part.
     pub fn save(&self, data_dir: &Path, now: &StorageToml) -> std::io::Result<()> {
         use toml_edit::{value, Item, Table};
-        let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-        let path = data_dir.join("config.toml");
-        // A link stays one.
-        let path = path.canonicalize().unwrap_or(path);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
-        let storage = doc.entry("storage").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("storage in config.toml is not a table".into()))?;
-        storage.insert("state", value(if self.state == StateIn::Postgres { "postgres" } else { "files" }));
-        storage.insert("large", value(if self.large == LargeIn::S3 { "s3" } else { "state" }));
-        if let Some(f) = &self.folder {
-            storage.insert("sessions", value(f.as_str()));
-        }
-        if let Some(s) = &self.schema {
-            if storage.get("postgres").is_none() {
-                // It comes from the system's config. One of the two counts, as a whole.
-                let all = toml::to_string(now.postgres.as_ref().ok_or_else(|| bad("there is no [storage.postgres]".into()))?).map_err(|e| bad(e.to_string()))?;
-                let t: toml_edit::DocumentMut = all.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
-                storage.insert("postgres", Item::Table(t.as_table().clone()));
+        edit_config(data_dir, |doc| {
+            let storage = doc.entry("storage").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("storage in config.toml is not a table".into()))?;
+            storage.insert("state", value(if self.state == StateIn::Postgres { "postgres" } else { "files" }));
+            storage.insert("large", value(if self.large == LargeIn::S3 { "s3" } else { "state" }));
+            if let Some(f) = &self.folder {
+                storage.insert("sessions", value(f.as_str()));
             }
-            storage.get_mut("postgres").and_then(Item::as_table_like_mut).ok_or_else(|| bad("storage.postgres in config.toml is not a table".into()))?.insert("schema", value(s.as_str()));
-        }
-        let text = doc.to_string();
-        parse_config(&text, "config.toml").map_err(bad)?;
-        let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
-        let write = || -> std::io::Result<()> {
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
+            if let Some(s) = &self.schema {
+                if storage.get("postgres").is_none() {
+                    // It comes from the system's config. One of the two counts, as a whole.
+                    let all = toml::to_string(now.postgres.as_ref().ok_or_else(|| bad("there is no [storage.postgres]".into()))?).map_err(|e| bad(e.to_string()))?;
+                    let t: toml_edit::DocumentMut = all.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+                    storage.insert("postgres", Item::Table(t.as_table().clone()));
+                }
+                storage.get_mut("postgres").and_then(Item::as_table_like_mut).ok_or_else(|| bad("storage.postgres in config.toml is not a table".into()))?.insert("schema", value(s.as_str()));
             }
-            let mut f = o.open(&part)?;
-            std::io::Write::write_all(&mut f, text.as_bytes())?;
-            f.sync_all()?;
-            if let Ok(m) = std::fs::metadata(&path) {
-                f.set_permissions(m.permissions())?;
-            }
-            drop(f);
-            std::fs::rename(&part, &path)
-        };
-        write().inspect_err(|_| _ = std::fs::remove_file(&part))
+            Ok(())
+        }).map(|_| ())
     }
+}
+
+fn bad(e: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, e)
+}
+
+/// Change the user's `config.toml`, and leave everything else in there as it is, comments too.
+fn edit_config(data_dir: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
+    let path = data_dir.join("config.toml");
+    // A link stays one.
+    let path = path.canonicalize().unwrap_or(path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+    change(&mut doc)?;
+    let text = doc.to_string();
+    parse_config(&text, "config.toml").map_err(bad)?;
+    let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
+    let write = || -> std::io::Result<()> {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&part)?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(m) = std::fs::metadata(&path) {
+            f.set_permissions(m.permissions())?;
+        }
+        drop(f);
+        std::fs::rename(&part, &path)
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&part))?;
+    Ok(path)
+}
+
+/// Write a rule of masking into the user's `config.toml`; without an action, take it out (MSK-3).
+pub fn set_masking(data_dir: &Path, kind: &str, action: Option<stewpot_protocol::MaskAction>) -> std::io::Result<PathBuf> {
+    use toml_edit::{value, Item, Table};
+    let word = action.map(|a| serde_json::to_value(a).map(|v| v.as_str().unwrap_or_default().to_string())).transpose()?;
+    let rule = MaskingSpec { kinds: [(kind.to_string(), stewpot_protocol::MaskRule::Action(action.unwrap_or_default()))].into(), ..Default::default() };
+    Rules::none().add(&rule, MaskLayer::Administrator).map_err(bad)?;
+    edit_config(data_dir, |doc| {
+        let mut part = Table::new();
+        part.set_implicit(true);
+        let masking = doc.entry("masking").or_insert(Item::Table(part)).as_table_like_mut().ok_or_else(|| bad("masking in config.toml is not a table".into()))?;
+        let kinds = masking.entry("kinds").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("masking.kinds in config.toml is not a table".into()))?;
+        match word {
+            Some(w) => _ = kinds.insert(kind, value(w)),
+            None => _ = kinds.remove(kind),
+        }
+        Ok(())
+    })
 }
 
 /// One config file.
@@ -368,6 +400,10 @@ pub struct ConfigFile {
     /// system file says, and a project can only make it stricter.
     #[serde(default)]
     pub after_untrusted: Option<AfterUntrusted>,
+    /// What is hidden of sensitive information (MSK-3 to MSK-5). Nobody goes below what the system
+    /// file says, and a project can only make it stricter.
+    #[serde(default)]
+    pub masking: MaskingSpec,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -508,6 +544,12 @@ pub struct LoadedConfig {
     pub after_untrusted: AfterUntrusted,
     /// The administrator's word on that. Nothing goes below it.
     pub after_untrusted_floor: AfterUntrusted,
+    /// What is hidden of sensitive information.
+    pub masking: Rules,
+    /// The administrator's part of that. Nothing goes below it.
+    pub masking_floor: Rules,
+    /// What is wrong with rules for safety. A session does not start with them left out.
+    pub unsafe_config: Option<String>,
     /// Guidance for the reviewer, one entry per layer.
     pub reviewer_guidance: Vec<String>,
     /// Compaction model.
@@ -658,7 +700,7 @@ pub struct Loader<'a> {
 impl Loader<'_> {
     /// Load every named source. Errors in one file are reported, not fatal.
     pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
-        let mut out = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
+        let mut out = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
         let trust = Trust::new(self.data_dir);
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
         if wants_user {
@@ -671,7 +713,7 @@ impl Loader<'_> {
         if !wants_user {
             // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.
             // Nothing that loosens comes along.
-            let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
+            let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
             if let Some(sys) = &self.system_path {
                 self.load_file(&mut rest, sys, policy::Layer::System, FlagSource::System, "system");
             }
@@ -686,6 +728,12 @@ impl Loader<'_> {
             let users = Some(rest.after_untrusted).filter(|v| *v > AfterUntrusted::default());
             out.after_untrusted_floor = rest.after_untrusted_floor.max(users.unwrap_or(AfterUntrusted::Off));
             out.after_untrusted = rest.after_untrusted.max(out.after_untrusted);
+            out.masking.join(&rest.masking);
+            out.masking_floor = rest.masking_floor;
+            if sources.contains(&ConfigSource::UserLimits) {
+                out.masking_floor.join(&rest.masking.above_default());
+            }
+            out.unsafe_config = rest.unsafe_config;
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
         }
@@ -774,6 +822,25 @@ impl Loader<'_> {
             if v < least {
                 let why = if weak { "project config can only make this stricter" } else { "the administrator set a stricter one" };
                 out.skipped.push(item("after_untrusted", &format!("{v:?}").to_lowercase(), origin, Some(why.into())));
+            }
+        }
+        if cfg.masking != MaskingSpec::default() {
+            let floor = out.masking_floor.clone();
+            let whose = match layer {
+                policy::Layer::System => MaskLayer::Administrator,
+                _ if weak => MaskLayer::Project,
+                _ => MaskLayer::User(&floor),
+            };
+            match out.masking.add(&cfg.masking, whose) {
+                Ok(skipped) => {
+                    out.items.push(item("masking", "masking", origin, None));
+                    skipped.into_iter().for_each(|(name, why)| out.skipped.push(item("masking", &name, origin, Some(why))));
+                }
+                Err(why) if weak => out.skipped.push(item("masking", "masking", origin, Some(why))),
+                Err(why) => _ = out.unsafe_config.get_or_insert(format!("{}: {why}", path.display())),
+            }
+            if layer == policy::Layer::System {
+                let _ = out.masking_floor.add(&cfg.masking, MaskLayer::Administrator);
             }
         }
         out.own_copy |= cfg.own_copy;
@@ -929,6 +996,14 @@ impl LoadedConfig {
     pub(crate) fn choose_after_untrusted(&mut self, v: AfterUntrusted) {
         self.after_untrusted = v.max(self.after_untrusted_floor);
     }
+
+    /// What a client chose for its session. It cannot go below what the administrator set.
+    pub(crate) fn choose_masking(&mut self, spec: &MaskingSpec) -> Result<(), String> {
+        let floor = self.masking_floor.clone();
+        let skipped = self.masking.add(spec, MaskLayer::User(&floor))?;
+        skipped.into_iter().for_each(|(name, why)| self.skipped.push(item("masking", &name, "session", Some(why))));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -974,6 +1049,55 @@ mod tests {
             }
             assert_eq!(out.after_untrusted, want, "{admin:?} {user:?} {project:?} {client:?} {sources:?}");
         }
+    }
+
+    /// The same for masking, and patterns add up.
+    #[test]
+    fn nobody_masks_less_than_the_administrator_set() {
+        use stewpot_protocol::MaskAction::{self, Hide, Off, Refuse, Report};
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let system = dir.path().join("system.toml");
+        let word = |a: MaskAction| serde_json::to_value(a).unwrap().as_str().unwrap().to_string();
+        let file = |p: &Path, name: &str, v: Option<MaskAction>| {
+            let text = v.map(|v| format!("[masking.kinds]\nemail = \"{0}\"\ncredentials = \"{0}\"\n[[masking.patterns]]\nname = \"{name}\"\nwords = [\"{name}\"]\n", word(v)));
+            std::fs::write(p, text.unwrap_or_default()).unwrap();
+        };
+        let every = [ConfigSource::User, ConfigSource::Project];
+        let limits = [ConfigSource::UserLimits];
+        // What holds for email addresses and for credentials, and how many own patterns there are.
+        for (admin, user, project, client, sources, want) in [
+            (None, None, None, None, &every[..], (Off, Hide, 0)),
+            (None, Some(Off), None, None, &every[..], (Off, Off, 1)),
+            (None, Some(Off), Some(Report), None, &every[..], (Report, Report, 2)),
+            (None, Some(Hide), Some(Off), Some(Off), &every[..], (Off, Off, 2)),
+            (Some(Hide), Some(Off), Some(Off), Some(Off), &every[..], (Hide, Hide, 3)),
+            (Some(Report), Some(Off), None, Some(Refuse), &every[..], (Refuse, Refuse, 2)),
+            (Some(Refuse), None, None, Some(Off), &[], (Refuse, Refuse, 1)),
+            // Without the user's file, what loosens the defaults does not come along.
+            (None, Some(Refuse), None, Some(Off), &limits[..], (Refuse, Refuse, 1)),
+            (None, Some(Off), None, None, &limits[..], (Off, Hide, 1)),
+            (None, Some(Off), None, None, &[], (Off, Hide, 0)),
+        ] {
+            file(&system, "a", admin);
+            file(&dir.path().join("config.toml"), "u", user);
+            file(&ws.join(".stewpot/config.toml"), "p", project);
+            let e = env(&ws);
+            let mut out = Loader { data_dir: dir.path(), system_path: Some(system.clone()), env: &e }.load(sources);
+            if let Some(c) = client {
+                let rule = stewpot_protocol::MaskRule::Action(c);
+                out.choose_masking(&MaskingSpec { kinds: [("email".into(), rule.clone()), ("credentials".into(), rule)].into(), ..Default::default() }).unwrap();
+            }
+            let all = out.masking.effective();
+            let of = |f: &str| all.iter().find(|e| e.form == f).unwrap().stored;
+            let own = all.iter().filter(|e| e.kind == "own").count();
+            assert_eq!((of("email"), of("jwt"), own), want, "{admin:?} {user:?} {project:?} {client:?} {sources:?}");
+        }
+        std::fs::write(&system, "[masking.kinds]\nnothing = \"hide\"\n").unwrap();
+        let e = env(&ws);
+        assert!(Loader { data_dir: dir.path(), system_path: Some(system), env: &e }.load(&[]).unsafe_config.is_some());
     }
 
     fn env(ws: &Path) -> PlanEnv {

@@ -81,7 +81,18 @@ impl Tool for EditTool {
             Ok(true) => Some(String::from_utf8_lossy(&ctx.read_file(&path).await?).into_owned()),
             _ => None,
         };
-        let after = match (str_arg(&input, "old_string"), &before) {
+        // The model may have seen marks in place of values. Those are not written (MSK-4).
+        let old_string = str_arg(&input, "old_string");
+        let restored = match &ctx.mask {
+            Some(m) => m.edited(before.as_deref().unwrap_or_default(), old_string, new_string, replace_all),
+            None => Ok(None),
+        };
+        let restored = match restored {
+            Ok(r) => r,
+            Err(why) => return Ok(ToolResult::error(why)),
+        };
+        let after = match (old_string, &before) {
+            _ if restored.is_some() => restored.unwrap_or_default(),
             (None, None) => new_string.to_string(),
             (None, Some(b)) if b.is_empty() => new_string.to_string(),
             (None, Some(_)) => {

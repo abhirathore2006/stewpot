@@ -1136,6 +1136,16 @@ export interface EventContextUntrusted extends EventBase {
   after_untrusted?: AfterUntrusted;
 }
 
+/**
+ * Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+ * text, and says how often and what was done, never what it was.
+ */
+export interface EventSensitiveFound extends EventBase {
+  type: "sensitive.found";
+  /** How often each form was found. */
+  found: MaskCount[];
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1292,6 +1302,7 @@ export type Event =
   | EventCheckpointRestored
   | EventWorkspaceConflict
   | EventContextUntrusted
+  | EventSensitiveFound
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -1504,6 +1515,121 @@ export interface LeftOut {
   path: string;
   /** Why. */
   why: string;
+}
+
+/** What happens to something sensitive. The later ones are stricter. */
+export type MaskAction =
+  | "off" // It is not looked for.
+  | "report" // It stays, and is counted.
+  | "stand_in" // A stand-in takes its place: the same one for the same value, from which only this computer
+  | "hide" // A mark with the name of its form takes its place.
+  | "refuse"; // The text it is in is withheld, a request with it is refused, and so is a call that would
+
+/** How often one form was found. Never what was found. */
+export interface MaskCount {
+  /** The form, or the name of a pattern of the user's own. */
+  form: string;
+  /** Its kind; `own` for a pattern of the user's own. */
+  kind: string;
+  /** What was done, the strictest over all places. */
+  action: MaskAction;
+  /** How often. */
+  count: number;
+}
+
+/** What holds for one form. */
+export interface MaskEffective {
+  /** The form, or the name of a pattern of the user's own. */
+  form: string;
+  /** Its kind. */
+  kind: string;
+  /** What a model provider gets. */
+  model: MaskAction;
+  /** What is stored and shown. */
+  stored: MaskAction;
+  /** What telemetry gets. */
+  telemetry: MaskAction;
+  /** What calls give to the outside. */
+  outside: MaskAction;
+}
+
+/** An action in places of its own. */
+export interface MaskIn {
+  /** The action. */
+  action: MaskAction;
+  /** Where. */
+  where: MaskPlace[];
+}
+
+/** Something of the user's own to look for. It is looked for in each line by itself. */
+export interface MaskPattern {
+  /** Name, shown in marks: letters, digits, `-` and `_`. */
+  name: string;
+  /** The action; `hide` when absent. */
+  action?: MaskAction | null;
+  /** A regular expression, in the syntax of Rust's `regex`. */
+  pattern?: string | null;
+  /** Where, when not in the places the whole part names. */
+  where?: MaskPlace[] | null;
+  /** Words or phrases, found in any letter case. */
+  words?: string[];
+}
+
+/** Where that holds. */
+export type MaskPlace =
+  | "model" // What a model provider gets.
+  | "stored" // What is stored in the session and shown to clients. A model reads the session, so this
+  | "telemetry" // What telemetry gets.
+  | "outside"; // What a call gives to MCP servers, tools of clients and tools that reach the network.
+
+/** The action for one kind or form. */
+export type MaskRule = MaskAction | MaskIn;
+
+/** Something sensitive in one event of a session. */
+export interface MaskingPlace {
+  /** The event. */
+  seq: number;
+  /** Its type. */
+  event: string;
+  /** What it holds. */
+  found: MaskCount[];
+}
+
+/** `[masking]` in `config.toml`, and `masking` in `session/create`. */
+export interface MaskingSpec {
+  /**
+   * The action for each kind (`credentials`, `email`, `phone`, `card`, `bank_account`,
+   * `national_id`) or for one form, such as `jwt`. The rule for a form goes before that for its kind.
+   */
+  kinds?: { [key: string]: MaskRule };
+  /** The user's own patterns and words. */
+  patterns?: MaskPattern[];
+  /** Where it holds; everywhere when absent. */
+  where?: MaskPlace[] | null;
+}
+
+/** `masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are. */
+export interface MaskingTryParams {
+  /** Rules to try instead of the configured ones. */
+  masking?: MaskingSpec | null;
+  /** A session to look at, as it is stored. */
+  session_id?: SessionId | null;
+  /** A text to look at. */
+  text?: string | null;
+  /** Folder whose configuration counts too. */
+  workspace?: string | null;
+}
+
+/** `masking/try` result. */
+export interface MaskingTryResult {
+  /** What holds for each form. */
+  rules: MaskEffective[];
+  /** What was found, and how often. */
+  found: MaskCount[];
+  /** Where in the session, the first 200 places. */
+  places?: MaskingPlace[];
+  /** The text as it would be stored and shown. */
+  text?: string | null;
 }
 
 /** `mcp/list` result. */
@@ -2231,6 +2357,12 @@ export interface SessionCreateParams {
   /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
   idempotency_key?: string | null;
   /**
+   * What is hidden of sensitive information (MSK-4), instead of what the configuration says.
+   * Nothing goes below what the administrator set, and hiding less than the defaults needs the
+   * change_mode scope.
+   */
+  masking?: MaskingSpec | null;
+  /**
    * MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
    * one with a command is a program on this computer, and its entry says what the sandbox lets it do.
    */
@@ -2773,6 +2905,7 @@ export const EVENT_TYPES = [
   "checkpoint.restored",
   "workspace.conflict",
   "context.untrusted",
+  "sensitive.found",
   "copy.created",
   "copy.applied",
   "copy.discarded",
@@ -2829,6 +2962,7 @@ export interface Methods {
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "flags/list": { params: Empty; result: FlagsListResult };
   "initialize": { params: InitializeParams; result: InitializeResult };
+  "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
   "memory/erase": { params: MemoryRef & IdempotencyKey; result: Empty };
   "memory/list": { params: MemoryListParams; result: MemoryListResult };
@@ -2913,6 +3047,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "events/subscribe": "read_events",
   "flags/list": "read_events",
   "initialize": null,
+  "masking/try": "read_events",
   "mcp/list": "read_events",
   "memory/erase": "manage_config",
   "memory/list": "read_events",

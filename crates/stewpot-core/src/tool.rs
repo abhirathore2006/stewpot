@@ -159,6 +159,8 @@ pub struct ToolContext {
     pub traceparent: Option<String>,
     /// Asks the user something the tool needs. The time they take is not the tool's.
     pub ask: Option<Arc<dyn crate::questions::AskUser>>,
+    /// What the session hides, for a tool that writes back what the model saw (MSK-4).
+    pub mask: Option<Arc<crate::masking::Masker>>,
 }
 
 impl ToolContext {

@@ -2852,6 +2852,27 @@
           "type": "object"
         },
         {
+          "description": "Something sensitive was found in a text that came in (MSK-6). It follows the event with that\ntext, and says how often and what was done, never what it was.",
+          "properties": {
+            "found": {
+              "description": "How often each form was found.",
+              "items": {
+                "$ref": "#/$defs/MaskCount"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "sensitive.found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "found"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The session works in an own copy of its workspace (SUB-5).",
           "properties": {
             "copy_id": {
@@ -3810,6 +3831,352 @@
       "required": [
         "path",
         "why"
+      ],
+      "type": "object"
+    },
+    "MaskAction": {
+      "description": "What happens to something sensitive. The later ones are stricter.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "It is not looked for.",
+          "type": "string"
+        },
+        {
+          "const": "report",
+          "description": "It stays, and is counted.",
+          "type": "string"
+        },
+        {
+          "const": "stand_in",
+          "description": "A stand-in takes its place: the same one for the same value, from which only this computer\ncan tell the value.",
+          "type": "string"
+        },
+        {
+          "const": "hide",
+          "description": "A mark with the name of its form takes its place.",
+          "type": "string"
+        },
+        {
+          "const": "refuse",
+          "description": "The text it is in is withheld, a request with it is refused, and so is a call that would\nsend it out.",
+          "type": "string"
+        }
+      ]
+    },
+    "MaskCount": {
+      "description": "How often one form was found. Never what was found.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What was done, the strictest over all places."
+        },
+        "count": {
+          "description": "How often.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "form": {
+          "description": "The form, or the name of a pattern of the user's own.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Its kind; `own` for a pattern of the user's own.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "form",
+        "kind",
+        "action",
+        "count"
+      ],
+      "type": "object"
+    },
+    "MaskEffective": {
+      "description": "What holds for one form.",
+      "properties": {
+        "form": {
+          "description": "The form, or the name of a pattern of the user's own.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Its kind.",
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What a model provider gets."
+        },
+        "outside": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What calls give to the outside."
+        },
+        "stored": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What is stored and shown."
+        },
+        "telemetry": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What telemetry gets."
+        }
+      },
+      "required": [
+        "form",
+        "kind",
+        "model",
+        "stored",
+        "telemetry",
+        "outside"
+      ],
+      "type": "object"
+    },
+    "MaskIn": {
+      "additionalProperties": false,
+      "description": "An action in places of its own.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "The action."
+        },
+        "where": {
+          "description": "Where.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "where"
+      ],
+      "type": "object"
+    },
+    "MaskPattern": {
+      "additionalProperties": false,
+      "description": "Something of the user's own to look for. It is looked for in each line by itself.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The action; `hide` when absent."
+        },
+        "name": {
+          "description": "Name, shown in marks: letters, digits, `-` and `_`.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "A regular expression, in the syntax of Rust's `regex`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "description": "Where, when not in the places the whole part names.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "words": {
+          "description": "Words or phrases, found in any letter case.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "MaskPlace": {
+      "description": "Where that holds.",
+      "oneOf": [
+        {
+          "const": "model",
+          "description": "What a model provider gets.",
+          "type": "string"
+        },
+        {
+          "const": "stored",
+          "description": "What is stored in the session and shown to clients. A model reads the session, so this\nholds for the provider too.",
+          "type": "string"
+        },
+        {
+          "const": "telemetry",
+          "description": "What telemetry gets.",
+          "type": "string"
+        },
+        {
+          "const": "outside",
+          "description": "What a call gives to MCP servers, tools of clients and tools that reach the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "MaskRule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MaskAction",
+          "description": "The action, in the places the whole part names."
+        },
+        {
+          "$ref": "#/$defs/MaskIn",
+          "description": "The action, in places of its own."
+        }
+      ],
+      "description": "The action for one kind or form."
+    },
+    "MaskingPlace": {
+      "description": "Something sensitive in one event of a session.",
+      "properties": {
+        "event": {
+          "description": "Its type.",
+          "type": "string"
+        },
+        "found": {
+          "description": "What it holds.",
+          "items": {
+            "$ref": "#/$defs/MaskCount"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The event.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "event",
+        "found"
+      ],
+      "type": "object"
+    },
+    "MaskingSpec": {
+      "additionalProperties": false,
+      "description": "`[masking]` in `config.toml`, and `masking` in `session/create`.",
+      "properties": {
+        "kinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MaskRule"
+          },
+          "description": "The action for each kind (`credentials`, `email`, `phone`, `card`, `bank_account`,\n`national_id`) or for one form, such as `jwt`. The rule for a form goes before that for its kind.",
+          "type": "object"
+        },
+        "patterns": {
+          "description": "The user's own patterns and words.",
+          "items": {
+            "$ref": "#/$defs/MaskPattern"
+          },
+          "type": "array"
+        },
+        "where": {
+          "description": "Where it holds; everywhere when absent.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MaskingTryParams": {
+      "description": "`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are.",
+      "properties": {
+        "masking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rules to try instead of the configured ones."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A session to look at, as it is stored."
+        },
+        "text": {
+          "description": "A text to look at.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Folder whose configuration counts too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MaskingTryResult": {
+      "description": "`masking/try` result.",
+      "properties": {
+        "found": {
+          "description": "What was found, and how often.",
+          "items": {
+            "$ref": "#/$defs/MaskCount"
+          },
+          "type": "array"
+        },
+        "places": {
+          "description": "Where in the session, the first 200 places.",
+          "items": {
+            "$ref": "#/$defs/MaskingPlace"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "description": "What holds for each form.",
+          "items": {
+            "$ref": "#/$defs/MaskEffective"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "The text as it would be stored and shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rules",
+        "found"
       ],
       "type": "object"
     },
@@ -5809,6 +6176,17 @@
             "null"
           ]
         },
+        "masking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is hidden of sensitive information (MSK-4), instead of what the configuration says.\nNothing goes below what the administrator set, and hiding less than the defaults needs the\nchange_mode scope."
+        },
         "mcp_servers": {
           "default": [],
           "description": "MCP servers to connect besides those of the loaded configuration. Needs the administer scope:\none with a command is a program on this computer, and its entry says what the sandbox lets it do.",
@@ -7178,6 +7556,7 @@
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -7665,6 +8044,16 @@
         "$ref": "#/$defs/InitializeResult"
       },
       "scope": null
+    },
+    "masking/try": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/MaskingTryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MaskingTryResult"
+      },
+      "scope": "read_events"
     },
     "mcp/list": {
       "keyed": false,

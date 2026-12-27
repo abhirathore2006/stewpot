@@ -28,8 +28,8 @@ const MANIFEST: &str = "manifest.json";
 const LOG: &str = "events.jsonl";
 /// In the data folder, besides the store and memory.
 const FILES: [&str; 4] = ["config.toml", "trusted.json", "skills", "plugins"];
-/// Access tokens, signed-in browsers and model keys; the ChatGPT sign-in.
-const SECRETS: [&str; 3] = ["auth", "chatgpt.json", "chatgpt-host"];
+/// Access tokens, signed-in browsers and model keys; the ChatGPT sign-in; the key for stand-ins.
+const SECRETS: [&str; 4] = ["auth", "chatgpt.json", "chatgpt-host", "masking.key"];
 
 /// Why a backup could not be made or restored, for the user.
 #[derive(Debug, thiserror::Error)]

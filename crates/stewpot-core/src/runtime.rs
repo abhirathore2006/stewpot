@@ -47,6 +47,8 @@ pub struct Runtime {
     pub(crate) copies: crate::copies::Copies,
     /// Calls with an idempotency key.
     pub(crate) calls: crate::repeat::Calls,
+    /// This computer's key for stand-ins (MSK-4).
+    pub(crate) mask_key: [u8; 32],
 }
 
 impl Runtime {
@@ -90,6 +92,7 @@ impl Runtime {
             // Nothing is to stay behind.
             snapshots.push(format!("temporary-{}", uuid::Uuid::now_v7().simple()));
         }
+        let mask_key = crate::masking::key(&cfg.data_dir).map_err(|e| anyhow::anyhow!("the key for stand-ins cannot be used: {e}"))?;
         let rt = Arc::new(Runtime {
             shared: Default::default(),
             snapshots,
@@ -102,6 +105,7 @@ impl Runtime {
             open_lock: tokio::sync::Mutex::new(()),
             longrun: Default::default(),
             calls: Default::default(),
+            mask_key,
         });
         rt.cleanup_scratch();
         std::thread::spawn(move || crate::shared::clean(&all));
@@ -172,6 +176,20 @@ impl Runtime {
             .collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         v
+    }
+
+    /// The configuration of the administrator and the user, and that of a project.
+    pub(crate) fn config_for(&self, workspace: Option<&str>) -> crate::config::LoadedConfig {
+        use stewpot_protocol::ConfigSource;
+        let at = workspace.map_or_else(|| self.cfg.data_dir.clone(), |w| crate::paths::normalize(std::path::Path::new(w)));
+        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), home: self.cfg.home.clone() };
+        let sources = [vec![ConfigSource::User], workspace.map(|_| ConfigSource::Project).into_iter().collect()].concat();
+        crate::config::Loader { data_dir: &self.cfg.data_dir, system_path: self.system_config_path(), env: &env }.load(&sources)
+    }
+
+    /// Masking for what is shown outside a session.
+    pub(crate) fn mask(&self) -> crate::masking::Masker {
+        crate::masking::Masker::new(self.cfg.secrets.clone(), self.config_for(None).masking, self.mask_key)
     }
 
     /// The provider chain for a model and its fallbacks (MDL-3).

@@ -25,7 +25,7 @@ code and its tests on 27 December 2026.
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
-| [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
+| [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 5 | 2 |
@@ -41,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 390** | **230** | **15** | **93** | **52** |
+| **All 390** | **236** | **15** | **93** | **46** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -58,7 +58,7 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
-| 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
+| 2 | **No common control of content and network for an organisation:** guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -161,7 +161,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | SDK-16 | Partial | `config/get` and `config/explain` show the session's own: `config::sdk_sessions_load_nothing_by_default`. `mcp/list` shows all servers of the same owner, also to a client limited to one session |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
-| SDK-18 | Partial | Secrets are taken out: `secrets::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
+| SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
 
 ## Tools
@@ -226,7 +226,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
 | SEC-1 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value` |
-| SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `secrets::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
+| SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `masking-rules::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
 | SEC-5 | Built | `outside::an_allow_rule_does_not_cover_a_risky_call_after_outside_text`, `outside::subagents_get_it_and_give_it_back`, `outside::files_pass_it_on_until_the_user_forgets_them`, `outside::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `outside::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `outside::what_changes_during_a_wait_is_asked_about_again`, `outside::a_schedule_remembers_that_outside_text_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_outside_text`. Files are followed by name, and a cloned repository does not count: [outside-text.md](outside-text.md#what-this-does-not-do) |
@@ -251,7 +251,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
 | CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
-| CSEC-11 | Built | `secrets::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
+| CSEC-11 | Built | `masking-rules::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
 | CSEC-14 | Built | `engine::several_clients_see_the_same_events` |
@@ -464,12 +464,12 @@ What each asks for: [requirements.md](requirements.md#sensitive-information).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| MSK-1 | Missing | Only memory looks for forms of keys. Elsewhere only keys that Stewpot was given are hidden |
-| MSK-2 | Missing |  |
-| MSK-3 | Missing |  |
-| MSK-4 | Missing | Known keys are always hidden, with no choice |
-| MSK-5 | Missing |  |
-| MSK-6 | Missing |  |
+| MSK-1 | Built | `detect::the_published_forms_of_credentials_are_found_whole` `detect::pieces_give_what_the_whole_gives` `detect::hostile_text_takes_time_that_grows_with_its_length` `masking::a_credential_nobody_told_about_is_hidden_everywhere` `masking::side_ways_are_masked_too`. By form, so not every credential: [what is missed](masking.md#what-it-finds-and-what-it-misses) is measured and written down |
+| MSK-2 | Built | `detect::personal_data_is_found_and_its_check_digits_are_checked` `masking::personal_data_is_left_alone_until_it_is_chosen`. National IDs of eight countries, bank accounts as IBAN |
+| MSK-3 | Built | `masking::report_only_counts` `masking::a_broken_rule_stops_the_session_from_starting` `cli::masking_is_shown_tried_and_written` |
+| MSK-4 | Built | `masking::a_stand_in_stays_the_same_in_a_session_and_after_a_restart` `masking::an_edit_keeps_the_values_the_model_did_not_see` `masking::a_stand_in_or_a_mark_cannot_carry_a_value_away` `masking::refuse_stops_a_request_a_call_and_a_result` |
+| MSK-5 | Built | `masking::each_place_is_chosen_by_itself` `masking::nobody_goes_below_the_layer_above` `config::nobody_masks_less_than_the_administrator_set` |
+| MSK-6 | Built | `masking::report_only_counts` `masking::a_text_can_be_tried_without_a_session` `masking::an_old_session_goes_on_without_sending_what_it_holds` `cli::masking_is_shown_tried_and_written` |
 
 ## Guardrails
 
@@ -509,7 +509,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-6 | Partial | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. Not A2A |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
-| TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets are taken out when the log is written; there is no step for it at export, and logs have no retention period |
+| TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets and recognised ones are taken out when the log is written; there is no step for it at export, and logs have no retention period |
 | TEL-10 | Partial | Each user can send to an address of their own: `cli::telemetry_goes_where_the_user_says_and_without_content`. The administrator cannot set one |
 | TEL-11 | Missing |  |
 | TEL-12 | Missing | Traces and metrics are sent, as JSON |
@@ -695,6 +695,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
+| masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
+| detect | [crates/stewpot-core/src/detect.rs](../crates/stewpot-core/src/detect.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |

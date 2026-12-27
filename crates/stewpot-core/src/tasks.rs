@@ -70,7 +70,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
         return Err(ToolError::Failed("background tasks are not available here".into()));
     };
     let (rt, s) = (h.rt.clone(), h.session.clone());
-    let short: String = crate::secrets::redact(command, &rt.cfg.secrets.known_values()).chars().take(80).collect();
+    let short: String = s.mask.at(stewpot_protocol::MaskPlace::Stored).text(command).chars().take(80).collect();
     let (task_id, token) = register(&rt, &s, TaskKind::Shell, format!("$ {short}"));
     // The task outlives the call: it gets its own cancellation (task/cancel), no
     // streamed output, and the background time limit.
@@ -87,7 +87,6 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
         if let Some(r) = reached {
             r.release();
         }
-        let secrets = rt.cfg.secrets.known_values();
         let (state, summary, output) = match res {
             Ok(out) => {
                 let mut text = out.output.clone();
@@ -105,7 +104,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
                 } else {
                     (TaskState::Failed, format!("exit {}", out.status.map(|c| c.to_string()).unwrap_or_else(|| "killed".into())))
                 };
-                (state, summary, crate::secrets::redact(&text, &secrets))
+                (state, summary, s.clean(&text))
             }
             Err(e) => (TaskState::Failed, e.to_string(), String::new()),
         };

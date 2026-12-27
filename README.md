@@ -34,6 +34,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
 | `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
 | `stewpot untrusted list\|forget` | Files that sessions changed after reading text from outside, and which of them you have looked at. See [docs/outside-text.md](docs/outside-text.md). |
+| `stewpot masking [show\|try\|set]` | Keys that agents come across are hidden before they are stored, shown or sent. See, try and change the rules, also for personal data. See [docs/masking.md](docs/masking.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |

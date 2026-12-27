@@ -29,6 +29,7 @@ description = "Made-up values"
 regexTarget = "match"
 regexes = [
   '''AKIAABCDEFGHIJKLMNOP''',
+  '''wJa1rXUt9nFEMI7K7MDENG''',
   '''bWU6bWFkZS91cCtzZWNyZXQ''',
   '''sk-abcdef123\b''',
   '''whsec_C2FVsBQIhrscChlQIMV\+b5sSYspob7oD''',

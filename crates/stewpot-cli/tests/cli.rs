@@ -838,3 +838,30 @@ fn text_from_outside_makes_a_run_stricter() {
     let said = run(&["run", "--after-untrusted", "off", "go"]);
     assert!(f.ws().join("second").exists(), "{said}");
 }
+
+/// `stewpot masking` shows, tries and writes the rules (MSK-3, MSK-6).
+#[test]
+fn masking_is_shown_tried_and_written() {
+    let f = Fixture::new(json!({"steps": [{"text": "Hello ann@corp-mail.org"}]}));
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (_, shown) = run(&["masking"]);
+    assert!(shown.contains("github-token") && shown.contains("not looked for: bank_account, card, email"), "{shown}");
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    let config = f.dir.path().join("data/config.toml");
+    std::fs::write(&config, "# mine\nversion = 1\n").unwrap();
+    assert!(run(&["masking", "set", "email", "hide"]).0);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert_eq!(text, "# mine\nversion = 1\n\n[masking.kinds]\nemail = \"hide\"\n");
+    let (ok, tried) = run(&["masking", "try", "to ann@corp-mail.org and ben@corp-mail.org"]);
+    assert!(ok && tried.contains("to [REDACTED email] and [REDACTED email]") && tried.contains("2 times, hidden"), "{tried}");
+    let (_, said) = run(&["run", "hi"]);
+    assert!(said.contains("Hello [REDACTED email]") && said.contains("Sensitive:"), "{said}");
+    assert!(run(&["masking", "set", "email", "default"]).0);
+    let (_, said) = run(&["run", "--mask", "email=stand_in", "hi"]);
+    assert!(said.contains("Hello [stand-in email "), "{said}");
+    let (ok, wrong) = run(&["masking", "set", "emails", "hide"]);
+    assert!(!ok && wrong.contains("knows no kind") && !std::fs::read_to_string(&config).unwrap().contains("emails"), "{wrong}");
+}

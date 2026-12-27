@@ -1551,6 +1551,17 @@ class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
     source: OutsideSource
 
 
+class EventSensitiveFound(EventBase):
+    """Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+    text, and says how often and what was done, never what it was.
+    """
+
+    type: Literal["sensitive.found"]
+
+    #: How often each form was found.
+    found: List[MaskCount]
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1757,6 +1768,7 @@ Event = Union[
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
     "EventContextUntrusted",
+    "EventSensitiveFound",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -2045,6 +2057,159 @@ class LeftOut(TypedDict):
 
     #: Why.
     why: str
+
+
+# What happens to something sensitive. The later ones are stricter.
+MaskAction = Literal[
+    "off",  # It is not looked for.
+    "report",  # It stays, and is counted.
+    "stand_in",  # A stand-in takes its place: the same one for the same value, from which only this computer
+    "hide",  # A mark with the name of its form takes its place.
+    "refuse",  # The text it is in is withheld, a request with it is refused, and so is a call that would
+]
+
+
+class MaskCount(TypedDict):
+    """How often one form was found. Never what was found."""
+
+    #: The form, or the name of a pattern of the user's own.
+    form: str
+
+    #: Its kind; `own` for a pattern of the user's own.
+    kind: str
+
+    #: What was done, the strictest over all places.
+    action: MaskAction
+
+    #: How often.
+    count: int
+
+
+class MaskEffective(TypedDict):
+    """What holds for one form."""
+
+    #: The form, or the name of a pattern of the user's own.
+    form: str
+
+    #: Its kind.
+    kind: str
+
+    #: What a model provider gets.
+    model: MaskAction
+
+    #: What is stored and shown.
+    stored: MaskAction
+
+    #: What telemetry gets.
+    telemetry: MaskAction
+
+    #: What calls give to the outside.
+    outside: MaskAction
+
+
+class MaskIn(TypedDict):
+    """An action in places of its own."""
+
+    #: The action.
+    action: MaskAction
+
+    #: Where.
+    where: List[MaskPlace]
+
+
+class _MaskPatternOptional(TypedDict, total=False):
+    #: The action; `hide` when absent.
+    action: Optional[MaskAction]
+
+    #: A regular expression, in the syntax of Rust's `regex`.
+    pattern: Optional[str]
+
+    #: Where, when not in the places the whole part names.
+    where: Optional[List[MaskPlace]]
+
+    #: Words or phrases, found in any letter case.
+    words: List[str]
+
+
+class MaskPattern(_MaskPatternOptional):
+    """Something of the user's own to look for. It is looked for in each line by itself."""
+
+    #: Name, shown in marks: letters, digits, `-` and `_`.
+    name: str
+
+
+# Where that holds.
+MaskPlace = Literal[
+    "model",  # What a model provider gets.
+    "stored",  # What is stored in the session and shown to clients. A model reads the session, so this
+    "telemetry",  # What telemetry gets.
+    "outside",  # What a call gives to MCP servers, tools of clients and tools that reach the network.
+]
+
+
+# The action for one kind or form.
+MaskRule = Union["MaskAction", "MaskIn"]
+
+
+class MaskingPlace(TypedDict):
+    """Something sensitive in one event of a session."""
+
+    #: The event.
+    seq: int
+
+    #: Its type.
+    event: str
+
+    #: What it holds.
+    found: List[MaskCount]
+
+
+class MaskingSpec(TypedDict, total=False):
+    """`[masking]` in `config.toml`, and `masking` in `session/create`."""
+
+    #: The action for each kind (`credentials`, `email`, `phone`, `card`, `bank_account`,
+    #: `national_id`) or for one form, such as `jwt`. The rule for a form goes before that for its kind.
+    kinds: Dict[str, MaskRule]
+
+    #: The user's own patterns and words.
+    patterns: List[MaskPattern]
+
+    #: Where it holds; everywhere when absent.
+    where: Optional[List[MaskPlace]]
+
+
+class MaskingTryParams(TypedDict, total=False):
+    """`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are."""
+
+    #: Rules to try instead of the configured ones.
+    masking: Optional[MaskingSpec]
+
+    #: A session to look at, as it is stored.
+    session_id: Optional[SessionId]
+
+    #: A text to look at.
+    text: Optional[str]
+
+    #: Folder whose configuration counts too.
+    workspace: Optional[str]
+
+
+class _MaskingTryResultOptional(TypedDict, total=False):
+    #: Where in the session, the first 200 places.
+    places: List[MaskingPlace]
+
+    #: The text as it would be stored and shown.
+    text: Optional[str]
+
+
+class MaskingTryResult(_MaskingTryResultOptional):
+    """`masking/try` result."""
+
+    #: What holds for each form.
+    rules: List[MaskEffective]
+
+    #: What was found, and how often.
+    found: List[MaskCount]
 
 
 class McpListResult(TypedDict):
@@ -3020,6 +3185,11 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Idempotency key (PROTO-12): creating again with the same key returns the first session.
     idempotency_key: Optional[str]
 
+    #: What is hidden of sensitive information (MSK-4), instead of what the configuration says.
+    #: Nothing goes below what the administrator set, and hiding less than the defaults needs the
+    #: change_mode scope.
+    masking: Optional[MaskingSpec]
+
     #: MCP servers to connect besides those of the loaded configuration. Needs the administer scope:
     #: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
     mcp_servers: List[McpServerSpec]
@@ -3723,6 +3893,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3769,6 +3940,7 @@ EventType = Literal[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3826,6 +3998,7 @@ METHODS: Dict[str, MethodSpec] = {
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "flags/list": MethodSpec("Empty", "FlagsListResult", "read_events"),
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
+    "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
     "memory/erase": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "memory/list": MethodSpec("MemoryListParams", "MemoryListResult", "read_events"),
@@ -4044,6 +4217,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["initialize"], params: InitializeParams
     ) -> InitializeResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["masking/try"], params: Optional[MaskingTryParams] = None
+    ) -> MaskingTryResult: ...
 
     @overload
     async def request(

@@ -3,9 +3,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use serde_json::Value;
-use stewpot_protocol::{ContentBlock, EventKind};
-
 use crate::provider::ProviderRegistry;
 
 /// Hands credentials to tools by name. Values never enter the model context.
@@ -84,7 +81,7 @@ impl SecretsBroker for Known {
 
 /// Shorter values are left alone: they would turn up in ordinary text.
 const SHORTEST: usize = 6;
-const HIDDEN: &str = "[REDACTED]";
+pub(crate) const HIDDEN: &str = "[REDACTED]";
 
 /// Replace every known secret value in `text` with `[REDACTED]`. Values that overlap become one.
 pub fn redact(text: &str, secrets: &[String]) -> String {
@@ -195,86 +192,14 @@ impl Cleaner {
     }
 }
 
-/// [`redact`] for every text in a JSON value. Names of fields stay.
-pub(crate) fn redact_json(v: &mut Value, secrets: &[String]) {
-    match v {
-        Value::String(s) => redact_in(s, secrets),
-        Value::Array(a) => a.iter_mut().for_each(|v| redact_json(v, secrets)),
-        Value::Object(m) => m.values_mut().for_each(|v| redact_json(v, secrets)),
-        _ => {}
-    }
+/// Whether the text holds one of the values.
+pub(crate) fn has_known(text: &str, secrets: &[String]) -> bool {
+    secrets.iter().any(|x| x.len() >= SHORTEST && text.contains(x.as_str()))
 }
 
-fn redact_in(s: &mut String, secrets: &[String]) {
-    if secrets.iter().any(|x| x.len() >= SHORTEST && s.contains(x.as_str())) {
-        *s = redact(s, secrets);
-    }
-}
-
-/// Hide secrets in what an event tells, before it is stored and sent. What the user wrote stays as
-/// it is, and so do the parts that are only names and numbers. Streamed pieces are not looked at
-/// here: a secret may be spread over several, see [`Cleaner`].
-pub(crate) fn redact_event(kind: &mut EventKind, known: impl FnOnce() -> Vec<String>) {
-    use EventKind::*;
-    let mut texts: Vec<&mut String> = vec![];
-    let mut values: Vec<&mut Value> = vec![];
-    match kind {
-        ModelMessage { message, .. } => {
-            let known = known();
-            for b in &mut message.content {
-                match b {
-                    ContentBlock::Text { text } => redact_in(text, &known),
-                    ContentBlock::ToolUse { input, .. } => redact_json(input, &known),
-                    ContentBlock::Thinking { thinking, signature } => {
-                        let clean = redact(thinking, &known);
-                        if clean != *thinking {
-                            *thinking = clean;
-                            // It signed the text that is gone; providers leave out what has none.
-                            *signature = None;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return;
-        }
-        ToolRequested { input, .. } => values.push(input),
-        ApprovalRequested { summary, input, reason, .. } => {
-            texts.extend([summary, reason]);
-            values.push(input);
-        }
-        ApprovalResolved { reason: Some(text), .. }
-        | PolicyDecided { reason: text, .. }
-        | Error { message: text, .. }
-        | ToolFinished { output: text, .. }
-        | HookRan { message: Some(text), .. }
-        | ContextCompacted { summary: text, .. }
-        | MessageReceived { text, .. }
-        | SubagentStarted { task: text, .. }
-        | SubagentFinished { summary: text, .. }
-        | TimerFired { note: text, .. }
-        | TimerSet { note: text, .. } => texts.push(text),
-        FileChanged { change } => texts.push(&mut change.diff),
-        TaskUpdated { task } => {
-            texts.push(&mut task.title);
-            texts.extend(&mut task.summary);
-        }
-        TurnFinished { result, structured, .. } => {
-            texts.extend(result);
-            values.extend(structured);
-        }
-        UiBlock { payload, fallback_text, .. } => {
-            texts.push(fallback_text);
-            values.push(payload);
-        }
-        _ => return,
-    }
-    if texts.is_empty() && values.is_empty() {
-        return;
-    }
-    let known = known();
-    texts.into_iter().for_each(|t| redact_in(t, &known));
-    values.into_iter().for_each(|v| redact_json(v, &known));
+/// Where the values are in a text.
+pub(crate) fn known_in(text: &str, secrets: &[String]) -> Vec<(usize, usize)> {
+    secrets.iter().filter(|x| x.len() >= SHORTEST).flat_map(|x| text.match_indices(x.as_str()).map(|(i, m)| (i, i + m.len()))).collect()
 }
 
 #[cfg(test)]
@@ -350,28 +275,5 @@ mod tests {
         assert_eq!(c.push("sk-abcdef"), "");
         assert_eq!(c.pause(), "", "this much of a secret waits for the end");
         assert_eq!(c.finish(), "sk-abcdef");
-    }
-
-    #[test]
-    fn events_are_cleaned_where_they_tell_something() {
-        let known = || strs(&["sk-abcdef123"]);
-        let block = |t: &str| ContentBlock::Thinking { thinking: t.into(), signature: Some("sig".into()) };
-        let message = stewpot_protocol::Message {
-            role: stewpot_protocol::Role::Assistant,
-            content: vec![
-                block("is it sk-abcdef123?"),
-                block("no"),
-                ContentBlock::text("sk-abcdef123"),
-                ContentBlock::ToolUse { id: "1".into(), name: "x".into(), input: serde_json::json!({"a": ["-sk-abcdef123-"]}) },
-            ],
-        };
-        let mut e = EventKind::ModelMessage { message, stop_reason: stewpot_protocol::StopReason::EndTurn, model: "m".into() };
-        redact_event(&mut e, known);
-        let v = serde_json::to_value(&e).unwrap();
-        assert!(!v.to_string().contains("abcdef"), "{v}");
-        assert_eq!(v["message"]["content"][0].get("signature"), None);
-        assert_eq!(v["message"]["content"][1]["signature"], "sig");
-        let mut mine = EventKind::TurnStarted { text: "use sk-abcdef123".into(), output_schema: None, idempotency_key: None };
-        redact_event(&mut mine, || panic!("not needed"));
     }
 }
