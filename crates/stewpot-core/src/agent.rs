@@ -29,6 +29,8 @@ use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, Plan
 
 /// Default output token limit per model call.
 pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
+/// The same, for one that used all of that to think.
+const MORE_TOKENS: u32 = 64_000;
 /// Default model steps per turn.
 pub const DEFAULT_MAX_STEPS: u32 = 200;
 /// Estimated context tokens that trigger compaction.
@@ -465,6 +467,7 @@ pub async fn run_turn(
     // How often in a row, without a tool call in between, a hook had the agent go on.
     let mut continued = 0u32;
     let mut held_back = false;
+    let mut max_tokens = DEFAULT_MAX_TOKENS;
     let mut checked = crate::checks::Turn::default();
     // Said once per turn, when a model call used tokens at a price nobody knows.
     let mut said_unpriced = false;
@@ -559,7 +562,7 @@ pub async fn run_turn(
             system: ctx.system,
             messages: ctx.messages,
             tools: tool_defs(&s),
-            max_tokens: DEFAULT_MAX_TOKENS,
+            max_tokens,
             temperature: None,
             thinking_budget: None,
         };
@@ -661,6 +664,11 @@ pub async fn run_turn(
             }
             let final_text = resp.message.text();
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
+                // A model that thinks for long gets more room once, rather than that all is lost.
+                if max_tokens < MORE_TOKENS {
+                    max_tokens = MORE_TOKENS;
+                    continue 'turn;
+                }
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
             match answered(&rt, &s, &tmeta, &cancel, &final_text, &output_schema, &mut schema_retries, &mut held_back, &mut continued, &mut checked).await {

@@ -49,7 +49,7 @@ pub(crate) async fn list(rt: &Arc<Runtime>) -> ModelListResult {
                 name: m.name.filter(|n| plain(n)),
                 context: m.context,
             })),
-            Err(why) => out.unlisted.push(UnlistedProvider { provider: id, why: why.chars().take(MAX_ID).collect() }),
+            Err(why) => out.unlisted.push(UnlistedProvider { provider: id, why: why.chars().filter(|c| !crate::questions::hidden(*c)).take(MAX_ID).collect() }),
         }
     }
     *lock(&rt.models.0) = Some((Instant::now(), out.clone()));

@@ -46,12 +46,13 @@ impl Open {
 
     fn closed(&self, rel: &str) -> bool {
         let p = shown(self.root.path(), rel);
-        self.denied.path(&p, false) || self.rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.matches(&p)))
+        self.denied.path(&p, false) || self.rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.closes(&p)))
     }
 
     /// The entries of a folder that may be named.
     fn entries(&self, rel: &str) -> io::Result<Vec<(String, Meta)>> {
-        let named = self.root.list(rel)?.into_iter().filter_map(|(n, m)| Some((n?, m)));
+        let too_many = || io::Error::other(format!("a folder with more than {MAX_LOOKED} entries is not shown"));
+        let named = self.root.list_up_to(rel, MAX_LOOKED)?.ok_or_else(too_many)?.into_iter().filter_map(|(n, m)| Some((n?, m)));
         Ok(named.filter(|(n, _)| !self.closed(&below(rel, n))).collect())
     }
 
@@ -168,8 +169,11 @@ pub(crate) async fn find(rt: &Arc<Runtime>, client: &ClientCtx, p: FileFindParam
         // Folder by folder, those near the top first.
         let mut folders = std::collections::VecDeque::from([String::new()]);
         'all: while let Some(dir) = folders.pop_front() {
-            // One that cannot be read holds nothing for the agent either.
-            let Ok(entries) = o.entries(&dir) else { continue };
+            // One that cannot be read, or holds too much, is left out.
+            let Ok(entries) = o.entries(&dir) else {
+                whole = false;
+                continue;
+            };
             if !dir.is_empty() && entries.iter().any(|(n, _)| MARKS.contains(&n.as_str())) {
                 continue;
             }

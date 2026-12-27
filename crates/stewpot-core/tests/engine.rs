@@ -41,7 +41,8 @@ impl ModelProvider for Scripted {
         if !text.is_empty() {
             let _ = deltas.send(StreamDelta::Text(text));
         }
-        let stop = if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
+        let thought = !msg.content.is_empty() && msg.content.iter().all(|b| matches!(b, ContentBlock::Thinking { .. }));
+        let stop = if thought { StopReason::MaxTokens } else if msg.tool_uses().is_empty() { StopReason::EndTurn } else { StopReason::ToolUse };
         let (cache_read_tokens, cache_write_tokens) = self.cache.lock().unwrap().pop_front().unwrap_or_default();
         Ok(ModelResponse { message: msg, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, cost_usd: self.cost.load(SeqCst).then_some(0.01), cache_read_tokens, cache_write_tokens }, model: req.model.clone() })
     }
@@ -506,6 +507,22 @@ async fn budgets_stop_the_turn() {
     let events = h.turn(&id, "loop", None).await;
     assert_eq!(turn_result(&events).0, "budget");
     assert!(kinds(&events).contains(&"budget.exceeded"));
+}
+
+/// A model that thought until its limit gets more room once, and what it thought is not sent back.
+#[tokio::test]
+async fn a_model_that_thinks_for_long_gets_more_room_once() {
+    let thought = || Message { role: Role::Assistant, content: vec![ContentBlock::Thinking { thinking: "hm".into(), signature: None }] };
+    let model = Scripted::new(vec![thought(), Message::assistant_text("42"), thought(), thought(), Message::assistant_text("never asked")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    let events = h.turn(&id, "think", None).await;
+    assert_eq!(turn_result(&events), ("end_turn".into(), Some("42".into())));
+    let events = h.turn(&id, "again", None).await;
+    assert_eq!(turn_result(&events).0, "error");
+    let seen = model.seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|r| r.max_tokens).collect::<Vec<_>>(), [16_000, 64_000, 16_000, 64_000]);
+    assert!(seen.iter().all(|r| r.messages.last().unwrap().role == Role::User && !format!("{:?}", r.messages).contains("hm")));
 }
 
 #[tokio::test]

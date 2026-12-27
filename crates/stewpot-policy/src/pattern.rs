@@ -92,6 +92,21 @@ impl PathPattern {
             PathPattern::Glob(g) => glob_match(g, path),
         }
     }
+
+    /// Whether a rule against this pattern holds for `path`. On a Mac and on Windows `A` and `a` are
+    /// nearly always the same file, so there it holds for both. Only for rules that close something: one
+    /// that opens has to fit exactly.
+    pub fn closes(&self, path: &str) -> bool {
+        self.matches(path) || cfg!(any(target_os = "macos", windows)) && self.lower().matches(&path.to_lowercase())
+    }
+
+    fn lower(&self) -> PathPattern {
+        match self {
+            PathPattern::Exact(p) => PathPattern::Exact(p.to_lowercase()),
+            PathPattern::Under(p) => PathPattern::Under(p.to_lowercase()),
+            PathPattern::Glob(p) => PathPattern::Glob(p.to_lowercase()),
+        }
+    }
 }
 
 /// A pattern over host names. Matching ignores case and a trailing dot.
@@ -173,6 +188,15 @@ mod tests {
         assert!(is_under("/ws/", "/ws/a"));
         assert!(!is_under("/ws", "/wsx/a"));
         assert!(is_under("/", "/anything"));
+    }
+
+    #[test]
+    fn what_closes_does_not_depend_on_capitals_where_files_do_not() {
+        for p in [PathPattern::Under("/ws/Private".into()), PathPattern::Exact("/ws/private/A".into()), PathPattern::Glob("/WS/*/a".into())] {
+            assert!(!p.matches("/ws/private/a"), "a rule that allows fits exactly");
+            assert_eq!(p.closes("/ws/private/a"), cfg!(any(target_os = "macos", windows)), "{p:?}");
+            assert!(!p.closes("/ws/other"));
+        }
     }
 
     #[test]

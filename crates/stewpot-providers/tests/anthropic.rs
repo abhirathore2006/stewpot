@@ -242,3 +242,22 @@ async fn lists_its_models() {
     let e = p.models().await.unwrap_err();
     assert!(!e.message.contains("sk-test-key"), "{e}");
 }
+
+/// A key in a header of its own would go along to another host.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let other = MockServer::start(vec![MockResponse::error(200, "{\"data\": []}")]).await;
+    let server = MockServer::start(vec![MockResponse::error(302, "").header("location", &format!("{}/v1/models", other.url))]).await;
+    let e = AnthropicProvider::new("sk-test-key".to_string()).with_base_url(&server.url).models().await.unwrap_err();
+    assert!(e.message.contains("HTTP 302") && other.requests().is_empty(), "{e}");
+}
+
+/// An answer without end says no more than one with an end.
+#[tokio::test]
+async fn an_error_is_read_only_so_far() {
+    let body = format!("{{\"error\": {{\"message\": \"{}\"}}}}", "x".repeat(2 << 20));
+    let server = MockServer::start(vec![MockResponse::error(400, &body)]).await;
+    let e = AnthropicProvider::new("sk-test-key".to_string()).with_base_url(&server.url).models().await.unwrap_err();
+    // Cut off, it is no JSON any more, so it is shown as it is.
+    assert!(e.message.starts_with("HTTP 400: {\"error\"") && e.message.len() < 600, "{e}");
+}

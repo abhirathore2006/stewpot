@@ -134,6 +134,11 @@ mod imp {
 
         /// The names in a folder; `None` for one that is not text. `""` is the root.
         pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+            Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
+        }
+
+        /// The same; `None` for a folder that holds more than `most`.
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
             let dir = if rel.is_empty() { self.dir(&[])? } else { self.dir(&parts(rel)?)? };
             let mut out = vec![];
             for e in fs::Dir::read_from(&dir)? {
@@ -144,9 +149,12 @@ mod imp {
                 }
                 // It may be gone by now.
                 let Ok(st) = fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
+                if out.len() == most {
+                    return Ok(None);
+                }
                 out.push((name.to_str().ok().map(String::from), meta(&st)));
             }
-            Ok(out)
+            Ok(Some(out))
         }
 
         /// What is at a path; `None` when nothing is.
@@ -385,14 +393,22 @@ mod imp {
         }
 
         pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+            Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
+        }
+
+        /// The same; `None` for a folder that holds more than `most`.
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
             let dir = if rel.is_empty() { self.path.clone() } else { self.at(rel)? };
             let mut out = vec![];
             for e in std::fs::read_dir(dir)? {
                 let e = e?;
                 let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+                if out.len() == most {
+                    return Ok(None);
+                }
                 out.push((e.file_name().into_string().ok(), meta(&m)));
             }
-            Ok(out)
+            Ok(Some(out))
         }
 
         pub fn meta(&self, rel: &str) -> io::Result<Option<Meta>> {

@@ -305,11 +305,11 @@ impl Closed {
     }
 
     fn reading(&self, p: &str) -> bool {
-        self.read.iter().any(|r| r.matches(p))
+        self.read.iter().any(|r| r.closes(p))
     }
 
     fn writing(&self, p: &str) -> bool {
-        self.write.iter().any(|r| r.matches(p))
+        self.write.iter().any(|r| r.closes(p))
     }
 }
 

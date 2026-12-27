@@ -158,7 +158,8 @@ pub(crate) fn masker(rt: &Runtime, m: &SessionMeta) -> Arc<Masker> {
         return s.mask.clone();
     }
     let mut cfg = rt.config_for(Some(&m.workspace));
-    if cfg.broken.is_some() || cfg.unsafe_config.is_some() {
+    let own = m.params.masking.as_ref().map_or(Ok(()), |own| cfg.choose_masking(own));
+    if own.is_err() || cfg.broken.is_some() || cfg.unsafe_config.is_some() {
         // What it should be is not known, so it is no less than without any file.
         cfg.masking.join(&Default::default());
     }
@@ -188,7 +189,7 @@ fn changes(rt: &Runtime, m: &SessionMeta, wanted: &dyn Fn(&str) -> bool) -> io::
             Some(s) => lock(&s.live).deny_rules.clone(),
             None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(io::Error::other)?,
         };
-        let closed = |p: &str| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.matches(p)));
+        let closed = |p: &str| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.closes(p)));
         let (began, left_out) = crate::checkpoint::began(rt, m)?;
         out.left_out = left_out;
         for (path, b) in began.into_iter().filter(|f| wanted(&f.0)) {

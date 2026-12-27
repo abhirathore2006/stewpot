@@ -1,7 +1,7 @@
 //! Context assembly: the model's view of a session is a pure function of its
 //! event log (CTX-1, P-4).
 
-use stewpot_protocol::{ContentBlock, Event, EventKind, Message, Provenance, Role, ToolOutcome};
+use stewpot_protocol::{ContentBlock, Event, EventKind, Message, Provenance, Role, StopReason, ToolOutcome};
 
 /// The assembled context for one model step.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -96,6 +96,8 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 };
                 push_user(&mut msgs, ContentBlock::text(t));
             }
+            // It thought until its limit and said nothing: nothing to go on from, and some APIs refuse it.
+            EventKind::ModelMessage { message, stop_reason: StopReason::MaxTokens, .. } if message.content.iter().all(|b| matches!(b, ContentBlock::Thinking { .. })) => {}
             EventKind::ModelMessage { message, .. } => {
                 close_open(&mut msgs, &mut open_calls);
                 open_calls = message.tool_uses().iter().map(|(id, _, _)| id.to_string()).collect();
