@@ -106,6 +106,8 @@ a.tag:hover { border-color: var(--quiet); }
 /* A request is an order ticket: torn edge on top. */
 .ticket { background: var(--surface); padding: 1.25rem 1rem 1rem; display: grid; gap: .625rem; border-radius: 0 0 8px 8px; grid-template-columns: minmax(0, 1fr);
   --tear: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% 0 / 14px 7px repeat-x;
+  /* An edge where the page has the same colour as the paper. */
+  box-shadow: inset 1px 0 var(--line), inset -1px 0 var(--line), inset 0 -1px var(--line);
   mask: var(--tear), linear-gradient(#000 0 0) 0 7px / 100% calc(100% - 7px) no-repeat; }
 .tickets { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
 .page > .tickets { max-width: 46rem; }
@@ -579,7 +581,7 @@ dt { font-weight: 600; margin-bottom: .125rem; }
   .sums { gap: .25rem 1.1rem; }
   .sums dd { font-size: 1rem; }
   .chips { flex-wrap: nowrap; overflow: auto; scrollbar-width: none; }
-  .chip { flex: none; }
+  .chip { flex: none; padding: 0 .45rem; }
   .row-of { height: 44px; }
   .bar.turn, .bar.tool, .bar.model, .bar.policy, .bar.hook, .bar.guardrail, .bar.other { top: 16px; }
   .calls.with-detail { grid-template-rows: auto auto 0 minmax(0, 1fr); }
