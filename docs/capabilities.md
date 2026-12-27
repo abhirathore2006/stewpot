@@ -28,6 +28,7 @@ code and its tests on 27 December 2026.
 | [Settings](#settings) | 13 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
+| [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
@@ -42,7 +43,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 407** | **271** | **15** | **88** | **33** |
+| **All 415** | **279** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -509,6 +510,21 @@ What each asks for: [requirements.md](requirements.md#guardrails).
 | GRD-4 | Built | `config::nobody_takes_a_guardrail_of_the_administrator_away` `guardrails::nobody_loosens_what_another_layer_set` |
 | GRD-5 | Built | `guardrails::the_log_has_every_decision_and_holds_up` `guardrails::guardrails_can_be_tried_on_a_text_and_on_a_session` `cli::guardrails_are_shown_tried_and_turned_on` |
 
+## Project checks
+
+What each asks for: [requirements.md](requirements.md#project-checks). How it works: [checks.md](checks.md).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| CHK-1 | Built | `checks-words::mistakes_are_told` `checks::checks_can_be_turned_off_for_a_session` `cli::a_run_says_what_was_checked` |
+| CHK-2 | Built | `checks::an_untrusted_project_brings_no_checks` `checks-words::what_wins_over_what` `admin::a_locked_check_cannot_be_replaced_or_turned_off` `admin::no_other_way_gets_around_a_lock` |
+| CHK-3 | Built | `cli::a_check_cannot_leave_the_sandbox` `checks::deny_rules_hold_for_checks` `checks::checks_have_no_network_after_outside_text` `checks::what_a_check_prints_is_masked` `checks::endless_and_hanging_checks_end` `checks::an_interrupt_ends_checks` `checks::checks_count_against_the_budgets` `checks::what_a_check_changes_can_be_taken_back`. On Windows there is no sandbox |
+| CHK-4 | Built | `checks::checks_run_when_files_they_are_about_changed` `checks::what_a_command_changed_may_be_unknown` `checks::plan_mode_runs_no_checks` `checks::independent_checks_run_together` `checks::a_check_can_run_after_each_edit` `checks::subagents_are_checked_where_they_work` `outside-agents::what_it_changed_is_checked` |
+| CHK-5 | Built | `checks::that_nothing_was_checked_is_said` `cli::a_run_says_what_was_checked` `tui::chat_approve_and_leave` `a2a::the_answer_says_what_was_checked` `mcp-server::the_answer_says_what_was_checked` `ag-ui::checks_are_an_event` `acp::edits_arrive_as_diffs`. The line in the web app has no test |
+| CHK-6 | Built | `cli::checks_are_listed_suggested_and_run` `checks-words::suggestions_come_from_what_is_there` |
+| CHK-7 | Built | `checks::a_failure_goes_back_to_the_agent` `checks::rounds_without_progress_end` `checks::what_failed_before_is_not_blamed_on_the_agent` (known only with `before = true`) |
+| CHK-8 | Built | `checks::changed_definitions_are_named` `checks-words::files_that_decide_are_found`. Changed tests, and scripts that scripts start, are not named |
+
 ## Network control
 
 What each asks for: [requirements.md](requirements.md#network-control).
@@ -719,6 +735,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 
 | Name | File |
 | --- | --- |
+| checks | [crates/stewpot-core/tests/checks.rs](../crates/stewpot-core/tests/checks.rs) |
+| checks-words | [crates/stewpot-core/src/checks.rs](../crates/stewpot-core/src/checks.rs) |
 | settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
 | settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |

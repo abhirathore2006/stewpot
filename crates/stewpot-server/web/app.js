@@ -263,6 +263,20 @@ const OUTSIDE = {
   memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
   schedule: (n) => `the schedule ${n}, set up after outside text was read`, agent: (n) => `the outside agent ${n}`,
 };
+/** How the project's checks ended, in the words that the terminal uses too. */
+function checksText(e) {
+  const told = (r) => {
+    const took = `${r.duration_ms < 1000 ? 'under 1 s' : r.duration_ms < 120000 ? `${Math.floor(r.duration_ms / 1000)} s` : `${Math.floor(r.duration_ms / 60000)} min`}${r.failed_before ? ', as before the changes' : ''}`;
+    return `${r.name} ${{ passed: `passed (${took})`, failed: `failed (${took})`, timeout: `did not end in time (${took})`, refused: `not run: ${r.note || 'a rule closes it'}`, cancelled: 'interrupted' }[r.outcome] || `could not run${r.note ? `: ${r.note}` : ''}`}`;
+  };
+  const files = e.definitions || [];
+  return [
+    e.results.length && `${{ edit: 'After a change', before: 'Before the first change' }[e.when] || 'Checked'}: ${e.results.map(told).join(', ')}`,
+    e.not_checked && (e.results.length ? e.not_checked : `Not checked: ${e.not_checked}`),
+    e.results.length && files.length && `This session changed what decides about the checks: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`,
+    e.going_on && 'The agent goes on',
+  ].filter(Boolean).join('. ');
+}
 const outsideText = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
 
 // ------------------------------------------------------------------ agents of other makers
@@ -736,6 +750,11 @@ function sessionScreen(id) {
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
+    'checks.started': (e) => note(`Checking: ${e.names.join(', ')}`),
+    'checks.finished': (e) => {
+      const bad = e.results.some((r) => r.outcome !== 'passed');
+      if (e.when === 'done' || bad) note(checksText(e), bad);
+    },
     'context.untrusted': (e) => {
       if (!(info.untrusted || []).some((x) => x.kind === e.source.kind && x.name === e.source.name)) info.untrusted = [...(info.untrusted || []), e.source];
       note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);

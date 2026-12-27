@@ -400,6 +400,44 @@ export interface CapabilityDecl {
   timeout_ms?: number | null;
 }
 
+/** Why checks ran. */
+export type CheckMoment =
+  | "done" // The agent wants to end a turn in which files changed.
+  | "edit" // The agent just changed files that the check is about.
+  | "before"; // Before the first change of the session, to know what failed already.
+
+/** How a check ended. */
+export type CheckOutcome =
+  | "passed" // Its command ended with 0.
+  | "failed" // Its command ended with another code, or was ended for going over a limit of memory or size.
+  | "timeout" // It took too long and was ended.
+  | "refused" // It was not run, because a rule closes what it does.
+  | "cancelled" // The turn was interrupted.
+  | "error"; // It could not run.
+
+/** One check that ran. */
+export interface CheckResult {
+  /** Its name in the configuration. */
+  name: string;
+  /** The command. */
+  command: string;
+  /** How it ended. */
+  outcome: CheckOutcome;
+  /** How long it ran, in milliseconds. */
+  duration_ms: number;
+  /** The exit code, if the command ended by itself. */
+  exit_code?: number | null;
+  /**
+   * It failed before the agent changed anything in this session, and has not passed since. Only
+   * known for checks that run before the first change too.
+   */
+  failed_before?: boolean;
+  /** Why it was refused or could not run, or what was different about this run. */
+  note?: string | null;
+  /** The end of what it printed. Empty when it passed. */
+  output?: string;
+}
+
 /** What a client can do. */
 export interface ClientCapabilities {
   /** True when the client will answer approval requests. */
@@ -1213,6 +1251,33 @@ export interface EventGuardrailChecked extends EventBase {
   usage?: Usage | null;
 }
 
+/** Checks of the project start to run (CHK-4). */
+export interface EventChecksStarted extends EventBase {
+  type: "checks.started";
+  /** Why now. */
+  when: CheckMoment;
+  /** Their names. */
+  names: string[];
+}
+
+/**
+ * Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`
+ * in a turn says what is known about the files as the agent left them.
+ */
+export interface EventChecksFinished extends EventBase {
+  type: "checks.finished";
+  /** Why they ran. */
+  when: CheckMoment;
+  /** Files that decide what the checks do, and that changed in this session. */
+  definitions?: string[];
+  /** The agent was told, and goes on. */
+  going_on?: boolean;
+  /** Why no check ran, or not all. */
+  not_checked?: string | null;
+  /** How each ended. One that no file changed for since it last ran keeps that result. */
+  results?: CheckResult[];
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1372,6 +1437,8 @@ export type Event =
   | EventNetworkRefused
   | EventSensitiveFound
   | EventGuardrailChecked
+  | EventChecksStarted
+  | EventChecksFinished
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -2678,6 +2745,8 @@ export interface SessionCreateParams {
    * to the session's model.
    */
   reviewer_model?: string | null;
+  /** Names of the project's checks that this session does without, or `*` for all (CHK-1). */
+  skip_checks?: string[];
   /** Extra system prompt text appended to the built-in one. */
   system_prompt?: string | null;
   /** Built-in tools to enable, by name. Defaults to all four roles. */
@@ -3280,6 +3349,8 @@ export const EVENT_TYPES = [
   "network.refused",
   "sensitive.found",
   "guardrail.checked",
+  "checks.started",
+  "checks.finished",
   "copy.created",
   "copy.applied",
   "copy.discarded",

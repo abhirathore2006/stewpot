@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checks;
 pub mod content;
 pub mod error;
 pub mod events;
@@ -25,6 +26,7 @@ pub mod scope;
 pub mod tools;
 pub mod types;
 
+pub use checks::*;
 pub use content::*;
 pub use error::*;
 pub use events::*;

@@ -320,6 +320,7 @@ pub(crate) fn contain(cfg: &mut LoadedConfig) {
         let note = Some("a replay runs no programs of guardrails".to_string());
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "guardrail".into(), name, origin: "replay".into(), note });
     }
+    cfg.checks.clear();
     cfg.mcp_servers.clear();
     cfg.command_tools.clear();
     cfg.sandbox_allow.clear();

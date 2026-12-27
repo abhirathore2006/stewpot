@@ -71,6 +71,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("allow", Kind::Plain),
     ("flags", Kind::Plain),
     ("hooks", Kind::Plain),
+    ("checks", Kind::Plain),
     ("mcp_servers", Kind::Plain),
     ("agents", Kind::Plain),
     ("outside_agents", Kind::Plain),
@@ -140,7 +141,7 @@ impl Admin {
             let one_of = |group: &str, names: &[&str]| names.iter().any(|n| key == format!("{group}.{n}"));
             SETTINGS.iter().any(|(n, _)| within(n, key))
                 // Users choose these names.
-                || ["mcp_servers", "agents", "outside_agents", "tools"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
+                || ["mcp_servers", "agents", "outside_agents", "tools", "checks"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
                 || flags.iter().any(|f| within(&format!("flags.{}", f.name), key))
                 || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns"])
                 || one_of("limits", &["memory", "cpu", "processes"])
@@ -415,6 +416,11 @@ impl Admin {
                 return Err(no("what the sandbox allows"));
             }
             m.params.mcp_servers.iter_mut().for_each(|s| s.sandbox = None);
+        }
+        // When a check runs, what is locked runs whatever the session says.
+        let held = |n: &String| self.cfg.checks.each.keys().any(|c| (n == "*" || n == c) && self.locked(&format!("checks.{c}")));
+        if asked && m.params.skip_checks.iter().any(held) {
+            return Err(no("the checks"));
         }
         // Lower budgets are no reason to refuse: what is asked for is only an upper bound.
         let b = &mut m.params.budgets;

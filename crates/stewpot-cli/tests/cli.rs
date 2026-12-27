@@ -956,3 +956,101 @@ fn masking_is_shown_tried_and_written() {
     let (ok, wrong) = run(&["masking", "set", "emails", "hide"]);
     assert!(!ok && wrong.contains("knows no kind") && !std::fs::read_to_string(&config).unwrap().contains("emails"), "{wrong}");
 }
+
+fn events_of(out: &std::process::Output) -> Vec<Value> {
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// The words at the end, the data with `--json`, and turning one off (CHK-1, CHK-5).
+#[test]
+fn a_run_says_what_was_checked() {
+    let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.txt", "new_string": "x"}}]});
+    let f = Fixture::new(json!({"steps": [made, {"text": "Made."}, {"text": "Made."}]}));
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[checks.types]\nrun = \"exit 0\"\n[checks.tests]\nrun = \"echo 1 of 2 failed; exit 1\"\n").unwrap();
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(f.ws().join("a.txt"));
+        f.cmd().current_dir(f.ws()).args(["run", "--approve-all"]).args(args).arg("go").stdin(Stdio::null()).output().unwrap()
+    };
+    let out = run(&[]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Checked: tests failed (under 1 s), types passed (under 1 s)"), "{said}");
+    // That a check fails is no failure of Stewpot: the event says it.
+    assert!(out.status.success(), "{said}");
+    let events = events_of(&run(&["--json"]));
+    let last = events.iter().rfind(|e| e["type"] == "checks.finished").unwrap();
+    let r = &last["results"][0];
+    assert_eq!((&r["name"], &r["command"], &r["outcome"], &r["exit_code"]), (&json!("tests"), &json!("echo 1 of 2 failed; exit 1"), &json!("failed"), &json!(1)), "{last}");
+    assert!(r["output"] == "1 of 2 failed" && r["duration_ms"].is_u64(), "{r}");
+    let events = events_of(&run(&["--json", "--skip-check", "tests"]));
+    let of: Vec<_> = events.iter().filter(|e| e["type"] == "checks.finished").collect();
+    assert!(of.len() == 1 && of[0]["results"].as_array().unwrap().len() == 1 && of[0]["results"][0]["name"] == "types", "{of:?}");
+}
+
+/// With the sandbox of this computer: no file elsewhere, none of Stewpot's keys, no host (CHK-3).
+#[test]
+fn a_check_cannot_leave_the_sandbox() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.txt", "new_string": "x"}}]});
+    let f = Fixture::new(json!({"steps": [made, {"text": "ok"}]}));
+    let (root, data) = (std::fs::canonicalize(f.dir.path()).unwrap(), f.dir.path().join("data"));
+    std::fs::create_dir_all(data.join("auth")).unwrap();
+    std::fs::create_dir_all(root.join("outside")).unwrap();
+    std::fs::write(data.join("auth/key"), "STEWPOT-KEY").unwrap();
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    web.set_nonblocking(true).unwrap();
+    let checks = [
+        ("inside", "echo x > built".to_string()),
+        ("elsewhere", format!("echo x > {}", root.join("outside/made").display())),
+        ("keys", format!("cat {}", root.join("data/auth/key").display())),
+        ("host", format!("curl -sS -m 5 http://{}/", web.local_addr().unwrap())),
+    ];
+    let config: String = checks.iter().map(|(n, run)| format!("[checks.{n}]\nrun = {run:?}\n")).collect();
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    let ends = |results: &Value| results.as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap().to_string(), r["outcome"] == "passed")).collect::<std::collections::BTreeMap<_, _>>();
+    let want: std::collections::BTreeMap<String, bool> = checks.iter().map(|(n, _)| (n.to_string(), *n == "inside")).collect();
+    let events = events_of(&f.cmd().current_dir(f.ws()).args(["run", "--approve-all", "--json", "go"]).stdin(Stdio::null()).output().unwrap());
+    let first = events.iter().find(|e| e["type"] == "checks.finished").unwrap();
+    assert_eq!(ends(&first["results"]), want, "{first}");
+    // By hand it is no different.
+    let out = f.cmd().current_dir(f.ws()).args(["checks", "run", "--json"]).output().unwrap();
+    let results: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ends(&results), want, "{results}");
+    assert!(!out.status.success() && !first.to_string().contains("STEWPOT-KEY") && !results.to_string().contains("STEWPOT-KEY"));
+    assert!(!root.join("outside/made").exists() && f.ws().join("built").exists());
+    assert!(web.accept().is_err(), "nothing connected");
+}
+
+/// Shown and suggested without running or writing anything; run when asked to (CHK-6).
+#[test]
+fn checks_are_listed_suggested_and_run() {
+    let f = Fixture::new(json!({"steps": []}));
+    let run = |args: &[&str]| {
+        let out = f.cmd().current_dir(f.ws()).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    std::fs::write(f.ws().join("Makefile"), "test:\n\ttouch ran\n").unwrap();
+    let (ok, said) = run(&["checks"]);
+    assert!(ok && said.contains("[checks.tests]\nrun = \"make test\"") && said.contains("stewpot trust"), "{said}");
+    assert!(!f.ws().join("ran").exists() && !f.ws().join(".stewpot").exists() && !f.dir.path().join("data/config.toml").exists());
+    let project = f.ws().join(".stewpot/config.toml");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    std::fs::write(&project, "[checks.tests]\nrun = \"make test\"\n[checks.words]\nrun = \"echo no; exit 1\"\nfiles = [\"*.md\"]\n").unwrap();
+    // One of a project that nobody trusts neither shows as active nor runs.
+    let (_, said) = run(&["checks"]);
+    assert!(said.contains("No checks are set up") || said.contains("trust"), "{said}");
+    run(&["checks", "run"]);
+    assert!(!f.ws().join("ran").exists());
+    assert!(run(&["trust"]).0);
+    let (_, said) = run(&["checks"]);
+    assert!(said.contains("make test") && said.contains("for *.md; from the project configuration") && !f.ws().join("ran").exists(), "{said}");
+    let (ok, said) = run(&["checks", "run"]);
+    assert!(!ok && said.contains("tests passed") && said.contains("words failed") && said.contains("    no"), "{said}");
+    assert!(f.ws().join("ran").exists());
+    assert!(run(&["checks", "run", "tests"]).0);
+    let (ok, said) = run(&["checks", "run", "other"]);
+    assert!(!ok && said.contains("there is no check other here"), "{said}");
+}

@@ -459,6 +459,10 @@ impl Masker {
             | SubagentFinished { summary: text, .. }
             | TimerFired { note: text, .. }
             | TimerSet { note: text, .. } => texts.push(text),
+            ChecksFinished { results, .. } => results.iter_mut().for_each(|r| {
+                texts.extend([&mut r.command, &mut r.output]);
+                texts.extend(&mut r.note);
+            }),
             FileChanged { change } => texts.push(&mut change.diff),
             TaskUpdated { task } => {
                 texts.push(&mut task.title);

@@ -77,6 +77,9 @@ pub enum Cut {
     Fork,
 }
 
+/// What a turn that a restart cut short says.
+pub(crate) const RESTARTED: &str = "The turn was interrupted by a restart.";
+
 /// Restore totals, and mark calls that the log does not finish as outcome unknown (STB-2, TASK-3).
 pub fn recover(s: &Session, cut: Cut) {
     let Ok(events) = s.log.read_from(1) else { return };
@@ -159,7 +162,7 @@ pub fn recover(s: &Session, cut: Cut) {
     if let Some(t) = turn_open {
         s.emit(
             match cut {
-                Cut::Restart => EventKind::TurnFinished { reason: "error".into(), result: Some("The turn was interrupted by a restart.".into()), structured: None },
+                Cut::Restart => EventKind::TurnFinished { reason: "error".into(), result: Some(RESTARTED.into()), structured: None },
                 Cut::Fork => EventKind::TurnFinished { reason: "interrupted".into(), result: Some("This session goes on from here.".into()), structured: None },
             },
             EventMeta::turn(&t),
@@ -437,12 +440,14 @@ pub async fn run_turn(
         lock(&s.meta).answerable = true;
         s.save_meta();
     }
+    let wall = lock(&s.meta).params.budgets.max_wall_secs;
     {
         let mut live = lock(&s.live);
         live.state = SessionState::Running;
         live.turns += 1;
         live.rejection_count = 0;
         live.waited = Default::default();
+        live.time = wall.map(|n| (Instant::now(), Duration::from_secs(n)));
         live.hook_stop = None;
     }
     for c in said {
@@ -458,6 +463,7 @@ pub async fn run_turn(
     // How often in a row, without a tool call in between, a hook had the agent go on.
     let mut continued = 0u32;
     let mut held_back = false;
+    let mut checked = crate::checks::Turn::default();
     // Said once per turn, when a model call used tokens at a price nobody knows.
     let mut said_unpriced = false;
 
@@ -506,10 +512,12 @@ pub async fn run_turn(
                 let waits = lock(&s.live).waiting_since.is_some();
                 !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::agents::over_today(&rt, &meta).is_some())
             };
+            // What it changes is only known afterwards.
+            crate::checks::before_change(&rt, &s, &tmeta, &cancel).await;
             let (step, took) = crate::outside_agents::step(&rt, &s, &tmeta, name, &events, over, &cancel).await;
             steps += took;
             match step {
-                crate::outside_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+                crate::outside_agents::Step::Said(text) => match answered(&rt, &s, &tmeta, &cancel, &text, &output_schema, &mut schema_retries, &mut held_back, &mut continued, &mut checked).await {
                     Some(end) => break 'turn end,
                     None => continue 'turn,
                 },
@@ -648,7 +656,7 @@ pub async fn run_turn(
             if resp.stop_reason == StopReason::MaxTokens && final_text.trim().is_empty() {
                 break 'turn ("error", Some("The model hit its output limit without answering.".into()), None);
             }
-            match answered(&rt, &s, &tmeta, &cancel, &final_text, &output_schema, &mut schema_retries, &mut held_back, &mut continued).await {
+            match answered(&rt, &s, &tmeta, &cancel, &final_text, &output_schema, &mut schema_retries, &mut held_back, &mut continued, &mut checked).await {
                 Some(end) => break 'turn end,
                 None => continue 'turn,
             }
@@ -712,7 +720,13 @@ pub async fn run_turn(
         if let Some(why) = stuck {
             break 'turn ("stuck", Some(format!("Stopped, because this went in circles: {why}. Tell me how to go on.")), None);
         }
+        crate::checks::edited(&rt, &s, &tmeta, &mut checked, &cancel).await;
     };
+
+    // Calls that wait are not over, and neither is the turn.
+    if reason != "end_turn" && !postponed && !rt.stopping.is_cancelled() {
+        crate::checks::cut_short(&rt, &s, &tmeta);
+    }
 
     // Stewpot's own event: every end of a turn, whatever the reason. Not cut short by the interrupt
     // that may have ended it.
@@ -735,6 +749,7 @@ async fn answered(
     schema_retries: &mut u32,
     held_back: &mut bool,
     continued: &mut u32,
+    checked: &mut crate::checks::Turn,
 ) -> Option<(&'static str, Option<String>, Option<Value>)> {
     // The user added something while this answer was being written: go on with that.
     vet_input(rt, s, tmeta, cancel).await;
@@ -760,6 +775,10 @@ async fn answered(
     if stop_hooks(rt, s, tmeta, cancel, final_text, (*held_back, *continued)).await {
         *continued += 1;
         *held_back = true;
+        return None;
+    }
+    // Last, so that they look at the files as they stay.
+    if !cancel.is_cancelled() && (crate::checks::done(rt, s, tmeta, checked, cancel).await || cancel.is_cancelled()) {
         return None;
     }
     Some(("end_turn", Some(final_text.to_string()), structured))
@@ -1562,6 +1581,9 @@ async fn handle_call(
         r.count_run(&spec.name);
     }
 
+    if effect != Effect::ReadOnly {
+        crate::checks::before_change(rt, s, turn, cancel).await;
+    }
     // Checkpoints and other sessions in the same folder (STB-3, STB-7).
     let guard = match crate::checkpoint::before(rt, s, &meta, &spec, &plan, effect).await {
         Ok(g) => g,

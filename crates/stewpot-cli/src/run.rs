@@ -93,6 +93,10 @@ pub struct RunArgs {
     /// Hide something in this session, such as `email=hide` (see `stewpot masking`). May be repeated.
     #[arg(long = "mask", value_name = "KIND=ACTION")]
     pub mask: Vec<String>,
+    /// Do without one of the project's checks in this session, or without any with `*` (see
+    /// `stewpot checks`). May be repeated.
+    #[arg(long = "skip-check", value_name = "NAME")]
+    pub skip_checks: Vec<String>,
     /// Workspace folder (default: the current directory).
     #[arg(long, short = 'C')]
     pub workspace: Option<PathBuf>,
@@ -715,6 +719,13 @@ impl Client {
                     line(t.dim(&format!("  Guardrail, {told}")));
                 }
             }
+            EventKind::ChecksStarted { names, .. } => line(t.dim(&format!("  Checking: {}", clean(&names.join(", "))))),
+            k @ EventKind::ChecksFinished { .. } => {
+                if let Some((told, bad)) = stewpot_protocol::checks_shown(k) {
+                    let told = format!("  {}", clean(&told));
+                    line(if bad { t.ember(&told) } else { t.dim(&told) });
+                }
+            }
             EventKind::SensitiveFound { found } => line(t.dim(&format!("  Sensitive: {}", crate::masking::told(found)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
@@ -884,6 +895,9 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         if let Some(v) = value {
             p[key] = json!(v);
         }
+    }
+    if !a.skip_checks.is_empty() {
+        p["skip_checks"] = json!(a.skip_checks);
     }
     if let Some(g) = crate::guardrails::sets(&a.guardrail) {
         p["guardrails"] = g;

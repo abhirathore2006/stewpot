@@ -201,3 +201,25 @@ async fn refused_when_flag_is_off() {
     let body: Value = r.json().await.unwrap();
     assert!(body["error"].as_str().unwrap().contains("adapters.ag_ui"), "{body}");
 }
+
+/// A page gets the results as data, and the words for them (CHK-5).
+#[tokio::test]
+async fn checks_are_an_event() {
+    let s = start(Scripted::new(vec![call("c1", "core.edit", json!({"path": "new.txt", "new_string": "x"})), Message::assistant_text("made")]), true).await;
+    let r = s.client.post(format!("{}/ag-ui", s.url)).bearer_auth(&s.token).json(&input("t", "make it")).send().await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let (client, url, token) = (s.client.clone(), s.url.clone(), s.token.clone());
+    tokio::spawn(async move {
+        let v = rx.recv().await.unwrap();
+        let answer = json!({"sessionId": v["sessionId"], "requestId": v["requestId"], "decision": "allow_once"});
+        client.post(format!("{url}/ag-ui/approval")).bearer_auth(&token).json(&answer).send().await.unwrap();
+    });
+    let events = read_events(r, |e| {
+        if e["name"] == "stewpot.approval_requested" {
+            tx.send(e["value"].clone()).unwrap();
+        }
+    })
+    .await;
+    let got = events.iter().find(|e| e["name"] == "stewpot.checks_finished").unwrap_or_else(|| panic!("{events:?}"));
+    assert!(got["value"]["text"].as_str().unwrap().starts_with("Not checked: ") && got["value"]["results"] == json!([]), "{got}");
+}

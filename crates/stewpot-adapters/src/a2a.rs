@@ -397,6 +397,7 @@ impl Task {
 async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedReceiver<Notification>, task: Arc<Task>) {
     let mut streamed = false;
     let mut last_error: Option<String> = None;
+    let mut checked: Option<String> = None;
     let mut finished = false;
     while let Some(n) = rx.recv().await {
         let Some(ev) = common::decode_notification(&n) else { continue };
@@ -458,6 +459,7 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
                 }
             }
             EventKind::Error { message, .. } => last_error = Some(message.clone()),
+            EventKind::ChecksFinished { .. } => checked = stewpot_protocol::checks_line([&ev].into_iter()).or(checked),
             EventKind::TurnFinished { reason, result, .. } => {
                 let (st, text) = match reason.as_str() {
                     "end_turn" => (state::COMPLETED, result.clone().unwrap_or_default()),
@@ -466,7 +468,9 @@ async fn watch_turn(engine: Engine, ctx: ClientCtx, mut rx: mpsc::UnboundedRecei
                     other => (state::FAILED, format!("The turn ended: {other}.")),
                 };
                 lock(&task.data).pending = None;
-                let m = (!text.is_empty()).then(|| task.agent_message(json!([{"kind": "text", "text": text}])));
+                let mut parts = vec![json!({"kind": "text", "text": text})];
+                parts.extend(checked.take().filter(|_| st == state::COMPLETED).map(|c| json!({"kind": "text", "text": c})));
+                let m = (!text.is_empty()).then(|| task.agent_message(Value::Array(parts)));
                 task.set_status(st, m);
                 finished = true;
                 break;

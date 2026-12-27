@@ -581,3 +581,17 @@ async fn sessions_of_a_caller_count_as_having_read_outside_text() {
     let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("no {what} in {log}"));
     assert!(at("\"context.untrusted\"") < at("\"turn.started\""));
 }
+
+/// The caller hears what is known about the change, apart from the answer (CHK-5).
+#[tokio::test]
+async fn the_answer_says_what_was_checked() {
+    let edit = call("c1", "core.edit", json!({"path": "new.txt", "new_string": "x"}));
+    let s = start(Scripted::new(vec![edit, Message::assistant_text("made")]), true).await;
+    let r = s.rpc("message/send", json!({"message": user("make it")})).await;
+    let answer = json!({"kind": "message", "messageId": uuid(), "role": "user", "taskId": r["result"]["id"], "contextId": r["result"]["contextId"],
+        "parts": [{"kind": "data", "data": {"decision": "allow_once"}}]});
+    let r = s.rpc("message/send", json!({"message": answer})).await;
+    let parts = &r["result"]["status"]["message"]["parts"];
+    assert_eq!(parts[0]["text"], "made", "{r}");
+    assert!(parts[1]["text"].as_str().unwrap().starts_with("Not checked: "), "{r}");
+}

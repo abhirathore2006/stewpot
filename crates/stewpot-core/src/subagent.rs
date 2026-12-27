@@ -216,14 +216,12 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     let turn_id = new_id("turn");
     *lock(&c.turn) = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
     crate::agent::run_turn(rt.clone(), c.clone(), turn_id, task, None, TurnOrigin::caused(Provenance::OtherSession, format!("session:{}", parent.id)), cancel).await;
-    let (reason, result) = c
-        .log
-        .read_from(1)
-        .unwrap_or_default()
-        .into_iter()
+    let events = c.log.read_from(1).unwrap_or_default();
+    let (reason, result) = events
+        .iter()
         .rev()
-        .find_map(|e| match e.kind {
-            EventKind::TurnFinished { reason, result, .. } => Some((reason, result)),
+        .find_map(|e| match &e.kind {
+            EventKind::TurnFinished { reason, result, .. } => Some((reason.clone(), result.clone())),
             _ => None,
         })
         .unwrap_or_else(|| ("error".into(), None));
@@ -231,6 +229,10 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     let summary = match result {
         Some(r) if !r.trim().is_empty() => r,
         _ => format!("The subagent stopped ({reason}) without a result."),
+    };
+    let summary = match stewpot_protocol::checks_line(events.iter()) {
+        Some(l) => format!("{summary}\n\n[Stewpot: {l}]"),
+        None => summary,
     };
     // Its answer is about to enter the parent's context.
     parent.heard(c);

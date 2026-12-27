@@ -1116,6 +1116,10 @@ impl AcpMapper {
                 field::TOOL_CALL_ID: call_id,
                 "status": status::IN_PROGRESS,
             })],
+            EventKind::ChecksFinished { .. } => match stewpot_protocol::checks_shown(&ev.kind) {
+                Some((line, _)) => vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, &format!("\n\n[{line}]\n\n"))],
+                None => vec![],
+            },
             EventKind::FileChanged { change } => {
                 let (old, new) = diff_texts(&change.diff);
                 let item = json!({

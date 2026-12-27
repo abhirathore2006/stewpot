@@ -184,6 +184,7 @@ impl Drop for Asking<'_> {
 async fn answer(events: &mut tokio::sync::broadcast::Receiver<Event>, seen_as: &str, patience: Duration) -> String {
     use tokio::sync::broadcast::error::RecvError;
     let mut turn = None;
+    let mut checked = None;
     let mut stuck: Option<(tokio::time::Instant, String)> = None;
     loop {
         let next = async {
@@ -207,12 +208,16 @@ async fn answer(events: &mut tokio::sync::broadcast::Receiver<Event>, seen_as: &
                 stuck = Some((tokio::time::Instant::now() + patience, summary));
             }
             EventKind::ApprovalResolved { .. } if e.turn_id == turn => stuck = None,
+            EventKind::ChecksFinished { .. } if turn.is_some() && e.turn_id == turn => {
+                checked = stewpot_protocol::checks_line([&e].into_iter()).or(checked);
+            }
             EventKind::TurnFinished { reason, result, .. } if turn.is_some() && e.turn_id == turn => {
+                let checked = checked.map(|c| format!("\n\n[Stewpot: {c}]")).unwrap_or_default();
                 return match result {
                     Some(r) if reason == "end_turn" => format!("Answer:\n{r}"),
                     Some(r) => format!("It stopped without a full answer ({reason}): {r}"),
                     None => format!("It stopped without an answer ({reason})."),
-                };
+                } + &checked;
             }
             _ => {}
         }

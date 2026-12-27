@@ -15,6 +15,7 @@ pub mod artifacts;
 pub mod backup;
 pub mod board;
 pub mod checkpoint;
+pub mod checks;
 pub mod config;
 pub mod confine;
 pub mod context;

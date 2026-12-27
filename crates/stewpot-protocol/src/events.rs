@@ -611,6 +611,33 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
     },
+    /// Checks of the project start to run (CHK-4).
+    #[serde(rename = "checks.started")]
+    ChecksStarted {
+        /// Why now.
+        when: crate::checks::CheckMoment,
+        /// Their names.
+        names: Vec<String>,
+    },
+    /// Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`
+    /// in a turn says what is known about the files as the agent left them.
+    #[serde(rename = "checks.finished")]
+    ChecksFinished {
+        /// Why they ran.
+        when: crate::checks::CheckMoment,
+        /// How each ended. One that no file changed for since it last ran keeps that result.
+        #[serde(default)]
+        results: Vec<crate::checks::CheckResult>,
+        /// Why no check ran, or not all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        not_checked: Option<String>,
+        /// Files that decide what the checks do, and that changed in this session.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        definitions: Vec<String>,
+        /// The agent was told, and goes on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        going_on: bool,
+    },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]
     CopyCreated {
@@ -769,6 +796,8 @@ impl EventKind {
             EventKind::NetworkRefused { .. } => "network.refused",
             EventKind::SensitiveFound { .. } => "sensitive.found",
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
+            EventKind::ChecksStarted { .. } => "checks.started",
+            EventKind::ChecksFinished { .. } => "checks.finished",
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
@@ -844,6 +873,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "network.refused",
     "sensitive.found",
     "guardrail.checked",
+    "checks.started",
+    "checks.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",

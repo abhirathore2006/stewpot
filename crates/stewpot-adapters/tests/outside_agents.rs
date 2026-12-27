@@ -1109,3 +1109,21 @@ async fn a_question_of_a_guardrail_goes_to_a_model() {
         assert_eq!(end["reason"], reason, "{end}");
     }
 }
+
+/// What an outside agent changes by itself is checked like any other change, and it hears how that ended (CHK-7).
+#[tokio::test]
+async fn what_it_changed_is_checked() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    let toml = "[checks.words]\nrun = \"echo looked; grep -q right made.txt\"\nfiles = [\"made.txt\"]\n";
+    let p = place(Setting { sandbox: true, toml: toml.into(), ..Default::default() });
+    let made = p.root.join("ws/made.txt");
+    let (sid, _) = p.run(json!([{"write": [made, "wrong"]}, {"say": "Done."}])).await;
+    let log = p.log(&sid);
+    let done: Vec<Value> = all(&log, "checks.finished");
+    assert!(done.iter().all(|e| e["when"] == "done" && e["results"][0]["outcome"] == "failed"), "{done:?}");
+    assert_eq!(done.last().unwrap()["going_on"], json!(null), "{done:?}");
+    let sent = json!(p.wire("got")).to_string();
+    assert!(sent.contains("words") && sent.contains("looked"), "{sent}");
+}

@@ -108,7 +108,7 @@ fn chat_approve_and_leave() {
     std::thread::sleep(Duration::from_millis(700));
     t.press("y");
     let end = t.wait("Done");
-    assert!(end.contains("● Run echo made") && end.contains("you said yes") && end.contains("│ made") && end.contains("It is done."), "{end}");
+    assert!(end.contains("● Run echo made") && end.contains("you said yes") && end.contains("│ made") && end.contains("It is done.") && end.contains("Not checked: no check is set up"), "{end}");
     assert_eq!(end.matches("╭").count(), 1, "one message box and nothing left behind:\n{end}");
     t.press("/quit\r");
     assert_eq!(t.exit(), 0);
