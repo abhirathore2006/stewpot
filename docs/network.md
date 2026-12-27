@@ -114,6 +114,9 @@ turn an approved server into another one:
 Write commands out in full where you can. A `*` also fits spaces and `@`, so `npx -y @corp/*` lets arguments follow, and lets a
 package name go on with an address of its own (`@corp/x@https://…`). In an address the host has to be written out.
 
+An approved server keeps the folder of its own, in `~/.stewpot/servers`, that it had before under the same name and from the same
+place in the configuration, with the downloads in it. To start clean when you first approve servers, delete their folders there.
+
 The programs of the user are the user's: who can install programs or change `~/.npmrc` can change what an approved name starts.
 That is up to the rights they have on the computer.
 

@@ -43,7 +43,8 @@ extensions:
     timeout: 600
 ```
 
-These follow the programs' own documentation of 27 December 2026. None of them has been run with Stewpot yet.
+These follow the programs' own documentation of 27 December 2026. None of them has been run with Stewpot yet; a small test
+program has, with a real model.
 
 `stewpot mcp serve` takes:
 

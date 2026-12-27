@@ -166,7 +166,8 @@ If the connection breaks, Stewpot looks after the task and goes on where it was.
 It may go on all the same, also when Stewpot itself ends: that is up to the other side.
 
 Only JSON-RPC of A2A 1.0 is spoken: no version 0.3, gRPC, REST, push updates or extended cards. An agent that insists on an
-extension is refused. **No published agent has been tried**: the tests use a made-up one, and Stewpot's own A2A side.
+extension is refused. **No published agent has been tried**: the tests use a made-up one, and Stewpot's own A2A side. On
+27 December 2026 one Stewpot gave work to another this way with a real model, by itself and as a subagent.
 
 ## Settings
 
