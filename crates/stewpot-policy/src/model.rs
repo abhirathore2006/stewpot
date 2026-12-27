@@ -169,14 +169,14 @@ impl Matcher {
             && args.iter().all(|g| argv.iter().skip(1).any(|arg| glob_match(g, arg)))
     }
 
-    /// Whether the action triggers this matcher.
+    /// Whether the action triggers this matcher, for a rule that denies: one part of it is enough.
     pub fn matches(&self, a: &Action) -> bool {
         match self {
             Matcher::Tool(g) => glob_match(g, &a.tool),
             Matcher::Command { .. } => a.commands().any(|argv| self.matches_command(argv)),
-            Matcher::Read(p) => a.reads.iter().any(|x| p.matches(x)),
-            Matcher::Write(p) => a.writes.iter().any(|x| p.matches(x)),
-            Matcher::Path(p) => a.reads.iter().chain(a.writes.iter()).any(|x| p.matches(x)),
+            Matcher::Read(p) => a.reads.iter().any(|x| p.closes(x)),
+            Matcher::Write(p) => a.writes.iter().any(|x| p.closes(x)),
+            Matcher::Path(p) => a.reads.iter().chain(a.writes.iter()).any(|x| p.closes(x)),
             Matcher::Host(h) => a.hosts.iter().any(|x| h.matches(x)),
             Matcher::Mcp { server, tool } => a
                 .mcp

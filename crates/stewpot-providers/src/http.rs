@@ -10,6 +10,9 @@ use crate::sse::{SseEvent, SseParser};
 /// Longest API error message kept in a [`ProviderError`].
 const MAX_ERROR_MESSAGE: usize = 500;
 
+/// Most that is read of an answer that says what went wrong.
+const MAX_ERROR_BODY: usize = 256 * 1024;
+
 /// Most bytes buffered without a newline before the stream is rejected.
 const MAX_PENDING_LINE: usize = 16 * 1024 * 1024;
 
@@ -19,7 +22,9 @@ pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) fn build_client() -> reqwest::Client {
     // Making one fails only when the system has no safe source of randomness or the like. A client
     // that asks nobody whether it may connect is no way out of that.
-    stewpot_net::follow(reqwest::Client::builder().connect_timeout(Duration::from_secs(30))).build().expect("an HTTP client")
+    // An API answers itself. After a redirect, another host would get the conversation, and the key in a
+    // header that only one maker uses.
+    stewpot_net::follow(reqwest::Client::builder().connect_timeout(Duration::from_secs(30))).redirect(reqwest::redirect::Policy::none()).build().expect("an HTTP client")
 }
 
 /// Replace every occurrence of `secret` in `s`.
@@ -150,8 +155,19 @@ pub(crate) async fn send(
         return Ok(resp);
     }
     let retry = retry_after(resp.headers());
-    let body = resp.text().await.unwrap_or_default();
-    Err(status_error(status.as_u16(), retry, &body, secret))
+    if status.is_redirection() {
+        let e = "it sends requests on to another address, which Stewpot does not follow. Set the base URL to the address that answers";
+        return Err(ProviderError::new(ProviderErrorKind::InvalidRequest, format!("HTTP {}: {e}", status.as_u16())));
+    }
+    let mut resp = resp;
+    let mut body = vec![];
+    while let Ok(Some(c)) = resp.chunk().await {
+        body.extend_from_slice(&c[..c.len().min(MAX_ERROR_BODY - body.len())]);
+        if body.len() == MAX_ERROR_BODY {
+            break;
+        }
+    }
+    Err(status_error(status.as_u16(), retry, &String::from_utf8_lossy(&body), secret))
 }
 
 /// The largest list of models that is read.
