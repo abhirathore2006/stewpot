@@ -1,4 +1,5 @@
-//! `stewpot review`: the changes of a session, and comments on them and commits of them (REV-1 to REV-8).
+//! `stewpot review`: the changes of a session, comments on them, commits of them, and where those go
+//! (REV-1 to REV-14).
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
@@ -6,7 +7,7 @@ use std::process::ExitCode;
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
-use stewpot_core::CommitParams;
+use stewpot_core::{CheckState, CommitParams, PullState, PushParams};
 use stewpot_protocol::{ReviewComment, ReviewFile, ReviewResult, ReviewSide, RewindAction, SessionId};
 
 use crate::copies::left_out;
@@ -63,6 +64,43 @@ enum ReviewCmd {
         #[arg(long, short)]
         message: Option<String>,
     },
+    /// Push the branch of the project. Shows where to and which commits first, and asks. Only at a terminal.
+    ///
+    /// It goes with your own sign-in for Git. Never by force, and never to the branch that others start from.
+    Push {
+        /// Session ID or name, or `last`.
+        #[arg(default_value = "last")]
+        session: String,
+    },
+    /// Push the branch and open a pull request at GitHub, with its program gh. Shows it first, and asks.
+    Pr {
+        /// Session ID or name, or `last`.
+        #[arg(default_value = "last")]
+        session: String,
+        /// The title. Without it you are asked for one.
+        #[arg(long)]
+        title: Option<String>,
+        /// The text. Without it, it is what the commits say.
+        #[arg(long)]
+        text: Option<String>,
+        /// The branch it is for. Without it, the one that others start from.
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
+        /// Open it as a draft.
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Show the pull request of the branch and its checks. Only at a terminal.
+    Checks {
+        /// Session ID or name, or `last`.
+        #[arg(default_value = "last")]
+        session: String,
+        /// Give the agent the checks that failed, with these words of yours, and show what it does.
+        #[arg(long, value_name = "WORDS")]
+        send: Option<String>,
+        #[command(flatten)]
+        opts: run::TurnOpts,
+    },
     /// Give the agent all comments as one message, and show what it does.
     Send {
         /// Session ID or name, or `last`.
@@ -82,9 +120,23 @@ pub fn place(p: &str) -> (&str, Option<u32>) {
     }
 }
 
+/// Said where the project is on another computer.
+pub const NOT_HERE: &str = "this is done on the computer that has the project, or in its web app";
+
 pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
+    // The user's own sign-in is used, so a person has to be there, before anything is asked.
+    if matches!(a.cmd, Some(ReviewCmd::Push { .. } | ReviewCmd::Pr { .. } | ReviewCmd::Checks { .. })) {
+        if common.remote().is_some() {
+            bail!("{NOT_HERE}");
+        }
+        if !std::io::stdin().is_terminal() {
+            bail!("nothing was done; this uses your own sign-in and asks a person, so run it at a terminal");
+        }
+    }
     let session = match a.cmd {
-        Some(ReviewCmd::Send { session, text, opts }) => return run::send_review(common, session, text, opts).await,
+        Some(ReviewCmd::Send { session, text, opts }) => return run::send_review(common, session, run::Give::Comments(text), opts).await,
+        Some(ReviewCmd::Checks { session, send: Some(text), opts }) => return run::send_review(common, session, run::Give::Checks(text), opts).await,
+        Some(ReviewCmd::Push { ref session } | ReviewCmd::Pr { ref session, .. } | ReviewCmd::Checks { ref session, .. }) => session.clone(),
         Some(ReviewCmd::Comment { ref session, .. } | ReviewCmd::Remove { ref session, .. } | ReviewCmd::Commit { ref session, .. }) => session.clone(),
         None => a.session,
     };
@@ -109,6 +161,12 @@ pub async fn review(common: &Common, a: ReviewArgs) -> Result<ExitCode> {
             println!("removed {}", reveal(&comment));
         }
         Some(ReviewCmd::Commit { file, message, .. }) => return commit(&b, id, file, message).await,
+        Some(ReviewCmd::Push { .. }) => return push(&b, PushParams { session_id: SessionId(id), ..Default::default() }).await,
+        Some(ReviewCmd::Pr { title, text, base, draft, .. }) => {
+            let p = PushParams { session_id: SessionId(id), pull: true, base, title: title.unwrap_or_default(), text: text.unwrap_or_default(), draft, ..Default::default() };
+            return push(&b, p).await;
+        }
+        Some(ReviewCmd::Checks { opts, .. }) => return checks(&b, id, opts.json).await,
         _ => {
             let r: ReviewResult = serde_json::from_value(call("review/get", json!({"session_id": id, "files": a.file})).await?)?;
             if r.files.is_empty() {
@@ -203,11 +261,120 @@ async fn commit(b: &Backend, id: String, files: Vec<String>, message: Option<Str
     if let Some(c) = &done.careful {
         println!("{}", reveal(c));
     }
+    if done.can_push {
+        println!("Push it with: stewpot review push{}", if done.can_pull { ", or open a pull request with: stewpot review pr" } else { "" });
+    }
     if !done.commands.is_empty() {
-        println!("Stewpot does not push. To do it yourself, with your own sign-in and hooks, to {}:", reveal(done.to.as_deref().unwrap_or("origin")));
+        println!("To push it yourself, with your own sign-in and hooks, to {}:", reveal(done.to.as_deref().unwrap_or("origin")));
         done.commands.iter().for_each(|c| println!("  {}", reveal(c)));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Show what would go where, and do it after a yes.
+async fn push(b: &Backend, mut p: PushParams) -> Result<ExitCode> {
+    let Backend::Local(engine, client) = b else { bail!("{NOT_HERE}") };
+    let look = |p: &PushParams| {
+        let (e, c, q) = (engine.clone(), client.clone(), p.clone());
+        async move { tokio::task::spawn_blocking(move || e.push_preview(&c, &q)).await?.map_err(|e| anyhow!("{}", e.message)) }
+    };
+    eprintln!("Asking the server…");
+    let mut seen = look(&p).await?;
+    let new = if seen.new { ", which is new there" } else { "" };
+    println!("To {} on {} ({})", reveal(&seen.repository), reveal(&seen.server), reveal(&seen.address));
+    println!("Branch {}{new}", reveal(&seen.branch));
+    match seen.commits.len() {
+        0 => println!("Its commits are all there already."),
+        n => println!("{n} {} that it does not have:", if n == 1 { "commit" } else { "commits" }),
+    }
+    seen.commits.iter().for_each(|c| println!("  {}  {}  by {}", c.commit.get(..10).unwrap_or(&c.commit), reveal(&c.subject), reveal(&c.author)));
+    println!("With your own sign-in, by {}. Hooks do not run, and nothing is forced.", reveal(&seen.programs.join(" and ")));
+    if p.pull {
+        let n = seen.in_pull;
+        println!("Then a pull request {} for {}, with {n} {}.", if p.draft { "as a draft" } else { "that is ready for review" }, reveal(&seen.base), if n == 1 { "commit" } else { "commits" });
+        if p.title.trim().is_empty() {
+            p.title = ask(&format!("Title [{}]:", reveal(&seen.title)))?;
+        }
+        if p.title.is_empty() {
+            p.title = seen.title.clone();
+        }
+        if p.text.trim().is_empty() {
+            p.text = seen.text.clone();
+        }
+        println!("Title: {}\nText:", reveal(&p.title));
+        reveal(&p.text).lines().for_each(|l| println!("  {l}"));
+        // What title and text hold was not looked at before.
+        let again = look(&p).await?;
+        if again.state != seen.state {
+            bail!("something changed since this was shown; look at it again");
+        }
+        seen = again;
+    }
+    seen.warnings.iter().for_each(|w| println!("Warning: {}", reveal(w)));
+    let what = if p.pull { "Push and open it" } else { "Push" };
+    let question = if seen.warnings.is_empty() { format!("{what}? [y/N]") } else { format!("{what} all the same? [y/N]") };
+    if !matches!(ask(&question)?.as_str(), "y" | "Y" | "yes") {
+        println!("Nothing was pushed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    (p.state, p.confirmed) = (seen.state, true);
+    let (e, c) = (engine.clone(), client.clone());
+    let done = tokio::task::spawn_blocking(move || e.push(&c, &p)).await?.map_err(|e| anyhow!("{}", e.message))?;
+    if done.commits > 0 {
+        println!("pushed {} to {} on {}", done.commit, reveal(&done.branch), reveal(&done.to));
+    }
+    if let Some(o) = &done.pull {
+        println!("opened pull request {}: {}", o.number, reveal(o.link.as_deref().unwrap_or(&o.title)));
+        println!("See its checks with: stewpot review checks");
+    } else if let Some(l) = &done.link {
+        println!("The server says: {}", reveal(l));
+    }
+    if let Some(p) = &done.problem {
+        eprintln!("{}", reveal(p));
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn checks(b: &Backend, id: String, json: bool) -> Result<ExitCode> {
+    let Backend::Local(engine, client) = b else { bail!("{NOT_HERE}") };
+    let (e, c, s) = (engine.clone(), client.clone(), SessionId(id));
+    let seen = tokio::task::spawn_blocking(move || e.pull_checks(&c, &s)).await?.map_err(|e| anyhow!("{}", e.message))?;
+    match json {
+        true => println!("{}", serde_json::to_string(&seen)?),
+        false => print!("{}", state(&seen)),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A pull request and its checks as lines.
+fn state(s: &PullState) -> String {
+    let link = |l: &Option<String>| l.as_ref().map(|l| format!("  {}", reveal(l))).unwrap_or_default();
+    let Some(p) = &s.pull else { return format!("There is no pull request for {} on {}/{}.\n", reveal(&s.branch), reveal(&s.server), reveal(&s.repository)) };
+    let mut out = format!("{} {} ({}), {} into {}{}\n", p.number, reveal(&p.title), reveal(&p.state), reveal(&p.branch), reveal(&p.base), link(&p.link));
+    if s.other {
+        out += "The branch here has another commit than the pull request.\n";
+    }
+    if s.checks.is_empty() {
+        out += "It has no checks yet.\n";
+    }
+    for c in &s.checks {
+        let word = match c.state {
+            CheckState::Failed => "failed",
+            CheckState::Running => "running",
+            CheckState::Cancelled => "cancelled",
+            CheckState::Passed => "passed",
+            CheckState::Skipped => "skipped",
+        };
+        out += &format!("  {word:<9}  {}{}\n", reveal(&c.name), link(&c.link));
+    }
+    if s.more {
+        out += "There are more checks than these.\n";
+    }
+    if s.checks.iter().any(|c| c.state == CheckState::Failed) {
+        out += "Give the agent those that failed with: stewpot review checks --send \"Please fix these\"\n";
+    }
+    out
 }
 
 fn show(c: &ReviewComment) {

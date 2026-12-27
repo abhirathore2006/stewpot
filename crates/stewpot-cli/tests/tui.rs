@@ -50,6 +50,11 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
     if p.join("home").is_dir() {
         cmd.env("HOME", p.join("home")).env("GIT_CONFIG_NOSYSTEM", "1");
     }
+    // Stand-ins come first.
+    if p.join("bin").is_dir() {
+        let usual = std::env::var_os("PATH").unwrap();
+        cmd.env("PATH", std::env::join_paths([p.join("bin")].into_iter().chain(std::env::split_paths(&usual))).unwrap());
+    }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         cmd.pre_exec(|| {
@@ -882,4 +887,59 @@ fn copies_are_brought_back_and_deleted_in_the_interface() {
     t.wait("Nothing was changed.");
     t.press("/quit\r");
     assert_eq!(t.exit(), 0);
+}
+
+/// A push from the command line (REV-11): it shows where to and what, and asks. The server is a folder
+/// behind a stand-in `ssh`, and GitHub a stand-in `gh`.
+#[test]
+fn a_push_is_shown_and_asks_a_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = std::fs::canonicalize(dir.path()).unwrap();
+    for d in ["ws", "home", "bin", "data"] {
+        std::fs::create_dir_all(p.join(d)).unwrap();
+    }
+    std::fs::write(p.join("home/.gitconfig"), "[user]\n\tname = Ada\n\temail = ada@example.org\n").unwrap();
+    let script = |name: &str, text: String| {
+        std::fs::write(p.join("bin").join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(p.join("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script("ssh", format!("for a in \"$@\"; do last=$a; done; w=${{last%% *}}; exec git \"${{w#git-}}\" '{}'", p.join("b.git").display()));
+    let opened = r#"{"number": 7, "title": "Two", "state": "open", "html_url": "https://github.invalid/a/b/pull/7", "head": {"ref": "work", "sha": "0000000000000000000000000000000000000000", "repo": {"full_name": "a/b"}}, "base": {"ref": "main"}}"#;
+    script("gh", format!("case \"$*\" in *POST*) cat > \"$HOME/body\"; echo '{opened}';; *) echo '[]';; esac"));
+    let sh = |text: &str| {
+        let o = Command::new("sh").args(["-ec", text]).current_dir(p.join("ws")).env("HOME", p.join("home")).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(o.status.success(), "{text}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    sh("git init -q -b main; echo 1 > a; git add a; git commit -qm one; git clone -q --bare . ../b.git; git remote add origin git@github.invalid:a/b.git; git checkout -q -b work; echo 2 > a; git commit -qam Two");
+    let on = || sh("git -C ../b.git for-each-ref --format='%(refname:short) %(subject)'");
+    let mut t = start_in(dir, json!({"steps": [{"text": "hello"}]}), &["run", "--plain", "hello"]);
+    assert_eq!(t.exit(), 0, "{}", t.text());
+
+    // Without a person at a terminal it does not even ask the server.
+    for args in [&["review", "push"][..], &["review", "pr"], &["review", "checks"]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_stewpot")).arg("--data-dir").arg(p.join("data")).args(args).current_dir(p.join("ws")).env("HOME", p.join("home")).env("PATH", p.join("bin")).stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("at a terminal"), "{o:?}");
+    }
+    let mut again = |args: &[&str], keys: &[(&str, &str)]| {
+        let dir = std::mem::replace(&mut t.dir, tempfile::tempdir().unwrap());
+        t = start_in(dir, json!({"steps": []}), args);
+        for (want, keys) in keys {
+            t.wait(want);
+            t.press(keys);
+        }
+        assert_eq!(t.exit(), 0, "{}", t.text());
+        t.text()
+    };
+    let said = again(&["review", "push"], &[("Push? [y/N]", "\r")]);
+    assert!(said.contains("To a/b on github.invalid (git@github.invalid:a/b.git)") && said.contains("Branch work, which is new there") && said.contains("Two  by Ada <ada@example.org>") && said.contains("Nothing was pushed"), "{said}");
+    assert_eq!(on(), "main one\n");
+    let said = again(&["review", "pr", "--draft"], &[("Title [Two]:", "Mine\r"), ("Push and open it? [y/N]", "y\r")]);
+    assert!(said.contains("opened pull request 7: https://github.invalid/a/b/pull/7"), "{said}");
+    assert_eq!(on(), "main one\nwork Two\n");
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(p.join("home/body")).unwrap()).unwrap();
+    assert!(body["title"] == "Mine" && body["draft"] == true, "{body}");
+    let said = again(&["review", "checks"], &[]);
+    assert!(said.contains("There is no pull request for work on github.invalid/a/b"), "{said}");
 }
