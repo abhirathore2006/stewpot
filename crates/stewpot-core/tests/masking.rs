@@ -452,7 +452,7 @@ async fn a_text_can_be_tried_without_a_session() {
 async fn a_change_that_is_shown_before_it_is_made_keeps_values_hidden() {
     let mut h = harness(ALL);
     let t = token();
-    let key = format!("-----BEGIN {0} KEY-----\n{1}\n{1}\n-----END {0} KEY-----", "PRIVATE", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7".repeat(1));
+    let key = format!("-----BEGIN {0} KEY-----\n{1}\n{1}\n-----END {0} KEY-----", "PRIVATE", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7");
     std::fs::write(h.ws("c.txt"), format!("{key}\nport = 1\ntoken = \"{t}\"\nmail = \"{MAIL}\"\n")).unwrap();
     let id = h.open(json!({"allow": []})).await.unwrap();
     let new = format!("port = 2\nother = \"{t}\"");
