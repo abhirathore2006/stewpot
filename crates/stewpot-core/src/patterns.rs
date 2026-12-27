@@ -45,7 +45,9 @@ impl Tool for TeamTool {
                           give combine to have one more subagent merge them. pipeline: run tasks in order, each given the result of \
                           the one before; stops when one fails. review: one subagent does the single task, a second one that cannot \
                           change anything checks it against criteria, and the work is sent back until approved or out of rounds. \
-                          Tasks must be complete in themselves. Do not let tasks that run at the same time change the same files."
+                          Tasks must be complete in themselves. Tasks that run at the same time and change files need own_copy: true: \
+                          each task of fan_out then works in its own copy of the project, and the steps of the others share one; you \
+                          bring the changes back with core.copy."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -56,7 +58,8 @@ impl Tool for TeamTool {
                     "combine": {"type": "string", "description": "fan_out: how to merge the results"},
                     "criteria": {"type": "string", "description": "review: what the result must meet"},
                     "reviewer": {"type": "string", "description": "review: name of a configured subagent to check. Leave out for a general one"},
-                    "rounds": {"type": "integer", "minimum": 1, "maximum": MAX_ROUNDS, "description": "review: most attempts (default 2)"}
+                    "rounds": {"type": "integer", "minimum": 1, "maximum": MAX_ROUNDS, "description": "review: most attempts (default 2)"},
+                    "own_copy": {"type": "boolean", "description": "Work in own copies of the project instead of your folder"}
                 },
                 "required": ["pattern", "tasks"],
                 "additionalProperties": false
@@ -97,21 +100,24 @@ impl Tool for TeamTool {
                 return Ok(ToolResult::error(format!("Nothing was started: no subagent named {name} is configured. Leave the name out to use a general one.")));
             }
         }
+        // The steps of a pipeline go on with the files of the one before, and a reviewer has to see them.
+        let own = crate::subagent::wants_copy(&h.session, &input);
+        let shared = (own && text(&input, "pattern") != Some("fan_out")).then(|| crate::subagent::new_copy(&h.rt, &h.session));
         let work = |task: String, agent: Option<&str>, look_only: bool| {
-            let mut i = json!({"task": task});
+            let mut i = json!({"task": task, "own_copy": own && !look_only});
             if let Some(a) = agent {
                 i["agent"] = a.into();
             }
             if look_only {
                 i["mode"] = "plan".into();
             }
-            let (h, cancel) = (h.clone(), ctx.cancel.child_token());
-            async move { run_to_end(&h, &i, cancel).await }
+            let (h, shared, cancel) = (h.clone(), shared.clone(), ctx.cancel.child_token());
+            async move { run_to_end(&h, &i, shared, cancel).await }
         };
         let agent = text(&input, "agent");
         let tasks = tasks(&input);
         let mark = |ok: bool| if ok { "done" } else { "FAILED" };
-        match text(&input, "pattern").unwrap_or_default() {
+        let done: Result<ToolResult, ToolError> = async { match text(&input, "pattern").unwrap_or_default() {
             "fan_out" => {
                 let results = join_all(tasks.iter().map(|t| work(t.to_string(), agent, false))).await;
                 let failed = results.iter().filter(|(ok, _)| !ok).count();
@@ -168,6 +174,12 @@ impl Tool for TeamTool {
                 }
                 Ok(ToolResult::error(format!("Not approved after {rounds} rounds. Last review:\n{verdict}\n\nLast result:\n{result}")))
             }
+        }}
+        .await;
+        let mut done = done?;
+        if let Some(place) = &shared {
+            done.output.push_str(&format!("\n\n{}", crate::copies::report(&h.rt, place).await));
         }
+        Ok(done)
     }
 }

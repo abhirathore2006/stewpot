@@ -60,6 +60,25 @@ fn temporary() -> String {
     format!(".stewpot-{}.tmp", uuid::Uuid::now_v7().simple())
 }
 
+/// A file that was copied: its SHA-256, what it looks like now, and whether the disk shares it with
+/// the first one.
+pub(crate) struct Copied {
+    pub hash: String,
+    pub meta: Meta,
+    pub shares: bool,
+}
+
+fn not_a_file() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "it is not a file")
+}
+
+fn hash_of(f: &mut std::fs::File) -> io::Result<String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    io::copy(f, &mut h)?;
+    Ok(hex::encode(h.finalize()))
+}
+
 pub(crate) use imp::Root;
 
 #[cfg(unix)]
@@ -202,6 +221,73 @@ mod imp {
             done
         }
 
+        /// Open a file, which must be one.
+        fn file(&self, rel: &str) -> io::Result<(std::fs::File, Meta)> {
+            let (dirs, name) = split(rel)?;
+            // Without NONBLOCK a pipe put in its place would block for ever.
+            let fd = fs::openat(self.dir(&dirs)?, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
+            let m = meta(&fs::fstat(&fd)?);
+            if m.kind != Kind::File {
+                return Err(not_a_file());
+            }
+            Ok((fd.into(), m))
+        }
+
+        /// The SHA-256 of a file of any size, and what it looked like while nothing changed it.
+        /// `None` when it kept changing.
+        pub fn hash(&self, rel: &str) -> io::Result<Option<(String, Meta)>> {
+            for _ in 0..3 {
+                let (mut f, first) = self.file(rel)?;
+                settle(first.sig.2);
+                let before = meta(&fs::fstat(&f)?);
+                let hash = hash_of(&mut f)?;
+                if meta(&fs::fstat(&f)?) == before {
+                    return Ok(Some((hash, before)));
+                }
+            }
+            Ok(None)
+        }
+
+        /// Put a copy of a file in another folder at a path, whole, in place of a file or link that
+        /// is there. The two share the disk space where the file system can do that. With `expect`,
+        /// only content with that hash is put there, as a change of now.
+        pub fn copy_from(&self, rel: &str, from: &Root, source: &str, expect: Option<&str>) -> io::Result<Copied> {
+            let (mut src, was) = from.file(source)?;
+            let (dirs, name) = split(rel)?;
+            let dir = self.dir(&dirs)?;
+            let tmp = temporary();
+            let mut done = None;
+            let made = (|| {
+                let (mut f, shares) = match share(&src, &dir, &tmp)? {
+                    Some(f) => (f, true),
+                    None => {
+                        let how = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                        let mut f = std::fs::File::from(fs::openat(&dir, tmp.as_str(), how, Mode::RUSR | Mode::WUSR)?);
+                        let shares = share_into(&f, &src);
+                        if !shares {
+                            io::copy(&mut src, &mut f)?;
+                            io::Seek::rewind(&mut f)?;
+                        }
+                        (f, shares)
+                    }
+                };
+                let hash = hash_of(&mut f)?;
+                if let Some(e) = expect {
+                    if e != hash {
+                        return Err(io::Error::other("it changed a moment ago"));
+                    }
+                    // Tools such as make go by the time.
+                    f.set_modified(std::time::SystemTime::now())?;
+                }
+                fs::fchmod(&f, Mode::from_raw_mode((was.mode & 0o777) as _))?;
+                fs::renameat(&dir, tmp.as_str(), &dir, name)?;
+                done = Some(Copied { hash, meta: meta(&fs::fstat(&f)?), shares });
+                Ok(())
+            })();
+            self.or_clean(&dir, &tmp, made)?;
+            done.ok_or_else(not_a_file)
+        }
+
         /// Remove a file or link.
         pub fn remove(&self, rel: &str) -> io::Result<()> {
             let (dirs, name) = split(rel)?;
@@ -218,6 +304,30 @@ mod imp {
             let (dirs, name) = split(rel)?;
             Ok(fs::unlinkat(self.dir(&dirs)?, name, AtFlags::REMOVEDIR)?)
         }
+    }
+
+    /// A new file `tmp` that shares the content of `src`, if this disk can do that.
+    #[cfg(target_vendor = "apple")]
+    fn share(src: &std::fs::File, dir: &OwnedFd, tmp: &str) -> io::Result<Option<std::fs::File>> {
+        if fs::fclonefileat(src, dir, tmp, fs::CloneFlags::NOFOLLOW | fs::CloneFlags::NOOWNERCOPY).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(fs::openat(dir, tmp, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?.into()))
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn share(_: &std::fs::File, _: &OwnedFd, _: &str) -> io::Result<Option<std::fs::File>> {
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn share_into(f: &std::fs::File, src: &std::fs::File) -> bool {
+        fs::ioctl_ficlone(f, src).is_ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn share_into(_: &std::fs::File, _: &std::fs::File) -> bool {
+        false
     }
 
     /// Bytes free on the disk that holds `path`.
@@ -304,6 +414,46 @@ mod imp {
                 }
             }
             Ok(None)
+        }
+
+        pub fn hash(&self, rel: &str) -> io::Result<Option<(String, Meta)>> {
+            let p = self.at(rel)?;
+            for _ in 0..3 {
+                settle(meta(&std::fs::symlink_metadata(&p)?).sig.1);
+                let before = meta(&std::fs::symlink_metadata(&p)?);
+                if before.kind != Kind::File {
+                    return Err(not_a_file());
+                }
+                let hash = hash_of(&mut std::fs::File::open(&p)?)?;
+                if meta(&std::fs::symlink_metadata(&p)?) == before {
+                    return Ok(Some((hash, before)));
+                }
+            }
+            Ok(None)
+        }
+
+        pub fn copy_from(&self, rel: &str, from: &Root, source: &str, expect: Option<&str>) -> io::Result<Copied> {
+            let (src, p) = (from.at(source)?, self.at(rel)?);
+            if meta(&std::fs::symlink_metadata(&src)?).kind != Kind::File {
+                return Err(not_a_file());
+            }
+            let tmp = p.with_file_name(temporary());
+            let done = (|| {
+                std::fs::copy(&src, &tmp)?;
+                let hash = hash_of(&mut std::fs::File::open(&tmp)?)?;
+                if let Some(e) = expect {
+                    if e != hash {
+                        return Err(io::Error::other("it changed a moment ago"));
+                    }
+                    std::fs::File::options().write(true).open(&tmp)?.set_modified(std::time::SystemTime::now())?;
+                }
+                std::fs::rename(&tmp, &p)?;
+                Ok(Copied { hash, meta: meta(&std::fs::symlink_metadata(&p)?), shares: false })
+            })();
+            if done.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            done
         }
 
         pub fn link(&self, rel: &str) -> io::Result<Option<String>> {

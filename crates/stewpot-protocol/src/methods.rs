@@ -83,6 +83,7 @@ pub const KEYED: &[&str] = &[
     "session/fork", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
+    "copy/apply", "copy/discard",
 ];
 
 /// Look up a method by name.
@@ -309,6 +310,10 @@ pub struct SessionCreateParams {
     /// Acknowledge that no sandbox backend is available (SBX-7).
     #[serde(default)]
     pub acknowledge_no_sandbox: bool,
+    /// Work in an own copy of the workspace, which `copy/apply` brings back. Without it the
+    /// configuration decides, and by default the session works in the workspace itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_copy: Option<bool>,
     /// Idempotency key (PROTO-12): creating again with the same key returns the first session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
@@ -411,6 +416,10 @@ pub struct SessionForkParams {
     /// is left as it is.
     #[serde(default)]
     pub salvage: bool,
+    /// Give the fork an own copy of the folder the session works in. Without it both work in the
+    /// same one.
+    #[serde(default)]
+    pub own_copy: bool,
 }
 
 /// `session/list` parameters (SID-12).
@@ -504,6 +513,128 @@ pub enum RewindAction {
     Replace,
     /// Was not there, and goes away.
     Remove,
+}
+
+// ------------------------------------------------------------------ copies
+
+/// `copy/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyListParams {
+    /// Only copies of this folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// An own copy of a workspace, in which a session or subagent works.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyInfo {
+    /// Copy ID.
+    pub copy_id: String,
+    /// The folder of the copy.
+    pub path: String,
+    /// The folder it is a copy of, to which its changes go. For a subagent of a session that works
+    /// in a copy, that copy.
+    pub source: String,
+    /// The session it was made for.
+    pub session_id: SessionId,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+    /// Files that differ and are not in the source.
+    pub changed: u64,
+    /// Discarding it would lose something: such files, commits, or parts nobody can look into.
+    pub unmerged: bool,
+    /// Commits were made in it. They are not brought back, only files are.
+    pub commits: bool,
+    /// Why nobody can tell what changed, if so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `copy/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyListResult {
+    /// Copies, oldest first.
+    pub copies: Vec<CopyInfo>,
+}
+
+/// `copy/diff` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyDiffParams {
+    /// Copy ID.
+    pub copy_id: String,
+    /// Only these files. Empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// One file that differs between a copy and its source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyChange {
+    /// The file, relative to the folder.
+    pub path: String,
+    /// What happens to it in the source when it is brought back.
+    pub action: RewindAction,
+    /// Why it is left as it is, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
+    /// From the source as it is now to the copy, as a unified diff; or what kind of change it is,
+    /// when there is no text to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+/// `copy/diff` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyDiffResult {
+    /// The copy.
+    pub copy: CopyInfo,
+    /// Files that differ.
+    pub changes: Vec<CopyChange>,
+    /// What is not covered: it is not in the copy, or is not brought back.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+}
+
+/// `copy/apply` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyApplyParams {
+    /// Copy ID.
+    pub copy_id: String,
+    /// Only these files. Empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Files to replace although they were changed in the source since the copy was made. Each has
+    /// to be named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwrite: Vec<String>,
+    /// Only say what would happen.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+/// `copy/apply` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyApplyResult {
+    /// Files brought back. Empty for a preview.
+    pub files: Vec<String>,
+    /// What was done with each file, or would be.
+    pub changes: Vec<CopyChange>,
+    /// What is not covered.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// Folder with the files of the source as they were before, when any was replaced or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
+}
+
+/// `copy/discard` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyDiscardParams {
+    /// Copy ID.
+    pub copy_id: String,
+    /// Also when it holds work that was not brought back, which is then gone.
+    #[serde(default)]
+    pub unmerged: bool,
 }
 
 // ------------------------------------------------------------------ turns
@@ -1682,6 +1813,10 @@ methods! {
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
+    CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
+    CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
+    CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;
+    CopyDiscard = "copy/discard", Some(Scope::ManageConfig), CopyDiscardParams => Empty;
     TurnSend = "turn/send", Some(Scope::SendTurns), TurnSendParams => TurnSendResult;
     TurnInterrupt = "turn/interrupt", Some(Scope::SendTurns), SessionRef => Empty;
     TurnSteer = "turn/steer", Some(Scope::SendTurns), TurnSteerParams => Empty;

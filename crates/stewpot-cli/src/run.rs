@@ -86,6 +86,10 @@ pub struct RunArgs {
     /// Workspace folder (default: the current directory).
     #[arg(long, short = 'C')]
     pub workspace: Option<PathBuf>,
+    /// Work in an own copy of the workspace, which stays as it is until you bring the changes back
+    /// with `stewpot copies apply` (default: from config, or no).
+    #[arg(long)]
+    pub own_copy: bool,
     /// A name to resume the session by later.
     #[arg(long)]
     pub name: Option<String>,
@@ -779,6 +783,22 @@ async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, o
     Ok(code)
 }
 
+/// The copy a session works in, to be named when it ends.
+struct Told(Option<String>);
+
+impl Told {
+    fn new(info: &Value) -> Self {
+        Told(info["copy"]["copy_id"].as_str().map(crate::copies::hint))
+    }
+
+    fn after(self, done: Result<ExitCode>) -> Result<ExitCode> {
+        if let Some(t) = self.0 {
+            eprintln!("{t}");
+        }
+        done
+    }
+}
+
 /// `stewpot run`.
 pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let (backend, rx) = Backend::open(common, a.opts.patience()).await?;
@@ -814,6 +834,9 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     if let Some(n) = &a.name {
         p["name"] = json!(n);
     }
+    if a.own_copy {
+        p["own_copy"] = json!(true);
+    }
     let term = Term::new();
     let info = backend.call("session/create", p).await.map_err(|e| {
         if let Some(r) = backend.remote() {
@@ -827,8 +850,9 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         }
     })?;
     let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
+    let copy = Told::new(&info);
     if a.opts.full() {
-        return full(backend, rx, info, prompt, a.opts, false).await;
+        return copy.after(full(backend, rx, info, prompt, a.opts, false).await);
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     let mut c = Client { backend, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
@@ -837,7 +861,7 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     if !a.opts.json {
         drain_startup(&mut c).await;
     }
-    drive(c, prompt, None, a.opts).await
+    copy.after(drive(c, prompt, None, a.opts).await)
 }
 
 /// The full interface: for one turn when there is a prompt, else until the user leaves.
@@ -911,8 +935,9 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
             if e.to_string().contains("event log corrupt") { anyhow!("{e}\nContinue from the part before the damage with: stewpot resume {id} --salvage") } else { e }
         })?
     };
+    let copy = Told::new(&info);
     if opts.full() {
-        return full(backend, rx, info, prompt, opts, true).await;
+        return copy.after(full(backend, rx, info, prompt, opts, true).await);
     }
     let id = info["session_id"].as_str().unwrap_or_default().to_string();
     let log = call("events/read", json!({"session_id": id})).await?;
@@ -930,7 +955,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
     let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
-    drive(c, prompt, running.map(|r| r.0), opts).await
+    copy.after(drive(c, prompt, running.map(|r| r.0), opts).await)
 }
 
 /// `stewpot explain`.

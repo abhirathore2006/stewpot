@@ -12,6 +12,7 @@ mod mcp;
 mod memory;
 mod notices;
 mod remote;
+mod copies;
 mod rewind;
 mod run;
 mod schedules;
@@ -50,6 +51,9 @@ pub struct Common {
     /// Scratchpad root (default: from config, or the user data folder).
     #[arg(long, global = true, env = "STEWPOT_SCRATCH_DIR")]
     pub scratch_dir: Option<PathBuf>,
+    /// Folder for own copies of projects (default: from config, or the user data folder).
+    #[arg(long, global = true, env = "STEWPOT_COPIES_DIR")]
+    pub copies_dir: Option<PathBuf>,
     /// Replace the model with a scripted fake (testing).
     #[arg(long, global = true, value_name = "SCRIPT.json")]
     pub fake_model: Option<PathBuf>,
@@ -243,6 +247,11 @@ enum Cmd {
     /// A file that someone else changed after the agent did is left as it is. The conversation goes
     /// on in a new session; the old one stays, and so does a way to undo the rewind.
     Rewind(rewind::RewindArgs),
+    /// See, bring back or delete what was done in own copies of a project (`run --own-copy`).
+    Copies {
+        #[command(subcommand)]
+        cmd: Option<copies::CopiesCmd>,
+    },
     /// Print a session's events as NDJSON.
     Events {
         /// Session ID.
@@ -579,7 +588,7 @@ fn start() -> std::process::ExitCode {
 async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -640,6 +649,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
+        Cmd::Copies { cmd } => copies::copies(&common, cmd).await,
         Cmd::Events { session, from } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let r = backend
@@ -1227,6 +1237,7 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
         Some(s) => println!("sessions   {} (`stewpot storage show` says whether it answers)", s.place()),
     }
     println!("scratch    {}", cfg.scratch_dir.display());
+    println!("copies     {}", cfg.copies_dir.display());
     println!("memory     {}", cfg.memory_root().display());
     println!();
     println!("{}", stewpot_sandbox::availability_report());

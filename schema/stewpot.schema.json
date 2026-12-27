@@ -1292,6 +1292,280 @@
         }
       ]
     },
+    "CopyApplyParams": {
+      "description": "`copy/apply` parameters.",
+      "properties": {
+        "copy_id": {
+          "description": "Copy ID.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Only these files. Empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "overwrite": {
+          "description": "Files to replace although they were changed in the source since the copy was made. Each has\nto be named.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "default": false,
+          "description": "Only say what would happen.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "copy_id"
+      ],
+      "type": "object"
+    },
+    "CopyApplyResult": {
+      "description": "`copy/apply` result.",
+      "properties": {
+        "changes": {
+          "description": "What was done with each file, or would be.",
+          "items": {
+            "$ref": "#/$defs/CopyChange"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Files brought back. Empty for a preview.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "left_out": {
+          "default": [],
+          "description": "What is not covered.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "replaced": {
+          "description": "Folder with the files of the source as they were before, when any was replaced or removed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "files",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "CopyChange": {
+      "description": "One file that differs between a copy and its source.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RewindAction",
+          "description": "What happens to it in the source when it is brought back."
+        },
+        "conflict": {
+          "description": "Why it is left as it is, if it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diff": {
+          "description": "From the source as it is now to the copy, as a unified diff; or what kind of change it is,\nwhen there is no text to show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ],
+      "type": "object"
+    },
+    "CopyDiffParams": {
+      "description": "`copy/diff` parameters.",
+      "properties": {
+        "copy_id": {
+          "description": "Copy ID.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Only these files. Empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "copy_id"
+      ],
+      "type": "object"
+    },
+    "CopyDiffResult": {
+      "description": "`copy/diff` result.",
+      "properties": {
+        "changes": {
+          "description": "Files that differ.",
+          "items": {
+            "$ref": "#/$defs/CopyChange"
+          },
+          "type": "array"
+        },
+        "copy": {
+          "$ref": "#/$defs/CopyInfo",
+          "description": "The copy."
+        },
+        "left_out": {
+          "default": [],
+          "description": "What is not covered: it is not in the copy, or is not brought back.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "copy",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "CopyDiscardParams": {
+      "description": "`copy/discard` parameters.",
+      "properties": {
+        "copy_id": {
+          "description": "Copy ID.",
+          "type": "string"
+        },
+        "unmerged": {
+          "default": false,
+          "description": "Also when it holds work that was not brought back, which is then gone.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "copy_id"
+      ],
+      "type": "object"
+    },
+    "CopyInfo": {
+      "description": "An own copy of a workspace, in which a session or subagent works.",
+      "properties": {
+        "changed": {
+          "description": "Files that differ and are not in the source.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commits": {
+          "description": "Commits were made in it. They are not brought back, only files are.",
+          "type": "boolean"
+        },
+        "copy_id": {
+          "description": "Copy ID.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Creation time, RFC 3339.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder of the copy.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why nobody can tell what changed, if so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session it was made for."
+        },
+        "source": {
+          "description": "The folder it is a copy of, to which its changes go. For a subagent of a session that works\nin a copy, that copy.",
+          "type": "string"
+        },
+        "unmerged": {
+          "description": "Discarding it would lose something: such files, commits, or parts nobody can look into.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "copy_id",
+        "path",
+        "source",
+        "session_id",
+        "created_at",
+        "changed",
+        "unmerged",
+        "commits"
+      ],
+      "type": "object"
+    },
+    "CopyListParams": {
+      "description": "`copy/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only copies of this folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CopyListResult": {
+      "description": "`copy/list` result.",
+      "properties": {
+        "copies": {
+          "description": "Copies, oldest first.",
+          "items": {
+            "$ref": "#/$defs/CopyInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "copies"
+      ],
+      "type": "object"
+    },
+    "CopyRef": {
+      "description": "Names an own copy of a workspace.",
+      "properties": {
+        "copy_id": {
+          "description": "Copy ID.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "copy_id",
+        "path"
+      ],
+      "type": "object"
+    },
     "DailyBudget": {
       "description": "Limits per UTC day.",
       "properties": {
@@ -2524,6 +2798,97 @@
           "type": "object"
         },
         {
+          "description": "The session works in an own copy of its workspace (SUB-5).",
+          "properties": {
+            "copy_id": {
+              "description": "Copy ID.",
+              "type": "string"
+            },
+            "left_out": {
+              "description": "What is not in it.",
+              "items": {
+                "$ref": "#/$defs/LeftOut"
+              },
+              "type": "array"
+            },
+            "path": {
+              "description": "Its folder.",
+              "type": "string"
+            },
+            "source": {
+              "description": "The folder it is a copy of.",
+              "type": "string"
+            },
+            "type": {
+              "const": "copy.created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "copy_id",
+            "path",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes in a copy were brought back into its source.",
+          "properties": {
+            "conflicts": {
+              "description": "Files left as they are.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "copy_id": {
+              "description": "Copy ID.",
+              "type": "string"
+            },
+            "files": {
+              "description": "Files brought back.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "copy.applied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "copy_id",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A copy was discarded.",
+          "properties": {
+            "copy_id": {
+              "description": "Copy ID.",
+              "type": "string"
+            },
+            "type": {
+              "const": "copy.discarded",
+              "type": "string"
+            },
+            "unmerged": {
+              "description": "It held work that was not brought back.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "copy_id",
+            "unmerged"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A budget was reached (CTX-5).",
           "properties": {
             "budget": {
@@ -3359,7 +3724,7 @@
       "type": "object"
     },
     "LeftOut": {
-      "description": "Something a checkpoint or a rewind does not cover.",
+      "description": "Something a checkpoint, a rewind or a copy does not cover.",
       "properties": {
         "path": {
           "description": "The file or folder.",
@@ -4978,6 +5343,13 @@
             "null"
           ]
         },
+        "own_copy": {
+          "description": "Work in an own copy of the workspace, which `copy/apply` brings back. Without it the\nconfiguration decides, and by default the session works in the workspace itself.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "review_all": {
           "default": false,
           "description": "In auto mode, send every call to the reviewer, including read-only calls and calls an\nallow rule matches. Configuration can also turn this on; a session cannot turn that off.",
@@ -5036,6 +5408,11 @@
             "null"
           ]
         },
+        "own_copy": {
+          "default": false,
+          "description": "Give the fork an own copy of the folder the session works in. Without it both work in the\nsame one.",
+          "type": "boolean"
+        },
         "salvage": {
           "default": false,
           "description": "Fork a session whose log is damaged, from the events before the damage. The damaged log\nis left as it is.",
@@ -5064,6 +5441,17 @@
             "string",
             "null"
           ]
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CopyRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The own copy of the workspace it works in, if it has one."
         },
         "created_at": {
           "description": "Creation time, RFC 3339.",
@@ -6107,6 +6495,9 @@
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "copy.created",
+    "copy.applied",
+    "copy.discarded",
     "budget.exceeded",
     "task.updated",
     "message.received",
@@ -6510,6 +6901,46 @@
         "$ref": "#/$defs/ConfigGetResult"
       },
       "scope": "manage_config"
+    },
+    "copy/apply": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/CopyApplyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CopyApplyResult"
+      },
+      "scope": "answer_approvals"
+    },
+    "copy/diff": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/CopyDiffParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CopyDiffResult"
+      },
+      "scope": "read_events"
+    },
+    "copy/discard": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/CopyDiscardParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "copy/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/CopyListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CopyListResult"
+      },
+      "scope": "read_events"
     },
     "events/read": {
       "keyed": false,

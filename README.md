@@ -30,6 +30,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. |
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
+| `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
@@ -208,7 +209,8 @@ sign of life tells you. `stewpot agents pause boss --team` pauses an agent and e
 
 For work inside one session, the `core.team` tool runs subagents in three ready-made ways: `fan_out` (at the same time, with
 an optional merge), `pipeline` (each gets the result before it) and `review` (a second subagent that cannot change anything
-checks the work and sends it back). A session can start up to 16 subagents in total.
+checks the work and sends it back). A session can start up to 16 subagents in total. Subagents that change files at the same
+time can each work in their [own copy](docs/copies.md) of the project, and the agent brings back what it wants.
 
 ## Artifacts
 
@@ -388,6 +390,7 @@ scratchpad.
 | Sessions, schedules, timers, checkpoints | `~/.stewpot` | `sessions` |
 | Scratchpads | `~/.local/share/stewpot/scratch` | `scratch` |
 | Memory | `~/.stewpot/memory` | `memory` |
+| [Own copies](docs/copies.md) of projects | `~/.local/share/stewpot/copies` | `copies` |
 
 ```toml
 [storage]
@@ -397,7 +400,7 @@ scratch_retention_days = 7   # after a session is closed; default 14
 ```
 
 `sessions = "temporary"` keeps sessions in memory only: they cannot be resumed. `--data-dir` and
-`--scratch-dir` override the defaults for one command, and `stewpot doctor` shows what is in use.
+`--scratch-dir` (and `--copies-dir`) override the defaults for one command, and `stewpot doctor` shows what is in use.
 
 Sessions and the rest can also live in a **Postgres** database, and large things such as artifacts in an **S3-compatible**
 service. `stewpot storage move` takes everything there and back; [docs/storage.md](docs/storage.md) says how.
@@ -474,6 +477,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
+| `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |
 | `docs/cloud-capabilities.md` | Proposed cloud and always-on capabilities, with what exists today |
@@ -505,7 +509,7 @@ largest gaps in order. In short, not built yet:
 - **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
 - **Always-on:** notices while both the web app and the desktop app are closed (Web Push).
 - **SDKs:** hooks from your program, one test suite for all three, and published packages.
-- **Other:** releases, separate copies of a workspace for agents that work side by side,
+- **Other:** releases, screens for [own copies](docs/copies.md) in the web page and the desktop app,
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
 
 [docs/standards.md](docs/standards.md) lists the outside standards Stewpot follows, how far, and the tests that show it.

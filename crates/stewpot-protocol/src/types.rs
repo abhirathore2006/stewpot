@@ -210,6 +210,18 @@ pub struct SessionInfo {
     pub created_at: String,
     /// Sequence number of the latest durable event.
     pub last_seq: u64,
+    /// The own copy of the workspace it works in, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyRef>,
+}
+
+/// Names an own copy of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyRef {
+    /// Copy ID.
+    pub copy_id: String,
+    /// Its folder.
+    pub path: String,
 }
 
 /// A link to the session and event this one came from.
@@ -224,7 +236,7 @@ pub struct ParentRef {
     pub kind: ParentKind,
 }
 
-/// Something a checkpoint or a rewind does not cover.
+/// Something a checkpoint, a rewind or a copy does not cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LeftOut {
     /// The file or folder.

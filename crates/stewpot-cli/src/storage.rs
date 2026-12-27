@@ -91,6 +91,7 @@ fn show(common: &Common) -> Result<ExitCode> {
     println!("sessions, records and artifacts: {}", clean(&store.place()));
     println!("memory:        {}", cfg.memory_root().display());
     println!("scratchpads:   {}", cfg.scratch_dir.display());
+    println!("own copies:    {}", cfg.copies_dir.display());
     println!("settings and sign-ins: {}", cfg.data_dir.display());
     let start = std::time::Instant::now();
     // Asks for both: records are in one place, large things perhaps in another.

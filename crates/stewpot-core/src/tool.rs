@@ -167,14 +167,16 @@ impl ToolContext {
         list.iter().any(|x| x == &s || policy::is_under(x, &s))
     }
 
-    fn denied(&self, p: &Path) -> bool {
+    fn denied(&self, p: &Path, write: bool) -> bool {
         let s = to_policy_path(p);
-        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s))
+        // A closed path that is open again for reading, as the project is for a session in a copy.
+        let open = |d: &PathBuf| self.profile.exceptions.iter().any(|(e, w)| e == d && (*w || !write));
+        self.profile.deny_paths.iter().any(|d| policy::is_under(&to_policy_path(d), &s) && !open(d))
     }
 
     /// Check that `p` was approved for reading and is not on the deny list.
     pub fn check_read(&self, p: &Path) -> Result<(), ToolError> {
-        if self.denied(p) {
+        if self.denied(p, false) {
             return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
         }
         if Self::approved_contains(&self.approved.reads, p) || Self::approved_contains(&self.approved.writes, p) {
@@ -186,7 +188,7 @@ impl ToolContext {
 
     /// Check that `p` was approved for writing.
     pub fn check_write(&self, p: &Path) -> Result<(), ToolError> {
-        if self.denied(p) {
+        if self.denied(p, true) {
             return Err(ToolError::Denied(format!("{} is on the deny list", p.display())));
         }
         if Self::approved_contains(&self.approved.writes, p) {

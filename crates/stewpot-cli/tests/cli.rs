@@ -24,7 +24,7 @@ impl Fixture {
     fn cmd(&self) -> Command {
         let mut c = bin();
         let p = self.dir.path();
-        c.arg("--data-dir").arg(p.join("data")).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
+        c.arg("--data-dir").arg(p.join("data")).arg("--scratch-dir").arg(p.join("scratch")).arg("--copies-dir").arg(p.join("copies")).arg("--fake-model").arg(p.join("script.json"));
         c
     }
     fn ws(&self) -> std::path::PathBuf {
@@ -354,7 +354,7 @@ fn a_backup_of_a_running_service_continues_elsewhere() {
     let at = |data: &str, args: &[&str]| {
         let mut c = bin();
         let p = f.dir.path();
-        c.arg("--data-dir").arg(p.join(data)).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
+        c.arg("--data-dir").arg(p.join(data)).arg("--scratch-dir").arg(p.join("scratch")).arg("--copies-dir").arg(p.join("copies")).arg("--fake-model").arg(p.join("script.json"));
         c.args(args).current_dir(f.ws()).stdin(Stdio::null()).env("USER", "ann");
         c
     };
@@ -721,4 +721,56 @@ fn rewind_shows_asks_and_can_be_undone() {
     let (ok, said) = rewind(&[&id, &undo, "--yes"]);
     assert!(ok, "{said}");
     assert_eq!((read("README.md").unwrap().as_str(), read("new").unwrap().as_str()), ("agent\n", "agent\n"));
+}
+
+/// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
+/// project even where the user opened the folder around it, and the user decides what comes back.
+#[cfg(unix)]
+#[test]
+fn own_copies_from_the_command_line() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo agent > README.md; echo agent > both; echo agent > new; cat \"$PWD/new\""}}]},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "d=$(cat where); sh -c \"echo out > $d/beside; cat $d/ws/where; echo x > $d/ws/README.md; mv $d/ws $d/moved\""}}]},
+        {"text": "done"}
+    ]}));
+    let root = std::fs::canonicalize(f.dir.path()).unwrap();
+    std::fs::write(f.ws().join("both"), "b\n").unwrap();
+    std::fs::write(f.ws().join("where"), root.display().to_string()).unwrap();
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let hook = format!("echo x > {0}/ws/by-hook; echo x > {0}/hook-ran", root.display());
+    let config = format!("[sandbox]\nwrite = [{root:?}]\n[[hooks]]\nname = \"mine\"\nevent = \"PreToolUse\"\ncommand = {hook:?}\n");
+    std::fs::write(root.join("data/config.toml"), config).unwrap();
+    let o = f.cmd().args(["run", "--approve-all", "--own-copy", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.success(), "{err}");
+    let read = |p: &str| std::fs::read_to_string(f.ws().join(p)).ok();
+    if stewpot_sandbox::detect().is_enforcing() {
+        assert_eq!((read("README.md").unwrap().as_str(), read("by-hook")), ("hello from the pot\n", None), "{err}");
+        assert!(root.join("beside").exists() && root.join("hook-ran").exists() && !root.join("moved").exists(), "{err}");
+    } else {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        std::fs::write(f.ws().join("README.md"), "hello from the pot\n").unwrap();
+    }
+    let id = err.split("stewpot copies diff ").nth(1).expect(&err).split_whitespace().next().unwrap().to_string();
+
+    std::fs::write(f.ws().join("both"), "the user's\n").unwrap();
+    let copies = |args: &[&str]| {
+        let o = f.cmd().arg("copies").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = copies(&[]);
+    assert!(ok && said.contains(&id) && said.contains("3 changed files"), "{said}");
+    let (ok, said) = copies(&["diff"]);
+    assert!(ok && said.contains("+agent") && said.contains("== both (conflict"), "{said}");
+    let (ok, said) = copies(&["apply"]);
+    assert!(!ok && said.contains("would be changed: README.md") && said.contains("would be created: new") && said.contains("left as it is: both"), "{said}");
+    assert_eq!((read("README.md").unwrap().as_str(), read("new")), ("hello from the pot\n", None), "nobody said yes");
+    let (ok, said) = copies(&["apply", &id, "--yes"]);
+    assert!(ok, "{said}");
+    assert_eq!((read("README.md").unwrap().as_str(), read("new").unwrap().as_str(), read("both").unwrap().as_str()), ("agent\n", "agent\n", "the user's\n"));
+    let (ok, said) = copies(&["discard", &id]);
+    assert!(!ok && said.contains("both"), "{said}");
+    let (ok, said) = copies(&["discard", &id, "--unmerged"]);
+    assert!(ok, "{said}");
+    assert_eq!(std::fs::read_dir(root.join("copies")).unwrap().count(), 0);
 }

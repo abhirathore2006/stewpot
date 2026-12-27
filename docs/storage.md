@@ -12,7 +12,7 @@ An S3-compatible service works together with files or with Postgres, and holds o
 the rest.
 
 **Always files on this computer:** memory, which you can read and edit; `config.toml`, skills and plugins; scratchpads; and
-the copies of project files that checkpoints compare with ([rewind.md](rewind.md)); and
+the copies of project files that checkpoints compare with ([rewind.md](rewind.md)); own copies of projects that agents work in ([copies.md](copies.md)); and
 everything that lets someone in or act as you: access tokens, signed-in browsers, model keys, sign-ins, credentials and
 webhook secrets.
 

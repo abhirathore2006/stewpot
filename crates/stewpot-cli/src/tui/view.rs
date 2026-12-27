@@ -142,11 +142,21 @@ pub struct Info {
     pub session: String,
     pub name: Option<String>,
     pub model: String,
+    /// Where it works.
     pub workspace: String,
+    /// The project, when it works in a copy of that.
+    pub copy_of: Option<String>,
     pub sandbox: String,
     pub home: String,
     /// The Stewpot on another computer this is.
     pub remote: Option<String>,
+}
+
+impl Info {
+    /// The folder the user named.
+    pub fn project(&self) -> &str {
+        self.copy_of.as_deref().unwrap_or(&self.workspace)
+    }
 }
 
 pub struct App {
@@ -363,7 +373,10 @@ impl App {
         ];
         lines[0].extend(title);
         lines[1].push(plain(self.model_name().to_string()));
-        lines[2].push(plain(self.home_path(&clean(&self.info.workspace))));
+        lines[2].push(plain(self.home_path(&clean(self.info.project()))));
+        if self.info.copy_of.is_some() {
+            lines[2].push(dim(", in an own copy"));
+        }
         lines[3].push(if self.info.sandbox == "none" {
             colored("No sandbox: commands run with all your permissions", Color::Red)
         } else {
@@ -1400,7 +1413,7 @@ impl App {
         let cost = u.cost_usd.map_or(String::new(), |c| format!(", ${c:.4}"));
         [
             ("Session", format!("{}{}", self.info.session, self.info.name.as_ref().map_or(String::new(), |n| format!(" ({n})")))),
-            ("Folder", self.info.workspace.clone()),
+            ("Folder", self.info.copy_of.as_ref().map_or(self.info.workspace.clone(), |p| format!("{}, a copy of {p}", self.info.workspace))),
             ("Model", self.info.model.clone()),
             ("Mode", format!("{}: {}", mode_name(self.mode), mode_help(self.mode))),
             ("Sandbox", self.info.sandbox.clone()),

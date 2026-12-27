@@ -501,6 +501,119 @@ export type ContentBlock =
   | ContentBlockThinking
   | ContentBlockImage;
 
+/** `copy/apply` parameters. */
+export interface CopyApplyParams {
+  /** Copy ID. */
+  copy_id: string;
+  /** Only these files. Empty means all. */
+  files?: string[];
+  /**
+   * Files to replace although they were changed in the source since the copy was made. Each has
+   * to be named.
+   */
+  overwrite?: string[];
+  /** Only say what would happen. */
+  preview?: boolean;
+}
+
+/** `copy/apply` result. */
+export interface CopyApplyResult {
+  /** Files brought back. Empty for a preview. */
+  files: string[];
+  /** What was done with each file, or would be. */
+  changes: CopyChange[];
+  /** What is not covered. */
+  left_out?: LeftOut[];
+  /** Folder with the files of the source as they were before, when any was replaced or removed. */
+  replaced?: string | null;
+}
+
+/** One file that differs between a copy and its source. */
+export interface CopyChange {
+  /** The file, relative to the folder. */
+  path: string;
+  /** What happens to it in the source when it is brought back. */
+  action: RewindAction;
+  /** Why it is left as it is, if it is. */
+  conflict?: string | null;
+  /**
+   * From the source as it is now to the copy, as a unified diff; or what kind of change it is,
+   * when there is no text to show.
+   */
+  diff?: string | null;
+}
+
+/** `copy/diff` parameters. */
+export interface CopyDiffParams {
+  /** Copy ID. */
+  copy_id: string;
+  /** Only these files. Empty means all. */
+  files?: string[];
+}
+
+/** `copy/diff` result. */
+export interface CopyDiffResult {
+  /** The copy. */
+  copy: CopyInfo;
+  /** Files that differ. */
+  changes: CopyChange[];
+  /** What is not covered: it is not in the copy, or is not brought back. */
+  left_out?: LeftOut[];
+}
+
+/** `copy/discard` parameters. */
+export interface CopyDiscardParams {
+  /** Copy ID. */
+  copy_id: string;
+  /** Also when it holds work that was not brought back, which is then gone. */
+  unmerged?: boolean;
+}
+
+/** An own copy of a workspace, in which a session or subagent works. */
+export interface CopyInfo {
+  /** Copy ID. */
+  copy_id: string;
+  /** The folder of the copy. */
+  path: string;
+  /**
+   * The folder it is a copy of, to which its changes go. For a subagent of a session that works
+   * in a copy, that copy.
+   */
+  source: string;
+  /** The session it was made for. */
+  session_id: SessionId;
+  /** Creation time, RFC 3339. */
+  created_at: string;
+  /** Files that differ and are not in the source. */
+  changed: number;
+  /** Discarding it would lose something: such files, commits, or parts nobody can look into. */
+  unmerged: boolean;
+  /** Commits were made in it. They are not brought back, only files are. */
+  commits: boolean;
+  /** Why nobody can tell what changed, if so. */
+  problem?: string | null;
+}
+
+/** `copy/list` parameters. */
+export interface CopyListParams {
+  /** Only copies of this folder. */
+  workspace?: string | null;
+}
+
+/** `copy/list` result. */
+export interface CopyListResult {
+  /** Copies, oldest first. */
+  copies: CopyInfo[];
+}
+
+/** Names an own copy of a workspace. */
+export interface CopyRef {
+  /** Copy ID. */
+  copy_id: string;
+  /** Its folder. */
+  path: string;
+}
+
 /** Limits per UTC day. */
 export interface DailyBudget {
   /** Estimated cost in US dollars. An agent whose model has no known price stops at once. */
@@ -997,6 +1110,39 @@ export interface EventWorkspaceConflict extends EventBase {
   other?: SessionId | null;
 }
 
+/** The session works in an own copy of its workspace (SUB-5). */
+export interface EventCopyCreated extends EventBase {
+  type: "copy.created";
+  /** Copy ID. */
+  copy_id: string;
+  /** Its folder. */
+  path: string;
+  /** The folder it is a copy of. */
+  source: string;
+  /** What is not in it. */
+  left_out?: LeftOut[];
+}
+
+/** Changes in a copy were brought back into its source. */
+export interface EventCopyApplied extends EventBase {
+  type: "copy.applied";
+  /** Copy ID. */
+  copy_id: string;
+  /** Files brought back. */
+  files: string[];
+  /** Files left as they are. */
+  conflicts?: string[];
+}
+
+/** A copy was discarded. */
+export interface EventCopyDiscarded extends EventBase {
+  type: "copy.discarded";
+  /** Copy ID. */
+  copy_id: string;
+  /** It held work that was not brought back. */
+  unmerged: boolean;
+}
+
 /** A budget was reached (CTX-5). */
 export interface EventBudgetExceeded extends EventBase {
   type: "budget.exceeded";
@@ -1112,6 +1258,9 @@ export type Event =
   | EventCheckpointCreated
   | EventCheckpointRestored
   | EventWorkspaceConflict
+  | EventCopyCreated
+  | EventCopyApplied
+  | EventCopyDiscarded
   | EventBudgetExceeded
   | EventTaskUpdated
   | EventMessageReceived
@@ -1314,7 +1463,7 @@ export interface InitializeResult {
   keyed_methods?: string[];
 }
 
-/** Something a checkpoint or a rewind does not cover. */
+/** Something a checkpoint, a rewind or a copy does not cover. */
 export interface LeftOut {
   /** The file or folder. */
   path: string;
@@ -1913,6 +2062,11 @@ export interface SessionCreateParams {
   /** Human-readable name. */
   name?: string | null;
   /**
+   * Work in an own copy of the workspace, which `copy/apply` brings back. Without it the
+   * configuration decides, and by default the session works in the workspace itself.
+   */
+  own_copy?: boolean | null;
+  /**
    * In auto mode, send every call to the reviewer, including read-only calls and calls an
    * allow rule matches. Configuration can also turn this on; a session cannot turn that off.
    */
@@ -1936,6 +2090,11 @@ export interface SessionForkParams {
   session_id: SessionId;
   /** Fork after this event; defaults to the latest. */
   from_seq?: number | null;
+  /**
+   * Give the fork an own copy of the folder the session works in. Without it both work in the
+   * same one.
+   */
+  own_copy?: boolean;
   /**
    * Fork a session whose log is damaged, from the events before the damage. The damaged log
    * is left as it is.
@@ -1969,6 +2128,8 @@ export interface SessionInfo {
   last_seq: number;
   /** Agent this session belongs to, if any. */
   agent?: string | null;
+  /** The own copy of the workspace it works in, if it has one. */
+  copy?: CopyRef | null;
   /** Optional human-readable name (SID-12). */
   name?: string | null;
   /** Parent session, for forks and subagents (SID-6). */
@@ -2358,6 +2519,9 @@ export const EVENT_TYPES = [
   "checkpoint.created",
   "checkpoint.restored",
   "workspace.conflict",
+  "copy.created",
+  "copy.applied",
+  "copy.discarded",
   "budget.exceeded",
   "task.updated",
   "message.received",
@@ -2402,6 +2566,10 @@ export interface Methods {
   "board/remove": { params: BoardRef & IdempotencyKey; result: Empty };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
+  "copy/apply": { params: CopyApplyParams & IdempotencyKey; result: CopyApplyResult };
+  "copy/diff": { params: CopyDiffParams; result: CopyDiffResult };
+  "copy/discard": { params: CopyDiscardParams & IdempotencyKey; result: Empty };
+  "copy/list": { params: CopyListParams; result: CopyListResult };
   "events/read": { params: EventsReadParams; result: EventsReadResult };
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "flags/list": { params: Empty; result: FlagsListResult };
@@ -2478,6 +2646,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "board/remove": "send_turns",
   "config/explain": "manage_config",
   "config/get": "manage_config",
+  "copy/apply": "answer_approvals",
+  "copy/diff": "read_events",
+  "copy/discard": "manage_config",
+  "copy/list": "read_events",
   "events/read": "read_events",
   "events/subscribe": "read_events",
   "flags/list": "read_events",

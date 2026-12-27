@@ -36,18 +36,18 @@ const MAX_LOOK: Duration = Duration::from_secs(5);
 /// Threads that read the files of a folder nobody looked at before.
 const READERS: usize = 4;
 /// With less free space than this, no content is kept.
-const LOW_DISK: u64 = 1 << 30;
+pub(crate) const LOW_DISK: u64 = 1 << 30;
 /// A file that changed this shortly before it was read is read again the next time: a second
 /// change may have left the same time.
 const FRESH: i64 = 1_000_000_000;
 /// Folders that tools fill and can fill again.
-const MADE_BY_TOOLS: [&str; 16] = [
+pub(crate) const MADE_BY_TOOLS: [&str; 16] = [
     "node_modules", "bower_components", "__pycache__", ".venv", ".tox", ".nox", ".next", ".nuxt", ".gradle", ".terraform", ".mypy_cache",
     ".pytest_cache", ".ruff_cache", ".cache", "DerivedData", "Pods",
 ];
 /// Files that mark such a folder: the standard for caches, which Cargo's `target` has, and a
 /// Python environment.
-const MARKS: [&str; 2] = ["CACHEDIR.TAG", "pyvenv.cfg"];
+pub(crate) const MARKS: [&str; 2] = ["CACHEDIR.TAG", "pyvenv.cfg"];
 /// How long a folder nobody works in is remembered.
 const FORGET: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long content stays after no picture has it. Longer than any command runs.
@@ -256,7 +256,7 @@ pub(crate) struct Shared {
     last: Mutex<Option<(Arc<Picture>, String)>>,
 }
 
-fn private_dir(p: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(p: &Path) -> io::Result<()> {
     std::fs::create_dir_all(p)?;
     #[cfg(unix)]
     {
@@ -274,7 +274,7 @@ fn open_new(p: &Path) -> io::Result<File> {
     o.open(p)
 }
 
-fn put(p: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn put(p: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = p.with_file_name(format!("{}.tmp", uuid::Uuid::now_v7().simple()));
     let done = open_new(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| std::fs::rename(&tmp, p));
     if done.is_err() {

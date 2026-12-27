@@ -16,6 +16,7 @@ use stewpot_protocol::{
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::TurnOrigin;
+use crate::copies::InCopy;
 use crate::eventlog::EventMeta;
 use crate::ids::{new_id, new_session_id, now};
 use crate::runtime::Runtime;
@@ -60,9 +61,23 @@ fn parse_mode(v: &Value) -> Option<Mode> {
 struct Child {
     session: Arc<Session>,
     name: String,
+    /// It has a copy of its own, about which the parent is told at the end.
+    copy: Option<InCopy>,
 }
 
-async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) -> Result<Child, String> {
+/// Whether a subagent works in an own copy: the call decides, then its configuration (SUB-5).
+pub(crate) fn wants_copy(s: &Session, input: &Value) -> bool {
+    let configured = || input["agent"].as_str().and_then(|a| s.cfg.agents.get(a)).is_some_and(|a| a.own_copy);
+    input["own_copy"].as_bool().unwrap_or_else(configured)
+}
+
+/// Where a new copy of the folder that `s` works in goes.
+pub(crate) fn new_copy(rt: &Runtime, s: &Session) -> InCopy {
+    rt.copies.place(&s.env.workspace, lock(&s.meta).copy.as_ref())
+}
+
+/// `shared`: a copy that several subagents work in, one after the other.
+async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: Option<&InCopy>) -> Result<Child, String> {
     let pmeta = lock(&parent.meta).clone();
     if depth(rt, &pmeta) >= MAX_DEPTH {
         return Err(format!("Subagents may nest at most {MAX_DEPTH} deep; do this task yourself."));
@@ -111,6 +126,9 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
     let mut params = pmeta.params.clone();
     params.name = None;
     params.idempotency_key = None;
+    let own = (shared.is_none() && wants_copy(parent, input)).then(|| new_copy(rt, parent));
+    let place = own.as_ref().or(shared).cloned();
+    params.own_copy = Some(place.is_some());
     // The user gave them to the parent, not to what it starts.
     params.credentials = vec![];
     params.tools = Some(allowed.clone());
@@ -140,13 +158,27 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
         unfinished: false,
         crashes: 0,
         last_seq: 0,
+        // Without an own one, it works where its parent does.
+        copy: place.clone().or(pmeta.copy),
     };
+    let failed = |e: String| format!("Could not start the subagent: {e}");
+    let prepared = crate::copies::prepare(rt, &meta).await.map_err(failed)?;
     let child = {
         let _g = rt.open_lock.lock().await;
-        open_session(rt, meta, OpenKind::Create, None).await.map_err(|e| format!("Could not start the subagent: {}", e.message))?
+        open_session(rt, meta, OpenKind::Create, None).await.map_err(|e| failed(e.message))?
     };
+    prepared.taken();
     {
         let mut live = lock(&child.live);
+        let mut pdeny = pdeny;
+        let mut ppol = ppol;
+        if place.is_some() {
+            // What the parent may do in its folder, the child may do in its copy of that.
+            let (from, to) = (&parent.env.workspace, &child.env.workspace);
+            pdeny.extend(crate::copies::also(&pdeny, from, to));
+            pdeny.iter().for_each(|r| ppol.add_deny(r.clone()));
+            ppol = ppol.in_folder(crate::paths::to_policy_path(to), |r| crate::copies::instead(r, to, from));
+        }
         let own: Vec<_> = live.deny_rules.iter().filter(|r| !pdeny.iter().any(|d| d.id == r.id)).cloned().collect();
         live.policy = ppol.derive_child(mode_to_policy(mode), own.clone());
         let mut deny = pdeny;
@@ -160,7 +192,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value) ->
     );
     child.save_meta();
     lock(&rt.sessions).insert(child.id.clone(), child.clone());
-    Ok(Child { session: child, name })
+    Ok(Child { session: child, name, copy: own })
 }
 
 /// Run the child's one turn and report back to the parent. Returns (ok, summary).
@@ -197,12 +229,15 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
     let owner = lock(&c.meta).owner.clone();
     let client = crate::extras::system_client(&owner, "subagent", vec![Scope::SendTurns]);
     let _ = crate::extras::call(rt, &client, "session/close", json!({"session_id": c.id})).await;
-    (ok, summary)
+    match &child.copy {
+        Some(place) => (ok, format!("{summary}\n\n{}", crate::copies::report(rt, place).await)),
+        None => (ok, summary),
+    }
 }
 
 /// Start a subagent as `core.agent` would, wait for it, and return whether it finished and its answer.
-pub(crate) async fn run_to_end(h: &crate::extras::Harness, input: &Value, cancel: CancellationToken) -> (bool, String) {
-    let child = match start_child(&h.rt, &h.session, input).await {
+pub(crate) async fn run_to_end(h: &crate::extras::Harness, input: &Value, shared: Option<InCopy>, cancel: CancellationToken) -> (bool, String) {
+    let child = match start_child(&h.rt, &h.session, input, shared.as_ref()).await {
         Ok(c) => c,
         Err(e) => return (false, e),
     };
@@ -224,7 +259,9 @@ impl Tool for AgentTool {
             description: "Start a subagent: a child session with its own context that works on one task and returns \
                           its final answer to you. Its permissions and tools are never wider than yours. Give a \
                           complete, self-contained task. Optionally name a configured agent. With background: true it \
-                          runs as a task and its result arrives later."
+                          runs as a task and its result arrives later. With own_copy: true it works in its own copy of \
+                          the project instead of your folder, so several can change files at the same time; you then bring \
+                          its changes back with core.copy."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -232,7 +269,8 @@ impl Tool for AgentTool {
                     "task": {"type": "string", "description": "Complete instruction for the subagent"},
                     "agent": {"type": "string", "description": "Name of a configured subagent"},
                     "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the child"},
-                    "background": {"type": "boolean", "description": "Run as a background task"}
+                    "background": {"type": "boolean", "description": "Run as a background task"},
+                    "own_copy": {"type": "boolean", "description": "Work in an own copy of the project"}
                 },
                 "required": ["task"],
                 "additionalProperties": false
@@ -258,13 +296,14 @@ impl Tool for AgentTool {
         }
         let short: String = task.chars().take(100).collect();
         let who = input.get("agent").and_then(Value::as_str).map(|a| format!(" {a}")).unwrap_or_default();
-        Ok(CallPlan { summary: format!("subagent{who}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
+        let place = if input["own_copy"] == true { " (in its own copy)" } else { "" };
+        Ok(CallPlan { summary: format!("subagent{who}{place}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
     }
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("subagents are not available here".into()))?;
         let task = input.get("task").and_then(Value::as_str).unwrap_or_default().to_string();
-        let child = match start_child(&h.rt, &h.session, &input).await {
+        let child = match start_child(&h.rt, &h.session, &input, None).await {
             Ok(c) => c,
             Err(e) => return Ok(ToolResult::error(e)),
         };
