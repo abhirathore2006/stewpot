@@ -11,6 +11,9 @@
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- For dictation in the message box. A Mac asks before the first use, with these words. -->
+  <key>NSMicrophoneUsageDescription</key><string>Stewpot turns what you say into text in the message box, only while you dictate.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Your Mac turns what you say into text for the message box. Apple may get the sound for that.</string>
   <!-- The service on this Mac speaks http. Nothing else may: the app refuses it as well. -->
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

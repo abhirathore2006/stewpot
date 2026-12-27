@@ -3,19 +3,25 @@
 <head>
 <meta charset="utf-8">
 <title>Choose a Stewpot</title>
+<link rel="stylesheet" href="theme.css">
+<script src="theme.js"></script>
 <link rel="stylesheet" href="places.css">
 <script src="places.js" defer></script>
 </head>
 <body>
-<main>
+<header>
+  <svg viewBox="0 0 120 120" class="pot" aria-hidden="true"><g class="lid"><rect x="52" y="16" width="16" height="11" rx="5.5"/><rect x="22" y="30" width="76" height="11" rx="5.5"/></g><g class="body"><rect x="6" y="54" width="15" height="12" rx="6"/><rect x="99" y="54" width="15" height="12" rx="6"/><path d="M26 48H94V80A22 22 0 0 1 72 102H48A22 22 0 0 1 26 80Z"/></g><polyline class="ink" points="45,62 56,72 45,82"/><line class="ink" x1="63" y1="84" x2="78" y2="84"/></svg>
   <h1>Which Stewpot?</h1>
+</header>
+<main>
   <p id="status" role="status"></p>
-  <ul id="places"></ul>
+  <ul id="places" aria-label="Stewpots"></ul>
   <form id="add">
-    <label for="address">One on another computer</label>
+    <h2>One on another computer</h2>
     <p class="quiet">Run <code>stewpot web login</code> there, and paste the link it prints. Once this app is signed in there, the address is enough.</p>
+    <label for="address">Link or address</label>
     <div class="row">
-      <input id="address" required autocomplete="off" spellcheck="false" placeholder="https://pot.example.com">
+      <input id="address" required autocomplete="off" spellcheck="false" placeholder="https://pot.example.com" aria-describedby="problem">
       <button class="main" type="submit">Add and open</button>
     </div>
     <p id="problem" role="alert"></p>
