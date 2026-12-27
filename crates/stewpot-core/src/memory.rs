@@ -425,6 +425,11 @@ impl Tool for MemoryReadTool {
             }),
         };
         let entries = res.map_err(|e| ToolError::Failed(e.to_string()))?;
+        if let Some(h) = crate::extras::current() {
+            for e in entries.iter().filter(|e| crate::outside::in_memory(&e.origin)) {
+                h.session.mark(stewpot_protocol::OutsideKind::Memory, &format!("{}/{}", e.scope, e.id));
+            }
+        }
         Ok(ToolResult::ok(render(&entries)))
     }
 }
@@ -455,11 +460,14 @@ impl MemoryWriteTool {
                 }
             }
         }
-        if kinds.is_empty() {
-            "agent".into()
-        } else {
-            format!("agent; untrusted context: {}", kinds.join(","))
+        let mut out = String::from("agent");
+        if !kinds.is_empty() {
+            out.push_str(&format!("; untrusted context: {}", kinds.join(",")));
         }
+        if let Some(more) = crate::outside::for_memory(&s, &kinds) {
+            out.push_str(&format!("; {more}"));
+        }
+        out
     }
 }
 

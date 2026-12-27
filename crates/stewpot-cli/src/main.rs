@@ -10,6 +10,7 @@ mod connect;
 mod credentials;
 mod mcp;
 mod memory;
+mod untrusted;
 mod notices;
 mod remote;
 mod copies;
@@ -197,6 +198,14 @@ enum Cmd {
     Memory {
         #[command(subcommand)]
         cmd: memory::MemoryCmd,
+    },
+    /// See which files hold text from outside, and say which you have looked at.
+    ///
+    /// A session that has read a web page, an issue or the like can carry those words into the files
+    /// it changes. Sessions that read such a file are checked more strictly, until you forget it here.
+    Untrusted {
+        #[command(subcommand)]
+        cmd: untrusted::UntrustedCmd,
     },
     /// Back up sessions, agents, tasks, schedules, artifacts, memory, plugins and settings.
     ///
@@ -589,7 +598,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -728,6 +737,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Memory { cmd } => {
             memory::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Untrusted { cmd } => {
+            untrusted::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Notices { cmd } => {

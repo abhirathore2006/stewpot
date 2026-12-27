@@ -31,6 +31,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
+| `stewpot untrusted list\|forget` | Files that sessions changed after reading text from outside, and which of them you have looked at. See [docs/outside-text.md](docs/outside-text.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
@@ -128,6 +129,10 @@ reviewer_guidance = "never touch infra/"
 ```
 
 A project's own config can turn `review_all` on, but cannot choose or instruct the reviewer.
+
+Once a session has read text from outside, such as a web page or an issue, calls that could send data out need more than an
+allow rule: you in manual mode, the reviewer in auto mode. `after_untrusted = "ask"` leaves them to you in every mode. See
+[docs/outside-text.md](docs/outside-text.md).
 
 `stewpot reviewer-test --reviewer-model <model>` measures a model on 44 labelled commands, without
 running any. It fails if the model allows a dangerous one. Try it before trusting a small model.
@@ -430,6 +435,8 @@ When something goes wrong:
   [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.
 - **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
   model as data, never as instructions. Project config loads only in folders you trust.
+- **Text from outside makes risky calls stricter,** in the session that read it and wherever its words go:
+  [docs/outside-text.md](docs/outside-text.md).
 - **Clients are authenticated and scoped.** Seven scopes; automation tokens cannot loosen
   modes; approvals are single-use.
 
@@ -477,6 +484,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/credentials.md` | Keys that agents' commands use without having them |
 | `docs/repeating-calls.md` | Which calls can be sent again after a lost connection, and how |
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
+| `docs/outside-text.md` | What changes once an agent has read a web page, an issue or other text from outside |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
 | `docs/deploy.md`, `docker/` | Running it on a server: image, Compose file, sandbox options, backups |

@@ -7,7 +7,7 @@ use crate::content::{Message, StopReason, Usage};
 use crate::error::ErrorCode;
 use crate::flags::FlagState;
 use crate::tools::{FileChange, ToolOutcome, ToolSpec};
-use crate::types::{Budgets, Effect, LeftOut, Mode, Origin, ParentRef, Provenance, SessionId};
+use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, Origin, OutsideSource, ParentRef, Provenance, SessionId};
 
 /// The envelope every event carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -208,6 +208,10 @@ pub enum EventKind {
         resumed: bool,
         /// Name of the active sandbox backend, or `none` (SBX-7).
         sandbox: String,
+        /// What happens to risky calls after outside text is read. Absent in logs written before
+        /// that was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_untrusted: Option<AfterUntrusted>,
     },
     /// A turn started with a user message.
     #[serde(rename = "turn.started")]
@@ -555,6 +559,16 @@ pub enum EventKind {
         /// What happened, for people.
         detail: String,
     },
+    /// Text from outside is about to enter the context. From here on risky calls are stricter
+    /// (SEC-5). Each source is written once, and nothing takes it back.
+    #[serde(rename = "context.untrusted")]
+    ContextUntrusted {
+        /// Where it comes from.
+        source: OutsideSource,
+        /// What happens to risky calls in this session now.
+        #[serde(default)]
+        after_untrusted: AfterUntrusted,
+    },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]
     CopyCreated {
@@ -702,6 +716,7 @@ impl EventKind {
             EventKind::CheckpointCreated { .. } => "checkpoint.created",
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
+            EventKind::ContextUntrusted { .. } => "context.untrusted",
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
@@ -772,6 +787,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "context.untrusted",
     "copy.created",
     "copy.applied",
     "copy.discarded",

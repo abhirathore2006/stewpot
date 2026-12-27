@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use serde_json::{json, Value};
 use stewpot_core::questions::{label, typed};
-use stewpot_protocol::{ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
+use stewpot_protocol::{AfterUntrusted, ContentBlock, ErrorCode, Event, EventKind, EventNotification, FieldKind, FormField, Mode, Notification, RpcError, ToolOutcome};
 use tokio::sync::mpsc;
 
 use crate::remote::LINK;
@@ -83,6 +83,10 @@ pub struct RunArgs {
     /// Your own guidance for the auto-mode reviewer, e.g. "never touch the infra folder".
     #[arg(long, value_name = "TEXT")]
     pub reviewer_guidance: Option<String>,
+    /// What happens to risky calls after text from outside was read: off, review or ask
+    /// (default: from config, or review).
+    #[arg(long, value_name = "HOW", value_parser = ["off", "review", "ask"])]
+    pub after_untrusted: Option<String>,
     /// Workspace folder (default: the current directory).
     #[arg(long, short = 'C')]
     pub workspace: Option<PathBuf>,
@@ -695,6 +699,7 @@ impl Client {
             EventKind::FileChanged { change } => line(t.dim(&format!("  edited {}", clean(&change.path)))),
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
             EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
+            EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", outside(source, *after_untrusted)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
@@ -799,6 +804,16 @@ impl Told {
     }
 }
 
+/// That text from outside came into the context, and what it changes.
+pub fn outside(source: &stewpot_protocol::OutsideSource, then: AfterUntrusted) -> String {
+    let then = match then {
+        AfterUntrusted::Off => "",
+        AfterUntrusted::Review => ". Risky calls are checked more strictly now",
+        AfterUntrusted::Ask => ". A person is asked about every risky call now",
+    };
+    format!("Read text from outside: {}{then}.", fit(&clean(&source.to_string()), 200))
+}
+
 /// `stewpot run`.
 pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let (backend, rx) = Backend::open(common, a.opts.patience()).await?;
@@ -826,7 +841,7 @@ pub async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     if let Some(m) = a.mode {
         p["mode"] = json!(m);
     }
-    for (key, value) in [("model", &a.model), ("reviewer_model", &a.reviewer_model), ("reviewer_guidance", &a.reviewer_guidance)] {
+    for (key, value) in [("model", &a.model), ("reviewer_model", &a.reviewer_model), ("reviewer_guidance", &a.reviewer_guidance), ("after_untrusted", &a.after_untrusted)] {
         if let Some(v) = value {
             p[key] = json!(v);
         }

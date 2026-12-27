@@ -569,3 +569,15 @@ async fn a_token_for_one_agent_works_with_that_agent_only() {
     let r = ask("message/send", json!({"message": m})).await.1;
     assert!(r.to_string().contains("hello from ann"), "{r}");
 }
+
+/// The caller is not the user, so its sessions are strict from the first turn (SEC-5).
+#[tokio::test]
+async fn sessions_of_a_caller_count_as_having_read_outside_text() {
+    let s = start(Scripted::new(vec![Message::assistant_text("hi")]), true).await;
+    let r = s.rpc("message/send", json!({"message": user("hello")})).await;
+    assert_eq!(r["result"]["status"]["state"], "completed", "{r}");
+    let logs = std::fs::read_dir(s._env.data.join("sessions")).unwrap();
+    let log = std::fs::read_to_string(logs.last().unwrap().unwrap().path().join("events.jsonl")).unwrap();
+    let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("no {what} in {log}"));
+    assert!(at("\"context.untrusted\"") < at("\"turn.started\""));
+}

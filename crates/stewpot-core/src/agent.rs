@@ -70,6 +70,7 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
 /// After a crash: restore totals and mark interrupted calls as outcome unknown (STB-2, TASK-3).
 pub fn recover(s: &Session) {
     let Ok(events) = s.log.read_from(1) else { return };
+    crate::outside::restore(s, &events);
     let mut open: Vec<(String, String, Option<String>)> = vec![];
     // Calls that only waited for approval have not run. They stay open for the turn that goes on.
     let waiting: Vec<String> = waiting_calls(&events).into_iter().filter(|c| c.waiting).map(|c| c.id).collect();
@@ -182,14 +183,23 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
         }
         Decision::NeedsUser(p) => (
             DecisionKind::NeedsUser,
-            if mode == Mode::Auto { DecisionSource::Reviewer } else { DecisionSource::User },
+            if mode == Mode::Auto && (p.care().is_none() || p.reason().is_some()) { DecisionSource::Reviewer } else { DecisionSource::User },
             None,
             match p.reason() {
+                None if p.care().is_some() => format!("a person decides, because {}", p.care().unwrap_or_default()),
                 Some(why) => format!("the reviewer passed this to the user: {why}"),
                 None => "no allow rule matched; the user decides".into(),
             },
         ),
-        Decision::NeedsReview(_) => (DecisionKind::NeedsReview, DecisionSource::Reviewer, None, "no allow rule matched; the reviewer decides".into()),
+        Decision::NeedsReview(p) => (
+            DecisionKind::NeedsReview,
+            DecisionSource::Reviewer,
+            None,
+            match p.care() {
+                Some(care) => format!("the reviewer decides, because {care}"),
+                None => "no allow rule matched; the reviewer decides".into(),
+            },
+        ),
     }
 }
 
@@ -1151,7 +1161,11 @@ async fn handle_call(
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let allowed_as = signature(&spec.name, &input);
 
-    let pol = lock(&s.live).policy.clone();
+    // Once text from outside was read, a call that could do harm with it is not decided by a plain
+    // allow rule or by the mode alone (SEC-5).
+    let risk = crate::outside::risk(rt, s, &spec, &action, effect);
+    let care = crate::outside::care(s, risk.as_deref());
+    let pol = lock(&s.live).policy.clone().with_care(care);
     let mut decision = policy::decide(&pol, &caps, &action, &verdicts);
     emit_decision(s, &meta, &spec.name, &decision, effect);
     loop {
@@ -1169,6 +1183,7 @@ async fn handle_call(
                             effect,
                             workspace: s.env.workspace.display().to_string(),
                             guidance: s.cfg.reviewer_guidance.clone(),
+                            outside: if p.care().is_some() { crate::outside::kinds(s) } else { vec![] },
                         };
                         let clock = CallClock::start();
                         let review = tokio::select! {
@@ -1198,6 +1213,7 @@ async fn handle_call(
                 d
             }
             Decision::NeedsUser(p) => {
+                let allowed_as = crate::outside::approved_as(p.care().is_some(), &allowed_as);
                 let approved_before = !p.by_hook() && lock(&s.live).session_approved.contains(&allowed_as);
                 let answer = if approved_before {
                     UserAnswer::Allow
@@ -1228,12 +1244,19 @@ async fn handle_call(
                         Some(_) if only_user.is_some() => only_user.clone().unwrap_or_default(),
                         Some(why) if p.by_hook() => why.to_string(),
                         Some(why) => format!("the reviewer is unsure: {why}"),
-                        None if pol.mode() == policy::Mode::Auto => "the reviewer escalated this call".into(),
+                        None if pol.mode() == policy::Mode::Auto && p.care().is_none() => "the reviewer escalated this call".into(),
+                        None if p.care().is_some() => String::new(),
                         None => "no allow rule matches this call".to_string(),
                     };
+                    let reason = match (p.care(), reason.as_str()) {
+                        (None, _) => reason,
+                        (Some(care), "") => care.to_string(),
+                        (Some(care), _) => format!("{reason}. Also, {care}"),
+                    };
+                    let only_person = p.by_hook() || p.care().is_some();
                     // Only a service comes back to the call, and only to one the model made itself.
                     let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
-                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, p.by_hook()), cancel, keep).await;
+                    let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep).await;
                     let Ok(asked) = asked else {
                         return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
                     };
@@ -1304,7 +1327,9 @@ async fn handle_call(
 
     let running = Instant::now();
     let (result, outcome) = if client_side {
-        client_call(s, &meta, &spec, input.clone(), cancel).await
+        let (result, outcome) = client_call(s, &meta, &spec, input.clone(), cancel).await;
+        crate::outside::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
+        (result, outcome)
     } else {
         execute(rt, s, &meta, tool, &spec, input.clone(), token, cancel).await
     };
@@ -1358,7 +1383,7 @@ pub(crate) async fn ask_user(
     (action, effect): (&policy::Action, Effect),
     summary: &str,
     input: &Value,
-    (reason, by_hook): (&str, bool),
+    (reason, only_person, risk): (&str, bool, Option<String>),
     cancel: &CancellationToken,
     keep: bool,
 ) -> Result<Option<ApprovalDecision>, Postponed> {
@@ -1374,11 +1399,11 @@ pub(crate) async fn ask_user(
         None => (crate::ids::new_id("req"), timeout),
     };
     let (tx, rx) = oneshot::channel();
-    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone() };
+    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk };
     lock(&s.approvals).insert(request_id.clone(), open);
     waits(s);
-    // A hook that asks wants the user, not the agent that leads this one.
-    let leader = if by_hook { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
+    // A hook that asks wants the user, not the agent that leads this one. After outside text, too.
+    let leader = if only_person { None } else { crate::agents::ask_leader(rt, s, &request_id, input, reason) };
     let led = leader.is_some();
     s.emit(
         EventKind::ApprovalRequested {
@@ -1496,6 +1521,8 @@ async fn execute(
     token: policy::ApprovalToken,
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
+    let action = token.into_action();
+    crate::outside::before(s, spec, &action, &input);
     let mut profile = s.profile_for(spec);
     let wall = profile.limits.wall;
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
@@ -1516,11 +1543,13 @@ async fn execute(
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
+    profile.reached = crate::outside::watch(spec, &profile);
+    let (reached, network) = (profile.reached.clone(), profile.network.clone());
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
         call_id: meta.call_id.clone().unwrap_or_default(),
         env: s.env.clone(),
-        approved: token.into_action(),
+        approved: action.clone(),
         sandbox: rt.cfg.sandbox.clone(),
         profile,
         cancel: call_cancel.clone(),
@@ -1542,6 +1571,13 @@ async fn execute(
         _ = clock.over(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
     };
     let _ = fwd.await;
+    // What runs on in the background is looked at when it ends.
+    if !res.as_ref().is_ok_and(|r| r.task_id.is_some()) {
+        crate::outside::after(rt, s, spec, &action, reached.as_ref(), &network, &res);
+        if let Some(r) = reached {
+            r.release();
+        }
+    }
     let outcome = match &res {
         Ok(r) if r.task_id.is_some() => ToolOutcome::Task,
         Ok(r) if r.is_error => ToolOutcome::Error,

@@ -150,7 +150,7 @@ fn rule(o: &Origin) -> CredentialRule {
 fn command(rules: Vec<CredentialRule>, network: NetworkAccess) -> Command {
     let gate = Arc::new(FakeGate { rules, refuse: AtomicBool::new(false), uses: Default::default() });
     let access = CredentialAccess::new(gate.clone());
-    let proxy = HostFilterProxy::start_for(&network, &access, false).unwrap();
+    let proxy = HostFilterProxy::start_for(&network, &access, None, false).unwrap();
     Command { access: Some(access), gate, proxy }
 }
 

@@ -943,7 +943,7 @@ fn as_written(r: &policy::Rule) -> RuleSpec {
         Matcher::Host(HostPattern::Domain(d)) => MatcherSpec::Host { host: format!("*.{d}") },
         Matcher::Mcp { server, tool } => MatcherSpec::Mcp { server: server.clone(), tool: tool.clone() },
     };
-    RuleSpec { id: r.id.clone(), matcher }
+    RuleSpec { id: r.id.clone(), after_untrusted: r.after_untrusted(), matcher }
 }
 
 /// The schedule an agent asks for, with the limits of its session, so that runs can do no more than

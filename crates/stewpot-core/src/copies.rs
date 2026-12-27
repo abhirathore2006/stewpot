@@ -1196,6 +1196,7 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
         let done = rt.copies.apply(&r, &rules, &want, &|_| true)?;
         shared.note(&r.session, &[], done.brought().map(|i| (i.path.clone(), i.mine.clone(), false)))?;
         let files: Vec<String> = done.brought().map(|i| i.path.clone()).collect();
+        crate::outside::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), files.iter().map(String::as_str));
         let conflicts = done.items.iter().filter(|i| i.conflict.is_some()).map(|i| i.path.clone()).take(MAX_LISTED).collect();
         note(&rt, &r, EventKind::CopyApplied { copy_id: r.place.id.clone(), files: files.iter().take(MAX_LISTED).cloned().collect(), conflicts });
         Ok(CopyApplyResult { files, changes: changes(&done.items, None, &secrets), left_out: short(done.left_out), replaced: done.replaced.map(|p| p.display().to_string()) })
@@ -1395,6 +1396,12 @@ impl Tool for CopyTool {
             return Ok(ToolResult::ok(if lines.is_empty() { "Your subagents have no copies.".into() } else { lines.join("\n") }));
         }
         let (rt, r) = self.one(&input, &env)?;
+        // The subagent may still be at work, so its answer has not told of what it read.
+        if let (Some(h), Some(m)) = (crate::extras::current(), rt.meta(&r.session)) {
+            if matches!(act.as_str(), "diff" | "take") && crate::outside::was_marked(&rt, &m) {
+                h.session.mark(stewpot_protocol::OutsideKind::Session, &crate::outside::name_of(&m));
+            }
+        }
         let want = wanted(&input);
         let unmerged = input["unmerged"] == true;
         let done = aside(move || -> io::Result<ToolResult> {
@@ -1418,6 +1425,8 @@ impl Tool for CopyTool {
                     let before = want.pick(rt.copies.compare(&r, &rules)?.items, r.source())?;
                     let texts: BTreeMap<String, String> = before.iter().map(|i| (i.path.clone(), diff(i, &mine, &theirs))).collect();
                     let done = rt.copies.apply(&r, &rules, &want, &|p| ctx.check_write(p).is_ok())?;
+                    let took: Vec<&str> = done.brought().map(|i| i.path.as_str()).collect();
+                    crate::outside::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), took);
                     let hash = |s: &State| match s {
                         State::File { hash, .. } => Some(hash.clone()),
                         _ => None,
@@ -1491,6 +1500,7 @@ mod tests {
                 credentials: None,
                 exceptions: vec![("/w/p/open".into(), true)],
                 refused: None,
+                reached: None,
                 limits: Default::default(),
             };
             protect(&mut p, &all);

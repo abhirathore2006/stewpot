@@ -70,6 +70,9 @@ pub struct SandboxProfile {
     /// Where the backend's proxy writes down the hosts it refused. With it, a command that may reach
     /// no host gets a proxy too.
     pub refused: Option<Refused>,
+    /// Where the backend's proxy writes down the hosts it connected the command to. A command with
+    /// open network does not go through the proxy, so this says nothing about it.
+    pub reached: Option<Reached>,
     /// Limits.
     pub limits: ResourceLimits,
 }
@@ -98,9 +101,25 @@ impl Refused {
         }
     }
 
+    /// Write down that a host was reached. Unlike [`Self::add`] this always leaves a trace: a name
+    /// that is not a plain one is noted as "another host".
+    pub fn reached(&self, host: &str) {
+        let before = self.hosts().len();
+        self.add(host);
+        if before == self.hosts().len() && !self.hosts().iter().any(|h| h == host) {
+            self.inner().hosts.insert("another host".into());
+        }
+    }
+
     /// The hosts so far.
     pub fn hosts(&self) -> Vec<String> {
         self.inner().hosts.iter().cloned().collect()
+    }
+
+    /// The command is over: its proxy ends.
+    pub fn release(&self) {
+        let proxy = self.inner().kept.take();
+        drop(proxy);
     }
 
     /// Keep `x` until the program is started again or forgotten.
@@ -109,6 +128,10 @@ impl Refused {
         drop(before);
     }
 }
+
+/// Hosts the proxy connected one command to.
+pub type Reached = Refused;
+
 
 impl std::fmt::Debug for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

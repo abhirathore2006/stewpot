@@ -79,6 +79,9 @@ pub struct SessionMeta {
     /// The own copy of the workspace it works in, if it has one. `workspace` stays the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<InCopy>,
+    /// Where outside text in its context came from, for lists of sessions. The log decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untrusted: Vec<stewpot_protocol::OutsideSource>,
 }
 
 impl SessionMeta {
@@ -106,6 +109,7 @@ impl SessionMeta {
             created_at: self.created_at.clone(),
             last_seq,
             copy: self.copy.as_ref().map(InCopy::for_clients),
+            untrusted: self.untrusted.clone(),
         }
     }
 }
@@ -140,6 +144,8 @@ pub struct Live {
     pub fresh: Option<bool>,
     /// A hook wants the turn to end, and what to tell the user.
     pub hook_stop: Option<String>,
+    /// Where outside text in the context came from (SEC-5). Only ever grows; see `outside`.
+    pub untrusted: Vec<stewpot_protocol::OutsideSource>,
 }
 
 /// An approval request nobody has answered yet.
@@ -152,6 +158,8 @@ pub struct OpenApproval {
     pub effect: stewpot_protocol::Effect,
     /// What the tool declares it may do.
     pub capabilities: stewpot_protocol::CapabilityDecl,
+    /// What it could do with outside text, if anything (SEC-5).
+    pub risk: Option<String>,
 }
 
 /// An answer to an approval request.
@@ -422,6 +430,7 @@ impl Session {
             credentials: None,
             exceptions: vec![],
             refused: None,
+            reached: None,
             limits: ResourceLimits {
                 wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
                 max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
@@ -434,8 +443,11 @@ impl Session {
 
     /// Current description.
     pub fn info(&self) -> SessionInfo {
-        let state = lock(&self.live).state;
-        lock(&self.meta).info(state, self.log.last_seq())
+        let (state, untrusted) = {
+            let live = lock(&self.live);
+            (live.state, live.untrusted.clone())
+        };
+        stewpot_protocol::SessionInfo { untrusted, ..lock(&self.meta).info(state, self.log.last_seq()) }
     }
 
     /// Append an event, logging failures instead of failing the caller.
@@ -543,6 +555,7 @@ impl Session {
         let mut m = lock(&self.meta);
         m.mode = lock(&self.live).policy.mode().into_protocol();
         m.session_approved = lock(&self.live).session_approved.iter().cloned().collect();
+        m.untrusted = lock(&self.live).untrusted.clone();
         m.last_seq = self.log.last_seq();
         if let Err(e) = m.save(&*self.store) {
             tracing::error!(session = %self.id, "could not save session meta: {e}");
@@ -705,6 +718,10 @@ pub async fn open_session(
     }
 
     pol.set_review_all(cfg.review_all || meta.params.review_all);
+    // Who may choose less was checked when the session was created.
+    if let Some(v) = meta.params.after_untrusted {
+        cfg.choose_after_untrusted(v);
+    }
     if meta.params.reviewer_model.is_some() {
         cfg.reviewer_model = meta.params.reviewer_model.clone();
     }
@@ -846,6 +863,7 @@ pub async fn open_session(
             loaded: Default::default(),
             fresh: Some(resumed),
             hook_stop: None,
+            untrusted: vec![],
         }),
         cfg,
         flags: flags.clone(),
@@ -889,9 +907,11 @@ pub async fn open_session(
             parent: meta.parent.clone(),
             resumed,
             sandbox: sandbox_name,
+            after_untrusted: Some(session.cfg.after_untrusted),
         },
         EventMeta::default().with_provenance(Provenance::System).with_client(client_id.clone()),
     );
+    crate::outside::at_start(&session);
     let (items, skipped) = (session.cfg.items.clone(), session.cfg.skipped.clone());
     if !items.is_empty() || !skipped.is_empty() {
         session.emit(

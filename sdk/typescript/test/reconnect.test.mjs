@@ -204,7 +204,7 @@ test("a tool of this program runs once, and not for a call that is over", { skip
   const call = (id) => ({ tool_calls: [{ id, name: "app.pay", input: {} }] });
   const p = await Pot.start(t, [call("c1"), { text: "paid" }, call("c2")]);
   const client = await p.connect();
-  const session = await client.session.create({ workspace: p.ws, allow: [{ id: "pay", match: "tool", tool: "app.pay" }] });
+  const session = await client.session.create({ workspace: p.ws, allow: [{ id: "pay", match: "tool", tool: "app.pay", after_untrusted: true }] });
   let paid = 0;
   await session.registerTool({
     name: "app.pay",

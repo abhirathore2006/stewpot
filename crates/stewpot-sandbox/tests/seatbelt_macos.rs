@@ -16,6 +16,7 @@ fn profile(write_roots: Vec<PathBuf>, network: NetworkAccess) -> SandboxProfile 
         credentials: None,
         exceptions: vec![],
         refused: None,
+        reached: None,
         read_roots: vec![],
         write_roots,
         deny_paths: vec![],
@@ -380,4 +381,32 @@ async fn a_sandboxed_command_over_its_limits_is_ended() {
     let out = run(&sb, many, &p).await;
     assert_eq!(out.over, Some(stewpot_core::limits::Over::Processes(6)), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(12), "nothing is left that keeps the output open");
+}
+
+/// What marks a session as having read text from outside (SEC-5): the hosts one command reached, and
+/// not those it was refused, nor those of another command at the same time.
+#[tokio::test]
+async fn each_command_says_which_hosts_it_reached() {
+    let Some(curl) = curl() else {
+        eprintln!("curl not installed; skipping");
+        return;
+    };
+    let ws = tempfile::tempdir().unwrap();
+    let port = origin().await;
+    let sb = SeatbeltSandbox::new();
+    let with = || {
+        let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::Hosts(vec!["localhost".into()]));
+        p.reached = Some(Default::default());
+        p
+    };
+    let (good, bad, none) = (with(), with(), with());
+    let to = |host: &str| spec(curl, &["-sS", "--fail", "--max-time", "5", &format!("http://{host}:{port}/")], ws.path());
+    let (a, b, c) = tokio::join!(run(&sb, to("localhost"), &good), run(&sb, to("127.0.0.1"), &bad), run(&sb, spec("/bin/sh", &["-c", "echo hi"], ws.path()), &none));
+    assert_eq!(a.output, "hello");
+    assert!(b.output.contains("403"), "{}", b.output);
+    assert_eq!(c.status, Some(0), "{}", c.output);
+    let hosts = |p: &SandboxProfile| p.reached.as_ref().unwrap().hosts();
+    assert_eq!((hosts(&good), hosts(&bad), hosts(&none)), (vec!["localhost".to_string()], vec![], vec![]));
+    // Once released, its proxy is gone.
+    good.reached.as_ref().unwrap().release();
 }

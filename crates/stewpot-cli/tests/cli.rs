@@ -774,3 +774,44 @@ fn own_copies_from_the_command_line() {
     assert!(ok, "{said}");
     assert_eq!(std::fs::read_dir(root.join("copies")).unwrap().count(), 0);
 }
+
+/// Something from the network came in, so an allow rule is no longer enough for a command with
+/// network, and nobody is there to ask (SEC-5).
+#[test]
+fn text_from_outside_makes_a_run_stricter() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in server.incoming() {
+            let mut s = s.unwrap();
+            let _ = std::io::Read::read(&mut s, &mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+        }
+    });
+    let shell = |c: String| json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": c}}]});
+    let f = Fixture::new(json!({"steps": [
+        shell(format!("curl -sS http://localhost:{port}/ > got.md")),
+        shell("sh -c 'echo x > second'".into()),
+        {"text": "done"}
+    ]}));
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    let config = "[sandbox]\nnetwork = [\"localhost\"]\n[[allow]]\nid = \"all\"\nmatch = \"tool\"\ntool = \"core.shell\"\n";
+    std::fs::write(f.dir.path().join("data/config.toml"), config).unwrap();
+    let run = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+    };
+    let said = run(&["run", "go"]);
+    assert!(said.contains("Read text from outside: a command (") && said.contains("this session has read text from outside"), "{said}");
+    assert_eq!(std::fs::read_to_string(f.ws().join("got.md")).unwrap(), "hello");
+    assert!(!f.ws().join("second").exists(), "{said}");
+
+    let said = run(&["untrusted", "list"]);
+    assert!(said.contains("got.md"), "{said}");
+    assert!(run(&["untrusted", "forget"]).contains("name the files"));
+    assert!(run(&["untrusted", "forget", "got.md"]).contains("forgot "));
+    assert!(run(&["untrusted", "list"]).contains("no files in this folder"));
+
+    let said = run(&["run", "--after-untrusted", "off", "go"]);
+    assert!(f.ws().join("second").exists(), "{said}");
+}

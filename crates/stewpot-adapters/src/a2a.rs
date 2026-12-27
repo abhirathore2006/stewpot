@@ -859,6 +859,7 @@ async fn start(
                 .clone()
                 .ok_or_else(|| A2aError::new(-32603, "the operator configured no workspace for A2A sessions"))?;
             let defaults = SessionDefaults {
+                untrusted_input: true,
                 system_prompt: Some(match &st.cfg.session.system_prompt {
                     Some(p) => format!("{p}\n\n{UNTRUSTED_PROMPT}"),
                     None => UNTRUSTED_PROMPT.to_string(),

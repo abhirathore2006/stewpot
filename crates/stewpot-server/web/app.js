@@ -220,6 +220,14 @@ async function openRequests() {
   return { approvals, questions };
 }
 
+/** Where text from outside came from, in words. */
+const OUTSIDE = {
+  command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
+  event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
+  memory: (n) => `memory ${n}, saved after outside text was read`, file: (n) => `the file ${n}, changed after outside text was read`, session: (n) => `session ${n}, which had read some`,
+};
+const outside = (s) => (OUTSIDE[s.kind] || ((n) => n))(s.name);
+
 const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A session');
 
 function approvalTicket(a, done) {
@@ -628,6 +636,7 @@ function sessionScreen(id) {
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
+    'context.untrusted': (e) => note(`Read text from outside: ${outside(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`),
     'context.compacted': () => note('Earlier messages were summarised to make room'),
     'budget.exceeded': (e) => note(`Budget reached: ${e.budget}`, true),
     'timer.fired': (e) => note(`Timer: ${e.note}`),

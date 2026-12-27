@@ -90,12 +90,14 @@ pub struct PendingUser {
     action: Action,
     reason: Option<String>,
     by_hook: bool,
+    care: Option<String>,
 }
 
 /// A call waiting for the reviewer model's verdict.
 #[derive(Debug)]
 pub struct PendingReview {
     action: Action,
+    care: Option<String>,
 }
 
 /// Outcome of a pipeline step.
@@ -157,6 +159,17 @@ pub enum ReviewerVerdict {
     Failed(String),
 }
 
+/// Extra care for one call: outside text is in the context, and the call is risky (SEC-5). It only
+/// ever makes a decision stricter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Care {
+    /// Why, for the person who is asked.
+    pub reason: String,
+    /// A person decides in every mode. Otherwise the reviewer still decides in auto mode, dangerous
+    /// mode stays as it is, and an allow rule that says so still counts.
+    pub always_ask: bool,
+}
+
 /// A session's policy: mode, deny list, allow rules and workspace root.
 #[derive(Clone, Debug)]
 pub struct Policy {
@@ -165,6 +178,7 @@ pub struct Policy {
     allow: AllowList,
     workspace: String,
     review_all: bool,
+    care: Option<Care>,
 }
 
 impl Policy {
@@ -176,6 +190,7 @@ impl Policy {
             allow: AllowList::new(),
             workspace: workspace.into(),
             review_all: false,
+            care: None,
         }
     }
 
@@ -217,6 +232,12 @@ impl Policy {
     /// allow rule matches. Off by default (POL-15).
     pub fn set_review_all(&mut self, on: bool) {
         self.review_all = on;
+    }
+
+    /// This policy for one risky call in a session that has read outside text.
+    pub fn with_care(mut self, care: Option<Care>) -> Policy {
+        self.care = care;
+        self
     }
 
     /// The same policy for work in another folder. `change` says what an allow rule becomes there; deny
@@ -287,13 +308,18 @@ pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[Ho
 
     match (ask, by_rules_and_mode(policy, action)) {
         (_, d @ Decision::Rejected(_)) | (None, d) => d,
-        (reason, _) => Decision::NeedsUser(PendingUser { action: action.clone(), reason, by_hook: true }),
+        (reason, _) => Decision::NeedsUser(PendingUser { action: action.clone(), reason, by_hook: true, care: policy.care.as_ref().map(|c| c.reason.clone()) }),
     }
 }
 
 /// 4 and 5. Allow rules, then the mode's fallback.
 fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
-    let allowed = policy.allow.first_match(action).map(|r| r.id.clone());
+    // After outside text, a risky call needs a rule that was written for that case.
+    let counts = |r: &Rule| policy.care.as_ref().is_none_or(|c| r.after_untrusted() && !c.always_ask);
+    let allowed = policy.allow.first_match_where(action, counts).map(|r| r.id.clone());
+    let care = policy.care.as_ref().map(|c| c.reason.clone());
+    let person = policy.care.as_ref().is_some_and(|c| c.always_ask);
+    let ask = || Decision::NeedsUser(PendingUser { action: action.clone(), reason: None, by_hook: false, care: care.clone() });
     match policy.mode {
         Mode::Plan => {
             if action.effect == Effect::ReadOnly {
@@ -304,7 +330,7 @@ fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
         }
         Mode::Manual => match allowed {
             Some(rule) => approve(policy, action, Source::AllowRule { rule }),
-            None => Decision::NeedsUser(PendingUser { action: action.clone(), reason: None, by_hook: false }),
+            None => ask(),
         },
         Mode::Auto => {
             // Destructive calls are always reviewed, even when an allow rule matches (POL-15).
@@ -316,11 +342,15 @@ fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
             if let Some(why) = static_danger(action, &policy.workspace) {
                 return reject(Source::StaticCheck, why);
             }
-            if action.effect == Effect::ReadOnly && !policy.review_all {
+            if person {
+                return ask();
+            }
+            if action.effect == Effect::ReadOnly && !policy.review_all && care.is_none() {
                 return approve(policy, action, Source::ReadOnlyAuto);
             }
-            Decision::NeedsReview(PendingReview { action: action.clone() })
+            Decision::NeedsReview(PendingReview { action: action.clone(), care })
         }
+        Mode::Dangerous if person => ask(),
         Mode::Dangerous => approve(policy, action, Source::DangerousMode),
     }
 }
@@ -334,6 +364,12 @@ impl PendingUser {
     /// Whether a hook wants the user asked. An earlier answer for the session does not count then.
     pub fn by_hook(&self) -> bool {
         self.by_hook
+    }
+
+    /// Why it needs extra care, when outside text is in the context and the call is risky. Then only
+    /// a person may answer, and an earlier answer counts only if it was given for this too.
+    pub fn care(&self) -> Option<&str> {
+        self.care.as_deref()
     }
 
     /// A hook that runs before the user is asked refused the call.
@@ -354,7 +390,13 @@ impl PendingUser {
         match answer {
             UserAnswer::Allow => approve(policy, &self.action, Source::User),
             UserAnswer::Reject => reject(Source::User, "rejected by the user"),
-            UserAnswer::TimedOut => reject(Source::User, "no answer before the timeout"),
+            UserAnswer::TimedOut => reject(
+                Source::User,
+                match self.care {
+                    Some(why) => format!("no answer before the timeout. A person had to decide: {why}"),
+                    None => "no answer before the timeout".into(),
+                },
+            ),
         }
     }
 }
@@ -363,6 +405,11 @@ impl PendingReview {
     /// The action awaiting review.
     pub fn action(&self) -> &Action {
         &self.action
+    }
+
+    /// Why it needs extra care, see [`PendingUser::care`].
+    pub fn care(&self) -> Option<&str> {
+        self.care.as_deref()
     }
 
     /// Apply the reviewer's verdict. Failure rejects; escalation asks the user.
@@ -374,7 +421,7 @@ impl PendingReview {
             ReviewerVerdict::Allow => approve(policy, &self.action, Source::Reviewer),
             ReviewerVerdict::Reject(why) => reject(Source::Reviewer, why),
             ReviewerVerdict::Escalate(why) => {
-                Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()), by_hook: false })
+                Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()), by_hook: false, care: self.care })
             }
             ReviewerVerdict::Failed(why) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
         }

@@ -81,6 +81,12 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
     let title = format!("$ {short}");
     tokio::spawn(async move {
         let res = ctx.run(spec).await;
+        // Before the result, or a file it changed, is written down.
+        let (reached, text) = (ctx.profile.reached.clone(), res.as_ref().map_or("", |o| o.output.as_str()));
+        crate::outside::after_command(&rt, &s, &ctx.approved, reached.as_ref(), &ctx.profile.network, text);
+        if let Some(r) = reached {
+            r.release();
+        }
         let secrets = rt.cfg.secrets.known_values();
         let (state, summary, output) = match res {
             Ok(out) => {

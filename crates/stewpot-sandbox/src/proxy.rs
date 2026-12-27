@@ -27,7 +27,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use rand::Rng as _;
 use stewpot_core::credentials::CredentialAccess;
-use stewpot_core::sandbox::{NetworkAccess, Refused, SandboxError};
+use stewpot_core::sandbox::{NetworkAccess, Reached, Refused, SandboxError, SandboxProfile};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -112,6 +112,8 @@ struct State {
     credentials: Option<Arc<Interceptor>>,
     /// Where refused hosts are written down.
     refused: Option<Refused>,
+    /// Where to write down the hosts it connects to.
+    reached: Option<Reached>,
     /// The expected `Proxy-Authorization` header value.
     expected_auth: String,
 }
@@ -227,7 +229,7 @@ impl HostFilterProxy {
     }
 
     /// A proxy for one command, which adds the credentials it may use. It ends with the command.
-    pub(crate) fn start_for(network: &NetworkAccess, access: &CredentialAccess, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+    pub(crate) fn start_for(network: &NetworkAccess, access: &CredentialAccess, reached: Option<&Reached>, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
         let start = || -> io::Result<ProxyHandle> {
             let hosts = match network {
                 NetworkAccess::Hosts(h) => h.clone(),
@@ -242,6 +244,7 @@ impl HostFilterProxy {
                 if let Some(s) = Arc::get_mut(&mut state) {
                     s.any = *network == NetworkAccess::Any;
                     s.credentials = Some(adds);
+                    s.reached = reached.cloned();
                 }
                 (handle, state)
             };
@@ -260,12 +263,14 @@ impl HostFilterProxy {
         Ok(handle)
     }
 
-    /// A proxy for one program, which writes down the hosts it refuses. It ends with the program.
-    pub(crate) fn start_noting(hosts: &[String], refused: &Refused, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
+    /// A proxy for one program, which writes down the hosts it refuses and those it reaches. It ends
+    /// with the program.
+    pub(crate) fn start_noting(hosts: &[String], profile: &SandboxProfile, isolated: bool) -> Result<Arc<ProxyHandle>, SandboxError> {
         let make = |port| {
             let (handle, mut state) = Self::prepare(hosts, port);
             if let Some(s) = Arc::get_mut(&mut state) {
-                s.refused = Some(refused.clone());
+                s.refused = profile.refused.clone();
+                s.reached = profile.reached.clone();
             }
             (handle, state)
         };
@@ -281,7 +286,9 @@ impl HostFilterProxy {
             Ok(Self::serve_on_thread(std::net::TcpListener::bind(("127.0.0.1", 0))?, make)?.0)
         };
         let handle = Arc::new(start().map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?);
-        refused.keep(handle.clone());
+        if let Some(r) = profile.refused.as_ref().or(profile.reached.as_ref()) {
+            r.keep(handle.clone());
+        }
         Ok(handle)
     }
 
@@ -319,7 +326,7 @@ impl HostFilterProxy {
         let allow = HostAllowlist::new(hosts);
         let token: String =
             rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect();
-        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, refused: None, expected_auth: basic_auth(&token) });
+        let state = Arc::new(State { allow: allow.clone(), any: false, credentials: None, refused: None, reached: None, expected_auth: basic_auth(&token) });
         let handle = ProxyHandle {
             port,
             token,
@@ -584,6 +591,10 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
 
     let open = state.any || state.allow.matches(&host);
     if let Some(adds) = state.credentials.as_ref().filter(|a| connect && a.takes(&normalize_host(&host), port)) {
+        // It may let the request through even when no rule opens the host.
+        if let Some(r) = &state.reached {
+            r.reached(&normalize_host(&host));
+        }
         client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
         let (read, write) = client.into_split();
         let stream = tokio::io::join(std::io::Cursor::new(rest).chain(read), write);
@@ -597,6 +608,10 @@ async fn handle_conn(mut client: TcpStream, state: &State) -> io::Result<()> {
         return respond(&mut client, 403, "Forbidden", &format!("host not in sandbox allowlist: {host}\n")).await;
     }
 
+    // Before the connection: what comes back is outside text, however it ends.
+    if let Some(r) = &state.reached {
+        r.reached(&normalize_host(&host));
+    }
     let mut upstream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return respond(&mut client, 502, "Bad Gateway", &format!("cannot reach {host}:{port}: {e}\n")).await,

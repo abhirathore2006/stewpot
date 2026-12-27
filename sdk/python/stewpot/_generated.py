@@ -17,6 +17,15 @@ Activity = Literal[
 ]
 
 
+# What happens to risky calls once text from outside is in a session's context (SEC-5). The later
+# ones are stricter.
+AfterUntrusted = Literal[
+    "off",  # Nothing changes. The log still says what was read.
+    "review",  # An allow rule counts for a risky call only if it says so. In manual mode a person is asked, in
+    "ask",  # A person is asked about every risky call, also in auto and dangerous mode.
+]
+
+
 class AgentInfo(TypedDict):
     """A named agent and what it is doing."""
 
@@ -981,6 +990,10 @@ class EventBase(_EventBaseOptional):
 
 
 class _EventSessionStartedOptional(TypedDict, total=False):
+    #: What happens to risky calls after outside text is read. Absent in logs written before
+    #: that was kept.
+    after_untrusted: Optional[AfterUntrusted]
+
     #: Agent it belongs to.
     agent: Optional[str]
 
@@ -1522,6 +1535,22 @@ class EventWorkspaceConflict(EventBase, _EventWorkspaceConflictOptional):
     detail: str
 
 
+class _EventContextUntrustedOptional(TypedDict, total=False):
+    #: What happens to risky calls in this session now.
+    after_untrusted: AfterUntrusted
+
+
+class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
+    """Text from outside is about to enter the context. From here on risky calls are stricter
+    (SEC-5). Each source is written once, and nothing takes it back.
+    """
+
+    type: Literal["context.untrusted"]
+
+    #: Where it comes from.
+    source: OutsideSource
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1718,6 +1747,7 @@ Event = Union[
     "EventCheckpointCreated",
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
+    "EventContextUntrusted",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -2300,6 +2330,32 @@ Origin = Literal[
 ]
 
 
+# How text from outside came into a session (SEC-5).
+OutsideKind = Literal[
+    "command",  # Output of a command that reached the network, or may have.
+    "mcp_server",  # A result of an MCP server's tool.
+    "client_tool",  # A result of a client's tool.
+    "tool",  # A result of another tool that reaches the network or says its text is not trusted.
+    "event",  # An event, such as that of a webhook.
+    "message",  # A message that no session of the user sent.
+    "input",  # The turns themselves, for a session opened for somebody else.
+    "skill",  # A skill that is not the user's own.
+    "memory",  # Memory saved by a session that had read outside text.
+    "file",  # A file changed by a session that had read outside text.
+    "session",  # Another session that had read outside text.
+]
+
+
+class OutsideSource(TypedDict):
+    """One source of outside text in a session's context."""
+
+    #: How it came in.
+    kind: OutsideKind
+
+    #: Which one: a server, a tool, a host, a file, a session.
+    name: str
+
+
 # Kind of parent link.
 ParentKind = Literal[
     "fork",  # Forked from an earlier event.
@@ -2356,7 +2412,12 @@ class PolicyExplainResult(_PolicyExplainResultOptional):
     effect: Effect
 
 
-class PolicyGetResult(TypedDict):
+class _PolicyGetResultOptional(TypedDict, total=False):
+    #: What happens to risky calls after outside text was read.
+    after_untrusted: AfterUntrusted
+
+
+class PolicyGetResult(_PolicyGetResultOptional):
     """`policy/get` result."""
 
     #: Mode.
@@ -2496,7 +2557,13 @@ class RpcError(TypedDict):
     data: ErrorData
 
 
-class RuleSpecBase(TypedDict):
+class _RuleSpecBaseOptional(TypedDict, total=False):
+    #: For an allow rule: it also counts for risky calls after outside text was read, unless the
+    #: setting is `ask` (SEC-5). A project's rule cannot say this.
+    after_untrusted: bool
+
+
+class RuleSpecBase(_RuleSpecBaseOptional):
     """Fields every ``RuleSpec`` carries."""
 
     #: Rule ID.
@@ -2761,6 +2828,11 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Acknowledge that no sandbox backend is available (SBX-7).
     acknowledge_no_sandbox: bool
 
+    #: What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+    #: one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
+    #: administrator set.
+    after_untrusted: Optional[AfterUntrusted]
+
     #: Agent this session belongs to.
     agent: Optional[str]
 
@@ -2820,6 +2892,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Built-in tools to enable, by name. Defaults to all four roles.
     tools: Optional[List[str]]
 
+    #: Somebody other than the user writes the turns, such as another company's agent. The session
+    #: then counts as having read outside text from its start.
+    untrusted_input: bool
+
 
 class SessionCreateParams(_SessionCreateParamsOptional):
     """`session/create` parameters."""
@@ -2867,6 +2943,9 @@ class _SessionInfoOptional(TypedDict, total=False):
 
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
+
+    #: Where outside text in its context came from. When there is any, risky calls get stricter (SEC-5).
+    untrusted: List[OutsideSource]
 
 
 class SessionInfo(_SessionInfoOptional):
@@ -3313,6 +3392,34 @@ class TurnSteerParams(TypedDict):
     text: str
 
 
+class _UntrustedForgetParamsOptional(TypedDict, total=False):
+    #: Files or folders in it that the user has looked at. Empty means all.
+    files: List[str]
+
+
+class UntrustedForgetParams(_UntrustedForgetParamsOptional):
+    """`untrusted/forget` parameters."""
+
+    #: Folder the files are in.
+    workspace: str
+
+
+class UntrustedListParams(TypedDict, total=False):
+    """`untrusted/list` parameters."""
+
+    #: Only files in this folder. All when absent.
+    workspace: Optional[str]
+
+
+class UntrustedListResult(TypedDict):
+    """`untrusted/list` and `untrusted/forget` result."""
+
+    #: Files, and folders as a whole, last changed by a session that had read outside text: those
+    #: there are, or those that no longer count as such. A session that reads one counts as having
+    #: read outside text too (SEC-5).
+    files: List[str]
+
+
 class _UsageOptional(TypedDict, total=False):
     #: Input tokens read from cache.
     cache_read_tokens: int
@@ -3390,6 +3497,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "context.untrusted",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3434,6 +3542,7 @@ EventType = Literal[
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
+    "context.untrusted",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3531,6 +3640,8 @@ METHODS: Dict[str, MethodSpec] = {
     "turn/interrupt": MethodSpec("SessionRef", "Empty", "send_turns"),
     "turn/send": MethodSpec("TurnSendParams", "TurnSendResult", "send_turns"),
     "turn/steer": MethodSpec("TurnSteerParams", "Empty", "send_turns"),
+    "untrusted/forget": MethodSpec("UntrustedForgetParams", "UntrustedListResult", "manage_config"),
+    "untrusted/list": MethodSpec("UntrustedListParams", "UntrustedListResult", "read_events"),
 }
 
 #: Parameter type of every notification the core sends.
@@ -3909,6 +4020,16 @@ class TypedRequests:
     async def request(
         self, method: Literal["turn/steer"], params: TurnSteerParams
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["untrusted/forget"], params: UntrustedForgetParams
+    ) -> UntrustedListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["untrusted/list"], params: Optional[UntrustedListParams] = None
+    ) -> UntrustedListResult: ...
 
     @overload
     async def request(self, method: str, params: Any = None) -> Any: ...

@@ -12,7 +12,7 @@ use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskI
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
 use crate::tools::ToolSpec;
-use crate::types::{Budgets, Effect, LeftOut, Mode, SessionId, SessionInfo};
+use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, SessionId, SessionInfo};
 
 /// A protocol method.
 pub trait Method {
@@ -83,7 +83,7 @@ pub const KEYED: &[&str] = &[
     "session/fork", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
-    "copy/apply", "copy/discard",
+    "copy/apply", "copy/discard", "untrusted/forget",
 ];
 
 /// Look up a method by name.
@@ -194,6 +194,10 @@ pub enum ConfigSource {
 pub struct RuleSpec {
     /// Rule ID.
     pub id: String,
+    /// For an allow rule: it also counts for risky calls after outside text was read, unless the
+    /// setting is `ask` (SEC-5). A project's rule cannot say this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_untrusted: bool,
     /// What it matches.
     #[serde(flatten)]
     pub matcher: MatcherSpec,
@@ -269,6 +273,15 @@ pub struct SessionCreateParams {
     /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     #[serde(default)]
     pub review_all: bool,
+    /// What happens to risky calls after outside text is read (SEC-5). Defaults to the configured
+    /// one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
+    /// administrator set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_untrusted: Option<AfterUntrusted>,
+    /// Somebody other than the user writes the turns, such as another company's agent. The session
+    /// then counts as having read outside text from its start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted_input: bool,
     /// The user's own guidance for the reviewer, added to any from configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_guidance: Option<String>,
@@ -637,6 +650,33 @@ pub struct CopyDiscardParams {
     pub unmerged: bool,
 }
 
+/// `untrusted/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UntrustedListParams {
+    /// Only files in this folder. All when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// `untrusted/forget` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UntrustedForgetParams {
+    /// Folder the files are in.
+    pub workspace: String,
+    /// Files or folders in it that the user has looked at. Empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// `untrusted/list` and `untrusted/forget` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UntrustedListResult {
+    /// Files, and folders as a whole, last changed by a session that had read outside text: those
+    /// there are, or those that no longer count as such. A session that reads one counts as having
+    /// read outside text too (SEC-5).
+    pub files: Vec<String>,
+}
+
 // ------------------------------------------------------------------ turns
 
 /// `turn/send` parameters.
@@ -868,6 +908,9 @@ pub struct PolicyGetResult {
     pub allow: Vec<String>,
     /// Active sandbox backend.
     pub sandbox: String,
+    /// What happens to risky calls after outside text was read.
+    #[serde(default)]
+    pub after_untrusted: AfterUntrusted,
 }
 
 /// A hypothetical call for `policy/explain` (POL-20).
@@ -1865,6 +1908,8 @@ methods! {
     MemoryList = "memory/list", Some(Scope::ReadEvents), MemoryListParams => MemoryListResult;
     MemoryErase = "memory/erase", Some(Scope::ManageConfig), MemoryRef => Empty;
     MemoryUndo = "memory/undo", Some(Scope::ManageConfig), MemoryRef => Empty;
+    UntrustedList = "untrusted/list", Some(Scope::ReadEvents), UntrustedListParams => UntrustedListResult;
+    UntrustedForget = "untrusted/forget", Some(Scope::ManageConfig), UntrustedForgetParams => UntrustedListResult;
     BoardList = "board/list", Some(Scope::ReadEvents), BoardListParams => BoardListResult;
     BoardAdd = "board/add", Some(Scope::SendTurns), BoardAddParams => BoardTask;
     BoardRelease = "board/release", Some(Scope::SendTurns), BoardRef => BoardTask;

@@ -121,7 +121,7 @@ fn rules(given: &[String]) -> Result<Vec<RuleSpec>> {
             "host" => MatcherSpec::Host { host: what },
             _ => bail!("{kind:?} is not a kind of rule; use tool, command, read, write, path or host"),
         };
-        Ok(RuleSpec { id: format!("schedule.{}", i + 1), matcher })
+        Ok(RuleSpec { id: format!("schedule.{}", i + 1), after_untrusted: false, matcher })
     };
     given.iter().enumerate().map(one).collect()
 }
