@@ -124,11 +124,11 @@ its own copy, all in the sandbox. The entry `claude-acp` itself, and signing in 
 
 | Name | Program | Reaches | Changes besides the project | Needs |
 | --- | --- | --- | --- | --- |
-| `codex` | `codex-acp`, from `@agentclientprotocol/codex-acp` | `api.openai.com`, `chatgpt.com`, `auth.openai.com` | `~/.codex`, without its settings | `codex login` |
+| `codex-acp` | `codex-acp`, from `@agentclientprotocol/codex-acp` | `api.openai.com`, `chatgpt.com`, `auth.openai.com` | `~/.codex`, without its settings | `codex login` |
 | `gemini` | `gemini --acp` | `generativelanguage.googleapis.com` | Nothing; it has a home of its own | A Gemini API key in `key_file` |
 | `goose` | `goose acp` | What you name | `~/.local/share/goose`, `~/.local/state/goose` | The host of its provider in `sandbox.network`, and its key in its own files, as the system's keychain is closed to it |
 | `opencode` | `opencode acp` | What you name | `~/.local/share/opencode`, `~/.local/state/opencode` | The host of its provider. On macOS all of the network (`network = ["*"]`), as it speaks to a service of its own there |
-| `claude-agent` | `claude-agent-acp --hide-claude-auth`, from `@agentclientprotocol/claude-agent-acp` | `api.anthropic.com` | Nothing; it has a home of its own | An Anthropic API key in `key_file` |
+| `claude-acp` | `claude-agent-acp --hide-claude-auth`, from `@agentclientprotocol/claude-agent-acp` | `api.anthropic.com` | Nothing; it has a home of its own | An Anthropic API key in `key_file` |
 
 What each asks for, and what its maker says about being started by other programs:
 

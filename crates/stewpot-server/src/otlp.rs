@@ -1159,7 +1159,7 @@ mod tests {
         let outside = |o: &Otlp| {
             for (n, (call, kind)) in [
                 (None, json!({"type": "session.started", "model": "external/codex-acp", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [], "budgets": {}})),
-                (None, json!({"type": "config.changed", "what": "external agent codex started (ACP), SECRET-HOW", "origin": "config"})),
+                (None, json!({"type": "config.changed", "what": "external agent codex-acp started (ACP), SECRET-HOW", "origin": "config"})),
                 (Some("o1"), json!({"type": "tool.requested", "tool": "external.permission", "input": {"title": "SECRET-TITLE", "input": {"command": "SECRET-COMMAND"}}, "client_side": false})),
                 (Some("o1"), json!({"type": "policy.decided", "tool": "external.permission", "decision": "needs_user", "source": "static_check", "reason": "SECRET-REASON", "mode": "manual", "effect": "destructive", "dangerous": false})),
                 (Some("o1"), json!({"type": "approval.requested", "request_id": "r1", "tool": "external.permission", "summary": "SECRET-SUMMARY", "reason": "SECRET-REASON", "input": {"title": "SECRET-TITLE"}, "timeout_ms": 1000})),
@@ -1200,7 +1200,7 @@ mod tests {
             // Whatever an external agent does or asks for says which one it was, and nobody else's does.
             let theirs: Vec<_> = all.iter().filter(|r| *attr(r, "gen_ai.conversation.id") == json!({"stringValue": "theirs"})).collect();
             assert_eq!(theirs.len(), 4, "{theirs:?}");
-            assert!(theirs.iter().all(|r| *attr(r, "stewpot.external.agent") == json!({"stringValue": "codex"})));
+            assert!(theirs.iter().all(|r| *attr(r, "stewpot.external.agent") == json!({"stringValue": "codex-acp"})));
             assert!(attr(policy, "stewpot.external.agent").is_null());
             let text = Value::Array(all.clone()).to_string();
             assert_eq!(text.contains("SECRET-"), content, "{text}");
