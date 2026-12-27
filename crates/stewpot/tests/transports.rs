@@ -36,6 +36,7 @@ async fn spawn_uses_a_clean_environment_and_the_cli_contract() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     std::env::set_var("STEWPOT_SDK_TEST_LEAK", "secret");
+    std::env::set_var("XDG_STATE_HOME", "/state");
     let client = Client::spawn(SpawnOptions {
         binary: Some(script),
         args: vec!["--extra".into()],
@@ -57,12 +58,13 @@ async fn spawn_uses_a_clean_environment_and_the_cli_contract() {
     assert_eq!(args.trim(), want);
     let env = std::fs::read_to_string(format!("{}.env", out.display())).unwrap();
     assert!(env.contains("ANTHROPIC_API_KEY=passed"));
+    assert!(env.contains("XDG_STATE_HOME=/state"), "the core cannot find the user's rules:\n{env}");
     assert!(!env.contains("STEWPOT_SDK_TEST_LEAK"), "parent environment leaked:\n{env}");
     for line in env.lines() {
         let key = line.split('=').next().unwrap();
         // sh itself may set PWD, SHLVL and `_`.
         assert!(
-            ["PATH", "HOME", "ANTHROPIC_API_KEY", "PWD", "SHLVL", "_", "OLDPWD"].contains(&key),
+            ["PATH", "HOME", "ANTHROPIC_API_KEY", "PWD", "SHLVL", "_", "OLDPWD", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"].contains(&key),
             "unexpected variable {key}"
         );
     }

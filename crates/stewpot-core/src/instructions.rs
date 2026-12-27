@@ -22,6 +22,8 @@ use crate::tree::{Kind, Root};
 const NAME: &str = "AGENTS.md";
 /// Bytes of all of them together, until the conversation is summed up.
 const MAX_ALL: usize = 4 * MAX_INSTRUCTIONS;
+/// Folders with the code of others that a project may keep and commit.
+const OF_OTHERS: [&str; 5] = ["vendor", "third_party", "third-party", "site-packages", "carthage"];
 /// Largest file that is opened at all.
 const MAX_FILE: u64 = 1024 * 1024;
 /// Paths of one step that are looked at.
@@ -66,7 +68,8 @@ fn look(rt: &Runtime, s: &Session, meta: &EventMeta, paths: &BTreeSet<PathBuf>) 
     }
     let Ok(events) = s.log.read_from(1) else { return };
     let (given, mut size) = given(&events);
-    let changed = crate::checks::changes(rt, s, &events);
+    // Looked up only for a file that is to be given.
+    let mut changed = None;
     let others = crate::untrusted::Files::load(&*s.store);
     for Found { path, real, text, cut } in found {
         let before = given.get(path.as_str());
@@ -74,7 +77,8 @@ fn look(rt: &Runtime, s: &Session, meta: &EventMeta, paths: &BTreeSet<PathBuf>) 
             continue;
         }
         // What the agent may have written itself, or on the word of others, is no instruction of the user.
-        if changed.unknown.is_some() || [&path, &real].iter().any(|p| changed.files.contains_key(*p) || others.cover(&s.env.workspace.join(p))) {
+        let changed = changed.get_or_insert_with(|| crate::checks::changes_together(rt, s, &events));
+        if changed.unknown.is_some() || [&path, &real].iter().any(|p| wrote(&root, changed, p) || others.cover(&s.env.workspace.join(p))) {
             continue;
         }
         if size + text.len() > MAX_ALL {
@@ -84,6 +88,17 @@ fn look(rt: &Runtime, s: &Session, meta: &EventMeta, paths: &BTreeSet<PathBuf>) 
         let text = s.clean(&text);
         s.emit(EventKind::InstructionsLoaded { path, text, again: before.is_some(), cut }, meta.clone().with_provenance(Provenance::System));
     }
+}
+
+/// Whether this file is among the changed ones, also by another spelling: on some disks two are one file.
+fn wrote(root: &Root, changed: &crate::checks::Changed, path: &str) -> bool {
+    let (small, name) = (path.to_lowercase(), NAME.to_lowercase());
+    let id = crate::paths::file_id(&root.path().join(path));
+    changed.files.keys().any(|f| {
+        let f_small = f.to_lowercase();
+        // The disk decides about what it may see as one name and this does not.
+        f_small == small || (!f.is_ascii() || f_small.ends_with(&name)) && id.is_some() && crate::paths::file_id(&root.path().join(f)) == id
+    })
 }
 
 /// The folders below the top that these paths are in, those above first.
@@ -114,7 +129,7 @@ fn is_part(root: &Root, dir: &str, name: &str) -> bool {
     let there = |f: &str| !matches!(root.meta(&format!("{dir}/{f}")), Ok(None));
     // The name is said to the model with the text.
     let plain = !name.chars().any(|c| crate::questions::hidden(c) || matches!(c, '"' | '<' | '>'));
-    plain && name != ".git" && !MADE_BY_TOOLS.contains(&name)
+    plain && name != ".git" && !MADE_BY_TOOLS.contains(&name) && !OF_OTHERS.contains(&name.to_lowercase().as_str())
         && matches!(root.meta(dir), Ok(Some(m)) if m.kind == Kind::Dir)
         && !there(".git") && !MARKS.iter().any(|m| there(m))
 }

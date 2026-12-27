@@ -54,6 +54,7 @@ pub(crate) async fn ask(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionAskPara
     }
     let s = crate::dispatch::live_session(rt, client, &p.session_id).await?;
     crate::dispatch::taken(&s, &p.question)?;
+    crate::subagent::may_start(rt, &s).map_err(|e| RpcError::new(ErrorCode::BudgetExceeded, e))?;
     let budgets = lock(&s.meta).params.budgets.clone();
     if let Some((name, ..)) = check_budgets(&s, &budgets, 0, 1, Instant::now()).or_else(|| crate::agents::over_today(rt, &meta)) {
         return Err(RpcError::new(ErrorCode::BudgetExceeded, format!("the {name} budget was reached")));
@@ -73,6 +74,9 @@ pub(crate) async fn ask(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionAskPara
         let s = &place.0;
         let question = s.clean(&p.question);
         let (question, said) = answer(&rt, s, &meta, question, &cancel).await;
+        lock(&s.meta).asked_at = Some(crate::ids::now());
+        s.save_meta();
+        crate::subagent::charge(&rt, s);
         let (answer, problem) = match said {
             Ok(a) => (Some(a), None),
             Err(why) => (None, Some(why)),

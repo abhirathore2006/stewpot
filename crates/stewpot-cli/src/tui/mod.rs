@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
-use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionState};
+use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
 use tokio::sync::mpsc;
 
 use crate::attach::{self, Message, Reader};
@@ -459,20 +459,11 @@ impl Ui {
             self.reopen(id, &events).await?;
         }
         self.followed.read(id, events.last().map_or(0, |e| e.seq));
-        // Its subagents can work while it does not.
-        let mut working: Vec<(String, String)> = vec![];
-        for e in &events {
-            match &e.kind {
-                EventKind::SubagentStarted { subagent, name, .. } => working.push((subagent.0.clone(), name.clone())),
-                EventKind::SubagentFinished { subagent, .. } => working.retain(|w| w.0 != subagent.0),
-                _ => {}
-            }
-        }
-        for (sub, name) in working {
-            let state = self.call("session/get", json!({"session_id": sub})).await?;
-            if state["state"] == "closed" {
-                continue;
-            }
+        // Its subagents can work while it does not, also those that the user goes on with.
+        let all: SessionListResult = serde_json::from_value(self.call("session/list", json!({})).await?)?;
+        let open = all.sessions.into_iter().filter(|c| c.state != SessionState::Closed && c.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == s.session_id));
+        for c in open {
+            let (sub, name) = (c.session_id.0, c.agent.unwrap_or_else(|| "subagent".into()));
             self.app.knows(&sub, &name);
             let events = self.log(&sub).await?;
             self.reopen(&sub, &events).await?;

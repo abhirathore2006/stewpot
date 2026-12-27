@@ -205,6 +205,13 @@ fn a_subagent_is_opened_while_its_lead_works() {
     assert_eq!(a.event(&ev("main", "c3", json!({"type": "subagent.started", "subagent": "kid2", "name": "writer", "task": "t"})), true).as_deref(), Some("kid2"));
     a.event(&approval("kid2", "core.shell", json!({"command": "ls"})), true);
     assert!(live(&a).contains("asked by writer"));
+    // Its work for the lead ends, also as an old log tells it, and what it does for the user goes on.
+    for shown_live in [true, false] {
+        a.event(&ev("main", "c3", json!({"type": "subagent.finished", "subagent": "kid2", "summary": "busy", "ok": false})), shown_live);
+        assert!(live(&a).contains("asked by writer"));
+    }
+    a.event(&ev("kid2", "", json!({"type": "session.closed"})), true);
+    assert!(!live(&a).contains("asked by writer"));
 }
 
 #[test]
@@ -501,7 +508,7 @@ fn every_command_is_listed_and_says_what_it_needs() {
         a.running = false;
     }
     a.running = true;
-    for n in ["rewind", "fork", "sessions"] {
+    for n in ["rewind", "fork"] {
         type_in(&mut a, &format!("/{n}"));
         assert_eq!(a.key(Key::Enter, Instant::now()), None, "{n}");
         assert!(done(&mut a).contains("Stop this turn first"));

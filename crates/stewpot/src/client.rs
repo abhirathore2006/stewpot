@@ -216,7 +216,8 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// Start the core as `stewpot serve --stdio` and connect over its stdio.
     ///
-    /// The core gets a clean environment: only `PATH`, `HOME` and the variables in
+    /// The core gets a clean environment: only `PATH`, `HOME`, where the
+    /// user keeps Stewpot's folders (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`) and the variables in
     /// [`SpawnOptions::env`] (CSEC-15). Its stderr is inherited for logs. The
     /// process is killed when the last clone of the client is dropped.
     pub async fn spawn(opts: SpawnOptions) -> Result<Client, Error> {
@@ -232,7 +233,8 @@ impl Client {
         cmd.args(&opts.args);
         cmd.env_clear();
         let keep: &[&str] = if cfg!(windows) { &["PATH", "HOME", "SYSTEMROOT", "USERPROFILE"] } else { &["PATH", "HOME"] };
-        for k in keep {
+        // Without these the core would not know the folders of Stewpot's own to close, nor the user's deny rules.
+        for k in keep.iter().chain(&["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"]) {
             if let Some(v) = std::env::var_os(k) {
                 cmd.env(k, v);
             }

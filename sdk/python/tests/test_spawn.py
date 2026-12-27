@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import _support  # noqa: F401
 
@@ -48,7 +49,7 @@ class SpawnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-test")
         self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
         self.assertEqual(env.get("HOME"), os.environ.get("HOME"))
-        allowed = {"PATH", "HOME", "FAKE_CORE_RECORD", "ANTHROPIC_API_KEY"}
+        allowed = {"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "FAKE_CORE_RECORD", "ANTHROPIC_API_KEY"}
         leaked = [k for k in env if k not in allowed and k not in OS_ADDED and k in os.environ]
         self.assertEqual(leaked, [])
         with open(script) as f:
@@ -60,8 +61,10 @@ class SpawnTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cm.exception.retryable)
 
     def test_clean_env(self):
-        env = clean_env({"A": "1"})
-        self.assertEqual(set(env), {"A"} | {k for k in ("PATH", "HOME") if k in os.environ})
+        with unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/state"}):
+            env = clean_env({"A": "1"})
+            self.assertEqual(env["XDG_STATE_HOME"], "/state")
+            self.assertEqual(set(env), {"A"} | {k for k in ("PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME") if k in os.environ})
 
 
 if __name__ == "__main__":

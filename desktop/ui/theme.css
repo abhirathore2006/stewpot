@@ -9,7 +9,7 @@
   --border: #697983; --strong: #1d3b4a; --strong-hover: #2d5062; --on-strong: #f4f8f9; --focus: #1c6ea8; --rim: #1d3b4a;
   --on-rim: #eef4f6; --resting: #6d8794; --side-quiet: #c0d2da; --side-line: #3f5a68; --side-border: #8fabb8;
   --side-hover: #2c4857; --side-on: #36515f; --side-focus: #8cc8f2; --side-hot: #ffbd9b; --side-button: #e6eef1;
-  --side-button-hover: #ffffff; --on-side-button: #14232b; --ember: #ff6b2c; --ember-hover: #ff8450; --ember-edge: #d1480d;
+  --side-button-hover: #ffffff; --on-side-button: #14232b; --ember: #ff6b2c; --ember-edge: #d1480d;
   --on-ember: #17161a; --waiting: #a33404; --running: #a97000; --ok: #22613c; --failed: #860f2c; --added: #22613c;
   --removed: #860f2c; --added-line: #cfe6d6; --added-word: #b5dcc1; --removed-line: #f3d3d7; --removed-word: #ecbcc2;
   --t-comment: #43515a; --t-text: #1f5a36; --t-word: #7a2a6b; --t-number: #83300a; --t-name: #1c4f7c; --t-call: #3d3f9e;
@@ -22,7 +22,7 @@
   --border: #8ba0ab; --strong: #dfe9ed; --strong-hover: #ffffff; --on-strong: #14232b; --focus: #8cc8f2; --rim: #0f2029;
   --on-rim: #e6eef1; --resting: #8fabb8; --side-quiet: #c0d2da; --side-line: #2b414d; --side-border: #8fabb8;
   --side-hover: #20333d; --side-on: #2b3f4a; --side-focus: #8cc8f2; --side-hot: #ffbd9b; --side-button: #e6eef1;
-  --side-button-hover: #ffffff; --on-side-button: #14232b; --ember: #ff6b2c; --ember-hover: #ff8450; --ember-edge: #ff8450;
+  --side-button-hover: #ffffff; --on-side-button: #14232b; --ember: #ff6b2c; --ember-edge: #ff8450;
   --on-ember: #17161a; --waiting: #ff9063; --running: #f2c94c; --ok: #7fcf9d; --failed: #ffbcc7; --added: #7fcf9d;
   --removed: #ffbcc7; --added-line: #1a4538; --added-word: #205445; --removed-line: #45252f; --removed-word: #602c3c;
   --t-comment: #b9cad2; --t-text: #93dcae; --t-word: #e9b0e0; --t-number: #ffb48f; --t-name: #9fd0f5; --t-call: #c3c6ff;
@@ -35,7 +35,7 @@
   --border: #33424a; --strong: #0b1f29; --strong-hover: #1d3b4a; --on-strong: #ffffff; --focus: #00457a; --rim: #0b1f29;
   --on-rim: #ffffff; --resting: #53656f; --side-quiet: #dbe6eb; --side-line: #8fabb8; --side-border: #c0d2da;
   --side-hover: #1b313c; --side-on: #273f4b; --side-focus: #8cc8f2; --side-hot: #ffcdb3; --side-button: #ffffff;
-  --side-button-hover: #dbe6eb; --on-side-button: #000000; --ember: #ff7a3d; --ember-hover: #ff9361; --ember-edge: #7a3000;
+  --side-button-hover: #dbe6eb; --on-side-button: #000000; --ember: #ff7a3d; --ember-edge: #7a3000;
   --on-ember: #000000; --waiting: #803400; --running: #a06500; --ok: #0f4d2a; --failed: #600014; --added: #0f4d2a;
   --removed: #600014; --added-line: #dff2e5; --added-word: #c5e8d0; --removed-line: #fbe6e9; --removed-word: #f6d0d6;
   --t-comment: #37444c; --t-text: #0c4726; --t-word: #5f1452; --t-number: #632000; --t-name: #0a3a61; --t-call: #2b2d80;
@@ -48,7 +48,7 @@
   --border: #c0d2da; --strong: #ffffff; --strong-hover: #d3e0e6; --on-strong: #000000; --focus: #a8d8ff; --rim: #0a1318;
   --on-rim: #ffffff; --resting: #9fb8c4; --side-quiet: #dbe6eb; --side-line: #6d8592; --side-border: #c0d2da;
   --side-hover: #1b2c35; --side-on: #29404c; --side-focus: #a8d8ff; --side-hot: #ffcdb3; --side-button: #ffffff;
-  --side-button-hover: #d3e0e6; --on-side-button: #000000; --ember: #ff8248; --ember-hover: #ff9d70; --ember-edge: #ffb796;
+  --side-button-hover: #d3e0e6; --on-side-button: #000000; --ember: #ff8248; --ember-edge: #ffb796;
   --on-ember: #000000; --waiting: #ffa47c; --running: #f7d458; --ok: #8ddcaa; --failed: #ffc9d3; --added: #8ddcaa;
   --removed: #ffc9d3; --added-line: #0c2b20; --added-word: #143d2e; --removed-line: #34161f; --removed-word: #4b202c;
   --t-comment: #cbd9e0; --t-text: #a9ebc0; --t-word: #f3c6ec; --t-number: #ffc7aa; --t-name: #b9defa; --t-call: #d4d6ff;
@@ -58,25 +58,25 @@
 
 /* Added is blue and removed is orange. The ember is yellow, or it would look like what was removed. */
 :root[data-theme=light][data-vision=red-green] {
-  --ember: #ffc93d; --ember-hover: #ffd566; --ember-edge: #8a6700; --waiting: #4a3a00; --running: #8f7400; --side-hot: #ffe08a;
+  --ember: #ffc93d; --ember-edge: #8a6700; --waiting: #4a3a00; --running: #8f7400; --side-hot: #ffe08a;
   --ok: #0b5394; --failed: #a84400; --added: #0b5394; --removed: #a84400; --added-line: #d2e3f6; --added-word: #b9d4f0;
   --removed-line: #fae2cf; --removed-word: #f3cdae; --t-text: #0b4f8c; --odd: #4a3a00; --on-odd: #fff6da; --bar-model: #7a6ba8;
   --bar-tool: #2f78b8; --bar-other: #6d8794;
 }
 :root[data-theme=dark][data-vision=red-green] {
-  --ember: #ffdc60; --ember-hover: #ffe68c; --ember-edge: #ffdc60; --waiting: #ffeeb4; --running: #c9a227; --side-hot: #ffe59a;
+  --ember: #ffdc60; --ember-edge: #ffdc60; --waiting: #ffeeb4; --running: #c9a227; --side-hot: #ffe59a;
   --ok: #8cc4ff; --failed: #ffa25c; --added: #8cc4ff; --removed: #ffa25c; --added-line: #17375c; --added-word: #1d4676;
   --removed-line: #4a3020; --removed-word: #5f3a20; --t-text: #a5d1ff; --odd: #ffe59a; --on-odd: #2a2000; --bar-model: #a99bd6;
   --bar-tool: #62a5e8; --bar-other: #8fabb8;
 }
 :root[data-theme=light-high-contrast][data-vision=red-green] {
-  --ember: #ffd24d; --ember-hover: #ffde7a; --ember-edge: #5c4500; --waiting: #2b2100; --running: #806600; --side-hot: #ffe59a;
+  --ember: #ffd24d; --ember-edge: #5c4500; --waiting: #2b2100; --running: #806600; --side-hot: #ffe59a;
   --ok: #003f7d; --failed: #7d3200; --added: #003f7d; --removed: #7d3200; --added-line: #dfecfb; --added-word: #c6ddf7;
   --removed-line: #fdecdd; --removed-word: #fadcc1; --t-text: #003f7d; --odd: #332700; --on-odd: #ffffff; --bar-model: #5b4a8f;
   --bar-tool: #0f5fa6; --bar-other: #53656f;
 }
 :root[data-theme=dark-high-contrast][data-vision=red-green] {
-  --ember: #ffe97a; --ember-hover: #fff0a3; --ember-edge: #ffe47f; --waiting: #fff0b8; --running: #d4ab2a; --side-hot: #ffeaa6;
+  --ember: #ffe97a; --ember-edge: #ffe47f; --waiting: #fff0b8; --running: #d4ab2a; --side-hot: #ffeaa6;
   --ok: #a8d3ff; --failed: #ffb272; --added: #a8d3ff; --removed: #ffb272; --added-line: #0d2745; --added-word: #15375f;
   --removed-line: #381f0c; --removed-word: #4c2a10; --t-text: #b9dcff; --odd: #ffeaa6; --on-odd: #000000; --bar-model: #c0b3ea;
   --bar-tool: #7ab9f7; --bar-other: #9fb8c4;
@@ -103,7 +103,7 @@
 
 /* Greys. Signs, words, shapes and patterns say it, as they do in the others. */
 :root[data-theme=light][data-vision=monochrome] {
-  --focus: #171717; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #111111; --ember-hover: #333333; --ember-edge: #111111;
+  --focus: #171717; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #111111; --ember-edge: #111111;
   --on-ember: #ffffff; --waiting: #111111; --running: #777777; --resting: #808080; --ok: #5c5c5c; --failed: #383838;
   --added: #5c5c5c; --removed: #383838; --added-line: #ffffff; --added-word: #e2e2e2; --removed-line: #d6d6d6;
   --removed-word: #c6c6c6; --t-comment: #4a4a4a; --t-text: #333333; --t-word: #111111; --t-number: #333333; --t-name: #2a2a2a;
@@ -111,7 +111,7 @@
   --bar-other: #7d7d7d;
 }
 :root[data-theme=dark][data-vision=monochrome] {
-  --focus: #ffffff; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #ffffff; --ember-hover: #e2e2e2; --ember-edge: #ffffff;
+  --focus: #ffffff; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #ffffff; --ember-edge: #ffffff;
   --on-ember: #111111; --waiting: #ffffff; --running: #a6a6a6; --resting: #8f8f8f; --ok: #b4b4b4; --failed: #d8d8d8;
   --added: #b4b4b4; --removed: #d8d8d8; --added-line: #111111; --added-word: #2e2e2e; --removed-line: #3a3a3a;
   --removed-word: #484848; --t-comment: #c4c4c4; --t-text: #dcdcdc; --t-word: #ffffff; --t-number: #dcdcdc; --t-name: #e2e2e2;
@@ -119,7 +119,7 @@
   --bar-other: #8f8f8f;
 }
 :root[data-theme=light-high-contrast][data-vision=monochrome] {
-  --focus: #000000; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #000000; --ember-hover: #2b2b2b; --ember-edge: #000000;
+  --focus: #000000; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #000000; --ember-edge: #000000;
   --on-ember: #ffffff; --waiting: #000000; --running: #6e6e6e; --resting: #767676; --ok: #444444; --failed: #222222;
   --added: #444444; --removed: #222222; --added-line: #ffffff; --added-word: #ececec; --removed-line: #e2e2e2;
   --removed-word: #d2d2d2; --t-comment: #3a3a3a; --t-text: #2a2a2a; --t-word: #000000; --t-number: #2a2a2a; --t-name: #1e1e1e;
@@ -127,7 +127,7 @@
   --bar-other: #707070;
 }
 :root[data-theme=dark-high-contrast][data-vision=monochrome] {
-  --focus: #ffffff; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #ffffff; --ember-hover: #d9d9d9; --ember-edge: #ffffff;
+  --focus: #ffffff; --side-focus: #ffffff; --side-hot: #ffffff; --ember: #ffffff; --ember-edge: #ffffff;
   --on-ember: #000000; --waiting: #ffffff; --running: #a8a8a8; --resting: #9a9a9a; --ok: #bababa; --failed: #dcdcdc;
   --added: #bababa; --removed: #dcdcdc; --added-line: #000000; --added-word: #1f1f1f; --removed-line: #2a2a2a;
   --removed-word: #363636; --t-comment: #d0d0d0; --t-text: #e4e4e4; --t-word: #ffffff; --t-number: #e4e4e4; --t-name: #ececec;
