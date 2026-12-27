@@ -3367,6 +3367,69 @@
           "type": "object"
         },
         {
+          "description": "The agent came to a folder of the project that has instructions of its own, and has them from here\non (CTX-7).",
+          "properties": {
+            "again": {
+              "description": "The file changed, and this is instead of what the agent was told before.",
+              "type": "boolean"
+            },
+            "cut": {
+              "description": "It is longer than what is read of one, and the rest is left out.",
+              "type": "boolean"
+            },
+            "path": {
+              "description": "The file, relative to the project.",
+              "type": "string"
+            },
+            "text": {
+              "description": "What the agent is told.",
+              "type": "string"
+            },
+            "type": {
+              "const": "instructions.loaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user asked something on the side (SID-13). It is no part of the conversation: the agent never\nsees it.",
+          "properties": {
+            "answer": {
+              "description": "The answer, if there is one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "problem": {
+              "description": "Why there is none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "What the user asked.",
+              "type": "string"
+            },
+            "type": {
+              "const": "side_question.answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "question"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Checks of the project start to run (CHK-4).",
           "properties": {
             "names": {
@@ -6056,6 +6119,11 @@
           "const": "guardrail",
           "description": "A question of a guardrail.",
           "type": "string"
+        },
+        {
+          "const": "side_question",
+          "description": "A side question of the user (SID-13).",
+          "type": "string"
         }
       ]
     },
@@ -7967,6 +8035,37 @@
         "name",
         "version",
         "channel"
+      ],
+      "type": "object"
+    },
+    "SessionAskParams": {
+      "description": "`session/ask` parameters: a side question (SID-13).",
+      "properties": {
+        "question": {
+          "description": "What to ask. The session's model answers from what the session knows, without tools. A running\nturn goes on meanwhile, and the agent sees neither the question nor the answer.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "question"
+      ],
+      "type": "object"
+    },
+    "SessionAskResult": {
+      "description": "`session/ask` result.",
+      "properties": {
+        "answer": {
+          "description": "The answer, as Markdown.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },
@@ -10279,6 +10378,8 @@
     "sensitive.found",
     "guardrail.checked",
     "lsp.diagnostics",
+    "instructions.loaded",
+    "side_question.answered",
     "checks.started",
     "checks.finished",
     "setup.started",
@@ -11152,6 +11253,16 @@
         "$ref": "#/$defs/ScratchReadResult"
       },
       "scope": "read_events"
+    },
+    "session/ask": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionAskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionAskResult"
+      },
+      "scope": "send_turns"
     },
     "session/close": {
       "keyed": false,

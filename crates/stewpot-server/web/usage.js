@@ -1,7 +1,7 @@
 'use strict';
 // What was used, what fills a context, and the list of what ended while nobody looked.
 
-const PURPOSES = { turn: 'Work', compaction: 'Summaries', review: 'Reviews of commands', guardrail: 'Guardrails' };
+const PURPOSES = { turn: 'Work', compaction: 'Summaries', review: 'Reviews of commands', guardrail: 'Guardrails', side_question: 'Side questions' };
 const USE_BY = [['workspace', 'Project'], ['agent', 'Agent'], ['model', 'Model'], ['purpose', 'Kind of work'], ['session', 'Session']];
 
 /** The cost of some calls. A part whose price nobody knows is said, so that it is not taken for the whole. */

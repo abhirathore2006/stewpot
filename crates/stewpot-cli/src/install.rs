@@ -23,7 +23,7 @@ const LOG_MAX: u64 = 5 << 20;
 /// Longer than the 20 s the service gives running turns to finish their step.
 const STOP_WAIT: Duration = Duration::from_secs(35);
 /// Settings that are neither secret nor an option, and that the system would not pass on.
-const KEPT_ENV: &[&str] = &["PATH", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "STEWPOT_MODEL"];
+const KEPT_ENV: &[&str] = &["PATH", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "STEWPOT_MODEL"];
 
 #[derive(Subcommand)]
 pub enum ServiceCmd {

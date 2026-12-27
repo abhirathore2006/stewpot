@@ -14,6 +14,8 @@ stewpot copies discard <id>
 So several agents can work on the same files at the same time, or try the same task in different ways, and you keep what you
 like.
 
+In the terminal interface, `/copies` lists them. Choose one to see what differs, to bring it back or to delete it.
+
 In the [web app](../README.md#the-web-app) and the desktop app, tick **Work in its own copy of the folder** when you start a
 session. **Copies** lists them. Open one to see every changed file, tick those you want, and bring them back or discard the
 copy. A file with a conflict is not ticked, and replacing it has to be confirmed again, as has throwing away work.
@@ -199,6 +201,6 @@ folder. One that you run outside the sandbox, or on another computer, can write 
 ## Limits
 
 - No merging inside a file, and a copy cannot be brought up to date with the project. Make a new one.
-- The terminal interface shows no differences yet; use `stewpot copies` or `stewpot review`, or the web app.
+- The terminal interface brings back all files of a copy at once. To pick some, use `stewpot copies apply --file` or the web app.
 - Links that lead out of the project with a relative path lead elsewhere from the copy.
 - Not tried on Windows.

@@ -90,6 +90,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         }
         "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
+        "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
@@ -1061,6 +1062,9 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     };
     if let Some(t) = lock(&s.turn).as_ref() {
         t.cancel.cancel();
+    }
+    if let Some(c) = lock(&s.aside).as_ref() {
+        c.cancel();
     }
     let moment = crate::hooks::Moment {
         own: Some(("session_end", serde_json::json!({"event": "session_end", "session_id": id}), None)),

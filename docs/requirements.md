@@ -62,7 +62,7 @@ Clients drive the harness through one JSON-RPC 2.0 protocol: they call methods, 
 
 ### Methods
 |Group |Methods |
-|Session |session/create, session/resume, session/fork, session/list, session/close |
+|Session |session/create, session/resume, session/fork, session/list, session/close, session/ask |
 |Turn |turn/send, turn/interrupt, turn/steer |
 |Events |events/subscribe |
 |Approvals |approval/respond, question/respond |
@@ -80,9 +80,10 @@ Every event carries: session ID, sequence number, timestamp, type, the turn and 
 - Model: model.delta, model.message, usage.updated
 - Tools: tool.requested, tool.started, tool.output, tool.finished, file.changed
 - Policy: policy.decided, approval.requested, approval.resolved, mode.changed
-- Extensions: hook.ran, skill.loaded, checks.started, checks.finished, setup.started, setup.finished, lsp.diagnostics
+- Extensions: hook.ran, skill.loaded, instructions.loaded, checks.started, checks.finished, setup.started, setup.finished, lsp.diagnostics
 - Context: context.compacted, checkpoint.created
 - Background: task.updated, message.received, subagent.started, subagent.finished
+- On the side: side_question.answered
 - UI: ui.block (a typed payload such as A2UI or MCP Apps content)
 
 ### Session identity and resume
@@ -100,6 +101,7 @@ Every session has one universal ID that every client, adapter and log uses, so a
 |SID-10 |A resumed session MUST restore its policy snapshot, tool set, feature flags, open tasks, timers and scratchpad. |
 |SID-11 |A session in dangerous mode MUST have that mode confirmed again on resume by a client holding the mode scope. |
 |SID-12 |Sessions MAY have human-readable names that resolve to the ID. session/list MUST filter by workspace, agent and time. |
+|SID-13 |A user MUST be able to ask a session something on the side, also while its agent works. The session’s model answers from what the session knows, without tools. The agent MUST see neither the question nor the answer. Hooks, masking, guardrails and budgets MUST hold as for any request, and the log MUST say what was asked, answered and spent. |
 
 ## SDK requirements
 The SDK is the product: anything the CLI can do, an SDK user can do with the same calls. The CLI is rebuilt on the SDK as the conformance test for that claim.
@@ -425,6 +427,7 @@ Model access, context assembly and memory are each behind an interface, and all 
 |CTX-4 |Tool results over a size threshold MUST be stored outside the context with a pointer the agent can read. |
 |CTX-5 |Hard budgets MUST exist for tokens, cost, wall time and turns, per session and per subagent. Reaching one stops the run with an event. |
 |CTX-6 |Instruction files MUST load with a provenance label and a size cap. |
+|CTX-7 |In a trusted project an agent MUST get the AGENTS.md of a subfolder once, when it first reads or changes something there, under the deny rules and masking of any file and limited in size, one by one and together. A changed one MUST be given again, but never one that the agent may have written, that may hold untrusted content, or that belongs to another repository. No link MUST lead out. |
 
 ### Memory
 |ID |Requirement |
@@ -571,6 +574,7 @@ One file for the user and one for the administrator. The program that people run
 |CFG-11 |Settings MUST be changed from the web app only by a person: with a code made on the computer that runs Stewpot, for one browser and a short time. No method of the protocol, token, agent, tool, plugin or adapter MUST be able to. |
 |CFG-12 |Only settings on a fixed list MUST be changeable there, and only in the user’s own file. None MUST start a program or name a file or folder. What the administrator holds MUST be refused by the service. A change that protects less MUST say what no longer holds and need a yes to that. |
 |CFG-13 |A change MUST keep comments, order, everything else in the file and its mode, and MUST NOT be written through a link, over a file that changed since it was shown, or when the result has a mistake. |
+|CFG-14 |Folders MUST follow the XDG convention for a user who asks for it, and stay in ~/.stewpot for one who has that. Secrets, trust and sessions MUST be where only the user can read them, and every folder that could count MUST be closed to agents. Settings in two such places MUST be an error, not a guess. |
 
 ## Sensitive information
 Credentials that Stewpot was given are hidden already (SEC-2). This is about what nobody told it of: a key in a file, a customer's address in a log.
@@ -677,6 +681,14 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |USE-2 |A cost MUST only be shown as known when it is. Where a price is missing, the sum MUST say so. |
 |USE-3 |What fills a session's context SHOULD be shown by size, without its contents. |
 |USE-4 |What waits for the user, what failed and what is finished MUST be in one list. What the user has looked at MUST leave it on every device, and an open request MUST stay. |
+
+## The terminal interface
+
+|ID |Requirement |
+|--|--|
+|TUI-1 |The commands of the terminal interface MUST cover the models, going back, own copies, the review of changes with comments, forks, side questions and what was used. The help MUST list all of them, and all MUST be reachable on a small screen. |
+|TUI-2 |What changes files or deletes something MUST be shown first and need a yes that is not the first choice. |
+|TUI-3 |A change to review MUST be shown whole, with characters that hide something spelled out. Names from models, projects and servers MUST be limited and shown as text in every list. |
 
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.

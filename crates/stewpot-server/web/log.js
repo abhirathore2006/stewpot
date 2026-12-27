@@ -20,6 +20,8 @@ function noteOf(info) {
     'mode.changed': (e) => loud(`Mode changed from ${e.from} to ${e.to}`),
     'config.changed': (e) => (/^model: /.test(e.what) ? loud(`Model changed from ${e.what.slice(7)}`) : null),
     'lsp.diagnostics': (e) => { const text = lspText(e); return text && { text, look: e.errors.length ? 'bad' : '' }; },
+    'instructions.loaded': (e) => quiet(`Follows ${e.path}${e.again ? ', which changed' : ''}`),
+    'side_question.answered': (e) => (e.answer ? loud(`Asked on the side, and the agent does not see it: ${e.question}\n${e.answer}`) : bad(`No answer on the side: ${e.problem}`)),
     'checks.started': (e) => quiet(`Checking: ${e.names.join(', ')}`),
     'checks.finished': (e) => { const no = e.results.some((r) => r.outcome !== 'passed'); return e.when === 'done' || no ? { text: checksText(e), look: no ? 'bad' : e.results.length ? 'loud' : '' } : null; },
     'setup.started': (e) => quiet(`Setup of the copy: ${e.names.join(', ')}`),

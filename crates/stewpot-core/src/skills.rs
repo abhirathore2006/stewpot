@@ -344,7 +344,7 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                 }
             }
             if sources.iter().any(|s| matches!(s, ConfigSource::User)) {
-                out.skill_dirs.push(("user".into(), data_dir.join("skills")));
+                out.skill_dirs.push(("user".into(), stewpot_protocol::folders::config_dir(data_dir).join("skills")));
             }
         }
         DirStage::Imports => {

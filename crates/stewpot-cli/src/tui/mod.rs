@@ -1,5 +1,6 @@
 //! The terminal interface: connects the terminal, the engine and the [`view`].
 
+mod commands;
 pub mod form;
 mod input;
 mod screen;
@@ -177,6 +178,10 @@ struct Ui {
     output_schema: Option<Value>,
     data_dir: std::path::PathBuf,
     followed: Followed,
+    /// The changes that were shown, by path, with the state they were in: comments are about these.
+    reviewed: std::collections::HashMap<String, String>,
+    /// Where a side question says why it has no answer. It is asked while everything else goes on.
+    aside: mpsc::UnboundedSender<String>,
     exit: Option<ExitCode>,
 }
 
@@ -335,14 +340,15 @@ impl Ui {
                 l.save(&self.data_dir).map(drop)
             }
             Action::Resume(other) => self.switch(&other).await,
-            Action::Command(c) => self.command(c).await,
+            Action::Command(c, arg) => self.command(c, &arg).await,
+            Action::Then(t) => self.then(t).await,
         };
         if let Err(e) = done {
             self.app.error(&e.to_string());
         }
     }
 
-    async fn command(&mut self, name: &str) -> Result<()> {
+    async fn command(&mut self, name: &str, arg: &str) -> Result<()> {
         let id = self.session().to_string();
         match name {
             "status" => {
@@ -400,7 +406,7 @@ impl Ui {
                     self.app.sessions(items);
                 }
             }
-            _ => {}
+            _ => return self.more(name, arg).await,
         }
         Ok(())
     }
@@ -418,6 +424,7 @@ impl Ui {
         self.app.leave(to, s.mode);
         self.app.ended = ended;
         self.turn = None;
+        self.reviewed.clear();
         self.history(&s).await?;
         if subagent {
             let what = if ended { "It has ended. If you write to it, it goes on with all it knows, and the answer is for you alone" } else { "What you write goes to it, and not to the agent that started it" };
@@ -578,7 +585,8 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
     let mut wait = backend.first_events();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), exit: None };
+    let (aside, mut unanswered) = mpsc::unbounded_channel();
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
@@ -677,6 +685,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     ui.notification(n).await;
                 }
             }
+            Some(why) = unanswered.recv() => ui.app.no_answer(&why),
             _ = tick.tick() => {
                 let connected = ui.backend.remote().is_some_and(|r| r.connected());
                 if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {

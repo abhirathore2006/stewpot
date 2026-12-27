@@ -15,8 +15,8 @@ stewpot usage --by session --json
   used is gone with its log.
 - **Every call once.** A subagent's use is in its own line, not again with the session that started it. A fork does not count what
   its parent used before.
-- **Kind of work:** the work itself, summaries of long conversations, reviews of commands in auto mode, and questions of
-  guardrails. Logs from before this was recorded say "not recorded".
+- **Kind of work:** the work itself, summaries of long conversations, reviews of commands in auto mode, questions of
+  guardrails, and side questions. Logs from before this was recorded say "not recorded".
 - **Cost** is known for Claude models by their list price, for models through OpenRouter as it reports them, and for external
   agents that say it. It is no bill. A sum in which a price is missing says for how many calls. With a price for every call the
   chart shows dollars, else tokens.

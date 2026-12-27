@@ -103,9 +103,11 @@ pub struct EngineConfig {
 
 /// Where scratchpads go by default: a place the system does not clean, so they are still there
 /// when a session is resumed (SCR-5).
-fn default_scratch_dir(home: &std::path::Path) -> PathBuf {
+fn default_scratch_dir(home: &std::path::Path, by_convention: bool) -> PathBuf {
     // Not `Application Support` on a Mac: agents forget to quote the space in shell commands.
-    let base = if cfg!(target_os = "macos") { None } else { dirs::data_local_dir() };
+    // There the variable counts only with the other folders of the convention, or copies made before were lost.
+    let set = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute() && by_convention);
+    let base = if cfg!(target_os = "macos") { set } else { dirs::data_local_dir() };
     base.unwrap_or_else(|| home.join(".local").join("share")).join("stewpot").join("scratch")
 }
 
@@ -118,9 +120,10 @@ impl EngineConfig {
     /// Defaults rooted at the user's home directory.
     pub fn from_home() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let scratch = default_scratch_dir(&home);
+        let folders = stewpot_protocol::folders::Folders::mine(&home);
+        let scratch = default_scratch_dir(&home, folders.data() == folders.state);
         EngineConfig {
-            data_dir: home.join(".stewpot"),
+            data_dir: folders.data().into(),
             copies_dir: scratch.with_file_name("copies"),
             scratch_dir: scratch,
             scratch_retention: std::time::Duration::from_secs(14 * 24 * 3600),

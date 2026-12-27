@@ -247,8 +247,9 @@ pub fn backup(cfg: &EngineConfig, owner: &str, secrets: bool, out: impl Write) -
             }
         }
     }
+    let config = stewpot_protocol::folders::config_dir(&cfg.data_dir);
     for f in FILES {
-        a.add_path(&format!("files/{f}"), &cfg.data_dir.join(f), &mut skipped)?;
+        a.add_path(&format!("files/{f}"), &place(&config, &cfg.data_dir, f).join(f), &mut skipped)?;
     }
     a.add_path("memory", &cfg.memory_root(), &mut skipped)?;
     if secrets {
@@ -407,6 +408,11 @@ fn files_in(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder that a file of [`FILES`] or [`SECRETS`] is in: settings and skills can be apart (CFG-14).
+fn place<'a>(config: &'a Path, data: &'a Path, file: &str) -> &'a Path {
+    if ["config.toml", "skills"].contains(&file.split('/').next().unwrap_or_default()) { config } else { data }
+}
+
 /// Restore a backup into where `cfg` points, or into the folders its own config names. Nothing
 /// is written before the whole backup has been checked. State that is already there is refused,
 /// or moved aside with `replace`. No service or session may be running.
@@ -440,8 +446,9 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
             old.push((root.join(k), k.to_string()));
         }
     }
+    let config = stewpot_protocol::folders::config_dir(&cfg.data_dir);
     let secrets: &[&str] = if manifest.secrets { &SECRETS } else { &[] };
-    old.extend(FILES.iter().chain(secrets).map(|f| (cfg.data_dir.join(f), f.to_string())).filter(|(p, _)| p.symlink_metadata().is_ok()));
+    old.extend(FILES.iter().chain(secrets).map(|f| (place(&config, &cfg.data_dir, f).join(f), f.to_string())).filter(|(p, _)| p.symlink_metadata().is_ok()));
     if std::fs::read_dir(cfg.memory_root()).is_ok_and(|mut d| d.next().is_some()) {
         old.push((cfg.memory_root(), "memory".into()));
     }
@@ -487,7 +494,7 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
                 }
             },
             "memory" => cfg.memory_root().join(key),
-            _ => cfg.data_dir.join(key),
+            _ => place(&config, &cfg.data_dir, key).join(key),
         };
         write_new(&to, &bytes, is_program(&from.metadata()?)).map_err(|e| BackupError(format!("{}: {e}", to.display())))?;
     }

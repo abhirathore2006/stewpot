@@ -106,7 +106,7 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
     let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
     let loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
-    let mut deny = stewpot_core::policy::default_deny(&cfg.home.display().to_string(), &cfg.data_dir.display().to_string());
+    let mut deny = stewpot_core::paths::closed(&cfg.home, &cfg.data_dir);
     deny.extend(loaded.deny.iter().cloned());
     let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
     let around = Around { sandbox: &sandbox, home: &cfg.home, workspace: &env.workspace, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };

@@ -6,7 +6,8 @@ use stewpot_protocol::{decode_event, Event, Mode};
 use super::form::Reply;
 use super::screen::Screen;
 use super::text::{colored, flat, plain, span, Color, Line, Style, Theme};
-use super::view::{Action, App, Info, Key};
+use super::commands;
+use super::view::{Action, App, Info, Key, Then, COMMANDS};
 
 fn app() -> App {
     let info = Info { session: "main".into(), model: "p/some-model".into(), workspace: "/w/shop".into(), copy_of: None, sandbox: "seatbelt".into(), remote: None, home: "/home/u".into(), name: None };
@@ -238,8 +239,7 @@ fn model_command_shows_or_changes_the_model() {
     a.key(Key::Enter, Instant::now());
     assert!(done(&mut a).contains("/model"), "help lists /model");
     type_in(&mut a, "/model");
-    assert_eq!(a.key(Key::Enter, Instant::now()), None);
-    assert!(done(&mut a).contains("Model: p/some-model"), "bare /model shows the model in use");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Command("model", String::new())), "bare /model asks for the list");
     type_in(&mut a, "/model q/other-one");
     assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::SetModel("q/other-one".into())));
     // The footer changes only once the engine has taken it.
@@ -467,4 +467,169 @@ fn a_file_is_only_added_where_a_message_is_written() {
     assert!(a.takes_files());
     a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
     assert!(!a.takes_files(), "a question is open");
+}
+
+fn log(events: &[Value]) -> Vec<Event> {
+    events.iter().map(|v| ev("main", "", v.clone())).collect()
+}
+
+/// Every command is in the help and in the list under the box, on a small screen too, and one that lacks the
+/// rest of its line says so.
+#[test]
+fn every_command_is_listed_and_says_what_it_needs() {
+    let mut a = app();
+    type_in(&mut a, "/help");
+    a.key(Key::Enter, Instant::now());
+    let help = done(&mut a);
+    for (n, d) in COMMANDS {
+        assert!(help.contains(&format!("/{n}")) && help.contains(d), "{n}:\n{help}");
+    }
+    type_in(&mut a, "/");
+    for (n, _) in COMMANDS {
+        let small = a.live(60, 12, Instant::now()).0;
+        assert!(small.len() <= 12 && flat(&small).contains(&format!("❯ /{n}")), "{n}:\n{}", flat(&small));
+        a.key(Key::Down, Instant::now());
+    }
+    a.key(Key::Esc, Instant::now());
+    for n in ["btw", "comment"] {
+        type_in(&mut a, &format!("/{n}"));
+        assert_eq!(a.key(Key::Enter, Instant::now()), None);
+        assert_eq!(a.input.text(), format!("/{n} "));
+        type_in(&mut a, "x y");
+        a.running = true;
+        assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Command(n, "x y".into())), "also while the agent works");
+        a.running = false;
+    }
+    a.running = true;
+    for n in ["rewind", "fork", "sessions"] {
+        type_in(&mut a, &format!("/{n}"));
+        assert_eq!(a.key(Key::Enter, Instant::now()), None, "{n}");
+        assert!(done(&mut a).contains("Stop this turn first"));
+    }
+}
+
+#[test]
+fn a_long_list_is_narrowed_by_typing() {
+    let mut a = app();
+    let item = |i: usize| (format!("p/model-{i}"), if i == 7 { "the \u{202e}odd\u{1b}[2J one".into() } else { String::new() }, Action::SetModel(i.to_string()));
+    a.pick("Which model?", (0..30).map(item).collect(), 20);
+    assert!(live(&a).contains("❯ p/model-20") && live(&a).contains("9 more below"), "{}", live(&a));
+    type_in(&mut a, "ODD mod");
+    let shown = live(&a);
+    assert!(shown.contains("❯ p/model-7") && !shown.contains("model-20") && shown.contains("Only: ODD mod"), "{shown}");
+    assert!(shown.contains("the <202e>odd<1b>[2J one"), "what is hidden is shown: {shown}");
+    type_in(&mut a, "x");
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    assert!(live(&a).contains("nothing fits"));
+    a.key(Key::Backspace, Instant::now());
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::SetModel("7".into())));
+    assert!(!a.choosing());
+}
+
+/// Keys that were meant for something else do not say yes: neither enter nor a letter.
+#[test]
+fn a_yes_takes_a_choice() {
+    let mut a = app();
+    let ask = |a: &mut App| a.confirm("Delete this copy?", "This is lost: 2 changed files", Then::CopyDiscardNow("c".into(), true));
+    ask(&mut a);
+    assert!(live(&a).contains("❯ No") && live(&a).contains("This is lost: 2 changed files"), "{}", live(&a));
+    type_in(&mut a, "yes");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Then(Then::Leave)));
+    ask(&mut a);
+    a.key(Key::Down, Instant::now());
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Then(Then::CopyDiscardNow("c".into(), true))));
+}
+
+#[test]
+fn a_side_question_shows_apart_and_a_failure_once() {
+    let mut a = app();
+    feed(&mut a, "", json!({"type": "side_question.answered", "question": "why \u{1b}[2Jblue?", "answer": "It is **sky**."}));
+    let shown = done(&mut a);
+    assert!(shown.contains("Asked on the side: why") && shown.contains("It is sky.") && shown.contains("sees neither") && !shown.contains('\u{1b}'), "{shown}");
+    for call_first in [true, false] {
+        let event = json!({"type": "side_question.answered", "question": "q", "problem": "no luck"});
+        if call_first {
+            a.no_answer("no luck");
+            feed(&mut a, "", event);
+        } else {
+            feed(&mut a, "", event);
+            a.no_answer("no luck");
+        }
+        assert_eq!(done(&mut a).matches("no luck").count(), 1);
+    }
+    feed(&mut a, "", json!({"type": "instructions.loaded", "path": "app/AGENTS.md", "text": "secret rules", "again": true}));
+    assert!(done(&mut a).contains("Follows app/AGENTS.md, which changed"));
+}
+
+/// A change to review is shown whole: nothing beyond the edge of the screen, and nothing that hides.
+#[test]
+fn a_change_to_review_hides_nothing() {
+    let mut a = app();
+    let long = format!("{}END", "x".repeat(200));
+    let many: String = (0..60).map(|i| format!("+line {i}\n")).collect();
+    a.diff("a.rs", &format!("--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,62 @@\n keep\n-old \u{202e}evil\n+{long}\n{many}"));
+    let shown = done(&mut a);
+    assert!(shown.contains("END") && shown.contains("<202e>evil") && shown.contains("   1   keep") && shown.contains("   2 - old") && shown.contains("  62 + line 59"), "{shown}");
+}
+
+#[test]
+fn models_are_listed_with_the_one_in_use() {
+    let r = serde_json::from_value(json!({"default": null, "models": [{"model": "p/a", "name": "Model A", "context": 200000}, {"model": "p/b"}], "unlisted": []})).unwrap();
+    let (items, at) = commands::models(&r, "p/b");
+    assert_eq!((items.len(), at, items[0].1.as_str(), items[1].1.as_str()), (2, 1, "Model A, 200.0k tokens of context", "in use"));
+    // One that no provider lists can still be the one in use.
+    let (items, at) = commands::models(&r, "q/own");
+    assert_eq!((items.len(), at, items[0].0.as_str()), (3, 0, "q/own"));
+}
+
+#[test]
+fn checkpoints_say_what_was_asked_and_which_files_changed() {
+    let cp = |id: &str, files: &[&str], more: u64| json!({"type": "checkpoint.created", "checkpoint_id": id, "files": files, "more": more, "ts": "2026-05-04T10:20:30Z"});
+    let l = log(&[json!({"type": "turn.started", "text": "first\nthing"}), cp("k1", &["/w/shop/a.py"], 0), cp("", &["x"], 0), json!({"type": "turn.started", "text": "second"}), cp("k2", &["a", "b", "c"], 4)]);
+    let got = commands::checkpoints(&l);
+    let want = |n: &str, d: &str, id: &str| (n.to_string(), d.to_string(), Action::Then(Then::Rewind(id.into())));
+    assert_eq!(got, [want("Before a, b and 5 more", "2026-05-04 10:20 UTC  second", "k2"), want("Before a.py", "2026-05-04 10:20 UTC  first thing", "k1")]);
+}
+
+#[test]
+fn usage_adds_up_by_model_and_purpose() {
+    let call = |model: &str, purpose: &str, input: u64, cost: Option<f64>, total: u64| {
+        json!({"type": "usage.updated", "call": {"input_tokens": input, "output_tokens": 10, "cache_read_tokens": 100, "cache_write_tokens": 0, "cost_usd": cost},
+               "total": {"input_tokens": total, "output_tokens": 40, "cache_read_tokens": 300, "cache_write_tokens": 0, "cost_usd": 0.5}, "cache_broken": false,
+               "model_call": {"purpose": purpose, "provider": "p", "model": model, "started": "t", "duration_ms": 1}})
+    };
+    let l = log(&[call("a", "turn", 1000, Some(0.2), 1000), call("a", "side_question", 500, None, 1500), call("a", "turn", 2000, Some(0.3), 9000)]);
+    let list = serde_json::from_value(json!({"default": null, "models": [{"model": "p/a", "context": 10000}], "unlisted": []})).unwrap();
+    let rows = commands::usage(&l, Some(&list));
+    let row = |n: &str| rows.iter().find(|r| r.0 == n).unwrap_or_else(|| panic!("{n}: {rows:?}")).1.clone();
+    assert_eq!(row("Session"), "9.3k tokens in, 300 of them from cache, 40 out, at least $0.5000");
+    assert_eq!(row("p/a"), "2 requests: 3.2k tokens in, 200 of them from cache, 20 out, $0.5000");
+    assert!(row("p/a, side questions").starts_with("1 request: 600 tokens in") && row("p/a, side questions").ends_with("cost not known"));
+    assert!(row("Others").starts_with("5.5k tokens of subagents"), "{}", row("Others"));
+    assert!(row("Context").starts_with("2.1k tokens of 10.0k (21%)"), "{}", row("Context"));
+}
+
+#[test]
+fn a_comment_names_a_file_that_was_shown_and_a_line() {
+    use stewpot_protocol::ReviewSide::{New, Old};
+    let shown = ["a.rs", "my notes.md", "my"];
+    let c = |t: &'static str| commands::comment(t, &shown);
+    assert_eq!(c("a.rs:12 too long"), Some(("a.rs", New, Some(12), "too long")));
+    assert_eq!(c("a.rs:-3 why gone?"), Some(("a.rs", Old, Some(3), "why gone?")));
+    assert_eq!(c("my notes.md:1 no"), Some(("my notes.md", New, Some(1), "no")));
+    assert_eq!((c("a.rs all of it"), c("a.rs: all of it")), (Some(("a.rs", New, None, "all of it")), Some(("a.rs", New, None, "all of it"))));
+    assert_eq!((c("b.rs:1 x"), c("a.rs:x y"), c("a.rs:1"), c("a.rs:1  "), c("a.rsx:1 y")), (None, None, None, None, None));
+}
+
+#[test]
+fn a_review_lists_files_and_comments() {
+    let r = serde_json::from_value(json!({"folder": "/w", "files": [{"path": "a.rs", "action": "replace", "diff": "--- a\n+++ b\n@@ -1 +1,2 @@\n-x\n+y\n+z\n", "state": "s"}], "left_out": [],
+        "comments": [{"comment_id": "m1", "path": "a.rs", "side": "old", "line": 1, "text": "why?", "outdated": false}]}));
+    let got: Vec<_> = commands::review(&r.unwrap()).into_iter().collect();
+    let want = |n: &str, d: &str, t: Then| (n.to_string(), d.to_string(), Action::Then(t));
+    assert_eq!(got, [
+        want("Send 1 comment", "The agent gets them as one message", Then::ReviewSend),
+        want("a.rs", "changed, +2 -1, 1 comment", Then::ReviewFile("a.rs".into())),
+        want("Remove the comment on a.rs:-1", "why?", Then::Uncomment("m1".into())),
+    ]);
 }

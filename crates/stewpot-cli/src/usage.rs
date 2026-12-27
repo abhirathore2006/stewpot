@@ -50,6 +50,7 @@ fn purpose(p: Option<ModelCallPurpose>) -> &'static str {
         Some(ModelCallPurpose::Compaction) => "summaries",
         Some(ModelCallPurpose::Review) => "reviews of commands",
         Some(ModelCallPurpose::Guardrail) => "guardrails",
+        Some(ModelCallPurpose::SideQuestion) => "side questions",
         None => "not recorded",
     }
 }

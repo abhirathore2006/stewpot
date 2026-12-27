@@ -1383,3 +1383,82 @@ fn files_go_with_a_run() {
     let files = events.iter().find(|e| e["type"] == "turn.started").unwrap()["attachments"].as_array().unwrap().clone();
     assert_eq!(files.iter().map(|a| a["name"].as_str().unwrap()).collect::<Vec<_>>(), ["shot.png", "shot.png"]);
 }
+
+/// A side question from the command line, in a session that is not open (SID-13).
+#[test]
+fn a_side_question_from_the_command_line() {
+    let f = Fixture::new(json!({"steps": [{"text": "Blue."}]}));
+    let o = f.cmd().args(["run", "hello"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = f.cmd().args(["btw", "last", "which colour?"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout) == "Blue.\n", "{o:?}");
+    let o = f.cmd().args(["btw", "last", " "]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no question"), "{o:?}");
+}
+
+/// Without `~/.stewpot`, somebody who sets the variables of the convention gets its folders: settings and skills
+/// apart from the rest, which only the user can read (CFG-14).
+#[test]
+#[cfg(unix)]
+fn folders_follow_the_convention_when_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.read", "input": {"path": "../home/.stewpot/config.toml"}}, {"name": "core.read", "input": {"path": "../conf/stewpot/config.toml"}}]},
+        {"text": "ok"}
+    ]}));
+    let at = |p: &str| std::fs::canonicalize(f.dir.path()).unwrap().join(p);
+    std::fs::create_dir_all(at("ws").with_file_name("home")).unwrap();
+    std::fs::create_dir_all(at("ws").with_file_name("conf").join("stewpot")).unwrap();
+    std::fs::write(at("conf/stewpot").join("config.toml"), "[[deny]]\nid = \"mine\"\nmatch = \"path\"\npath = \"**/x\"\n").unwrap();
+    let run = |vars: bool, args: &[&str]| {
+        let mut c = bin();
+        for v in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "STEWPOT_DATA_DIR"] {
+            c.env_remove(v);
+        }
+        c.arg("--fake-model").arg(at("script.json")).args(args).current_dir(f.ws()).env("HOME", at("home")).stdin(Stdio::null());
+        if vars {
+            c.env("XDG_CONFIG_HOME", at("conf")).env("XDG_STATE_HOME", at("ws").with_file_name("state")).env("XDG_DATA_HOME", at("ws").with_file_name("share"));
+        }
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = run(true, &["config", "show"]);
+    assert!(ok && said.contains("mine"), "{said}");
+    let (ok, said) = run(true, &["run", "--approve-all", "--json", "go"]);
+    assert!(ok, "{said}");
+    // Those that do not count are closed as well: an agent that wrote there could make them count.
+    assert_eq!(said.matches("\"outcome\":\"rejected\"").count(), 2, "{said}");
+    assert!(at("state/stewpot").join("sessions").is_dir() && at("share/stewpot/scratch").is_dir() && !at("home").join(".stewpot").exists());
+    assert_eq!(std::fs::metadata(at("state/stewpot")).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(!at("state/stewpot").join("config.toml").exists());
+
+    // A backup takes the settings with it, to one folder or back to two.
+    let file = at("ws").with_file_name("b.tar").display().to_string();
+    let (ok, said) = run(true, &["backup", &file]);
+    assert!(ok, "{said}");
+    let one = at("ws").with_file_name("one");
+    let (ok, said) = run(false, &["--data-dir", one.to_str().unwrap(), "restore", &file]);
+    assert!(ok && one.join("config.toml").exists(), "{said}");
+    std::fs::remove_dir_all(at("state")).unwrap();
+    std::fs::remove_dir_all(at("conf/stewpot")).unwrap();
+    let (ok, said) = run(true, &["restore", &file]);
+    assert!(ok && at("conf/stewpot").join("config.toml").exists() && !at("state/stewpot").join("config.toml").exists(), "{said}");
+    assert_eq!(std::fs::metadata(at("conf/stewpot")).unwrap().permissions().mode() & 0o777, 0o700);
+
+    // A setting that a command writes goes there too, into a folder made for it.
+    std::fs::remove_dir_all(at("conf")).unwrap();
+    let to = at("ws").with_file_name("log").display().to_string();
+    let (ok, said) = run(true, &["storage", "move", "--state", "files", "--folder", &to]);
+    let conf = at("ws").with_file_name("conf").join("stewpot");
+    assert!(ok && std::fs::read_to_string(conf.join("config.toml")).unwrap().contains(&to), "{said}");
+    assert_eq!(std::fs::metadata(&conf).unwrap().permissions().mode() & 0o777, 0o700);
+
+    // Two places with settings: nobody guesses which deny rules count.
+    std::fs::create_dir(at("home").join(".stewpot")).unwrap();
+    let (ok, said) = run(true, &["sessions"]);
+    assert!(!ok && said.contains("only one can count"), "{said}");
+    std::fs::remove_dir(at("home").join(".stewpot")).unwrap();
+    // Without the variables all is as it was.
+    let (ok, said) = run(false, &["sessions"]);
+    assert!(ok && said.contains("no sessions") && at("home/.stewpot").is_dir(), "{said}");
+}

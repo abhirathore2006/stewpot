@@ -103,10 +103,7 @@ pub async fn copies(common: &Common, cmd: Option<CopiesCmd>) -> Result<ExitCode>
                 println!("no copies{}", if all { "" } else { " of this folder" });
             }
             for c in l {
-                let what = match &c.problem {
-                    Some(p) => clean(p),
-                    None => format!("{} changed files not brought back{}", c.changed, if c.commits { ", and commits" } else { "" }),
-                };
+                let what = holds(&c);
                 println!("{}  {}  session {}  {what}\n    {}\n    a copy of {}", c.copy_id, c.created_at, c.session_id.0, clean(&c.path), clean(&c.source));
             }
         }
@@ -179,24 +176,34 @@ fn commits(any: bool) {
     }
 }
 
+/// What becomes of a file in the project, in one line.
+pub fn happens(c: &CopyChange, would: bool) -> String {
+    let what = match (&c.conflict, c.action) {
+        (Some(why), _) => return format!("left as it is: {} ({})", clean(&c.path), clean(why)),
+        (None, RewindAction::Create) => "created",
+        (None, RewindAction::Replace) => "changed",
+        (None, RewindAction::Remove) => "removed",
+    };
+    format!("{}{what}: {}{}", if would { "would be " } else { "" }, clean(&c.path), by_setup(c))
+}
+
+/// What a copy holds, for a list.
+pub fn holds(c: &CopyInfo) -> String {
+    match &c.problem {
+        Some(p) => clean(p),
+        None => format!("{} changed files not brought back{}", c.changed, if c.commits { ", and commits" } else { "" }),
+    }
+}
+
 fn show(changes: &[CopyChange], left: &[LeftOut], would: bool) {
     if changes.is_empty() {
         println!("There is nothing to bring back.");
     }
     for c in changes.iter().filter(|c| c.conflict.is_none()) {
-        let what = match c.action {
-            RewindAction::Create => "created",
-            RewindAction::Replace => "changed",
-            RewindAction::Remove => "removed",
-        };
-        println!("{}{what}: {}{}", if would { "would be " } else { "" }, clean(&c.path), by_setup(c));
+        println!("{}", happens(c, would));
         print!("{}", c.diff.as_deref().map(clean).unwrap_or_default());
     }
-    for c in changes {
-        if let Some(why) = &c.conflict {
-            println!("left as it is: {} ({})", clean(&c.path), clean(why));
-        }
-    }
+    changes.iter().filter(|c| c.conflict.is_some()).for_each(|c| println!("{}", happens(c, would)));
     if changes.iter().any(|c| c.conflict.is_some()) {
         println!("To replace a file that was changed in both, name it with --overwrite.");
     }

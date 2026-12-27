@@ -672,7 +672,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
 
 /// The user's own file, without what the administrator does not leave to them.
 pub fn user_file(data_dir: &Path, admin: &Admin) -> Result<ConfigFile, String> {
-    let p = data_dir.join("config.toml");
+    let p = crate::user_config::path(data_dir);
     match std::fs::read_to_string(&p) {
         Ok(text) => Ok(admin.hold_file(&text, &p.display().to_string())?.0),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ConfigFile::default()),
@@ -872,7 +872,7 @@ impl Loader<'_> {
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
         if wants_user {
             self.load_admin(&mut out);
-            let user = self.data_dir.join("config.toml");
+            let user = crate::user_config::path(self.data_dir);
             self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
         }
         if !wants_user {
@@ -882,7 +882,7 @@ impl Loader<'_> {
             self.load_admin(&mut rest);
             out.flags = rest.flags.iter().filter(|f| rest.locked_flags.contains(&f.name)).cloned().collect();
             if sources.contains(&ConfigSource::UserLimits) {
-                self.load_file(&mut rest, &self.data_dir.join("config.toml"), policy::Layer::User, FlagSource::User, "user");
+                self.load_file(&mut rest, &crate::user_config::path(self.data_dir), policy::Layer::User, FlagSource::User, "user");
             }
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;

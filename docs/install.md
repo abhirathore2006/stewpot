@@ -59,7 +59,7 @@ macOS (launchd) and `~/.config/systemd/user/stewpot.service` on Linux (systemd).
 - **The options are kept** as you give them, with whole paths. To change them, run `install` again with all the options you
   want. Without any it keeps those from before.
 - **No keys are in the file.** From your shell it takes over `PATH`, which agents need to find your tools, the language, the
-  folders in `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, and `STEWPOT_MODEL`. It names other variables of Stewpot's that it leaves out.
+  folders in `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`, and `STEWPOT_MODEL`. It names other variables of Stewpot's that it leaves out.
 - **After a crash it starts again**: on macOS at most every 30 seconds, on Linux after 5 seconds and then with longer pauses, up
   to 5 minutes. Before systemd 254 the pause stays at 5 seconds. Unfinished turns go on.
 - **It does not start without a sandbox**, since nobody would see the warning. `STEWPOT_REQUIRE_SANDBOX=0` in front of the
@@ -93,4 +93,4 @@ rm ~/.local/bin/stewpot        # or: cargo uninstall stewpot-cli, brew uninstall
 ```
 
 Your sessions, settings and keys stay in `~/.stewpot`, scratchpads and own copies in `~/.local/share/stewpot`. Delete those two
-folders if you want them gone. That cannot be undone, and own copies may hold work that was not brought back.
+folders if you want them gone, or those [you chose instead](settings.md#where-the-folders-are). That cannot be undone, and own copies may hold work that was not brought back.

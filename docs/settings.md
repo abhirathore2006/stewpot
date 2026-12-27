@@ -151,6 +151,56 @@ No option, environment variable, data folder or setting names another place for 
 It binds people who use the program you installed. Somebody who can run a program they built themselves can build one without
 these checks. Only the management of the device, which decides what may run, and the network itself hold that.
 
+## Where the folders are
+
+Stewpot keeps everything of yours in `~/.stewpot`, apart from scratchpads and own copies. You can have it in the folders of the
+[XDG convention](https://specifications.freedesktop.org/basedir-spec/latest/) instead. The first of these that fits counts:
+
+1. `--data-dir` or `STEWPOT_DATA_DIR`: everything is in that folder.
+2. `~/.stewpot`, if it is there. So nothing changes for somebody who has it.
+3. The XDG folders, if `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set, or if there is a `stewpot` folder in one of them.
+4. `~/.stewpot`, which is made then.
+
+| XDG folder | Without the variable | Holds |
+| --- | --- | --- |
+| `$XDG_CONFIG_HOME/stewpot` | `~/.config/stewpot` | `config.toml` and `skills` |
+| `$XDG_STATE_HOME/stewpot` | `~/.local/state/stewpot` | All else: sessions, memory, keys and sign-ins (`auth`), trusted folders, plugins, logs, and the sockets of a running Stewpot |
+| `$XDG_DATA_HOME/stewpot` | `~/.local/share/stewpot` | Scratchpads and own copies. On a Mac the variable counts only together with the other two |
+
+Nothing is a cache that could be deleted at any time, so `$XDG_CACHE_HOME` stays empty. Only you can read the state folder, and no tool of an agent
+can read any of these folders, also not the ones that do not count. `stewpot doctor` says which are in use. The administrator's file stays where it is.
+
+When there are settings in two of these places, Stewpot does not start and says which two: it cannot know whose deny rules you meant.
+
+The desktop app does not see the variables of your shell. If they name other folders than the table, set them for your whole session.
+
+To move, stop Stewpot first:
+
+```sh
+mkdir -p ~/.config/stewpot ~/.local/state
+mv ~/.stewpot ~/.local/state/stewpot
+mv ~/.local/state/stewpot/config.toml ~/.local/state/stewpot/skills ~/.config/stewpot/   # what there is of them
+stewpot service install                                                                  # if you use the service
+```
+
+## Instructions of a project
+
+In a folder you trust, `AGENTS.md` and `.stewpot/instructions.md` at the top are given to every agent from the start. A subfolder can have an `AGENTS.md` of
+its own. An agent gets it when it first reads or changes a file in that folder or below, with those of the folders above, and the session shows
+`Follows web/AGENTS.md`. If its first call there is a change, the instructions come right after it.
+
+- **Each is given once.** After a long conversation was summed up, it is given again when the agent comes back to the folder. If you change it, the
+  new text is given the next time the agent reads or changes something there.
+- **What an agent may have written is no instruction.** An `AGENTS.md` that this session changed is not given to it, nor one on the list of
+  [files with untrusted content](untrusted-content.md). With `checkpoints` turned off, nobody knows what commands changed, so nothing is given after the
+  first command that is not read-only.
+- **Your rules hold.** Deny rules, masking and trust are the same as for the file at the top. A link may lead to another file in the project, and
+  not out of it.
+- **Folders of others are left out:** other Git repositories inside the project, such as submodules, and what tools install, such as `node_modules`.
+- **At most 64 KiB of each** and 256 KiB of all are given between two summaries.
+
+External agents read such files by their own rules.
+
 ## Projects
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,

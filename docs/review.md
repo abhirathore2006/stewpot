@@ -10,6 +10,9 @@ stewpot review send last                         # all comments, as one message
 stewpot review commit last src/parser.rs         # shows the commit, then asks
 ```
 
+In the terminal interface, `/review` lists the files. Choose one to see its change, then `/comment src/parser.rs:42 Return an error here instead`; `:-42` is a line
+that was removed, and without a number the comment is about the file. `/review` then offers to send your comments. Commit with `stewpot review commit`.
+
 In the web app and the desktop app, open a session and choose **Changes**. Open a file, and click the number of a line to comment on it,
 or use **Comment** above its lines.
 

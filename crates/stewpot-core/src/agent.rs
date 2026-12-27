@@ -267,7 +267,7 @@ impl CallClock {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn report<'a>(
+    pub(crate) fn report<'a>(
         &self,
         s: &'a Session,
         meta: &'a EventMeta,
@@ -747,6 +747,7 @@ pub async fn run_turn(
         if let Some(why) = stuck {
             break 'turn ("stuck", Some(format!("Stopped, because this went in circles: {why}. Tell me how to go on.")), None);
         }
+        crate::instructions::give(&rt, &s, &tmeta).await;
         crate::lsp::edited(&rt, &s, &tmeta, &cancel).await;
         crate::checks::edited(&rt, &s, &tmeta, &mut checked, &cancel).await;
     };
@@ -859,7 +860,7 @@ async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
 
 /// Hooks for a prompt. Returns what they add to it, or why it is refused. The shared ones see only
 /// what a user or a client wrote.
-async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, (text, files): (&str, &[stewpot_protocol::Attachment]), from: Provenance) -> Result<Vec<String>, String> {
+pub(crate) async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, (text, files): (&str, &[stewpot_protocol::Attachment]), from: Provenance) -> Result<Vec<String>, String> {
     let with = |mut v: Value| {
         if !files.is_empty() {
             v["attachments"] = files.iter().map(|a| json!({"name": a.name, "media_type": a.media_type, "size": a.size})).collect();
@@ -1089,7 +1090,7 @@ impl crate::session::Live {
     }
 }
 
-fn check_budgets(
+pub(crate) fn check_budgets(
     s: &Session,
     b: &stewpot_protocol::Budgets,
     steps: u32,
@@ -1693,6 +1694,9 @@ async fn handle_call(
     };
     let ran = running.elapsed();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
+    if ok {
+        crate::instructions::touched(s, plan.reads.iter().chain(&plan.writes));
+    }
     crate::checkpoint::after(rt, s, guard, ok, result.as_ref().ok().and_then(|r| r.task_id.clone())).await;
     let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
     let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
