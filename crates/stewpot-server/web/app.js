@@ -30,9 +30,12 @@ function sessionRow(n, depth, now, inNeeds) {
 function drawSide(force) {
   const [, name, id] = parts(), now = name === 'session' ? id : null;
   const groups = Logic.groupSessions(sessionsNow, side.query);
-  const is = JSON.stringify([groups.map((g) => [g.key, g.nodes]), now, name, waitingCount, side.query, [...side.more], [...side.folded], Math.floor(Date.now() / 60000), ready && usualModel]);
+  const is = JSON.stringify([groups.map((g) => [g.key, g.nodes]), now, name, waitingCount, side.query, [...side.more], [...side.folded], Math.floor(Date.now() / 60000), ready && usualModel, sessionsNow.some((s) => s.state === 'running')]);
   if (is === sideWas && !force) return;
   sideWas = is;
+  // The pot on the rim cooks while anything does, and is hot when somebody is needed.
+  const look = waitingCount ? 'waiting' : sessionsNow.some((s) => s.state === 'running') ? 'working' : 'resting';
+  if (!$('brand-pot').firstChild.classList.contains(look)) $('brand-pot').replaceChildren(pot(look));
   const need = $('side-needs');
   need.hidden = !waitingCount;
   need.title = plural(waitingCount, 'thing needs you', 'things need you');
@@ -60,7 +63,7 @@ function buildSide() {
     if (e.key === 'Escape') { search.value = ''; side.query = ''; drawSide(); search.blur(); }
   } } });
   $('side').replaceChildren(
-    el('div', { class: 'side-top' }, el('a', { class: 'brand', href: '#/', 'aria-label': 'Stewpot, start page' }, el('img', { src: '/mark.svg', alt: '', width: 26, height: 26 }), el('span', null, 'Stewpot')), iconButton('search', `Find everything (${MOD}K)`, () => palette(), 'find-all'), fold),
+    el('div', { class: 'side-top' }, el('a', { class: 'brand', href: '#/', 'aria-label': 'Stewpot, start page' }, el('span', { id: 'brand-pot' }, pot('resting')), el('span', null, 'Stewpot')), iconButton('search', `Find everything (${MOD}K)`, () => palette(), 'find-all'), fold),
     el('a', { class: 'side-new', href: '#/new', 'data-page': 'new', title: 'New session' }, icon('new'), el('span', null, 'New session')),
     el('div', { class: 'side-search' }, icon('search'), search),
     el('div', { id: 'side-list', class: 'side-list' }),
@@ -220,7 +223,7 @@ async function palette() {
 
 // ------------------------------------------------------------------ keys
 const KEYS = [
-  ['Everywhere', [[`${MOD}K`, 'Find sessions, files and commands'], [`${MOD},`, 'Settings'], [`${MOD}B`, 'Fold the side'], ['Alt \u2191 \u2193', 'Session before or after'], ['N', 'New session'], ['?', 'This list']]],
+  ['Everywhere', [[`${MOD}K`, 'Find sessions, files and commands'], [`${MOD},`, 'Settings'], [`${MOD}B`, 'Fold the side'], [`${MOD}J`, 'Open or close the panel'], ['Alt \u2191 \u2193', 'Session before or after'], ['N', 'New session'], ['?', 'This list']]],
   ['In a session', [['/', 'Go to the message box'], ['1 to 5', 'Changes, Files, Calls, Agents, Details'], ['0', 'Close the panel'], ['Escape', 'Close what is open, or end dictation']]],
   ['In the message box', [[() => (keep.get('enter', 'enter') === 'enter' ? 'Enter' : `${MOD}Enter`), 'Send'], [() => (keep.get('enter', 'enter') === 'enter' ? 'Shift Enter' : 'Enter'), 'New line'], ['/', 'Commands, at the start'], ['@', 'Find a file and put its name in']]],
   ['In lists of calls and files', [['\u2191 \u2193', 'Move'], ['\u2190 \u2192', 'Close or open a folder']]],
@@ -238,16 +241,25 @@ const DO = {
   search: () => { foldSide(false); $('side').querySelector('.side-search input').focus(); },
   panel: () => { if (screenIsPage()) return; location.hash = sessionLink(screen.id, screen.panel.name ? '' : keep.get('panel.last', 'changes')); },
 };
-document.addEventListener('stewpot-menu', (e) => { if (Object.hasOwn(DO, e.detail) && !$('ask').open) DO[e.detail](); });
+// The desktop app has a menu with the same keys, and some systems tell both the menu and the page of one press.
+let didLast = { what: '', by: '', at: 0 };
+function act(what, by) {
+  const now = Date.now();
+  if (!Object.hasOwn(DO, what) || $('ask').open || (didLast.what === what && didLast.by !== by && now - didLast.at < 400)) return;
+  didLast = { what, by, at: now };
+  DO[what]();
+}
+document.addEventListener('stewpot-menu', (e) => act(e.detail, 'menu'));
 document.addEventListener('keydown', (e) => {
   if (!$('menu').hidden && $('menu').contains(document.activeElement)) { menuKeys(e); return; }
   if (e.defaultPrevented || e.isComposing) return;
   const mod = (mac ? e.metaKey : e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
-  if (mod && k === 'k') { e.preventDefault(); if (!$('ask').open) palette(); return; }
+  if (mod && k === 'k') { e.preventDefault(); act('find', 'key'); return; }
   if ($('ask').open || $('palette').open) return;
-  if (mod && k === ',') { e.preventDefault(); DO.settings(); return; }
-  if (mod && k === 'b') { e.preventDefault(); DO.side(); return; }
-  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); nextSession(e.key === 'ArrowDown' ? 1 : -1); return; }
+  if (mod && k === ',') { e.preventDefault(); act('settings', 'key'); return; }
+  if (mod && k === 'b') { e.preventDefault(); act('side', 'key'); return; }
+  if (mod && k === 'j') { e.preventDefault(); act('panel', 'key'); return; }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); act(e.key === 'ArrowDown' ? 'next' : 'previous', 'key'); return; }
   if (e.key === 'Escape' && Dictation.on) { Dictation.stop(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   if (e.key === '?') { e.preventDefault(); showKeys(); } else if (k === 'n') { e.preventDefault(); DO.new(); }

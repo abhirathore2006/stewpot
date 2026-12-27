@@ -92,6 +92,7 @@ const who = (r) => { const s = sessionOf(r.session_id); return el('a', { href: `
 /** Tickets of open requests. Kept, so that drawing the page again does not move what somebody reads. */
 const approvalNodes = new Map();
 
+const NO_ANSWER = 'This browser may see requests, not answer them.';
 function approvalTicket(a, done) {
   // After a restart the same request can come again with another input.
   const key = a.request_id, kept = approvalNodes.get(key), of = JSON.stringify([a.reason, a.summary, a.input]);
@@ -116,7 +117,7 @@ function approvalTicket(a, done) {
     // A command is all in its summary. Anything else is not.
     change ? change.node : Code.sent(a.input, `d${key}`, a.tool !== 'core.shell'),
     mine.when,
-    el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
+    !may('answer_approvals') ? el('p', { class: 'quiet' }, NO_ANSWER) : el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
   approvalNodes.set(key, mine);
   if (approvalNodes.size > 50) approvalNodes.delete(approvalNodes.keys().next().value);
   return mine.node;
@@ -170,7 +171,8 @@ function questionTicket(q, done) {
   const typed = (q.fields || []).some((f) => ['text', 'number', 'integer'].includes(f.kind));
   const no = [button('Decline', () => send('decline', 'Declined'), 'danger', `n${key}`), button('Close', () => send('cancel', 'Question closed'), 'plain', `x${key}`)];
   let answer;
-  if (q.url) {
+  if (!may('answer_approvals')) answer = el('p', { class: 'quiet' }, NO_ANSWER);
+  else if (q.url) {
     let u = null;
     try { u = new URL(q.url); } catch { /* cannot be opened */ }
     if (u && !/^https?:$/.test(u.protocol)) u = null;

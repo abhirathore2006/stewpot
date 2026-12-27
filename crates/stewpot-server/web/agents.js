@@ -34,7 +34,7 @@ const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens
 
 async function newAgent() {
   const external = await externalAgents();
-  const { workspaces } = await places();
+  const { workspaces, agents } = await places();
   await ask({
     title: 'New agent', action: 'Create agent',
     fields: [
@@ -42,11 +42,11 @@ async function newAgent() {
       el('label', null, 'What is it for?', el('textarea', { name: 'description', rows: 3 }), el('span', { class: 'small quiet' }, 'The agent reads this too.')),
       folderField(workspaces),
       modeField('manual'),
-      el('details', null, el('summary', null, 'Model and daily limits'), el('div', { class: 'stack' }, el('span'), modelField('', external), limitFields())),
+      el('details', null, el('summary', null, 'Model, lead and daily limits'), el('div', { class: 'stack' }, el('span'), modelField('', external), agents.length > 0 && pickField('Lead', 'lead', '', [['', 'You'], ...agents.map((a) => [a.spec.name, a.spec.name])]), limitFields())),
     ],
     work: async (f) => {
       await call('agent/create', {
-        name: f.name, description: f.description, daily: limitsOf(f),
+        name: f.name, description: f.description, daily: limitsOf(f), lead: f.lead ? { agent: f.lead, destructive: false } : undefined,
         session: { workspace: f.workspace, mode: f.mode, model: f.model.trim() || undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] },
       });
       toast(`Created ${f.name}. Open it to give it work.`);
@@ -63,6 +63,30 @@ const setLimits = (name) => async () => {
     work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), peers: spec.peers }); toast(limitsOf(f) ? 'Limits saved' : 'Limits lifted'); },
   });
   refresh(true);
+};
+
+/** Who leads an agent: that one is asked first when it needs permission. */
+const setLead = (m, members) => async () => {
+  // Everybody it leads, over any number of steps, cannot lead it.
+  const below = new Set([m.name]);
+  for (let n = 0; n !== below.size;) { n = below.size; for (const x of members) if (below.has(x.lead)) below.add(x.name); }
+  const { spec } = await call('agent/get', { name: m.name });
+  await ask({
+    title: `Who leads ${m.name}?`, action: 'Save',
+    body: el('p', null, 'Its lead answers when it needs permission, and passes on to you what it may not decide.'),
+    fields: [pickField('Lead', 'lead', spec.lead?.agent || '', [['', 'You'], ...members.filter((x) => !below.has(x.name)).map((x) => [x.name, x.name])]),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'destructive', checked: !!spec.lead?.destructive }), el('span', null, 'The lead may allow what destroys or publishes something, too. Otherwise only you can.'))],
+    work: async (f) => { await call('agent/set_lead', { name: m.name, lead: f.lead ? { agent: f.lead, destructive: !!f.destructive } : undefined }); toast(f.lead ? `${f.lead} leads ${m.name}` : `You lead ${m.name}`); },
+  });
+  refresh(true);
+};
+const stopAgent = (m, leads) => async () => {
+  const f = await ask({ title: `Stop ${m.name}?`, action: 'Stop', danger: true, body: el('p', null, 'What it does now ends, and it does nothing until you resume it.'), fields: leads && el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'team' }), el('span', null, 'And everyone it leads')), work: (v) => call('agent/stop', { name: m.name, team: !!v.team }) });
+  if (f) { toast(`Stopped ${m.name}`); refresh(true); }
+};
+const deleteAgent = (m) => async () => {
+  const f = await ask({ title: `Delete ${m.name}?`, action: 'Delete', danger: true, body: el('p', null, 'The agent is gone, and with it its name and its limits. Nobody can write to it any more.'), work: () => call('agent/delete', { name: m.name }) });
+  if (f) { toast(`Deleted ${m.name}`); refresh(true); }
 };
 
 const team = {
@@ -98,9 +122,9 @@ const team = {
           m.subagents.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.subagents.length, 'subagent')}: ${m.subagents.map((s) => s.name).join(', ')}`)),
         el('div', { class: 'cost small' }, external[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(m)),
         el('div', { class: 'row' },
-          button('Limits', setLimits(m.name), 'plain', `l${m.name}`),
-          button(step[0], set(m, step[1], false), '', `p${m.name}`),
-          leads && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`))));
+          may('send_turns') && button(step[0], set(m, step[1], false), '', `p${m.name}`),
+          leads && may('send_turns') && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`),
+          may('manage_config') && iconButton('more', `More for ${m.name}`, (e) => menu(e.currentTarget, { label: `More for ${m.name}`, rows: [{ label: 'Daily limits', icon: 'schedules', on: setLimits(m.name) }, { label: 'Who leads it', icon: 'team', on: setLead(m, members) }, m.state !== 'stopped' && { label: 'Stop', icon: 'stop', on: stopAgent(m, leads) }, { label: 'Delete', icon: 'trash', cls: 'bad', on: deleteAgent(m) }].filter(Boolean) })))));
       li.firstChild.style.setProperty('--depth', Math.min(depth, 4));
       return li;
     };
@@ -120,11 +144,11 @@ const team = {
       refresh();
     };
     if (!members.length) {
-      return [head('Team'), noModel(), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'An agent has a name, a job and its own session. It keeps what it learns, and others can write to it.'), usualModel !== null && el('div', { class: 'row' }, button('New agent', newAgent, 'main')))];
+      return [head('Team'), noModel(), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'An agent has a name, a job and its own session. It keeps what it learns, and others can write to it.'), usualModel !== null && may('manage_config') && el('div', { class: 'row' }, button('New agent', newAgent, 'main')))];
     }
     const count = (a) => active.filter((m) => m.activity === a).length;
     return [
-      head('Team', active.length > 0 && button('Pause all', pauseAll), usualModel !== null && button('New agent', newAgent, 'main')),
+      head('Team', active.length > 0 && may('send_turns') && button('Pause all', pauseAll), usualModel !== null && may('manage_config') && button('New agent', newAgent, 'main')),
       noModel(),
       el('p', { class: 'quiet' }, `${count('working')} working, ${count('waiting')} waiting, ${count('idle')} idle, ${members.length - active.length} paused or stopped`),
       el('br'),

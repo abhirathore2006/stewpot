@@ -112,7 +112,7 @@ const schedules = {
   title: 'Schedules',
   load: () => call('schedule/list'),
   draw: ({ schedules: all }) => {
-    const may = scopes.includes('manage_schedules');
+    const allowed = may('manage_schedules');
     const run = (name) => async () => { const s = await call('schedule/run', { name }); toast(`Started ${name}`); location.hash = `#/session/${s.session_id}`; };
     const remove = (name) => async () => {
       const f = await ask({ title: `Remove ${name}?`, body: el('p', null, 'It does not run again. Sessions it started stay.'), action: 'Remove', danger: true, work: () => call('schedule/delete', { name }) });
@@ -137,12 +137,12 @@ const schedules = {
         history.length > 0 ? el('details', { 'data-key': `h${spec.name}`, on: { toggle: (e) => { if (e.currentTarget.open) tellRuns(e.currentTarget); } } },
           el('summary', { class: 'small' }, `${plural(history.length, 'run')}, the last one `, ago(history[0].at), history[0].outcome !== 'ok' && el('span', { class: history[0].outcome === 'failed' ? 'bad' : 'quiet' }, `, ${outcome(history[0]).toLowerCase()}`)),
           el('ul', { class: 'runs' }, history.map((r) => el('li', { 'data-run': r.session_id || null }, el('span', null, moment(r.at)), el('span', { class: r.outcome === 'failed' ? 'bad' : null }, outcome(r)), el('span', { class: 'run-end small' }), r.session_id && el('a', { href: sessionLink(r.session_id), 'aria-label': `Session of the run at ${moment(r.at)}` }, 'Open session'))))) : el('p', { class: 'small quiet' }, 'Has not run yet'),
-        may && el('div', { class: 'row' }, button([icon('play', 'small-icon'), 'Run now'], run(spec.name), 'slim', `r${spec.name}`), (paused || next) && (paused ? button([icon('again', 'small-icon'), 'Resume'], resume(spec.name), 'slim', `p${spec.name}`) : button([icon('pause', 'small-icon'), 'Pause'], pause(spec.name), 'slim', `p${spec.name}`)), button([icon('edit', 'small-icon'), 'Change'], () => editSchedule(spec.name), 'slim', `c${spec.name}`), button([icon('trash', 'small-icon'), 'Remove'], remove(spec.name), 'slim danger', `x${spec.name}`))));
+        allowed && el('div', { class: 'row' }, button([icon('play', 'small-icon'), 'Run now'], run(spec.name), 'slim', `r${spec.name}`), (paused || next) && (paused ? button([icon('again', 'small-icon'), 'Resume'], resume(spec.name), 'slim', `p${spec.name}`) : button([icon('pause', 'small-icon'), 'Pause'], pause(spec.name), 'slim', `p${spec.name}`)), button([icon('edit', 'small-icon'), 'Change'], () => editSchedule(spec.name), 'slim', `c${spec.name}`), button([icon('trash', 'small-icon'), 'Remove'], remove(spec.name), 'slim danger', `x${spec.name}`))));
     return [
-      head('Schedules', may && all.length > 0 && button('New schedule', () => editSchedule(), 'main')),
-      !may && [el('p', null, 'This browser was signed in before schedules could be changed here. To change them, sign it out under ', el('a', { href: '#/devices' }, 'Devices'), ' and sign in with a new link.'), el('br')],
+      head('Schedules', allowed && all.length > 0 && button('New schedule', () => editSchedule(), 'main')),
+      !allowed && [el('p', null, 'This browser may see schedules, not change them. If it was signed in a long time ago, sign it out under ', el('a', { href: '#/devices' }, 'Devices'), ' and sign in with a new link.'), el('br')],
       all.length ? [el('p', { class: 'quiet' }, `Times are in your time zone, ${HERE}, unless another is named.`), el('br'), el('ul', { class: 'list' }, all.map(one))]
-        : el('div', { class: 'empty' }, el('h2', null, 'No schedules yet'), el('p', null, 'A schedule gives an agent work at set times, such as a report every morning.'), may && el('div', { class: 'row' }, button('New schedule', () => editSchedule(), 'main'))),
+        : el('div', { class: 'empty' }, el('h2', null, 'No schedules yet'), el('p', null, 'A schedule gives an agent work at set times, such as a report every morning.'), allowed && el('div', { class: 'row' }, button('New schedule', () => editSchedule(), 'main'))),
     ];
   },
 };

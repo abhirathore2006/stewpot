@@ -61,7 +61,7 @@ const rewind = (id) => {
       const row = (p) => el('li', { class: 'entry point' },
         el('div', { class: 'wrap' }, el('h3', null, p.undo ? 'You went back' : p.tool ? `${toolName(p.tool)} ${p.about}` : 'A change'),
           el('p', { class: 'small' }, p.undo ? `Changed ${names(p)}` : names(p)), el('p', { class: 'small quiet' }, ago(p.ts))),
-        button(p.undo ? 'Undo' : 'Go back to before this', goBack(info, p.id, p.undo), '', p.id));
+        may('send_turns') && button(p.undo ? 'Undo' : 'Go back to before this', goBack(info, p.id, p.undo), '', p.id));
       return [
         head('Go back', el('a', { class: 'button', href: `#/session/${id}` }, 'Back to the session')),
         el('p', { class: 'wrap' }, `What ${info.agent || 'the agent'} changed in ${short(root)}, newest first. Going back undoes that change and all later ones of this session.`),
@@ -181,7 +181,7 @@ const copy = (id) => {
       };
       const held = d.changes.filter((x) => x.conflict).length;
       return [
-        head(`Copy of ${folder(c.source)}`, d.changes.length > 0 && bring, button('Discard', discard(d), 'danger')),
+        head(`Copy of ${folder(c.source)}`, d.changes.length > 0 && may('answer_approvals') && bring, may('manage_config') && button('Discard', discard(d), 'danger')),
         el('p', { class: 'wrap' }, `Made ${ago(c.created_at)} from ${short(c.source)} for `, el('a', { href: `#/session/${c.session_id}` }, 'this session'), '. ', el('span', { class: 'quiet' }, `It is in ${short(c.path)}.`)),
         el('br'),
         result?.replaced && [el('p', { class: 'wrap' }, `What was in the project before is kept in ${result.replaced}, as long as this copy is there.`), el('br')],
@@ -223,8 +223,8 @@ const untrusted = {
       refresh(true);
     };
     const part = (root, list) => el('section', { class: 'group' },
-      el('div', { class: 'head' }, el('h2', { class: 'wrap', title: root }, root ? short(root) : 'Elsewhere'), list.length > 1 && button(`Forget all ${list.length}`, forget(list, root), '', `all${root}`)),
-      el('ul', { class: 'list' }, list.slice(0, 500).map((f) => el('li', { class: 'entry' }, el('span', { class: 'wrap' }, root && f !== root ? f.slice(root.replace(/[\\/]$/, '').length + 1) : f), button('Forget', forget([f], root), 'plain', f)))),
+      el('div', { class: 'head' }, el('h2', { class: 'wrap', title: root }, root ? short(root) : 'Elsewhere'), list.length > 1 && may('manage_config') && button(`Forget all ${list.length}`, forget(list, root), '', `all${root}`)),
+      el('ul', { class: 'list' }, list.slice(0, 500).map((f) => el('li', { class: 'entry' }, el('span', { class: 'wrap' }, root && f !== root ? f.slice(root.replace(/[\\/]$/, '').length + 1) : f), may('manage_config') && button('Forget', forget([f], root), 'plain', f)))),
       list.length > 500 && el('p', { class: 'small quiet' }, `and ${list.length - 500} more`));
     return [
       head('Untrusted content'),
@@ -243,6 +243,7 @@ const tasks = {
   load: async () => ({ ...(await call('shared_task/list')), ...(await places()) }),
   draw: ({ tasks: all, workspaces, agents }) => {
     const add = async () => {
+      const before = all.filter((t) => t.state !== 'done');
       const f = await ask({
         title: 'Add a task', action: 'Add task',
         fields: [
@@ -250,10 +251,11 @@ const tasks = {
           el('label', null, 'Details', el('textarea', { name: 'details', rows: 3 })),
           el('label', null, 'Folder', el('select', { name: 'workspace', required: true }, workspaces.map((w) => el('option', { value: w }, short(w))))),
           el('label', null, 'For', el('select', { name: 'assignee' }, el('option', { value: '' }, 'Any agent'), agents.map((a) => el('option', { value: a.spec.name }, a.spec.name)))),
+          before.length > 0 && el('details', null, el('summary', null, 'Only after other tasks'), el('div', { class: 'pick' }, before.map((t) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: `after ${t.id}` }), el('span', null, `${t.id} ${t.title}`, el('span', { class: 'small quiet' }, folder(t.workspace))))))),
         ],
       });
       if (!f) return;
-      const t = await call('shared_task/add', { title: f.title, details: f.details, workspace: f.workspace, assignee: f.assignee || undefined });
+      const t = await call('shared_task/add', { title: f.title, details: f.details, workspace: f.workspace, assignee: f.assignee || undefined, after: before.filter((t) => f[`after ${t.id}`]).map((t) => t.id) });
       toast(`Added task ${t.id}`);
       refresh();
     };
@@ -271,12 +273,12 @@ const tasks = {
         el('div', { class: 'entry' }, el('h3', { class: 'wrap' }, `${t.id}  ${t.title}`), el('span', { class: t.state === 'done' ? 'small good' : t.state === 'claimed' ? 'small hot' : 'small quiet' }, state)),
         t.details && el('p', { class: 'small text' }, t.details),
         t.result && el('details', { class: 'small', 'data-key': `t${t.id}` }, el('summary', null, 'Result'), el('div', { class: 'stack' }, rich(t.result))),
-        el('div', { class: 'row' }, t.state === 'claimed' && button('Take back', release, '', `b${t.id}`), button('Remove', remove, 'plain', `x${t.id}`)));
+        may('send_turns') && el('div', { class: 'row' }, t.state === 'claimed' && button('Take back', release, '', `b${t.id}`), button('Remove', remove, 'plain', `x${t.id}`)));
     };
     const order = { claimed: 0, open: 1, done: 2 };
     const groups = [...new Set(all.map((t) => t.workspace))];
     return [
-      head('Tasks', workspaces.length > 0 && button('Add a task', add, 'main')),
+      head('Tasks', workspaces.length > 0 && may('send_turns') && button('Add a task', add, 'main')),
       groups.length
         ? groups.map((w) => el('section', { class: 'group' }, el('h2', { class: 'wrap', title: w }, folder(w)),
           el('ul', { class: 'list' }, all.filter((t) => t.workspace === w).sort((a, b) => order[a.state] - order[b.state]).map(row))))
@@ -333,13 +335,18 @@ const artifact = (id) => {
         toast('Unpublished');
         refresh();
       };
+      const erase = async () => {
+        const f = await ask({ title: `Delete "${a.title}"?`, body: el('p', null, `All ${plural(a.versions.length, 'version')} are gone for good.`, a.published && ' Its published address stops working at once.'), action: 'Delete', danger: true, work: () => call('artifact/delete', { id }) });
+        if (f) { toast('Deleted'); location.hash = '#/artifacts'; }
+      };
       const link = a.published && /^https?:\/\//.test(a.published.url || '') ? a.published.url : null;
       const text = /^text\/|json|xml|javascript/.test(a.media_type) && !a.media_type.startsWith('image/');
       return el('div', { class: 'artifact stack' },
         el('p', null, el('a', { href: '#/artifacts' }, 'All artifacts')),
         head(a.title,
-          a.published?.version !== version && button('Publish', publish, 'main'),
-          a.published && button('Unpublish', unpublish, 'danger'),
+          a.published?.version !== version && may('manage_config') && button('Publish', publish, 'main'),
+          a.published && may('manage_config') && button('Unpublish', unpublish, 'danger'),
+          may('manage_config') && button('Delete', erase, 'danger'),
           el('a', { class: 'button', href: url, download: a.name }, 'Download')),
         el('p', { class: a.published ? 'hot' : 'quiet' }, reach(a)),
         link && el('p', null, el('a', { class: 'wrap', href: link, target: '_blank', rel: 'noopener noreferrer' }, link)),
@@ -390,7 +397,7 @@ const memory = (() => {
           ? scopes.map((s) => el('section', { class: 'group' }, el('h2', null, names[s] || s), el('ul', { class: 'list' }, entries.filter((m) => m.scope === s).map((m) => el('li', { class: 'stack' },
             el('p', { class: 'text' }, m.text),
             el('p', { class: 'small quiet' }, `${m.id}, from ${m.origin}, ${ago(m.created_at)}`),
-            el('div', { class: 'row' }, button('Undo last change', change(m, 'memory/undo', 'Took back the last change'), '', `u${s}${m.id}`), button('Forget', forget(m), 'danger', `f${s}${m.id}`)))))))
+            may('manage_config') && el('div', { class: 'row' }, button('Undo last change', change(m, 'memory/undo', 'Took back the last change'), '', `u${s}${m.id}`), button('Forget', forget(m), 'danger', `f${s}${m.id}`)))))))
           : el('div', { class: 'empty' }, el('h2', null, at.query ? 'No match' : 'Nothing remembered here'), el('p', null, at.query ? 'Try fewer or other words.' : 'Agents save what is worth keeping about you and this folder.')),
       ];
     },
