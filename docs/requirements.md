@@ -542,6 +542,34 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-9 |Adapters that listen on a network MUST authenticate callers. Content from remote agents is untrusted input. |
 |ADP-10 |Each adapter MUST pin the protocol version it implements and SHOULD run the protocol’s conformance kit where one exists. |
 
+## Sensitive information
+Credentials that Stewpot was given are hidden already (SEC-2). This is about what nobody told it of: a key in a file, a customer's address in a log.
+|ID |Requirement |
+|MSK-1 |Common forms of credentials MUST be recognised without being told of them, in everything that is stored, shown or sent. |
+|MSK-2 |Personal and payment data SHOULD be recognised: email addresses, phone numbers, card numbers, bank accounts and national IDs. Each kind MUST be selectable, and numbers with a checksum MUST be checked with it. |
+|MSK-3 |The user and the administrator MUST be able to add patterns and words of their own. |
+|MSK-4 |For each kind the action MUST be selectable: hide it, put a stand-in for it whose value only this computer knows, refuse, or only report. |
+|MSK-5 |It MUST be selectable where this holds: what the model provider gets, what is stored and shown, telemetry, and what goes to tools and servers outside. |
+|MSK-6 |What was hidden MUST be counted by kind and never repeated. A command MUST show what would be hidden in a text or a past session. |
+
+## Guardrails
+Rules decide which calls may run (POL). Guardrails look at the content: what goes in, what tools bring and what comes out.
+|ID |Requirement |
+|GRD-1 |Guardrails MUST be configurable in one place, for four moments: a request, a tool call, a tool's result and the final answer. |
+|GRD-2 |A guardrail MUST be able to look for words and patterns, for sensitive information (MSK) and for sizes, ask a model a question in plain words, or run a program. |
+|GRD-3 |A guardrail MUST be able to refuse, ask a person, hide the found part, or only report. One that fails MUST count as refusing, unless it only reports. |
+|GRD-4 |The administrator's guardrails MUST hold for every session, and nobody below may loosen them. A project MAY only add stricter ones. |
+|GRD-5 |Every decision of a guardrail MUST be in the log with its name. A command MUST try guardrails on a text or a past session without running anything. |
+
+## Network control
+The sandbox closes the network to commands (SBX-3, SBX-5). This is about one policy for every way out.
+|ID |Requirement |
+|NET-1 |The administrator MUST be able to allow only named hosts. The user, a project, a plugin or a credential MUST NOT be able to add to them. |
+|NET-2 |The administrator and the user MUST be able to block hosts, with wildcards. A block MUST win over every permission. |
+|NET-3 |Both lists MUST hold for every way out: commands, tools, MCP servers, model providers, webhooks, notices, telemetry and credentials. |
+|NET-4 |The administrator SHOULD be able to say which model providers, models and MCP servers may be used. |
+|NET-5 |A refused connection MUST be in the log with the rule that refused it. A command MUST say whether an address may be reached, and why. |
+
 ## Telemetry, audit and replay
 The event log is the single record: telemetry is a projection of it, the audit trail is a filtered view of it, and replay re-runs it.
 |ID |Requirement |
@@ -554,6 +582,9 @@ The event log is the single record: telemetry is a projection of it, the audit t
 |TEL-7 |Replay MUST re-run a recorded session with recorded tool results against a changed prompt, model or policy, and report the differences. |
 |TEL-8 |An evaluation runner SHOULD execute a task suite headless and report pass rate, cost and turn counts. |
 |TEL-9 |Session logs MUST be exportable in a documented format, with a redaction step. Retention MUST be configurable and local by default. |
+|TEL-10 |The administrator MUST be able to set the telemetry address, its headers and labels such as team and environment for everybody. Users MUST NOT be able to change or turn off what is set there. |
+|TEL-11 |The administrator MUST be able to forbid telemetry, allow only named addresses, and forbid sending content. |
+|TEL-12 |Log records for the audit trail MUST be exportable over OTLP, and the protobuf encoding SHOULD be supported. |
 
 ## Stability and resilience
 A long run must survive a crash, a bad edit, a looping model and a failing dependency without losing work or corrupting the workspace.

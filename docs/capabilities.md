@@ -25,7 +25,10 @@ code and its tests on 27 December 2026.
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 7 | 0 | 2 | 1 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 4 | 0 |
+| [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
+| [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
+| [Network control](#network-control) | 0 | 0 | 1 | 4 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 5 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
@@ -38,7 +41,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 371** | **230** | **15** | **91** | **35** |
+| **All 390** | **230** | **15** | **93** | **52** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -55,6 +58,7 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
+| 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -454,6 +458,43 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-9 | Built | `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
 
+## Sensitive information
+
+What each asks for: [requirements.md](requirements.md#sensitive-information).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| MSK-1 | Missing | Only memory looks for forms of keys. Elsewhere only keys that Stewpot was given are hidden |
+| MSK-2 | Missing |  |
+| MSK-3 | Missing |  |
+| MSK-4 | Missing | Known keys are always hidden, with no choice |
+| MSK-5 | Missing |  |
+| MSK-6 | Missing |  |
+
+## Guardrails
+
+What each asks for: [requirements.md](requirements.md#guardrails).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| GRD-1 | Missing | Hooks can look at some of these moments, each with a program of its own |
+| GRD-2 | Missing | A hook can run a program |
+| GRD-3 | Missing |  |
+| GRD-4 | Missing | Deny rules and limits work this way |
+| GRD-5 | Missing |  |
+
+## Network control
+
+What each asks for: [requirements.md](requirements.md#network-control).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| NET-1 | Missing | There is a list of allowed hosts, and every user can add to it |
+| NET-2 | Partial | The policy checks blocked hosts when a call names them: `pattern::hosts`. Commands in the sandbox are not covered, see POL-5 |
+| NET-3 | Missing |  |
+| NET-4 | Missing |  |
+| NET-5 | Missing | `stewpot explain` does this for calls, not for addresses |
+
 ## Telemetry, audit and replay
 
 What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay).
@@ -469,6 +510,9 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
 | TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets are taken out when the log is written; there is no step for it at export, and logs have no retention period |
+| TEL-10 | Partial | Each user can send to an address of their own: `cli::telemetry_goes_where_the_user_says_and_without_content`. The administrator cannot set one |
+| TEL-11 | Missing |  |
+| TEL-12 | Missing | Traces and metrics are sent, as JSON |
 
 ## Stability
 
