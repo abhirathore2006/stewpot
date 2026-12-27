@@ -28,7 +28,7 @@ code and its tests on 27 December 2026.
 | [Settings](#settings) | 9 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
-| [Network control](#network-control) | 0 | 0 | 1 | 4 |
+| [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 5 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 403** | **240** | **15** | **92** | **56** |
+| **All 403** | **245** | **15** | **91** | **52** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -59,7 +59,7 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
-| 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
+| 2 | **No common control of content for an organisation:** masking (MSK), guardrails (GRD), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), and denied
 files that appear while a command runs on Linux (POL-5).
@@ -510,11 +510,11 @@ What each asks for: [requirements.md](requirements.md#network-control).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| NET-1 | Missing | There is a list of allowed hosts, and every user can add to it |
-| NET-2 | Partial | The policy checks blocked hosts when a call names them: `pattern::hosts`. Commands in the sandbox cannot reach them either: `denied::a_denied_host_is_out_of_reach_however_it_is_asked_for`. Stewpot's own connections are not covered |
-| NET-3 | Missing |  |
-| NET-4 | Missing |  |
-| NET-5 | Missing | `stewpot explain` does this for calls, not for addresses |
+| NET-1 | Built | `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule`, `reach::files_that_cannot_be_used_close_the_network` |
+| NET-2 | Built | `network::only_named_hosts_are_open_in_every_spelling`, `network::a_block_wins_and_an_address_is_no_way_around`, `network::nobody_can_add_to_the_list_of_another`, `network::a_name_says_whether_it_is_enough`, `network::an_entry_that_would_never_fit_is_an_error`; `net-reach::names_addresses_and_redirects_are_judged`; `proxy::the_administrators_lists_hold_for_commands_and_name_their_rule` |
+| NET-3 | Built | `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `sandbox::without_a_sandbox_nothing_runs_past_the_administrators_lists`. The desktop app's window and programs with an SDK are not covered |
+| NET-4 | Built | `admin::only_approved_models_and_servers_are_used`, `reach::only_what_is_approved_is_used` |
+| NET-5 | Built | `admin::a_command_cannot_leave_the_administrators_list_and_the_log_says_why`, `admin::an_address_is_judged_by_the_lists_and_the_answer_names_the_rule` |
 
 ## Telemetry, audit and replay
 
@@ -738,6 +738,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | memory | [crates/stewpot-core/src/memory.rs](../crates/stewpot-core/src/memory.rs) |
 | plugins | [crates/stewpot-core/src/plugins.rs](../crates/stewpot-core/src/plugins.rs) |
 | provider | [crates/stewpot-core/src/provider.rs](../crates/stewpot-core/src/provider.rs) |
+| reach | [crates/stewpot-core/src/reach.rs](../crates/stewpot-core/src/reach.rs) |
+| net-reach | [crates/stewpot-net/tests/reach.rs](../crates/stewpot-net/tests/reach.rs) |
+| network | [crates/stewpot-policy/src/network.rs](../crates/stewpot-policy/src/network.rs) |
 | reviewer | [crates/stewpot-core/src/reviewer.rs](../crates/stewpot-core/src/reviewer.rs) |
 | sandbox | [crates/stewpot-core/src/sandbox.rs](../crates/stewpot-core/src/sandbox.rs) |
 | command-limits | [crates/stewpot-core/src/limits.rs](../crates/stewpot-core/src/limits.rs) |

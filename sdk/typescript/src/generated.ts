@@ -1136,6 +1136,15 @@ export interface EventContextUntrusted extends EventBase {
   after_untrusted?: AfterUntrusted;
 }
 
+/** A command asked for a host that it may not reach (NET-5). */
+export interface EventNetworkRefused extends EventBase {
+  type: "network.refused";
+  /** The host. */
+  host: string;
+  /** The setting that refused it, such as `network.only` or `sandbox.network`. */
+  rule: string;
+}
+
 /** The session works in an own copy of its workspace (SUB-5). */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
@@ -1292,6 +1301,7 @@ export type Event =
   | EventCheckpointRestored
   | EventWorkspaceConflict
   | EventContextUntrusted
+  | EventNetworkRefused
   | EventCopyCreated
   | EventCopyApplied
   | EventCopyDiscarded
@@ -2796,6 +2806,7 @@ export const EVENT_TYPES = [
   "checkpoint.restored",
   "workspace.conflict",
   "context.untrusted",
+  "network.refused",
   "copy.created",
   "copy.applied",
   "copy.discarded",

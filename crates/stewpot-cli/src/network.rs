@@ -21,7 +21,7 @@ pub enum NetworkCmd {
 }
 
 /// The host in what someone typed.
-fn host_of(address: &str) -> Result<String> {
+pub fn host_of(address: &str) -> Result<String> {
     let a = address.trim();
     let rest = a.split_once("://").map_or(a, |(_, r)| r);
     let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();

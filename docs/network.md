@@ -1,0 +1,100 @@
+# Network control
+
+Two lists say which hosts Stewpot and everything it runs may reach. They can stand in [your settings](settings.md) and in the
+administrator's, and both hold:
+
+```toml
+[network]
+only = ["*.corp.example", "api.anthropic.com", "10.20.0.0/16"]  # nothing else; without it, every host
+block = ["files.corp.example", "169.254.0.0/16"]                # never these
+```
+
+A block wins over everything. A host has to be on each `only` list there is, so your own can take away from the administrator's
+and never add to it. An empty `only` allows nothing outside this computer. A project's configuration cannot have these lists,
+and no rule, plugin, credential or option opens what they close.
+
+```sh
+stewpot network show                       # the lists that hold here, and whose they are
+stewpot network check https://example.com  # whether it may be reached, and which setting decides; connects to nothing
+```
+
+## How an entry is written
+
+| | |
+| --- | --- |
+| `api.example.com` | This host, in any letter case and with or without a dot at the end |
+| `*.example.com` | `example.com` and everything in it |
+| `192.0.2.1`, `10.0.0.0/8`, `2001:db8::/32` | An address or a range, also for every name that leads to it |
+| `localhost` | This computer |
+| `*` | Every host |
+
+Without `https://`, port or path. Names outside ASCII are written as `xn--…`. An entry that could never fit is a mistake, and
+`stewpot config check` names it.
+
+**The name is judged first, then every address it leads to,** in the same lookup that the connection uses, so a name whose
+address changes in between gains nothing. Each redirect is judged again. A host written as an address is refused if the
+administrator blocks names and has no `only` list: nobody could say which name it stands for.
+
+**This computer is not "outside".** `only` leaves it open, as local collectors, models and MCP servers need no way out. Block
+`localhost` to close it.
+
+## What asks
+
+| | |
+| --- | --- |
+| Commands, tools and hooks in the sandbox, and local MCP servers | Through the proxy of the sandbox. `sandbox.network` has to open the host as well |
+| Credentials for commands | Before a key is added |
+| Model providers, and signing in to them | Each request |
+| Remote MCP servers, and signing in to them | Each request |
+| Webhooks and other notices, Web Push, answers to A2A callers | Each request |
+| Telemetry | Each request |
+| Storage in a database or a bucket | Each connection |
+| `--remote` and `stewpot connect` | Each connection |
+
+If the administrator set a list, commands, hooks and local servers run only in a sandbox, since nothing else can hold them to it.
+Without one they do not start, and `sandbox = { off = true }` for a server or hook does not count.
+
+## What has to stay reachable
+
+Nothing is always open: an exception nobody wrote down would be a way out. With `only`, name what you use:
+
+- the model provider: `api.anthropic.com`, `api.openai.com`, or your own gateway; for a ChatGPT sign-in also `auth.openai.com`
+- the database or bucket, the collector, and the MCP servers with the hosts where people sign in to them
+- the push services of browsers, if you use notices there: `*.push.services.mozilla.com`, `fcm.googleapis.com`, `web.push.apple.com`
+
+`stewpot config check new.toml` says before you put the file in place which of the models, storage and telemetry that are set up
+on this computer it would cut off. Later, whatever fails says the host and the setting, such as `api.example.com is not on the
+administrator's list of allowed hosts, network.only`.
+
+**If a settings file is there and cannot be used, nothing outside this computer is reached.** No session starts either.
+
+## Refusals are kept
+
+A host that a command asked for and did not get is an event in the session, `network.refused`, with the setting: `network.only`,
+`network.block …`, `deny`, or `sandbox.network`. Refusals of Stewpot's own connections are in the log of the program. If the
+sandbox opens no host at all, there is no proxy and so nobody to notice an attempt.
+
+## Which models and servers
+
+In the administrator's file only:
+
+```toml
+[approved]
+providers = ["anthropic", "openai"]
+models = ["anthropic/*", "openai/gpt-5*"]
+mcp_servers = ["https://mcp.corp.example/*", "npx -y @corp/*"]
+```
+
+A list that is missing allows everything, an empty one nothing. A model is checked when a session starts or changes to it and
+again at each request, which covers subagents, reviewers, summaries and fallbacks. A server is compared by its address, or its
+command with the arguments; one that is not approved is left out, and the session says so. Those in the administrator's own
+`[mcp_servers]` need no entry. In an address the host has to be written out. A `*` in a command also fits spaces, so
+`npx -y @corp/*` lets further arguments follow.
+
+## What it does not do
+
+- It holds the program you installed and what runs in its sandbox, not other programs. That is what a firewall is for.
+- **With a proxy** (`HTTPS_PROXY`) for model providers and MCP servers, the proxy looks names up. Then only names can be judged:
+  the proxy itself must be allowed, and a host that only an address range would allow or block is refused.
+- The desktop app's own window, and programs that use the SDKs to connect to a Stewpot, are not covered.
+- A new file counts from the next session a running service starts, for the whole service from then on.

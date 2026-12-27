@@ -2852,6 +2852,29 @@
           "type": "object"
         },
         {
+          "description": "A command asked for a host that it may not reach (NET-5).",
+          "properties": {
+            "host": {
+              "description": "The host.",
+              "type": "string"
+            },
+            "rule": {
+              "description": "The setting that refused it, such as `network.only` or `sandbox.network`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "network.refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The session works in an own copy of its workspace (SUB-5).",
           "properties": {
             "copy_id": {
@@ -7252,6 +7275,7 @@
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "copy.created",
     "copy.applied",
     "copy.discarded",

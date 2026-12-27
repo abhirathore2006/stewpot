@@ -1551,6 +1551,18 @@ class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
     source: OutsideSource
 
 
+class EventNetworkRefused(EventBase):
+    """A command asked for a host that it may not reach (NET-5)."""
+
+    type: Literal["network.refused"]
+
+    #: The host.
+    host: str
+
+    #: The setting that refused it, such as `network.only` or `sandbox.network`.
+    rule: str
+
+
 class _EventCopyCreatedOptional(TypedDict, total=False):
     #: What is not in it.
     left_out: List[LeftOut]
@@ -1757,6 +1769,7 @@ Event = Union[
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
     "EventContextUntrusted",
+    "EventNetworkRefused",
     "EventCopyCreated",
     "EventCopyApplied",
     "EventCopyDiscarded",
@@ -3756,6 +3769,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -3802,6 +3816,7 @@ EventType = Literal[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "copy.created",
     "copy.applied",
     "copy.discarded",

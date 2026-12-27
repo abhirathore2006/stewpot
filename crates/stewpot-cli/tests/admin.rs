@@ -454,3 +454,20 @@ fn only_approved_models_and_servers_are_used() {
     c.user("[approved]\nmodels = [\"*\"]\n");
     assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
 }
+
+/// The sandbox of the user opens every host, and the administrator's list still holds (NET-3, NET-5).
+#[test]
+fn a_command_cannot_leave_the_administrators_list_and_the_log_says_why() {
+    let c = Computer::new("[network]\nonly = [\"good.test\"]\n");
+    let shell = json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "curl -sS http://evil.test/ http://good.test/"}}]});
+    std::fs::write(c.at("script.json"), json!({"steps": [shell, {"text": "done"}]}).to_string()).unwrap();
+    c.user("[sandbox]\nnetwork = [\"evil.test\", \"good.test\"]\n[[allow]]\nid = \"all\"\nmatch = \"tool\"\ntool = \"core.shell\"\n");
+    let (_, said) = c.say(&["run", "go"]);
+    assert!(said.contains("could not reach evil.test: closed by network.only") && !said.contains("could not reach good.test"), "{said}");
+    let (_, list) = c.say(&["sessions", "--json"]);
+    let id = serde_json::from_str::<Value>(&list).unwrap()[0]["session_id"].as_str().unwrap().to_string();
+    let (_, log) = c.say(&["events", &id]);
+    let events: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let refused: Vec<_> = events.iter().filter(|e| e["type"] == "network.refused").collect();
+    assert!(refused.len() == 1 && refused[0]["host"] == "evil.test" && refused[0]["rule"] == "network.only", "{refused:?}");
+}

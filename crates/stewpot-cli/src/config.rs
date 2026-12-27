@@ -52,12 +52,12 @@ fn read(file: &Path) -> Result<String> {
 /// What is set up here and could not be reached with these lists, by name: nothing is looked up.
 fn out_of_reach(data_dir: &Path, admin: &Admin) -> Vec<String> {
     let network = stewpot_core::reach::Reach::read(data_dir, &Ok(admin.clone())).network;
-    let host = |url: &str| reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from));
+    let host = |url: &str| crate::network::host_of(url).ok();
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let key = |p: &str| stewpot_auth::model_key(data_dir, p).ok().flatten();
     let mut used: Vec<(&str, Option<String>)> = vec![];
     if set("ANTHROPIC_API_KEY").is_some() || key("anthropic").is_some() {
-        used.push(("Models of Anthropic", host(&set("ANTHROPIC_BASE_URL").unwrap_or_else(|| stewpot_providers::DEFAULT_ANTHROPIC_BASE_URL.into()))));
+        used.push(("Models of Anthropic", host(stewpot_providers::DEFAULT_ANTHROPIC_BASE_URL)));
     }
     if set("OPENAI_API_KEY").is_some() || set("OPENAI_BASE_URL").is_some() || key("openai").is_some() {
         let at = set("OPENAI_BASE_URL").or_else(|| key("openai").and_then(|k| k.base_url)).unwrap_or_else(|| stewpot_providers::DEFAULT_OPENAI_BASE_URL.into());
@@ -67,7 +67,8 @@ fn out_of_reach(data_dir: &Path, admin: &Admin) -> Vec<String> {
         used.push(("Telemetry", host(&t.endpoint)));
     }
     if let Ok(s) = stewpot_core::config::StorageToml::load(data_dir, admin) {
-        used.extend(s.postgres.map(|p| ("The database", Some(p.host))));
+        // One that starts with / is a socket on this computer.
+        used.extend(s.postgres.filter(|p| !p.host.starts_with('/')).map(|p| ("The database", Some(p.host))));
         used.extend(s.s3.map(|p| ("The object storage", host(&p.url))));
     }
     let closed = |(what, host): (&str, Option<String>)| network.name(&host?).err().map(|r| format!("{what} cannot be reached: {}", r.why));

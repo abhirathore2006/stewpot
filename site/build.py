@@ -50,6 +50,7 @@ PAGES = [
     ]),
     ("Reference", [
         ("settings.md", "Settings", "docs/settings.md"),
+        ("network.md", "Network control", "docs/network.md"),
         ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
