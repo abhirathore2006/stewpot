@@ -23,6 +23,8 @@ mod copies;
 mod review;
 pub mod declarative;
 pub mod denied;
+#[cfg(unix)]
+pub mod door;
 pub mod detect;
 pub mod effective;
 pub mod engine;

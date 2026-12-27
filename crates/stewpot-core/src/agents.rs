@@ -459,6 +459,10 @@ pub(crate) fn ask_lead(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, in
     }
     let all = load(rt);
     let lead_agent = position(&all, &member.owner, &lead.agent).ok().map(|i| all[i].clone()).filter(|b| b.state == AgentState::Active)?;
+    // It could not approve it, so asking it would only keep the user waiting (ADP-17).
+    if rt.meta(&lead_agent.session_id).is_none_or(|m| crate::external_agents::name_in(&m.model).is_some()) {
+        return None;
+    }
     let text = format!(
         "The agent {}, which you lead, asks to do something that needs a decision. The user can also answer.\nrequest_id: {request_id}\ntool: {}\nwhy it needs a decision: {reason}\ninput:\n{input}\n\n\
          Decide with the core.decide tool. Approve only what fits the work the user wants done. If you are not sure, do nothing and the user decides.",

@@ -232,7 +232,8 @@ time can each work in their [own copy](docs/copies.md) of the project, and the a
 ### Other agents
 
 Codex, Gemini CLI, Goose, OpenCode, Claude Agent and other programs that speak the Agent Client Protocol can work as subagents
-and team members, once you name them in `~/.stewpot/config.toml`. What they ask for goes through your rules; what they do by
+and team members, once you name them in `~/.stewpot/config.toml`. They get Stewpot's memory, subagents, messages and questions to
+you as [tools](docs/external-agents.md#stewpots-tools), so one can lead agents with other models. What they ask for goes through your rules; what they do by
 themselves is held by the sandbox, in their own copy of the project. Agents on other computers that speak Agent2Agent 1.0 work
 by their address, and you see what is sent to them. [External agents](docs/external-agents.md).
 

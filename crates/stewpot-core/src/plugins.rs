@@ -707,6 +707,7 @@ pub async fn session_ecosystem(
     custom_store: Option<Arc<dyn MemoryStore>>,
     meta: &crate::session::SessionMeta,
     flags: &[FlagState],
+    outside: Option<crate::memory::Outside>,
     cfg: &mut LoadedConfig,
 ) -> SessionEcosystem {
     let on = |f: &str| stewpot_protocol::flags::is_on(flags, f);
@@ -742,13 +743,18 @@ pub async fn session_ecosystem(
         let agent = meta.agent.as_deref().filter(|_| !subagent);
         let store: Arc<dyn MemoryStore> =
             custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent)));
+        let by = outside.as_ref().map(|o| o.by.clone());
+        let store: Arc<dyn MemoryStore> = match outside {
+            Some(o) => Arc::new(crate::memory::Narrowed { store, by: o }),
+            None => store,
+        };
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
         }
         builtins.push(Arc::new(crate::history::HistoryTool));
         builtins.push(Arc::new(MemoryReadTool::new(store.clone())));
-        builtins.push(Arc::new(MemoryWriteTool::new(store, link.clone())));
+        builtins.push(Arc::new(MemoryWriteTool::new(store, link.clone()).by(by)));
     }
 
     for d in &cfg.command_tools {

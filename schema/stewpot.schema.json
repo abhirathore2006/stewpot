@@ -3703,6 +3703,13 @@
           "description": "It runs in Stewpot's sandbox. Never one on another computer.",
           "type": "boolean"
         },
+        "tools": {
+          "description": "Tools of Stewpot that it gets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "write": {
           "description": "Folders outside the project that it may read and change.",
           "items": {

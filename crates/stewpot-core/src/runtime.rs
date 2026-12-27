@@ -120,6 +120,7 @@ impl Runtime {
         let (servers, keep) = (crate::paths::normalize(&rt.cfg.data_dir).join("servers"), rt.cfg.scratch_retention);
         std::thread::spawn(move || crate::lsp::folders::sweep(&servers, keep));
         std::thread::spawn(move || crate::shared::clean(&all));
+        crate::external_agents::sweep(&rt);
         let weak = Arc::downgrade(&rt);
         std::thread::spawn(move || crate::copies::clean(&weak));
         crate::repeat::clean(&rt);
@@ -259,6 +260,7 @@ impl Runtime {
             s.save_meta();
         }
         futures::future::join_all(sessions.iter().map(|s| async move { tokio::join!(crate::external_agents::close(s), crate::lsp::close(s)) })).await;
+        sessions.iter().for_each(|s| crate::external_agents::shut(self, s));
         if let Some(mcp) = &self.cfg.mcp {
             let ids: Vec<SessionId> = lock(&self.sessions).keys().cloned().collect();
             for id in ids {
