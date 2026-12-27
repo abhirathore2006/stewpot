@@ -206,7 +206,7 @@ async fn a_session_is_worked_in_by_the_agent() {
     assert!(told.contains("helper") && told.contains("outside the sandbox"), "{told}");
     let info = p.call("session/get", json!({"session_id": sid})).await.unwrap();
     let info = info.get("session").unwrap_or(&info).clone();
-    assert_eq!(info["outside"], json!({"name": "helper", "protocol": "acp", "sandboxed": false}), "{info}");
+    assert_eq!(info["external_agent"], json!({"name": "helper", "protocol": "acp", "sandboxed": false}), "{info}");
     assert!(info["untrusted"].to_string().contains("agent"), "what it said came from outside: {info}");
 
     // The next message goes to the same program, and only what is new.
@@ -501,7 +501,7 @@ async fn a_leader_uses_it_like_any_subagent() {
     let list = p.call("external_agent/list", json!({})).await.unwrap()["agents"].clone();
     let mine = list.as_array().unwrap().iter().find(|a| a["name"] == "helper").unwrap().clone();
     assert_eq!((mine["enabled"].clone(), mine["own_copy"].clone(), mine["sandboxed"].clone()), (json!(true), json!(true), json!(false)));
-    let codex = list.as_array().unwrap().iter().find(|a| a["name"] == "codex").unwrap().clone();
+    let codex = list.as_array().unwrap().iter().find(|a| a["name"] == "codex-acp").unwrap().clone();
     assert_eq!(codex["enabled"], false, "known, but only the user turns it on");
 }
 
