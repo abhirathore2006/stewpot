@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
+use stewpot_core::store::{FileStore, OpenedLog, Store, StoreLock};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
 use tokio::sync::mpsc;
@@ -47,6 +48,10 @@ impl Sandbox for Watching {
     }
     fn wrap(&self, cmd: CommandSpec, p: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
         self.0.lock().unwrap().push((cmd.clone(), p.clone()));
+        // Where a real one has a proxy, which writes down where a command goes.
+        if let Some(r) = p.reached.as_ref().filter(|_| cmd.args.iter().any(|a| a.contains("# reaches a host"))) {
+            r.reached("example.com");
+        }
         Ok(cmd)
     }
 }
@@ -112,6 +117,10 @@ fn toy(name: &str, args: &[&str], more: &str) -> String {
 }
 
 fn harness_in(config: &str, enforcing: bool, trusted: bool) -> H {
+    harness_with(config, enforcing, trusted, |_| {})
+}
+
+fn harness_with(config: &str, enforcing: bool, trusted: bool, more: impl FnOnce(&mut EngineConfig)) -> H {
     let dir = tempfile::tempdir().unwrap();
     // Without links in it, as macOS has them.
     let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -133,6 +142,7 @@ fn harness_in(config: &str, enforcing: bool, trusted: bool) -> H {
     cfg.providers = reg;
     cfg.sandbox = sandbox.clone();
     cfg.secrets = Arc::new(Keys);
+    more(&mut cfg);
     let (tx, rx) = mpsc::unbounded_channel();
     let client = ClientCtx {
         client_id: "c_test".into(),
@@ -740,6 +750,144 @@ async fn text_from_outside_in_another_session_closes_the_network() {
     assert!(marks(&e).is_empty() && h.held().last().unwrap().network == NetworkAccess::None);
 }
 
+/// A command that brings text from outside has it on the disk before it ends, where servers read it. So
+/// their network goes when it reaches a host, or before it starts where nothing can tell.
+#[tokio::test]
+async fn a_command_closes_the_network_while_it_runs() {
+    // Ends well once the first server is gone.
+    let wait = "p=$(grep -o '\"pid\": *[0-9]*' @log | head -1 | grep -o '[0-9]*$'); for i in $(seq 200); do kill -0 $p 2>/dev/null || exit 0; sleep 0.1; done; exit 3";
+    let net = |hosts: &str, more: &str| format!("{}[sandbox]\nnetwork = [{hosts:?}]\n{more}", toy("toy", PUSH, "sandbox = { network = [\"example.com\"] }"));
+    for (hosts, ends, background) in [("example.com", " # reaches a host", false), ("example.com", " # reaches a host", true), ("*", "", false)] {
+        let mut h = harness(&net(hosts, ""));
+        let (id, other) = (h.open(json!({})).await, h.open(json!({})).await);
+        h.turn(&id, vec![write("a.toy", "x")]).await;
+        let first = h.log()[0]["pid"].as_u64().unwrap();
+        if hosts != "*" {
+            assert!(marks(&h.turn(&id, vec![shell("sleep 0.1")]).await).is_empty() && alive(first), "one that stays here costs nothing");
+        }
+        let command = if background { "sleep 30".into() } else { wait.replace("@log", &h.at("log").display().to_string()) };
+        let e = h.turn(&id, vec![call("core__shell", json!({"command": format!("{command}{ends}"), "background": background}))]).await;
+        assert_eq!(marks(&e).len(), 1, "{e:#?}");
+        until("the server ends", || !alive(first)).await;
+        if background {
+            // It runs on, so another session in the folder gets no server with network either.
+            h.turn(&other, vec![write("b.toy", "x")]).await;
+            assert_eq!(h.held().last().unwrap().network, NetworkAccess::None);
+        } else {
+            assert!(e.iter().any(|e| e["type"] == "tool.finished" && e["outcome"] == "ok"), "{e:#?}");
+        }
+    }
+    let mut h = harness(&net("example.com", &format!("[checks.a]\nrun = '''{wait} # reaches a host'''\n")));
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![write("a.toy", "x")]).await;
+    let ran = e.iter().find(|e| e["type"] == "checks.finished").unwrap();
+    assert_eq!((ran["results"][0]["outcome"].as_str(), marks(&e).len()), (Some("passed"), 1), "{ran}");
+}
+
+/// Files that wait before a session with outside text is written down, until they are told to go on.
+struct Slow {
+    files: FileStore,
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl Store for Slow {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn local_paths(&self) -> Vec<PathBuf> {
+        self.files.local_paths()
+    }
+    fn open_log(&self, id: &SessionId) -> std::io::Result<Option<OpenedLog>> {
+        self.files.open_log(id)
+    }
+    fn read_log(&self, id: &SessionId) -> std::io::Result<Vec<String>> {
+        self.files.read_log(id)
+    }
+    fn delete_session(&self, id: &SessionId) -> std::io::Result<bool> {
+        self.files.delete_session(id)
+    }
+    fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.files.get(key)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let marked = key.ends_with("/meta.json") && serde_json::from_slice::<Value>(bytes).is_ok_and(|m| m["untrusted"].as_array().is_some_and(|u| !u.is_empty()));
+        let hold = self.hold.lock().unwrap().take_if(|_| marked);
+        if let Some((there, on)) = hold {
+            there.send(()).unwrap();
+            let _ = on.recv_timeout(Duration::from_secs(60));
+        }
+        self.files.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> std::io::Result<bool> {
+        self.files.delete(key)
+    }
+    fn list(&self, prefix: &str) -> std::io::Result<Vec<String>> {
+        self.files.list(prefix)
+    }
+    fn try_lock(&self, name: &str) -> std::io::Result<Option<Box<dyn StoreLock>>> {
+        self.files.try_lock(name)
+    }
+}
+
+/// A server that started while a session with outside text was being opened does not keep its network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_is_being_opened_counts() {
+    let (there, comes) = std::sync::mpsc::channel();
+    let (go, on) = std::sync::mpsc::channel();
+    let mut h = harness_with(&toy("toy", PUSH, "sandbox = { network = [\"example.com\"] }"), true, true, |cfg| {
+        cfg.store = Some(Arc::new(Slow { files: FileStore::new(&cfg.data_dir), hold: Mutex::new(Some((there, on))) }));
+    });
+    let id = h.open(json!({})).await;
+    let (engine, client, ws) = (h.engine.clone(), h.client.clone(), h.at("ws"));
+    let opening = tokio::spawn(async move { engine.handle(&client, "session/create", json!({"workspace": ws, "untrusted_input": true})).await });
+    tokio::task::spawn_blocking(move || comes.recv_timeout(Duration::from_secs(30))).await.unwrap().unwrap();
+    h.turn(&id, vec![write("a.toy", "x")]).await;
+    let first = h.log()[0]["pid"].as_u64().unwrap();
+    assert!(alive(first) && h.held()[0].network != NetworkAccess::None);
+    go.send(()).unwrap();
+    opening.await.unwrap().unwrap();
+    until("the server ends", || !alive(first)).await;
+}
+
+/// Trying a server gives it no more than a session there would.
+#[tokio::test]
+async fn trying_a_server_opens_no_network_after_outside_text() {
+    let net = "sandbox = { network = [\"example.com\"] }";
+    for (more, sandbox, open) in [("", net, false), ("after_untrusted = \"off\"\n", net, true), ("", "sandbox = { off = true }", false)] {
+        let mut h = harness(&format!("{more}{}", toy("toy", PUSH, sandbox)));
+        let ws = h.at("ws");
+        let run = async |h: &H| h.engine.try_lsp_server(&ws, "toy", None, "tester").await;
+        assert!(!run(&h).await.unwrap().reach.contains("hosts are closed"));
+        let other = h.open(json!({"untrusted_input": true})).await;
+        h.turn(&other, vec![shell("echo x > page.md")]).await;
+        h.call("session/close", json!({"session_id": other})).await.unwrap();
+        let tried = run(&h).await;
+        if sandbox == net {
+            assert_eq!((tried.unwrap().reach.contains("hosts are closed"), h.held().last().unwrap().network != NetworkAccess::None), (!open, open));
+        } else {
+            assert!(tried.unwrap_err().contains("no sandbox holds the server"));
+        }
+    }
+}
+
+/// Nobody sees where a server without a sandbox gets its words from. So they mark the session, and it
+/// does not run on.
+#[tokio::test]
+async fn words_of_a_server_without_a_sandbox_count_as_from_outside() {
+    for (off, enforcing) in [("sandbox = { off = true }", true), ("", false)] {
+        for care in ["", "after_untrusted = \"off\"\n"] {
+            let mut h = harness_in(&format!("{care}{}", toy("toy", PUSH, off)), enforcing, true);
+            let id = h.open(json!({})).await;
+            let e = h.turn(&id, vec![write("a.toy", "x"), read("a.toy")]).await;
+            assert!(marks(&e).is_empty(), "it said nothing: {:?}", marks(&e));
+            let e = h.turn(&id, vec![change("a.toy", "x", "BAD")]).await;
+            assert!(told(&e).len() == 1 && marks(&e).len() == 1 && marks(&e)[0].contains("language server toy"), "{:?} {:?}", told(&e), marks(&e));
+            let e = h.turn(&id, vec![change("a.toy", "BAD", "BAD two")]).await;
+            assert_eq!(told(&e)[0].contains("no sandbox holds the server"), care.is_empty(), "{:?}", told(&e));
+        }
+    }
+}
+
 /// What a server says can quote any file, whatever file it is about. And why it failed is in its own
 /// words, which are not Stewpot's.
 #[tokio::test]
@@ -831,6 +979,26 @@ async fn a_copy_has_its_own_server() {
     assert!(p.write_roots[0].exists() && !p.read_roots.contains(&h.at("ws")), "{:?}", p.read_roots);
     h.call("session/close", json!({"session_id": id})).await.unwrap();
     assert!(!p.write_roots[0].exists());
+}
+
+/// A subagent without a copy of its own works in that of its parent, with the same folder for servers.
+/// Its end leaves the parent what its server needs, and the last one that ends removes it.
+#[tokio::test]
+async fn the_folder_of_a_copy_stays_until_the_last_one_ends() {
+    let mut h = harness(&toy("toy", PUSH, ""));
+    h.put("a.toy", "def one\n");
+    let id = h.open(json!({"own_copy": true})).await;
+    let q = || ask(json!({"operation": "document_symbol", "path": "a.toy"}));
+    h.turn(&id, vec![q()]).await;
+    let home = h.held()[0].write_roots[0].clone();
+    std::fs::write(home.join("built"), "x").unwrap();
+    h.turn(&id, vec![call("core__agent", json!({"task": "look"})), q()]).await;
+    assert_eq!(h.held().iter().map(|p| p.write_roots[0].clone()).collect::<Vec<_>>(), [home.clone(), home.clone()]);
+    let last = h.log().iter().rfind(|l| l.get("started").is_some()).unwrap()["pid"].as_u64().unwrap();
+    until("the subagent's ends", || !alive(last)).await;
+    assert!(home.join("built").exists() && home.with_extension("lsp").exists());
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    assert!(!home.exists() && !home.with_extension("lsp").exists());
 }
 
 /// Errors that nobody waits for any more start no new turn.

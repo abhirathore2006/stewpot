@@ -99,7 +99,11 @@ struct RefusedInner {
     hosts: std::collections::BTreeSet<String>,
     by: std::collections::BTreeSet<(String, String)>,
     kept: Option<Box<dyn std::any::Any + Send>>,
+    told: Option<Told>,
 }
+
+/// Who is told of a host.
+type Told = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Refused {
     fn inner(&self) -> std::sync::MutexGuard<'_, RefusedInner> {
@@ -123,6 +127,16 @@ impl Refused {
         if before == self.hosts().len() && !self.hosts().iter().any(|h| h == host) {
             self.inner().hosts.insert("another host".into());
         }
+        // Without the lock, as who is told can ask for the hosts.
+        let told = self.inner().told.clone();
+        if let Some(tell) = told {
+            self.hosts().iter().for_each(|h| tell(h));
+        }
+    }
+
+    /// Say it to `tell` at once when a host is reached, before anything comes back from there.
+    pub fn tell(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        self.inner().told = Some(std::sync::Arc::new(tell));
     }
 
     /// Write down that a host was refused, and the rule that did it.

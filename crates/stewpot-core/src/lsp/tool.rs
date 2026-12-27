@@ -116,7 +116,7 @@ async fn answer(input: &Value, ctx: &ToolContext) -> Result<ToolResult, ToolErro
 /// Ask one server.
 async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: &str, path: Option<&Path>, input: &Value, ctx: &ToolContext) -> Result<String, ToolError> {
     let failed = |c: Option<&Client>, why: &str| {
-        super::heard(rt, s, slot, None);
+        super::heard(s, slot, None);
         ToolError::Failed(format!("The language server {} cannot be used: {}", slot.server.name, slot.trouble(s, c, why)))
     };
     let c = slot.ensure(rt, s).await.map_err(|e| failed(None, &e))?;
@@ -191,7 +191,7 @@ async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: 
     };
     // Places come with their files, and the lines there are read by Stewpot. The rest is what it says.
     let known = matches!(operation, "definition" | "references") || SILENT.contains(&out.as_str());
-    super::heard(rt, s, slot, known.then_some(&*out));
+    super::heard(s, slot, known.then_some(&*out));
     if !ready {
         out.push_str(&format!("\n[The language server {} has not read the whole project yet, so this may be incomplete.]", slot.server.name));
     }

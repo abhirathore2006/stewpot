@@ -27,10 +27,18 @@ impl Drop for InUse {
 }
 
 impl InUse {
-    /// The folder went with its session.
+    /// Remove the folder, unless somebody else still uses it: a subagent without a copy of its own
+    /// works in that of its parent. Then the last one does.
     pub fn over(self) {
-        let _gate = self.note.parent().map(gate);
-        let _ = std::fs::remove_file(&self.note);
+        let Some(Ok(gate)) = self.note.parent().map(gate) else { return };
+        if self.file.unlock().is_err() || self.file.try_lock().is_err() {
+            return;
+        }
+        let old = aside(&self.note);
+        drop(gate);
+        if let Ok(Some(old)) = old {
+            let _ = std::fs::remove_dir_all(old);
+        }
     }
 }
 
@@ -85,14 +93,19 @@ fn take(all: &Path, note: &Path, keep: Duration) -> Option<PathBuf> {
     if age <= if gone { keep.min(DAY) } else { keep } {
         return None;
     }
-    let (home, aside) = (note.with_extension(""), note.with_extension(GONE));
-    let moved = match std::fs::rename(&home, &aside) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return None,
+    drop(file);
+    aside(note).ok()?
+}
+
+/// Move the folder of a note to where nobody starts in it, and remove the note. Hold the gate.
+fn aside(note: &Path) -> io::Result<Option<PathBuf>> {
+    let (home, old) = (note.with_extension(""), note.with_extension(GONE));
+    let moved = match std::fs::rename(&home, &old) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         r => r.is_ok(),
     };
-    drop(file);
     let _ = std::fs::remove_file(note);
-    moved.then_some(aside)
+    Ok(moved.then_some(old))
 }
 
 #[cfg(test)]

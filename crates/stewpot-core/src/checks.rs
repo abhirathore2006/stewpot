@@ -339,6 +339,8 @@ pub(crate) struct Place<'a> {
     pub vars: BTreeMap<String, String>,
     /// Folders that a command may name to write there, besides those of every command.
     pub opened: Vec<std::path::PathBuf>,
+    /// The session that is marked when a command reaches a host.
+    pub session: Option<Arc<Session>>,
 }
 
 /// What a check left behind besides its result.
@@ -392,7 +394,7 @@ impl Place<'_> {
         let own = Duration::from_secs(c.def.timeout.unwrap_or(TIMEOUT));
         let left = left();
         profile.limits.wall = left.map_or(own, |l| l.min(own));
-        profile.reached = crate::outside::watch(&spec, &profile);
+        profile.reached = crate::outside::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
         ran.reached.clone_from(&profile.reached);
         ran.action = Some(action.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -499,7 +501,7 @@ fn end_of(text: &str, cut: bool) -> String {
 }
 
 /// What holds a session's checks.
-fn place<'a>(rt: &'a Runtime, s: &Session) -> Place<'a> {
+fn place<'a>(rt: &'a Runtime, s: &Arc<Session>) -> Place<'a> {
     let mut profile = s.profile_for(&shell());
     let (mut closed, mut refused) = (None, None);
     // The agent may have written what runs here, with words from outside behind it, and nobody is
@@ -513,7 +515,7 @@ fn place<'a>(rt: &'a Runtime, s: &Session) -> Place<'a> {
         }
     }
     let policy = lock(&s.live).policy.clone();
-    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![] }
+    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![], session: Some(s.clone()) }
 }
 
 /// How much of the turn's time is left.
@@ -859,7 +861,7 @@ impl crate::Engine {
         deny.iter().for_each(|r| pol.add_deny(r.clone()));
         let profile = crate::session::profile(&cfg, &env, &deny, None, &shell());
         let mask = Arc::new(Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
-        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![] };
+        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![], session: None };
         let ran = place.run_all(&wanted, &|| None, cancel).await;
         Ok(ran.into_iter().map(|r| {
             r.reached.iter().for_each(|x| x.release());
