@@ -80,8 +80,10 @@ const makeRoom = (panel) => document.body.classList.toggle('side-folded', keep.g
 // ------------------------------------------------------------------ pages of the frame
 /** The start of something new: the same box as in a session, with where and by whom below it. */
 function newScreen() {
-  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual';
+  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual', box = null;
   return {
+    /** Not drawn anew while it sends or listens. */
+    holds: () => !!box?.held(),
     title: 'New session',
     load: async () => {
       const [p, open, set] = await Promise.all([places(), may('read_events') ? openRequests() : { approvals: [], questions: [] }, may('manage_config') ? call('settings/list').catch(() => null) : null]);
@@ -125,10 +127,12 @@ function newScreen() {
         try { await call('turn/send', { session_id: made.session_id, text, attachments }); } catch (e) { await call('session/delete', { session_id: made.session_id }).catch(() => {}); throw e; }
         lately(p.model);
         sessionsNow = [made, ...sessionsNow];
+        // A choice counts for one session. Dangerous mode above all is not the next one's, too.
+        mode = null; model = ''; by = ''; own = false;
         // The box has to be empty before the page goes.
         setTimeout(() => { location.hash = sessionLink(made.session_id); tick(); });
       };
-      const box = composer({
+      box = composer({
         key: 'new', placeholder: 'Describe the work', session: () => null, busy: () => false, mode: () => mode || usualMode, model: () => model || usualModel || '', send,
         setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, stop: async () => {},
         noModelWhy: () => (by ? `${by} brings its own model.` : ''),
@@ -300,7 +304,7 @@ async function refresh(force) {
     const state = JSON.stringify(data) + (s.keepsTyping ? '' : Math.floor(Date.now() / 60000));
     const active = document.activeElement;
     const typing = $('screen').contains(active) && active.matches('input:not([type=checkbox]), textarea') && active.value && force !== true;
-    if (state === shown || typing || $('ask').open || (s.keepsTyping && !$('menu').hidden)) return;
+    if (state === shown || typing || $('ask').open || (s.keepsTyping && !$('menu').hidden) || s.holds?.()) return;
     const key = active?.dataset?.key;
     const opened = new Map([...$('screen').querySelectorAll('details[data-key]')].map((d) => [d.dataset.key, d.open]));
     shown = state;

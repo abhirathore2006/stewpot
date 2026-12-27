@@ -82,7 +82,7 @@ const Attach = (() => {
 
   /** A place for the files of one message, with a button to choose them. */
   function tray() {
-    let files = [], adding = Promise.resolve(), reading = 0;
+    let files = [], going = [], adding = Promise.resolve(), reading = 0;
     const list = el('ul', { class: 'files', 'aria-label': 'Files for this message', hidden: true });
     const input = el('input', { type: 'file', accept: TYPES, multiple: true, hidden: true, 'aria-label': 'Choose pictures or PDFs' });
     const add = iconButton('add', 'Add pictures or PDFs. You can also paste or drop them.', () => input.click());
@@ -128,7 +128,9 @@ const Attach = (() => {
         return adding;
       },
       /** For a request, when all that was chosen is read. */
-      async files() { await adding; return files.map((f) => ({ name: f.name, data: f.data })); },
+      async files() { await adding; going = files.slice(); return files.map((f) => ({ name: f.name, data: f.data })); },
+      /** Those of the last `files()` were sent. What came after them stays. */
+      gone() { for (const f of going) remove(f); going = []; },
       clear() { files.forEach((f) => f.url && URL.revokeObjectURL(f.url)); files = []; draw(); },
       /** Take what is dropped on the page, and what is pasted into `box`. */
       use(box) {

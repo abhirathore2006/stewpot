@@ -186,12 +186,81 @@ fn a_part_that_cannot_be_read_is_said() {
     let p = |odd: &str| drawn(&format!("BT /F1 9 Tf ({long}) Tj ({odd}) Tj ET"), font, &[]);
     assert!(p("\\001 \\002").complete, "a few signs are bullets and the like");
     assert!(!p("\\001\\002\\003\\004\\005").complete, "a word");
-    for how in ["/Filter /Crypt", "/Filter [/AHx /AHx /AHx /AHx /AHx]"] {
+    for how in ["/Filter /Crypt", "/Filter [/ASCIIHexDecode /ASCIIHexDecode /ASCIIHexDecode /ASCIIHexDecode /ASCIIHexDecode]"] {
         let page = "<< /Type /Page /Contents 4 0 R /Annots [<< /Subtype /Widget /AP << /N 6 0 R >> >>] >>";
         let form = stream(&format!("/Subtype /Form {how}"), "BT (key) Tj ET");
         let p = read(&pdf(&[ROOT, ONE, page, &stream("", "BT (page) Tj ET"), PLAIN, &form])).unwrap();
         assert_eq!((p.text.as_str(), p.complete), ("page", false), "{how}");
     }
+    // The table of a font, a font that only knows itself what its codes look like, and a pack of objects.
+    let table = stream("/Filter /Crypt", "");
+    assert!(!drawn("BT /F1 9 Tf (key) Tj ET", "<< /Type /Font /Subtype /Type1 /ToUnicode 6 0 R >>", &[&table]).complete);
+    assert!(!drawn("BT /F1 9 Tf (key) Tj ET", "<< /Type /Font /Subtype /TrueType /FontDescriptor << /FontFile2 9 0 R >> >>", &[]).complete);
+    assert!(!drawn("BT /F1 9 Tf (page) Tj ET", PLAIN, &[&stream("/Type /ObjStm /N 1 /First 4 /Filter /Crypt", "8 0 1")]).complete);
+}
+
+/// A scan between typed pages, a picture on a page, and a small one inside of it.
+#[test]
+fn pictures_are_said() {
+    let picture = stream("/Subtype /Image /Filter /DCTDecode", "x");
+    assert!(!drawn("BT (page) Tj ET", PLAIN, &[&picture]).pictures);
+    assert!(drawn("BT (page) Tj ET /X Do", PLAIN, &[&picture]).pictures);
+    assert!(drawn("BT (page) Tj ET BI /W 1 ID x EI", PLAIN, &[]).pictures);
+    let two = "<< /Type /Pages /Kids [3 0 R 6 0 R] /Resources << /Font << /F1 5 0 R >> >> >>";
+    let p = read(&pdf(&[ROOT, two, PAGE, &stream("", "BT (page) Tj ET"), PLAIN, "<< /Type /Page /Contents 7 0 R >>", &stream("", "0 0 m 9 9 l S")])).unwrap();
+    assert_eq!((p.text.as_str(), p.complete, p.pictures), ("page\n\n[Page 2]", true, true));
+}
+
+/// Where each object starts, for the table. The first of two with one number is found with `first`.
+fn at(b: &[u8], n: usize, first: bool) -> usize {
+    let (s, what) = (String::from_utf8_lossy(b).into_owned(), format!("\n{n} 0 obj"));
+    1 + if first { s.find(&what) } else { s.rfind(&what) }.unwrap()
+}
+
+/// Two texts in one file: this reads one, and the table names the other for everybody else.
+#[test]
+fn a_table_that_names_other_objects_is_said() {
+    let mut b = pdf(&[ROOT, ONE, PAGE, &stream("", "BT (hidden) Tj ET"), PLAIN]);
+    b.extend(format!("\n4 0 obj {} endobj\n", stream("", "BT (shown) Tj ET")).as_bytes());
+    let table = |first: bool, root: usize| {
+        let (mut b, start) = (b.clone(), b.len());
+        b.extend(b"xref\n0 6\n0000000000 65535 f \n");
+        (1..6).for_each(|n| b.extend(format!("{:010} 00000 n \n", at(&b, n, first)).as_bytes()));
+        b.extend(format!("trailer << /Size 6 /Root {root} 0 R >>\nstartxref\n{start}\n%%EOF").as_bytes());
+        read(&b).unwrap()
+    };
+    assert_eq!((table(false, 1).text.as_str(), table(false, 1).complete), ("shown", true));
+    assert_eq!((table(true, 1).text.as_str(), table(true, 1).complete), ("shown", false));
+    // The same as a stream, with three bytes for each place.
+    let packed = |first: bool| {
+        let (mut b, start) = (b.clone(), b.len());
+        let rows: Vec<u8> = (1..6).flat_map(|n| { let p = at(&b, n, first); [1, (p >> 8) as u8, p as u8, 0] }).collect();
+        b.extend(b"7 0 obj ");
+        b.extend(super::tests::packed("/Type /XRef /W [1 2 1] /Index [1 5] /Root 1 0 R", &rows));
+        b.extend(format!(" endobj\nstartxref\n{start}\n%%EOF").as_bytes());
+        read(&b).unwrap().complete
+    };
+    assert_eq!((packed(false), packed(true)), (true, false));
+    // Two and no table, a table that is not there, and one that goes round.
+    assert!(!read(&b).unwrap().complete);
+    for end in ["startxref 99999999999999999999", "startxref 3", "startxref"] {
+        assert!(!read(&[&pdf(&[ROOT, ONE, PAGE, &stream("", "BT (x) Tj ET"), PLAIN])[..], b"\n", end.as_bytes()].concat()).unwrap().complete, "{end}");
+    }
+    let mut round = pdf(&[ROOT, ONE, PAGE, &stream("", "BT (x) Tj ET"), PLAIN]);
+    let start = round.len() + 1;
+    round.extend(format!("\nxref 0 0 trailer << /Root 1 0 R /Prev {start} >> startxref {start}").as_bytes());
+    assert!(read(&round).unwrap().complete);
+}
+
+/// A font without a number is read again each time it is used.
+#[test]
+fn many_names_of_a_font_take_no_time() {
+    let list = format!("[0 {}]", "/zz ".repeat(400_000));
+    let page = "BT << /Encoding 0 >> pop /F1 9 Tf (x) Tj ET ".repeat(60);
+    let one = "<< /Type /Pages /Kids [3 0 R] /Resources << /Font << /F1 << /Type /Font /Encoding << /Differences 6 0 R >> >> >> >> >>";
+    let began = std::time::Instant::now();
+    let _ = read(&pdf(&[ROOT, one, PAGE, &stream("", &page), PLAIN, &list]));
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
 }
 
 /// One code can stand for 16 characters, so the text of one string is limited while it grows.

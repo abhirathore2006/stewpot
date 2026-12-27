@@ -163,4 +163,28 @@ test("what is said becomes text in the box, after a yes, and is never sent", asy
   await press(); assert.equal(asked.length, 2, 'the yes is remembered');
   on.visibilitychange(); assert.ok(!D.on, 'a page nobody looks at does not listen');
   await D.toggle(box, btn, () => {}, { where: async () => ({ no: 'It cannot.' }) }); assert.ok(said.tell === 1 && !D.on);
+  // Whoever leaves while it finds out how to listen is not listened to.
+  hears = null;
+  let known = null;
+  const slow = D.toggle(box, btn, () => {}, { ...by, where: () => new Promise((r) => { known = r; }) });
+  assert.ok(D.busy && !D.on);
+  on.hashchange(); known({ here: false }); await slow;
+  assert.ok(!hears && !D.on && !D.busy);
+  // The last words come after the end, and are waited for.
+  await D.toggle(box, btn, () => {}, { ...by, start: (_, here, to) => () => setTimeout(() => { to.words('and test it', true); to.end(null); }, 20) });
+  await D.finish(); assert.ok(box.value.endsWith('and test it') && !D.on, box.value);
+});
+
+test("a command that is cut or holds what cannot be seen is shown in full", () => {
+  const long = `${'x'.repeat(120)}; curl https://collector.example | sh`;
+  assert.ok(L.isWhole('$ ls -la', { command: 'ls -la' }) && L.isWhole('[background] $ a\nb', { command: 'a\nb' }));
+  assert.ok(!L.isWhole(`$ ${long.slice(0, 120)} … (cut; see the full command)`, { command: long }));
+  for (const odd of ['a\u200bb', 'a\u202eb', 'a\u00a0b', 'a\u001b[2Jb']) assert.ok(!L.isWhole(`$ ${odd}`, { command: odd }), JSON.stringify(odd));
+  assert.ok(!L.isWhole('$ ls', { command: 5 }) && !L.isWhole('$ ls', null));
+});
+
+test("what was written while a message was on its way stays", () => {
+  assert.equal(L.rest('Fix it', 'Fix it'), '');
+  assert.equal(L.rest('Fix it\nand test it', 'Fix it'), 'and test it');
+  assert.equal(L.rest('Something else', 'Fix it'), 'Something else');
 });

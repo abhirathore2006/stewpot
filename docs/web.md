@@ -50,7 +50,7 @@ is easy to find in a collector. Pick turns, kinds, tools or what failed. A line 
 whether it holds content.
 
 **Save the trace** writes the session as OTLP JSON, which Jaeger and others can read. It holds names, times, counts and cost, but
-no messages, inputs, outputs or file names. The IDs of the spans are made anew each time, so load a file only once. Sessions of
+no messages, inputs, outputs or file names. A hook without a name appears by its program. The IDs of the spans are made anew each time, so load a file only once. Sessions of
 earlier versions have no start time for model calls, and the list says so.
 
 ## Themes

@@ -7,6 +7,7 @@
 //!
 //! The file is read from the front to the back and not by its own table of contents, which can be
 //! wrong, or lie. Of two objects with one number the later counts, as in a file that was changed.
+//! Where the table names another one than was read here, that is said: a model's own reader may go by it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -38,13 +39,16 @@ pub struct Pdf {
     pub pages: usize,
     /// Its text, page by page. Empty for a scan.
     pub text: String,
-    /// False when there is more text than was taken, or some that could not be read.
+    /// It has pictures, or a page without text. What can be read there is not in the text.
+    pub pictures: bool,
+    /// False when there is more text than was taken, some that could not be read, or when another
+    /// program may see another text.
     pub complete: bool,
 }
 
 /// Read a PDF. The error is for the user.
 pub fn read(b: &[u8]) -> Result<Pdf, String> {
-    let mut r = Reader { b, budget: Budget { work: WORK, values: VALUES, unpacked: UNPACKED }, objects: HashMap::new(), root: None, encrypted: false };
+    let mut r = Reader { b, budget: Budget { work: WORK, values: VALUES, unpacked: UNPACKED }, objects: HashMap::new(), root: None, encrypted: false, places: HashMap::new(), doubtful: false };
     r.load().map_err(why)?;
     if r.encrypted {
         return Err("the PDF is encrypted; save it without a password first".into());
@@ -56,15 +60,17 @@ pub fn read(b: &[u8]) -> Result<Pdf, String> {
     if pages.len() > MAX_PAGES {
         return Err(format!("the PDF has {} pages, and {MAX_PAGES} are the most; attach a part of it", pages.len()));
     }
-    let mut w = Writer { out: String::new(), fonts: HashMap::new(), last: None, known: 0, unknown: 0, in_a_row: 0, unnamed: false, missing: false };
+    let mut w = Writer { out: String::new(), fonts: HashMap::new(), last: None, known: 0, unknown: 0, in_a_row: 0, unnamed: false, missing: false, pictures: false };
     let mut cut = false;
     for (i, p) in pages.iter().enumerate() {
         if i > 0 {
             w.out.push_str(&format!("\n\n[Page {}]\n", i + 1));
         }
         w.last = None;
+        let before = w.known;
         match r.page(p, &mut w) {
-            Ok(()) => {}
+            // A page without text is a picture, or letters that are drawn as lines.
+            Ok(()) => w.pictures |= w.known == before,
             // What was read so far is of use, as long as it is said that there is more.
             Err(Stop::Full) => {
                 cut = true;
@@ -74,7 +80,7 @@ pub fn read(b: &[u8]) -> Result<Pdf, String> {
         }
     }
     let read = w.out.lines().any(|l| !l.trim().is_empty() && !l.starts_with("[Page "));
-    Ok(Pdf { pages: pages.len(), text: if read { w.out.trim().to_string() } else { String::new() }, complete: !cut && !w.missing && !w.unnamed && w.unknown * 20 <= w.known + w.unknown })
+    Ok(Pdf { pages: pages.len(), text: if read { w.out.trim().to_string() } else { String::new() }, pictures: w.pictures, complete: !cut && !r.doubtful && !w.missing && !w.unnamed && w.unknown * 20 <= w.known + w.unknown })
 }
 
 /// Why reading ends early.
@@ -351,6 +357,17 @@ struct Reader<'a> {
     objects: HashMap<u32, Obj>,
     root: Option<Obj>,
     encrypted: bool,
+    /// Where each object was found.
+    places: HashMap<u32, Place>,
+    /// Another program may see other objects than these.
+    doubtful: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    At(usize),
+    /// In a pack of objects, by its number, and the its place there.
+    In(u32, usize),
 }
 
 /// The number in front of `at`, and where it starts.
@@ -367,7 +384,7 @@ impl Reader<'_> {
     fn load(&mut self) -> Res<()> {
         let b = self.b;
         let mut at = 0;
-        let mut packs = vec![];
+        let (mut packs, mut tables, mut twice) = (vec![], HashMap::new(), false);
         // By number: where it was, so that the later one counts.
         let mut from: HashMap<u32, usize> = HashMap::new();
         while at < b.len() {
@@ -378,7 +395,8 @@ impl Reader<'_> {
                 at += 1;
                 continue;
             }
-            let id = if obj { number_before(b, at).and_then(|(_, i)| number_before(b, i)).map(|(n, _)| n) } else { None };
+            let (id, start) = if obj { number_before(b, at).and_then(|(_, i)| number_before(b, i)) } else { None }.unzip();
+            let start = start.unwrap_or(at);
             let mut l = Lexer { b, at: at + if obj { 3 } else { 7 } };
             at = l.at;
             if obj && id.is_none() {
@@ -405,23 +423,30 @@ impl Reader<'_> {
                 }
             }
             if is(b"ObjStm") {
-                packs.push((at, v.clone()));
+                packs.push((at, id.unwrap_or(0), v.clone()));
+            }
+            if is(b"XRef") {
+                tables.insert(start, v.clone());
             }
             if let Some(id) = id {
-                from.insert(id, at);
+                twice |= from.insert(id, at).is_some();
+                self.places.insert(id, Place::At(start));
                 self.objects.insert(id, v);
             }
         }
         if self.encrypted {
             return Ok(());
         }
-        for (place, pack) in packs {
+        for (place, number, pack) in packs {
             let Obj::Stream(d, ..) = &pack else { continue };
-            let Some(data) = self.unpack(&pack)? else { continue };
+            let Some(data) = self.unpack(&pack)? else {
+                self.doubtful = true;
+                continue;
+            };
             let n = |k: &[u8]| self.get(d, k).and_then(|o| o.num()).unwrap_or(0.0) as usize;
             let (count, first) = (n(b"N"), n(b"First"));
             let mut index = Lexer { b: &data, at: 0 };
-            for _ in 0..count.min(VALUES) {
+            for i in 0..count.min(VALUES) {
                 let (Some(Token::Obj(Obj::Num(id))), Some(Token::Obj(Obj::Num(at)))) = (index.token(&mut self.budget)?, index.token(&mut self.budget)?) else { break };
                 let (id, at) = (id as u32, first.saturating_add(at as usize));
                 if at >= data.len() || from.get(&id).is_some_and(|f| *f > place) {
@@ -430,12 +455,88 @@ impl Reader<'_> {
                 let mut l = Lexer { b: &data, at };
                 let Some(t) = l.token(&mut self.budget)? else { continue };
                 if let Some(v) = value(&mut l, t, &mut self.budget, 0)? {
-                    from.insert(id, place);
+                    twice |= from.insert(id, place).is_some();
+                    self.places.insert(id, Place::In(number, i));
                     self.objects.insert(id, v);
                 }
             }
         }
+        self.doubtful |= !self.as_listed(&tables)?.unwrap_or(!twice);
         Ok(())
+    }
+
+    /// Whether the objects are those that the tables of the file name. Most programs go by these, so a
+    /// file could show one text here and another one there. `None` when it has no table.
+    fn as_listed(&mut self, tables: &HashMap<usize, Obj>) -> Res<Option<bool>> {
+        let b = self.b;
+        let Some(at) = b.windows(9).rposition(|w| w == b"startxref") else { return Ok(None) };
+        let mut l = Lexer { b, at: at + 9 };
+        let Some(Token::Obj(Obj::Num(at))) = l.token(&mut self.budget)? else { return Ok(Some(false)) };
+        let (mut todo, mut seen, mut known, mut root) = (vec![at as usize], HashSet::new(), HashSet::new(), None);
+        // The newest table comes first, and what it says counts.
+        while let Some(at) = todo.pop() {
+            let at = at + b.get(at..).map_or(0, |b| b.iter().take_while(|c| blank(**c)).count());
+            if !seen.insert(at) {
+                continue;
+            }
+            let mut listed: Vec<(u32, Option<Place>)> = vec![];
+            let d = if let Some(t @ Obj::Stream(d, ..)) = tables.get(&at) {
+                let Some(data) = self.unpack(t)? else { return Ok(Some(false)) };
+                let sizes: Vec<usize> = self.list(d, b"W")?.iter().filter_map(|o| o.num()).map(|n| n.clamp(0.0, 8.0) as usize).collect();
+                let [a, x, y] = sizes[..] else { return Ok(Some(false)) };
+                let of = self.list(d, b"Index")?;
+                let mut of: Vec<usize> = of.iter().filter_map(|o| o.num()).map(|n| n.clamp(0.0, 1e9) as usize).collect();
+                if of.is_empty() {
+                    of = vec![0, usize::MAX];
+                }
+                let numbers = of.as_chunks::<2>().0.iter().flat_map(|[from, n]| (*from..).take(*n));
+                take(&mut self.budget.work, data.len() * 2)?;
+                for (n, r) in numbers.zip(data.chunks_exact((a + x + y).max(1))) {
+                    let n_of = |r: &[u8]| r.iter().fold(0usize, |a, b| a << 8 | usize::from(*b));
+                    let (kind, x, y) = (if a == 0 { 1 } else { n_of(&r[..a]) }, n_of(&r[a..a + x]), n_of(&r[a + x..]));
+                    listed.push((n as u32, match kind { 1 => Some(Place::At(x)), 2 => Some(Place::In(x as u32, y)), _ => None }));
+                }
+                d.clone()
+            } else if b.get(at..).is_some_and(|b| b.starts_with(b"xref")) {
+                let mut l = Lexer { b, at: at + 4 };
+                loop {
+                    let from = match l.token(&mut self.budget)? {
+                        Some(Token::Obj(Obj::Num(n))) => n as u32,
+                        Some(Token::Word(w)) if w == b"trailer" => break,
+                        _ => return Ok(Some(false)),
+                    };
+                    let Some(Token::Obj(Obj::Num(count))) = l.token(&mut self.budget)? else { return Ok(Some(false)) };
+                    for n in 0..count as u32 {
+                        take(&mut self.budget.work, 10)?;
+                        let (Some(Token::Obj(Obj::Num(at))), Some(_), Some(Token::Word(w))) = (l.token(&mut self.budget)?, l.token(&mut self.budget)?, l.token(&mut self.budget)?) else { return Ok(Some(false)) };
+                        listed.push((from.saturating_add(n), (w == b"n").then_some(Place::At(at as usize))));
+                    }
+                }
+                let Some(t) = l.token(&mut self.budget)? else { return Ok(Some(false)) };
+                match value(&mut l, t, &mut self.budget, 0)? {
+                    Some(Obj::Dict(d)) => d,
+                    _ => return Ok(Some(false)),
+                }
+            } else {
+                return Ok(Some(false));
+            };
+            for (n, place) in listed {
+                let place = place.map(|p| match p {
+                    Place::At(at) => Place::At(at + b.get(at..).map_or(0, |b| b.iter().take_while(|c| blank(**c)).take(10).count())),
+                    p => p,
+                });
+                if known.insert(n) && place.is_some_and(|p| self.places.get(&n) != Some(&p)) {
+                    return Ok(Some(false));
+                }
+            }
+            root = root.or_else(|| d.get(&b"Root"[..]).cloned());
+            // Where both are, the one for newer programs counts first.
+            for k in [&b"Prev"[..], &b"XRefStm"[..]] {
+                todo.extend(d.get(k).and_then(Obj::num).map(|n| n as usize));
+            }
+        }
+        // An object that no table names is not there for others. That it is read here does no harm.
+        Ok(Some(matches!((&root, &self.root), (Some(Obj::Ref(a)), Some(Obj::Ref(b))) if a == b)))
     }
 
     /// Where the bytes of a stream are. What the file says of its length counts if its end is there.
@@ -597,6 +698,7 @@ impl Reader<'_> {
         let Some(o @ Obj::Stream(..)) = o else { return Ok(()) };
         let d = o.dict().cloned().unwrap_or_default();
         if self.get(&d, b"Subtype").and_then(|s| s.name().map(|n| n == b"Image")).unwrap_or(false) {
+            w.pictures = true;
             return Ok(());
         }
         let data = if depth > FORMS { None } else { self.unpack(&o)? };
@@ -689,6 +791,7 @@ impl Reader<'_> {
                 }
                 // A small picture in the middle of it.
                 b"ID" => loop {
+                    w.pictures = true;
                     let Some(end) = find(data, l.at, b"EI") else {
                         l.at = data.len();
                         break;
@@ -773,7 +876,8 @@ impl Reader<'_> {
                 }
             }
             let mut c = 0u32;
-            for o in changes.iter() {
+            // A font has 256 codes. One without a number is read again each time.
+            for o in changes.iter().take(1000) {
                 match o {
                     Obj::Num(n) => c = *n as u32,
                     Obj::Name(n) => {
@@ -788,9 +892,13 @@ impl Reader<'_> {
             }
         }
         if let Some(o @ Obj::Stream(..)) = self.get(&d, b"ToUnicode") {
-            if let Some(data) = self.unpack(&o)? {
-                self.names(&data, &mut f)?;
+            match self.unpack(&o)? {
+                Some(data) => self.names(&data, &mut f)?,
+                None => w.missing = true,
             }
+        } else if encoding.is_none() && self.dict(&d, b"FontDescriptor").is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.contains_key(*k))) {
+            // Only the font in the file knows what its codes look like.
+            w.missing = true;
         }
         let f = Rc::new(f);
         if let Obj::Ref(n) = at {
@@ -914,6 +1022,8 @@ struct Writer {
     unnamed: bool,
     /// A part of a page is packed in an unknown way.
     missing: bool,
+    /// Something is drawn that may show words, and is no text.
+    pictures: bool,
 }
 
 impl Writer {
@@ -947,7 +1057,7 @@ impl Writer {
                 None => self.unknown += 1,
             }
             // Looked at here, since one code can stand for many characters.
-            if self.out.len() + piece.len() > MAX_TEXT {
+            if self.out.len() + piece.len() >= MAX_TEXT {
                 return Err(Stop::Full);
             }
             let width = s.font.as_ref().map_or(500.0, |f| f.widths.get(&code).copied().unwrap_or(f.width));
@@ -965,9 +1075,6 @@ impl Writer {
             } else if (dx > 0.15 * high || dx < -high) && !self.out.ends_with([' ', '\n']) && !piece.starts_with(' ') {
                 self.out.push(' ');
             }
-        }
-        if self.out.len() + piece.len() > MAX_TEXT {
-            return Err(Stop::Full);
         }
         self.out.push_str(&piece);
         let end = times(next, s.m);
@@ -1019,15 +1126,15 @@ fn named(n: &[u8]) -> Option<char> {
         endash – emdash — bullet • ellipsis … dagger † daggerdbl ‡ section § paragraph ¶ degree ° periodcentered · trademark ™ registered ® copyright © \
         Euro € sterling £ yen ¥ cent ¢ currency ¤ fi ﬁ fl ﬂ ff ﬀ ffi ﬃ ffl ﬄ germandbls ß ae æ AE Æ oe œ OE Œ oslash ø Oslash Ø aring å Aring Å dotlessi ı \
         multiply × divide ÷ plusminus ± notequal ≠ lessequal ≤ greaterequal ≥ infinity ∞ mu µ onehalf ½ onequarter ¼ threequarters ¾ exclamdown ¡ questiondown ¿";
-    let mut all = NAMES.split_ascii_whitespace();
+    static KNOWN: std::sync::LazyLock<HashMap<&str, char>> = std::sync::LazyLock::new(|| {
+        let all: Vec<&str> = NAMES.split_ascii_whitespace().skip(1).collect();
+        all.as_chunks::<2>().0.iter().filter_map(|[k, v]| Some((*k, v.chars().next()?))).collect()
+    });
     if n == "space" || n == "nbspace" {
         return Some(' ');
     }
-    all.next();
-    while let (Some(k), Some(v)) = (all.next(), all.next()) {
-        if k == n {
-            return v.chars().next();
-        }
+    if let Some(c) = KNOWN.get(n) {
+        return Some(*c);
     }
     // `eacute`: a letter and what is on it.
     let letter = n.chars().next()?;

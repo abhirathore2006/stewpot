@@ -79,7 +79,8 @@ untrusted = "all"      # documents (the default) or all
 
 - **[Masking](masking.md) cannot look into pictures.** A key in a screenshot goes to the model. The session says so at the first picture when masking hides or refuses
   something. It does look at the text of PDFs: with something in it that has to be hidden, only the masked text is kept and sent, and with something that a
-  rule refuses, nothing is. If the text of a PDF cannot be read, masking did not see it, and you are told.
+  rule refuses, nothing is. What of a PDF masking did not see, you are told: pages without text, pictures, text that cannot be read, and a file that
+  can show other programs another text than Stewpot reads.
 - **[Guardrails](guardrails.md)** on requests see the name, type and size of each file after your words, and the text of a PDF. A guardrail
   that would hide a part of that refuses the message, as nothing can be cut out of a file.
 - **Token estimates** count a picture by its size, and a PDF by its pages and text. Budgets count what the provider reports.

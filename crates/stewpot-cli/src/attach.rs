@@ -118,7 +118,7 @@ pub fn dropped(pasted: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
             },
         };
         // The name of another computer: to look whether it is there would sign in to that one on Windows.
-        if p.to_str().is_none_or(|p| p.starts_with(r"\\") || p.starts_with("//")) {
+        if remote(&p) {
             return None;
         }
         let ending = p.extension()?.to_str()?.to_ascii_lowercase();
@@ -134,6 +134,11 @@ pub fn dropped(pasted: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
     }
     let words = words(s)?;
     words.iter().map(|w| there(w)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty())
+}
+
+/// Whether a path names another computer on Windows, or cannot be read as text.
+fn remote(p: &Path) -> bool {
+    p.to_str().is_none_or(|p| p.chars().take(2).filter(|c| "/\\".contains(*c)).count() == 2)
 }
 
 /// The words of a text, as a shell takes them apart.
@@ -262,6 +267,8 @@ pub mod tests {
         if a.starts_with('/') {
             assert!(d(&a).is_some() && d(&format!("/{a}")).is_none() && d(&format!("file:///{a}")).is_none());
         }
+        // Windows takes either slash.
+        assert!([r"\\host\s\x.png", r"/\host\s\x.png", r"\/host/s/x.png"].iter().all(|p| remote(Path::new(p))) && !remote(Path::new("/x.png")));
         let (a, spaced, b) = (at("a.png"), at("my shot (1).PNG"), at("b.pdf"));
         let (sa, ss, sb) = (a.display().to_string(), spaced.display().to_string(), b.display().to_string());
         assert_eq!(d(&format!("{sa}\n")), Some(vec![a.clone()]));

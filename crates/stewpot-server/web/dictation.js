@@ -36,7 +36,7 @@ const Dictation = (() => {
     'service-not-allowed': 'This browser or its settings do not let a page turn speech into text. The dictation of your keyboard or system works in the box.',
     'audio-capture': 'No microphone was found.', network: 'The browser could not reach the service that turns speech into text.', 'language-not-supported': 'The browser cannot do that for this language.',
   };
-  let running = null;
+  let running = null, round = 0, starting = 0;
   const lang = () => keep.get('dictation.lang', '') || navigator.language || 'en-US';
 
   /** Adds words where the cursor is, with one space between. */
@@ -47,22 +47,35 @@ const Dictation = (() => {
     box.dispatchEvent(new Event('input'));
   }
 
-  function stop() { running?.stop(); }
+  function stop() { round++; running?.stop(); }
+  /** Ends it, and waits a little for the last words. */
+  function finish() {
+    const me = running;
+    stop();
+    return me ? Promise.race([me.over, new Promise((r) => { setTimeout(r, 1500); })]) : Promise.resolve();
+  }
 
   /** Begins or ends. `show` gets the words that are not certain yet, and null at the end. */
   async function toggle(box, btn, show, by = browser) {
     if (running) { stop(); return; }
-    const l = lang(), where = await by.where(l);
+    starting++;
+    try { await begin(box, btn, show, by); } finally { starting--; }
+  }
+  async function begin(box, btn, show, by) {
+    // Who leaves before it starts is not listened to.
+    const mine = ++round, l = lang(), where = await by.where(l);
+    if (mine !== round) return;
     if (where.no) { tell('Dictation', el('p', null, where.no)); return; }
     if (where.away && !keep.get('dictation.away', false)) {
       const yes = await ask({
         title: 'Let the browser listen?', action: 'Agree and start',
         body: el('p', null, 'This browser does not say that it can do this on your device. It may send the sound to a service of its maker, which turns it into text. Stewpot gets only the text, and nothing is sent to an agent before you press Send.'),
       });
-      if (!yes) return;
+      if (!yes || mine !== round) return;
       keep.set('dictation.away', true);
     }
     const me = { stop: () => {} };
+    me.over = new Promise((r) => { me.done = r; });
     running = me;
     btn.setAttribute('aria-pressed', 'true');
     show('');
@@ -70,6 +83,7 @@ const Dictation = (() => {
       if (running === me) running = null;
       btn.setAttribute('aria-pressed', 'false');
       show(null);
+      me.done();
       if (failed && !['aborted', 'no-speech'].includes(failed)) toast(WHY[failed] || `Dictation ended: ${failed}`);
       box.focus({ preventScroll: true });
     };
@@ -79,5 +93,5 @@ const Dictation = (() => {
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
   window.addEventListener('pagehide', stop);
   window.addEventListener('hashchange', stop);
-  return { toggle, stop, put, get on() { return !!running; }, browser };
+  return { toggle, stop, finish, put, get on() { return !!running; }, get busy() { return !!running || starting > 0; }, browser };
 })();

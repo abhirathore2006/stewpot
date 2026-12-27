@@ -317,9 +317,17 @@ struct Printed {
     both: String,
 }
 
+/// What a hook without a name is called: its program, and nothing else of the command, which can hold a
+/// key. The name goes to logs and telemetry.
+fn program(command: &str) -> String {
+    let first = command.split_whitespace().next().unwrap_or_default();
+    let plain = first.chars().all(|c| c.is_alphanumeric() || "._-/\\:".contains(c));
+    first.rsplit(['/', '\\']).next().filter(|n| plain && !n.is_empty()).unwrap_or("hook").chars().take(40).collect()
+}
+
 async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> HookRun {
     let start = Instant::now();
-    let name = if hook.name.is_empty() { hook.command.chars().take(40).collect() } else { hook.name.clone() };
+    let name = if hook.name.is_empty() { program(&hook.command) } else { hook.name.clone() };
     let printed = print(hook, event, payload, cwd, how, cancel).await;
     let stderr = printed.as_ref().map(|p| p.stderr.clone()).unwrap_or_default();
     let mut run = match printed {
@@ -890,6 +898,12 @@ pub(crate) fn profile(spec: &ToolSpec, input: &Value, env: &crate::tool::PlanEnv
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The name of a hook leaves the computer with the telemetry.
+    #[test]
+    fn a_hook_without_a_name_is_called_by_its_program() {
+        assert_eq!(["./tools/check.sh --all", "python3 -m x", "TOKEN=abc123 ./notify.sh", "'my hook' a", "/", ""].map(program), ["check.sh", "python3", "hook", "hook", "hook", "hook"]);
+    }
 
     fn hook(cmd: &str) -> HookDef {
         HookDef { name: "t".into(), event: "pre_tool".into(), command: cmd.into(), timeout_ms: Some(2000), ..Default::default() }

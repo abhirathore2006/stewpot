@@ -93,18 +93,23 @@ function composer(of) {
   async function submit(e) {
     e?.preventDefault();
     if (sending) return;
-    const text = box.value.trim();
-    if (!text && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
+    if (!box.value.trim() && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
+    let text = box.value.trim();
     const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1));
     if (command) { clear(); Promise.resolve(command.on()).catch((err) => toast(err.message)); return; }
-    Dictation.stop();
     sending = true;
     go.disabled = true;
-    try { await of.send(text, await files.files()); files.clear(); clear(); } catch (err) { toast(err.message); }
+    // The last words come a moment after the microphone is off.
+    await Dictation.finish();
+    const sent = box.value;
+    text = sent.trim();
+    try { await of.send(text, await files.files()); files.gone(); keepRest(sent); } catch (err) { toast(err.message); }
     sending = false;
     go.disabled = false;
     draw();
   }
+  /** What was written while the message was on its way stays. */
+  function keepRest(sent) { const rest = Logic.rest(box.value, sent); if (rest) { box.value = rest; shut(); changed(); } else clear(); }
   function clear() { box.value = ''; keep.set(kept, null); grow(); shut(); draw(); }
 
   // ---------------------------------------------------------------- `/` and `@`
@@ -158,5 +163,5 @@ function composer(of) {
   files.changed = draw;
   requestAnimationFrame(grow);
   draw();
-  return { node: form, box, draw, full: (c) => context.replaceChildren(...[ring(c)].filter(Boolean)), put: (text) => { Dictation.put(box, text); box.focus(); } };
+  return { node: form, box, draw, held: () => sending || Dictation.busy, full: (c) => context.replaceChildren(...[ring(c)].filter(Boolean)), put: (text) => { Dictation.put(box, text); box.focus(); } };
 }

@@ -92,6 +92,15 @@ const who = (r) => { const s = sessionOf(r.session_id); return el('a', { href: `
 /** Tickets of open requests. Kept, so that drawing the page again does not move what somebody reads. */
 const approvalNodes = new Map();
 
+/** The second half of a double click must not answer the ticket that moved up. */
+let answeredAt = -Infinity;
+function tooSoon() {
+  const now = performance.now();
+  if (now - answeredAt < 700) { toast('That was very quick for another request. Read it, and press again.'); return true; }
+  answeredAt = now;
+  return false;
+}
+
 const NO_ANSWER = 'This browser may see requests, not answer them.';
 function approvalTicket(a, done) {
   // After a restart the same request can come again with another input.
@@ -102,6 +111,7 @@ function approvalTicket(a, done) {
   // A change of a file is shown as one. The answer names what was shown, and counts for nothing else.
   const change = Code.approval(a);
   const answer = (decision, said) => async () => {
+    if (tooSoon()) return;
     try { await call('approval/respond', { session_id: a.session_id, request_id: key, decision, seen: change?.seen() }); } catch (e) { await change?.again(); throw e; }
     approvalNodes.delete(key);
     toast(said);
@@ -114,8 +124,8 @@ function approvalTicket(a, done) {
     el('pre', null, a.summary),
     a.reason && el('p', null, el('strong', null, 'Why you are asked: '), a.reason),
     a.lead && el('p', { class: 'small quiet' }, `${a.lead}, its lead agent, was asked too. The first answer counts.`),
-    // A command is all in its summary. Anything else is not.
-    change ? change.node : Code.sent(a.input, `d${key}`, a.tool !== 'core.shell'),
+    // A short command is all in its summary. Anything else is not.
+    change ? change.node : Code.sent(a.input, `d${key}`, !(a.tool === 'core.shell' && Logic.isWhole(a.summary, a.input))),
     mine.when,
     !may('answer_approvals') ? el('p', { class: 'quiet' }, NO_ANSWER) : el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
   approvalNodes.set(key, mine);
@@ -163,6 +173,7 @@ function questionTicket(q, done) {
   if (kept) return kept;
   const key = q.request_id;
   const send = async (action, said, content) => {
+    if (tooSoon()) return;
     await call('question/respond', { session_id: q.session_id, request_id: key, action, content });
     toast(said);
     done();
@@ -182,7 +193,7 @@ function questionTicket(q, done) {
       el('pre', { class: 'address' }, q.url),
       el('div', { class: 'row' },
         // The browser opens it because of this click, and tells the page nothing about this one.
-        u && el('a', { class: 'button main', href: u.href, target: '_blank', rel: 'noopener noreferrer', 'data-key': `o${key}`, on: { click: () => send('accept', 'Page opened').catch((e) => toast(e.message)) } }, 'Open this page'), no),
+        u && el('a', { class: 'button main', href: u.href, target: '_blank', rel: 'noopener noreferrer', 'data-key': `o${key}`, on: { click: (e) => { if (performance.now() - answeredAt < 700) e.preventDefault(); send('accept', 'Page opened').catch((err) => toast(err.message)); } } }, 'Open this page'), no),
     ];
   } else {
     const submit = async (e) => {

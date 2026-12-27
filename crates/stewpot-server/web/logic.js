@@ -21,6 +21,10 @@ const Logic = (() => {
   // ---------------------------------------------------------------- the list of sessions
   const isSub = (s) => s.parent?.kind === 'subagent';
   const lastUsed = (s) => s.active_at || s.created_at;
+  /** Whether the line about a command has all of it, and nothing in it that cannot be seen. */
+  const isWhole = (summary, input) => typeof input?.command === 'string' && String(summary).endsWith(`$ ${input.command}`) && !/[\p{C}\p{Z}]/u.test(input.command.replace(/[ \n\t]/g, ''));
+  /** What is left in a box of which `sent` went away: what was added after it, or all when it was changed. */
+  const rest = (now, sent) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
   const titleOf = (s) => s.name || s.title || s.agent || folder(s.workspace);
 
   /** Every word has to be somewhere in what is known of the session. */
@@ -402,7 +406,7 @@ const Logic = (() => {
   }
 
   return {
-    lasted, first, folder, isSub, titleOf, lastUsed, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
+    lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };
 })();

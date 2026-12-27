@@ -153,3 +153,12 @@ test("files wait with the words of a draft, and the box hears of them", async ()
   t.clear();
   assert.equal(heard.at(-1), 0);
 });
+
+test("only what was sent leaves the message box", async () => {
+  const t = Attach.tray();
+  await t.add([file('a.png', PNG)]);
+  assert.equal((await t.files()).length, 1);
+  await t.add([file('b.png', PNG)]);
+  t.gone();
+  assert.deepEqual((await t.files()).map((f) => f.name), ['b.png']);
+});

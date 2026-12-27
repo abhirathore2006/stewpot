@@ -241,6 +241,9 @@ fn take(s: &Session, files: &[AttachmentInput], model: &str, takes: Option<Takes
         } else if pdf.text.is_empty() {
             a.notes.push("It has no text that can be read, so masking and guardrails did not look into it.".into());
         }
+        if pdf.pictures && !pdf.text.is_empty() {
+            a.notes.push("It has pictures or pages without text. Masking and guardrails did not see what can be read there, and a model that takes only text does not get it.".into());
+        }
         if a.id != *a.text.as_deref().unwrap_or_default() && native && !whole(&a, true) {
             a.notes.push("It is long, so the model gets its text and not its pages.".into());
         }
