@@ -9,9 +9,6 @@ on:
         description: "Sign who built it. This writes the names and checksums of the files to a public log, for good."
         type: boolean
         default: false
-  # Only while this branch is being tested; taken out before it is merged.
-  push:
-    branches: [install]
 
 permissions:
   contents: read
@@ -177,7 +174,6 @@ jobs:
           brew tap-new --no-git local/try
           tap=$(brew --repository local/try)
           sed "s|https://github.com/[^\"]*/releases/download/v[^/]*/|file://$PWD/dist/|" dist/stewpot.rb > "$tap/Formula/stewpot.rb"
-          brew style --formula "$tap/Formula/stewpot.rb" || true
           brew install local/try/stewpot
           brew test local/try/stewpot
           brew uninstall stewpot
