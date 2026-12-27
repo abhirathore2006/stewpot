@@ -337,6 +337,8 @@ pub struct Session {
     pub(crate) replay: Option<crate::replay::Replay>,
     /// The program that works for it, when that is an external agent.
     pub(crate) external: tokio::sync::Mutex<Option<crate::external_agents::Open>>,
+    /// Its language servers.
+    pub(crate) lsp: crate::lsp::Lsp,
 }
 
 /// Lock a mutex, recovering from poisoning.
@@ -974,6 +976,18 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if stewpot_protocol::flags::is_on(&flags, "artifacts") {
         builtins.push(Arc::new(crate::artifacts::ArtifactTool));
     }
+    let trusted = crate::config::Trust::new(&rt.cfg.data_dir).is_trusted(&project);
+    let mut lsp_servers = vec![];
+    for (server, off) in crate::lsp::list(&cfg, &flags, trusted) {
+        match off {
+            None => lsp_servers.push(server),
+            Some(_) if !server.def.enabled => {}
+            Some(why) => cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "lsp_server".into(), name: server.name, origin: server.origin, note: Some(why) }),
+        }
+    }
+    if !lsp_servers.is_empty() {
+        builtins.push(Arc::new(crate::lsp::LspTool));
+    }
     let replay = meta.replay.as_ref().map(|of| crate::replay::Replay::load(rt, of, &env));
     let tools = match &replay {
         Some(r) => r.tool_set(builtins),
@@ -1034,6 +1048,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         flags: flags.clone(),
         system_prompt: prompt.clone(),
         external: Default::default(),
+        lsp: crate::lsp::Lsp::new(lsp_servers),
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         client_calls: Mutex::new(HashMap::new()),
@@ -1081,6 +1096,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         EventMeta::default().with_provenance(Provenance::System).with_client(client_id.clone()),
     );
     crate::outside::at_start(&session);
+    session.lsp.begin(session.log.last_seq());
     let (items, skipped) = (session.cfg.items.clone(), session.cfg.skipped.clone());
     if !items.is_empty() || !skipped.is_empty() {
         session.emit(

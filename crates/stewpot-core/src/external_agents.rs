@@ -1593,6 +1593,16 @@ fn words(s: &Session, events: &[Event], told: u64) -> String {
 }
 
 /// Everything about starting it, for the session as it is now.
+/// Variables with names as keys have are hidden wherever they turn up.
+pub(crate) fn hide_keys(rt: &Runtime, env: &BTreeMap<String, String>) {
+    for (k, v) in env {
+        let k = k.to_uppercase();
+        if v.len() >= 8 && ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| k.contains(w)) {
+            rt.cfg.secrets.hide(v);
+        }
+    }
+}
+
 fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result<(ExternalStart, String), String> {
     let project = PathBuf::from(&lock(&s.meta).workspace);
     let theirs = [project, s.env.workspace.clone(), s.env.scratch.clone(), rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
@@ -1632,12 +1642,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
         }
     }
     env.insert(DEPTH_VAR.into(), depth.to_string());
-    for (k, v) in &a.env {
-        let k = k.to_uppercase();
-        if v.len() >= 8 && ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| k.contains(w)) {
-            rt.cfg.secrets.hide(v);
-        }
-    }
+    hide_keys(rt, &a.env);
     if let Some((var, key)) = a.key()? {
         rt.cfg.secrets.hide(&key);
         env.insert(var, key);

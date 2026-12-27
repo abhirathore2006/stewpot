@@ -503,6 +503,9 @@ pub struct ConfigFile {
     /// The project's own checks, which run before an agent is done (CHK-1).
     #[serde(default)]
     pub checks: crate::checks::ChecksToml,
+    /// Language servers (LSP-3).
+    #[serde(default)]
+    pub lsp_servers: crate::lsp::LspToml,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -640,7 +643,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| cfg.lsp_servers.check()).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -683,6 +686,8 @@ pub struct LoadedConfig {
     pub guardrails: Guards,
     /// The project's own checks.
     pub checks: crate::checks::Checks,
+    /// Language servers.
+    pub lsp_servers: crate::lsp::Servers,
     /// The administrator's part of that. Nothing goes below it.
     pub masking_floor: Rules,
     /// What is wrong with rules for safety. A session does not start with them left out.
@@ -873,6 +878,8 @@ impl Loader<'_> {
             // Checks run programs, so only those come along that the administrator insists on.
             rest.checks.only(|name| self.admin.locked(&format!("checks.{name}")));
             out.checks = rest.checks;
+            rest.lsp_servers.only(|name| self.admin.locked(&format!("lsp_servers.{name}")));
+            out.lsp_servers = rest.lsp_servers;
             out.unsafe_config = rest.unsafe_config;
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.broken = rest.broken;
@@ -1037,6 +1044,13 @@ impl Loader<'_> {
         for (name, why) in out.checks.add(cfg.checks, origin, weak) {
             out.items.retain(|i| i.kind != "check" || i.name != name || i.origin != origin);
             out.skipped.push(item("check", &name, origin, Some(why)));
+        }
+        for (name, def) in &cfg.lsp_servers.each {
+            out.items.push(item("lsp_server", name, origin, (!def.enabled).then(|| "turned off".into())));
+        }
+        for (name, why, whole) in out.lsp_servers.add(cfg.lsp_servers, origin, weak) {
+            out.items.retain(|i| !whole || i.kind != "lsp_server" || i.name != name || i.origin != origin);
+            out.skipped.push(item("lsp_server", &name, origin, Some(why)));
         }
         out.own_copy |= cfg.own_copy;
         match layer {

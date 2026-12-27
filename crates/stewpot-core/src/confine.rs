@@ -590,6 +590,20 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
     run
 }
 
+/// How a language server is started (LSP-4): as an external agent, but it can only read the project.
+pub(crate) fn lsp_server(around: &Around, a: &Loaded, name: &str, read: Vec<PathBuf>) -> ServerRun {
+    let mut run = agent(around, a, AgentNeeds { read, ..Default::default() });
+    if let Some(c) = &mut run.sandbox {
+        // What it builds would go into the project, which it cannot write.
+        c.vars.extend(c.home.as_ref().map(|h| ("CARGO_TARGET_DIR", h.join("target"))));
+        c.setting = format!("[lsp_servers.{}.sandbox]", key(name));
+        c.what = "language server";
+        let seen = matches!(c.profile.network, NetworkAccess::Hosts(_)) || c.profile.network == NetworkAccess::Any && !c.profile.open_network();
+        c.profile.reached = seen.then(crate::sandbox::Reached::default);
+    }
+    run
+}
+
 /// Whether a program runs outside the sandbox: it was let out, or there is none. Never while the
 /// administrator limits the network, as nothing else holds a program to that. Without a sandbox the
 /// attempt to put it into one then fails, and says why.
@@ -723,6 +737,21 @@ const SIGNS: &[&str] = &[
 ];
 
 impl Confined {
+    /// Its own folder.
+    pub(crate) fn home(&self) -> Option<&PathBuf> {
+        self.home.as_ref()
+    }
+
+    /// The network that it has.
+    pub(crate) fn network(&self) -> &NetworkAccess {
+        &self.profile.network
+    }
+
+    /// Where the hosts that it reaches are written down.
+    pub(crate) fn reached(&self) -> Option<&crate::sandbox::Reached> {
+        self.profile.reached.as_ref()
+    }
+
     /// `cmd` as it has to be started, with its folders made.
     pub fn wrap(&self, mut cmd: CommandSpec, own_env: &std::collections::BTreeMap<String, String>) -> Result<CommandSpec, SandboxError> {
         if let Some(home) = &self.home {
