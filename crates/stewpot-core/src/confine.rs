@@ -249,7 +249,7 @@ fn too_wide(p: &Path, home: &Path) -> bool {
 }
 
 /// The first file of this name in the folders of a `PATH`.
-fn on_path(program: &str, path: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(program: &str, path: &str) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|c| c.is_file())
 }
 

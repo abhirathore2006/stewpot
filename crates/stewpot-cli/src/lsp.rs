@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Subcommand;
 use stewpot_core::config::{Loader, Trust};
-use stewpot_core::lsp::{list, suggest, Server};
+use stewpot_core::lsp::{list, suggest, Server, Tried, TRY};
 use stewpot_core::tool::PlanEnv;
 use stewpot_core::EngineConfig;
 use stewpot_protocol::ConfigSource;
@@ -31,24 +31,45 @@ pub async fn main(common: &Common, cmd: Option<LspCmd>, workspace: Option<PathBu
     let engine = crate::setup::engine(common)?;
     let me = stewpot_server::current_user();
     let try_it = engine.try_lsp_server(&ws, &name, file.as_deref(), &me);
+    let begun = std::time::Instant::now();
+    let wait = async {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        eprintln!("Waiting for {name} to read and check the project. The first time can take minutes. Ctrl-C ends it.");
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            eprintln!("Still waiting, for {} s now.", begun.elapsed().as_secs());
+        }
+    };
     let tried = tokio::select! {
         r = try_it => r,
         _ = tokio::signal::ctrl_c() => Err("interrupted".into()),
+        () = wait => unreachable!("it goes on until the others are done"),
     };
     engine.shutdown().await;
     let t = tried.map_err(|e| anyhow::anyhow!("{name}: {}", e.lines().map(clean).collect::<Vec<_>>().join("\n")))?;
-    println!("{name} answers{}.", if t.name.is_empty() { String::new() } else { format!(" and calls itself {}", clean(&t.name)) });
-    match t.ready_ms {
-        Some(ms) => println!("It had read the project after {}.{} s.", ms / 1000, ms % 1000 / 100),
-        None => println!("It had not read the whole project after a minute. Sessions go on without it until it has."),
-    }
-    println!("It offers {}, and counts columns in {}.", t.can.join(", "), t.encoding);
-    println!("{}", clean(&t.reach));
-    if let Some(found) = t.found {
-        println!("{}", if found.is_empty() { "It finds nothing wrong in the file." } else { "In the file it finds:" });
-        found.iter().flat_map(|f| f.lines()).for_each(|l| println!("    {}", clean(l)));
-    }
+    words(&name, &t).iter().for_each(|l| println!("{}", clean(l)));
     Ok(ExitCode::SUCCESS)
+}
+
+/// What trying one showed, in lines. Nothing is left out: no word on a file reads like no errors.
+fn words(name: &str, t: &Tried) -> Vec<String> {
+    let mut out = vec![format!("{name} answers{}.", if t.name.is_empty() { String::new() } else { format!(" and calls itself {}", t.name) })];
+    out.push(match t.ready_ms {
+        Some(ms) => format!("It had read the project after {}.{} s.", ms / 1000, ms % 1000 / 100),
+        None => format!("It had not read the whole project after {} minutes. Sessions go on without it until it has.", TRY.as_secs() / 60),
+    });
+    out.push(format!("It offers {}, and counts columns in {}.", t.can.join(", "), t.encoding));
+    out.push(t.reach.clone());
+    if let Some(found) = &t.found {
+        out.push(match (found.is_empty(), t.done) {
+            (true, true) => "It finds nothing wrong in the file.".into(),
+            (true, false) => "It did not say in time what it finds in the file, so nothing is known about that.".into(),
+            (false, true) => "In the file it finds:".into(),
+            (false, false) => "In the file it finds this so far. It did not say in time that this is all:".into(),
+        });
+        out.extend(found.iter().flat_map(|f| f.lines()).map(|l| format!("    {l}")));
+    }
+    out
 }
 
 fn show(common: &Common, ws: &Path) -> Result<ExitCode> {
@@ -95,4 +116,20 @@ fn show(common: &Common, ws: &Path) -> Result<ExitCode> {
         println!("A language server runs code of the project, so none starts here until you trust this folder: stewpot trust");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_outcome_has_a_line() {
+        let last = |found: &[&str], done| {
+            let found = Some(found.iter().map(|f| f.to_string()).collect());
+            words("x", &Tried { name: String::new(), encoding: "utf-8", can: vec![], ready_ms: None, reach: String::new(), found, done })[4..].join("|")
+        };
+        assert_eq!(last(&[], true), "It finds nothing wrong in the file.");
+        assert!(last(&[], false).contains("nothing is known"));
+        assert!(last(&["1:1: a"], false).contains("so far") && last(&["1:1: a"], true).ends_with(":|    1:1: a"));
+    }
 }

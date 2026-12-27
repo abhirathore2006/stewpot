@@ -54,6 +54,8 @@ extensions = [".ts", ".tsx", ".js", ".jsx"]
 A server starts when an agent first reads or changes a file it is for. One that has to read a large project first is not ready then.
 Steps do not wait for that longer than the timeout, and after one that waited in vain only half a second until the server is
 faster. That nothing is known yet is said once, to you and the agent. Errors that come later are told after a later step.
+rust-analyzer says itself when it is ready, and nothing it says before that counts. The first time it builds a lot, which can take
+minutes.
 
 ## What the agent gets
 
@@ -61,7 +63,10 @@ faster. That nothing is known yet is said once, to you and the agent. Errors tha
   time with 300 characters each, and how many more there are.
 - **Only new ones.** Stewpot shows the server a file as it was before the change, and compares. An error that moved with its line is
   not new. Where that was not possible, as for a file that a command changed and nobody had opened, all are told, with the words
-  that some may have been there before.
+  that some may have been there before. The same is said when a server does not name the version of the file that it means, as its
+  errors can then be about the text before the change.
+- **Each once.** rust-analyzer and the compiler behind it often report the same mistake in other words. Two errors on one line with the
+  same code count as one when one comes from each. Two from the same source both stay.
 - **One tool,** `core.lsp`, with the operations `definition`, `references`, `hover`, `document_symbol`, `workspace_symbol` and
   `diagnostics`. One and not six, because the description of each tool is sent with every request. It is there only when a server counts
   in the folder. It changes nothing, so it works in plan mode too.
@@ -79,8 +84,10 @@ A language server is not a reader that does nothing: it runs build scripts, macr
   project can add servers. It cannot replace yours, turn on one that you turned off, or open the sandbox for its own.
 - **The sandbox.** A server reads the project, the system and its own program, and the compilers and packages of Rust. It cannot change
   the project. It writes into a folder of its own for each project, below `servers` in Stewpot's folder; for Rust what it builds is there
-  too, which can take gigabytes, and you can delete it. It cannot read Stewpot's keys and records, or what a deny rule
-  closes. A deny rule for its command keeps it from starting. The limits on memory and processes hold; one that needs more is ended, and
+  too, which can take gigabytes. The folder goes when nobody used it for as long as
+  [`scratch_retention_days`](settings.md) says, 14 days without a setting, or a day after the project is gone. It cannot read Stewpot's keys and records, or what a deny rule
+  closes. What a project's own configuration names in `args` or `env` opens nothing; if its server needs more, name it in
+  yours. A deny rule for its command keeps it from starting. The limits on memory and processes hold; one that needs more is ended, and
   `[limits]` has the setting.
 - **The network** is closed. Only you can open it, with hosts by name, or more folders, in your own configuration:
 
@@ -93,14 +100,17 @@ A language server is not a reader that does nothing: it runs build scripts, macr
   ```
 
   `write` and `off = true` are there too, as for [MCP servers](mcp.md).
-- **After text from outside** came into the session, or into a file of the project, no server has network: one that runs with it is
-  ended at once and starts again without. Without a sandbox none runs from then on. What a server says after it reached a host counts as
-  [text from outside](outside-text.md) itself, and so does an answer that names a file with such text.
+- **After text from outside** came into the session, into another open session in the same folder, or into a file of the project, no
+  server there has network: one that runs with it is ended at once and starts again without. Another Stewpot process, such as
+  `stewpot run` beside the service, notices that only when it next uses its server. Without a sandbox none runs from then on.
+- **What it says can be text from outside.** Once a server reached a host, or any file of the project holds [such
+  text](outside-text.md), its errors, descriptions and messages mark the session, because an error in one file can quote another and does not
+  say so. Only places, for `definition` and `references`, count by the files that they name: Stewpot reads those lines itself.
 - **What it says** is data for the agent, [masked](masking.md) and limited in size, number and nesting. Addresses of files are read strictly. A place
   in a file that a deny rule closes is not shown. Of a place outside the project only the path is shown, not what is there.
 - **What it wants** is refused: to change files, to run a command, to open a page. It gets its own settings, and no others.
 - **One that is broken** does not hurt the session. If it hangs, floods, talks nonsense or crashes, it is ended. After three times it is not
-  started again in that session, and you are told why.
+  started again in that session, and you are told why. The agent gets that as data, as the reason can be in the server's words.
 
 It ends with the session, with Stewpot, and with everything that it started.
 

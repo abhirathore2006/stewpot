@@ -6,6 +6,7 @@ args = sys.argv[1:]
 log_path = os.environ.get("FAKE_LOG", os.devnull)
 lock = threading.Lock()
 docs = {}
+versions = {}
 utf8 = "--utf16" not in args
 root = os.getcwd()
 
@@ -115,8 +116,51 @@ def word_at(params):
     return text[at:end]
 
 
+ready = threading.Event()
+disturbed = []
+
+
+def rust_reads():
+    """As rust-analyzer starts: busy with one thing after the other, with gaps, and then it says so."""
+    for name in ("Fetching", "Building", "Roots Scanned"):
+        time.sleep(0.6)
+        send({"method": "$/progress", "params": {"token": name, "value": {"kind": "begin", "title": name}}})
+        time.sleep(0.2)
+        send({"method": "$/progress", "params": {"token": name, "value": {"kind": "end"}}})
+    for p, _ in list(files()):
+        if uri(p) not in docs:
+            rust_checks(uri(p), None)
+    time.sleep(1.5)
+    ready.set()
+    send({"method": "experimental/serverStatus", "params": {"health": "ok", "quiescent": True, "message": None}})
+
+
+checked = {}
+
+
+def rust_checks(u, version):
+    """The compiler: in its own words and columns, with what the server does not know, and with a hint for
+    each. What it finds is sent when it is something else than before."""
+    send({"method": "$/progress", "params": {"token": "check", "value": {"kind": "begin", "title": "cargo check"}}})
+    time.sleep(float(value("--check", 0.3)))
+    out = []
+    lines = open(path(u)).read().split("\n")
+    for word, code, message in (("BAD", "E1", "mismatched\n"), ("TYPE", "E2", "cannot find ")):
+        for i, l in enumerate(lines):
+            if word in l:
+                out += [{"range": spot(i, l, word[1:]), "severity": s, "code": code, "message": message + l.strip()} for s in (1, 4)]
+    if checked.get(u, []) != out:
+        checked[u] = out
+        send({"method": "textDocument/publishDiagnostics", "params": {"uri": u, "version": version, "diagnostics": out}})
+    send({"method": "$/progress", "params": {"token": "check", "value": {"kind": "end"}}})
+    send({"id": "refresh%s" % version, "method": "workspace/diagnostic/refresh"})
+
+
 def publish(u, version):
     time.sleep(float(value("--late", 0)))
+    if "--unversioned" in args:
+        send({"method": "textDocument/publishDiagnostics", "params": {"uri": u, "diagnostics": found(docs.get(u) or "")}})
+        return
     text = docs.get(u)
     if text is not None:
         send({"method": "textDocument/publishDiagnostics", "params": {"uri": u, "version": version, "diagnostics": found(text)}})
@@ -162,7 +206,7 @@ def answer(m):
             can["positionEncoding"] = "utf-8"
         if "--pull" in args:
             can["diagnosticProvider"] = {}
-        return {"capabilities": can, "serverInfo": {"name": "toy", "version": probe(value("--probe", "")) if value("--probe", "") else "1"}}
+        return {"capabilities": can, "serverInfo": {"name": "rust-analyzer" if "--rust" in args else "toy", "version": probe(value("--probe", "")) if value("--probe", "") else "1"}}
     if method == "textDocument/diagnostic":
         time.sleep(float(value("--late", 0)))
         return {"kind": "full", "items": found(docs[p["textDocument"]["uri"]])}
@@ -204,6 +248,8 @@ while True:
     if method == "exit" and "--stays" not in args:
         sys.exit(0)
     if method == "initialized":
+        if "--rust" in args:
+            threading.Thread(target=rust_reads, daemon=True).start()
         if "--busy" in args:
             send({"method": "$/progress", "params": {"token": 1, "value": {"kind": "begin", "title": "reading"}}})
         if "--child" in args and os.fork() == 0:
@@ -218,8 +264,17 @@ while True:
         docs[u] = p["textDocument"]["text"] if "Open" in method else p["contentChanges"][-1]["text"]
         if "--dies-on=" + "x" in args and "DIE" in docs[u]:
             os._exit(1)
+        versions[u] = p["textDocument"]["version"]
         if "--pull" not in args:
             publish(u, p["textDocument"]["version"])
+        if "--asks-while-reading" in args and not disturbed:
+            # Files pile up behind this one while it needs its settings.
+            disturbed.append(u)
+            time.sleep(1)
+            send({"id": "q0", "method": "workspace/configuration", "params": {"items": [{"section": "x"}]}})
+    elif method == "textDocument/didSave" and "--rust" in args:
+        if ready.is_set():
+            threading.Thread(target=rust_checks, args=(u, versions[u]), daemon=True).start()
     elif method == "textDocument/didSave" and "--pull" in args and "--compiler" in args:
         # As one that runs a compiler on what is on the disk.
         bad = [i for i, l in enumerate(open(path(u)).read().split("\n")) if "TYPE" in l]
@@ -227,5 +282,10 @@ while True:
         send({"method": "textDocument/publishDiagnostics", "params": {"uri": u, "diagnostics": [{"range": spot(i, lines[i], "TYPE"), "severity": 1, "message": "wrong type"} for i in bad]}})
     elif method == "textDocument/didClose":
         docs.pop(u, None)
+    elif method == "textDocument/diagnostic" and "--rust" in args and not ready.is_set():
+        send({"id": m["id"], "result": {"kind": "full", "items": []}})
+    elif method == "textDocument/diagnostic" and "--rust" in args and not disturbed:
+        disturbed.append(u)
+        send({"id": m["id"], "error": {"code": -32802, "message": "server cancelled the request", "data": {"retriggerRequest": True}}})
     elif method and "id" in m:
         send({"id": m["id"], "result": answer(m)})

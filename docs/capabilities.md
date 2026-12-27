@@ -549,15 +549,15 @@ The server in the tests is a script; no real one is tested.
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| LSP-1 | Built | `lsp::new_errors_go_to_the_agent` `lsp::it_is_said_when_old_errors_are_not_known` `lsp::a_question_in_between_hides_no_error` `lsp::words_of_a_server_are_limited_and_masked` `lsp::errors_wake_nobody` `lsp-words::an_error_is_known_by_its_line_and_words` |
+| LSP-1 | Built | `lsp::new_errors_go_to_the_agent` `lsp::it_is_said_when_old_errors_are_not_known` `lsp::a_question_in_between_hides_no_error` `lsp::words_of_a_server_are_limited_and_masked` `lsp::errors_wake_nobody` `lsp::errors_without_a_version_are_not_called_new` `lsp::a_server_that_says_when_it_is_ready_is_believed` `lsp::errors_of_a_slow_compiler_are_not_lost` `lsp-words::a_compiler_says_the_same_in_other_words` `lsp-words::an_error_is_known_by_its_line_and_words` |
 | LSP-2 | Built | `lsp::a_step_does_not_wait_long` `lsp::errors_that_come_late_are_told_later` |
 | LSP-3 | Built | `lsp::without_a_server_there_is_no_tool` `lsp::a_project_needs_trust_and_cannot_open_anything` `lsp-words::a_project_adds_and_does_not_replace` `lsp-words::mistakes_are_told` `admin::a_locked_language_server_cannot_be_replaced_or_turned_off` |
-| LSP-4 | Built | `cli::a_language_server_cannot_leave_the_sandbox` `lsp::it_runs_in_the_sandbox` `lsp::deny_rules_hold` `lsp::text_from_outside_closes_the_network` `lsp::text_from_outside_in_the_project_counts` `lsp::without_a_sandbox_none_runs_after_outside_text`. On Windows there is no sandbox |
+| LSP-4 | Built | `cli::a_language_server_cannot_leave_the_sandbox` `lsp::it_runs_in_the_sandbox` `lsp::deny_rules_hold` `lsp::text_from_outside_closes_the_network` `lsp::text_from_outside_in_the_project_counts` `lsp::text_from_outside_in_another_session_closes_the_network` `lsp::without_a_sandbox_none_runs_after_outside_text`. On Windows there is no sandbox |
 | LSP-5 | Built | `cli::language_servers_are_listed_suggested_and_tried` `lsp-line::a_line_says_what_is_new`. The lines in the terminal interface and the web app, and the event for AG-UI, have no test |
-| LSP-6 | Built | `cli::language_servers_are_listed_suggested_and_tried` `lsp-words::suggestions_can_be_used_as_they_are` |
+| LSP-6 | Built | `cli::language_servers_are_listed_suggested_and_tried` `lsp-words::suggestions_can_be_used_as_they_are` `lsp-command::every_outcome_has_a_line` |
 | LSP-7 | Built | `lsp::questions_are_answered` `lsp::answers_are_about_the_files_as_they_are` `lsp::places_that_a_server_names_are_looked_at_first` `lsp-text::columns_are_counted_as_the_server_does` `lsp-text::addresses_are_read_strictly` |
-| LSP-8 | Built | `lsp::a_server_gets_nothing_done` `lsp::a_broken_server_is_left_alone` `lsp::words_of_a_server_are_limited_and_masked` `lsp-client::messages_are_read_within_limits` `lsp-client::findings_are_kept_within_limits` |
-| LSP-9 | Built | `lsp::servers_end` `lsp::each_session_has_one_server` `lsp::a_copy_has_its_own_server` |
+| LSP-8 | Built | `lsp::a_server_gets_nothing_done` `lsp::a_broken_server_is_left_alone` `lsp::a_busy_server_gets_its_answers` `lsp::words_of_a_server_are_not_stewpots` `lsp::words_of_a_server_are_limited_and_masked` `lsp-client::messages_are_read_within_limits` `lsp-client::findings_are_kept_within_limits` |
+| LSP-9 | Built | `lsp::servers_end` `lsp::each_session_has_one_server` `lsp::a_copy_has_its_own_server` `lsp::old_folders_of_servers_go` `lsp-folders::folders_go_when_nobody_needs_them` |
 
 ## Network control
 
@@ -775,8 +775,10 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | setup-words | [crates/stewpot-core/src/setup.rs](../crates/stewpot-core/src/setup.rs) |
 | lsp | [crates/stewpot-core/tests/lsp.rs](../crates/stewpot-core/tests/lsp.rs) |
 | lsp-words | [crates/stewpot-core/src/lsp.rs](../crates/stewpot-core/src/lsp.rs) |
+| lsp-command | [crates/stewpot-cli/src/lsp.rs](../crates/stewpot-cli/src/lsp.rs) |
 | lsp-text | [crates/stewpot-core/src/lsp/text.rs](../crates/stewpot-core/src/lsp/text.rs) |
 | lsp-client | [crates/stewpot-core/src/lsp/client.rs](../crates/stewpot-core/src/lsp/client.rs) |
+| lsp-folders | [crates/stewpot-core/src/lsp/folders.rs](../crates/stewpot-core/src/lsp/folders.rs) |
 | lsp-line | [crates/stewpot-protocol/src/lsp.rs](../crates/stewpot-protocol/src/lsp.rs) |
 | settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
 | settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |

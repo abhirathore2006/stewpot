@@ -18,6 +18,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use super::folders::InUse;
 use super::text::{self, Encoding};
 use crate::confine::{Confined, ServerRun};
 use crate::limits::{kill_group, on_lasting_thread, Over};
@@ -42,6 +43,8 @@ const MAX_WORDS: usize = 4000;
 const MAX_BUSY: usize = 64;
 /// Messages that wait for a server to read them. One of them can be a whole file.
 const MAX_WAITING: usize = 32;
+/// Answers to it that wait. They do not wait behind files, as it can need one to go on.
+const MAX_ANSWERS: usize = 32;
 /// Parts of the settings that a server can ask for at once.
 const MAX_ASKED: usize = 16;
 /// How long a server may take to start, and to read what it is sent.
@@ -53,6 +56,11 @@ const MAX_SILENT: u32 = 3;
 const TAIL: usize = 4 << 10;
 /// Without news for this long, it is not about to say that it is busy.
 const CALM: Duration = Duration::from_millis(300);
+/// The same while it reads the project, once it said that it is busy: between two things it is so for a while.
+const GAP: Duration = Duration::from_secs(1);
+/// Says when it is ready, so nothing else counts, unless it says nothing at all for long.
+const TELLS: &str = "rust-analyzer";
+const UNTOLD: Duration = Duration::from_secs(30);
 
 /// Something a server found in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +72,8 @@ pub(crate) struct Finding {
     pub severity: u8,
     pub code: Option<String>,
     pub message: String,
+    /// It sent that by itself, and did not answer with it.
+    pub pushed: bool,
 }
 
 fn short(s: &str, max: usize) -> String {
@@ -82,7 +92,7 @@ impl Finding {
         };
         // Without a word on it, it is for the client to say what it is.
         let severity = v["severity"].as_u64().filter(|s| (1..=4).contains(s)).unwrap_or(1) as u8;
-        Some(Finding { line: number(&at["line"])?, column: number(&at["character"])?, severity, code, message: short(v["message"].as_str()?, MAX_WORDS) })
+        Some(Finding { line: number(&at["line"])?, column: number(&at["character"])?, severity, code, message: short(v["message"].as_str()?, MAX_WORDS), pushed: false })
     }
 
     /// The worst ones of a list.
@@ -159,6 +169,8 @@ struct Pushed {
     /// The version that was open then, or the one that it named.
     at: i64,
     findings: Vec<Finding>,
+    /// It is known to be about that version: it named it, or there was no text before.
+    sure: bool,
 }
 
 enum Phase {
@@ -183,10 +195,17 @@ struct State {
     ending: Option<Ending>,
     waiting: HashMap<u64, oneshot::Sender<Answer>>,
     docs: BTreeMap<PathBuf, Doc>,
+    /// Files whose text was not the first one that it was told.
+    again: BTreeSet<PathBuf>,
     pushed: BTreeMap<PathBuf, Pushed>,
     busy: BTreeSet<String>,
+    /// It was busy at some time.
+    worked: bool,
     /// Some say when they have read the project.
-    quiescent: bool,
+    quiescent: Option<bool>,
+    /// Questions for the findings of a file that have no answer yet, and whether to ask again then.
+    pulling: usize,
+    stale: bool,
     /// It was seen to have nothing to do since it started. What it said before is not worth much.
     loaded: bool,
     /// The last news.
@@ -255,7 +274,7 @@ const AGAIN: [i64; 3] = [-32801, -32802, -32800];
 
 impl Client {
     /// Start `command` as `run` says. It is there at once, and [`up`](Self::up) says when it can be used.
-    pub fn start(around: Around, mut command: CommandSpec, own_env: &BTreeMap<String, String>, run: ServerRun) -> Result<Arc<Client>, String> {
+    pub fn start(around: Around, mut command: CommandSpec, own_env: &BTreeMap<String, String>, run: ServerRun, held: Option<InUse>) -> Result<Arc<Client>, String> {
         let program = command.program.clone();
         if let Some(sandbox) = run.sandbox.clone() {
             let own = own_env.clone();
@@ -269,6 +288,7 @@ impl Client {
         let mut child = on_lasting_thread(move || cmd.spawn())?.map_err(|e| format!("{program} cannot be started: {e}"))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err("it has no input or output".into()) };
         let (to, rx) = mpsc::channel(MAX_WAITING);
+        let (answers, first) = mpsc::channel(MAX_ANSWERS);
         let now = Instant::now();
         let c = Arc::new(Client {
             around,
@@ -278,9 +298,13 @@ impl Client {
                 ending: None,
                 waiting: HashMap::new(),
                 docs: BTreeMap::new(),
+                again: BTreeSet::new(),
                 pushed: BTreeMap::new(),
                 busy: BTreeSet::new(),
-                quiescent: true,
+                worked: false,
+                quiescent: None,
+                pulling: 0,
+                stale: false,
                 loaded: false,
                 news: now,
                 used: now,
@@ -294,10 +318,10 @@ impl Client {
             tail: Default::default(),
             order: Default::default(),
         });
-        tokio::spawn(write(stdin, rx, c.stop.clone()));
+        tokio::spawn(write(stdin, first, rx, c.stop.clone()));
         tokio::spawn(c.clone().hear_errors(stderr));
-        let read = tokio::spawn(c.clone().read(BufReader::new(stdout)));
-        tokio::spawn(c.clone().keep(child, read, run));
+        let read = tokio::spawn(c.clone().read(BufReader::new(stdout), answers));
+        tokio::spawn(c.clone().keep(child, read, run, held));
         tokio::spawn(c.clone().greet());
         Ok(c)
     }
@@ -381,12 +405,17 @@ impl Client {
     /// Whether it has read the project, as far as it says.
     fn is_ready(&self) -> bool {
         let mut s = lock(&self.state);
-        if !s.loaded && matches!(s.phase, Phase::Up(_)) && s.busy.is_empty() && s.quiescent && s.news.elapsed() >= CALM {
+        let calm = match &s.phase {
+            Phase::Up(can) if can.name.starts_with(TELLS) => UNTOLD,
+            _ if s.worked => GAP,
+            _ => CALM,
+        };
+        if !s.loaded && s.quiescent.is_none() && matches!(s.phase, Phase::Up(_)) && s.busy.is_empty() && s.news.elapsed() >= calm {
             s.loaded = true;
             // What it answered while it knew half of the project is of no use.
             s.docs.values_mut().for_each(|d| d.pulled = None);
         }
-        s.loaded && s.quiescent
+        s.loaded && s.quiescent != Some(false)
     }
 
     pub async fn ready(&self, until: Instant) -> bool {
@@ -396,13 +425,18 @@ impl Client {
     /// Wait until it has said something about these files as they are, and has calmed down. False when
     /// it was not done in time.
     pub async fn settled(&self, files: &[PathBuf], until: Instant) -> bool {
+        self.calm(files, until, CALM / 2).await
+    }
+
+    /// The same, with how long it has to be calm.
+    pub async fn calm(&self, files: &[PathBuf], until: Instant, calm: Duration) -> bool {
         let done = |c: &Client| {
             if c.ended().is_some() {
                 return Some(false);
             }
             let ready = c.is_ready() && files.iter().all(|f| c.answered(f));
             let s = lock(&c.state);
-            (ready && s.busy.is_empty() && s.news.elapsed() >= CALM / 2).then_some(true)
+            (ready && s.busy.is_empty() && s.pulling == 0 && s.news.elapsed() >= calm).then_some(true)
         };
         self.wait(until, done).await.unwrap_or(false)
     }
@@ -432,11 +466,18 @@ impl Client {
         if d.pulled.is_none() && pushed.is_none() {
             return None;
         }
-        // One that answers can also send more by itself, such as what the compiler says.
+        // One that answers can also send more by itself, such as what the compiler says. That is about
+        // the text it was built from, and has other words for what is in the answer too.
         let mut all = d.pulled.as_ref().map(|x| x.1.clone()).unwrap_or_default();
-        for f in pushed.map(|x| x.findings.as_slice()).unwrap_or_default() {
-            if !all.contains(f) {
-                all.push(f.clone());
+        let mut once = all.clone();
+        let pulls = matches!(&s.phase, Phase::Up(can) if can.pull);
+        // What it sent before the file was opened is about the disk, which had the first text. It does not
+        // say that again when nothing changed.
+        for f in pushed.filter(|x| !pulls || x.at >= d.version || !s.again.contains(p)).map(|x| x.findings.as_slice()).unwrap_or_default() {
+            let twin = |o: &Finding| (o.line, o.severity, &o.code) == (f.line, f.severity, &f.code) && (f.code.is_some() || o.message == f.message);
+            match once.iter().position(twin) {
+                Some(i) => _ = once.swap_remove(i),
+                None => all.push(f.clone()),
             }
         }
         all.sort_by_key(|f| (f.severity, f.line, f.column));
@@ -465,6 +506,19 @@ impl Client {
         lock(&self.state).docs.get(p).map(|d| d.text.clone())
     }
 
+    /// What it sent about an older text, when it is one that answers.
+    pub fn outdated(&self, p: &Path) -> Vec<Finding> {
+        let s = lock(&self.state);
+        let (Phase::Up(can), Some(d), Some(x)) = (&s.phase, s.docs.get(p), s.pushed.get(p)) else { return vec![] };
+        if can.pull && x.at < d.version && s.again.contains(p) { x.findings.clone() } else { vec![] }
+    }
+
+    /// Whether what it sent about a file is about the text that is open. Many servers do not say which
+    /// text they mean, and what they find in the one before can come after a change.
+    pub fn names_version(&self, p: &Path) -> bool {
+        lock(&self.state).pushed.get(p).is_none_or(|x| x.sure || x.findings.is_empty())
+    }
+
     pub fn is_open(&self, p: &Path) -> bool {
         lock(&self.state).docs.contains_key(p)
     }
@@ -488,7 +542,9 @@ impl Client {
                 Some(d) => {
                     (d.text, d.used) = (text.clone(), Instant::now());
                     d.version += 1;
-                    (d.version, false, None)
+                    let version = d.version;
+                    s.again.insert(p.into());
+                    (version, false, None)
                 }
                 None => {
                     let oldest = (s.docs.len() >= super::MAX_OPEN).then(|| s.docs.iter().min_by_key(|d| d.1.used).map(|d| d.0.clone())).flatten();
@@ -527,6 +583,7 @@ impl Client {
         let was = {
             let mut s = lock(&self.state);
             s.pushed.remove(p);
+            s.again.insert(p.into());
             s.docs.remove(p).is_some()
         };
         if was {
@@ -542,13 +599,19 @@ impl Client {
 
     /// Ask what it finds in a file. The answer is there when it comes, also if nobody waits any more.
     pub fn pull(self: &Arc<Self>, can: &Can, p: &Path) {
-        let Some(version) = lock(&self.state).docs.get(p).map(|d| d.version) else { return };
+        let version = {
+            let mut s = lock(&self.state);
+            let Some(version) = s.docs.get(p).map(|d| d.version) else { return };
+            s.pulling += 1;
+            version
+        };
         let (c, p) = (self.clone(), p.to_path_buf());
         let mut ask = json!({"textDocument": {"uri": text::uri(&p)}});
         if let Some(id) = &can.pull_id {
             ask["identifier"] = json!(id);
         }
         tokio::spawn(async move {
+            let _one = Pulling(c.clone());
             let Ok(v) = c.ask("textDocument/diagnostic", ask, START).await else { return };
             // `unchanged` cannot be: it was not told of an earlier answer.
             if v["kind"] != "full" {
@@ -564,6 +627,22 @@ impl Client {
             }
             c.told();
         });
+    }
+
+    /// Its answers may be others now, so ask for those that it gave. Until then they count as they are.
+    fn pull_again(self: &Arc<Self>) {
+        let (can, files) = {
+            let mut s = lock(&self.state);
+            let Phase::Up(can) = &s.phase else { return };
+            let can = can.clone();
+            if !can.pull || !s.loaded || s.quiescent == Some(false) {
+                return;
+            }
+            s.stale = s.pulling > 0;
+            s.news = Instant::now();
+            (can, if s.stale { vec![] } else { s.docs.keys().cloned().collect::<Vec<_>>() })
+        };
+        files.iter().for_each(|p| self.pull(&can, p));
     }
 
     async fn tell(&self, method: &str, params: Value) {
@@ -701,7 +780,7 @@ impl Client {
         whole.trim().to_string()
     }
 
-    async fn read(self: Arc<Self>, mut from: BufReader<tokio::process::ChildStdout>) -> Option<String> {
+    async fn read(self: Arc<Self>, mut from: BufReader<tokio::process::ChildStdout>, answers: mpsc::Sender<Vec<u8>>) -> Option<String> {
         let (mut since, mut messages, mut bytes, mut nonsense) = (Instant::now(), 0u32, 0usize, 0u32);
         loop {
             let body = match message(&mut from).await {
@@ -720,8 +799,10 @@ impl Client {
             match serde_json::from_slice::<Value>(&body) {
                 Ok(v @ Value::Object(_)) => {
                     nonsense = 0;
-                    if let Err(why) = self.hear(v) {
-                        return Some(why);
+                    let Some(answer) = self.hear(v) else { continue };
+                    // Nothing more is heard from it meanwhile, so what it asks for does not pile up.
+                    if let Err(mpsc::error::SendTimeoutError::Timeout(_)) = answers.send_timeout(framed(&answer), READS).await {
+                        return Some("it asks without reading the answers".into());
                     }
                 }
                 _ => nonsense += 1,
@@ -732,7 +813,8 @@ impl Client {
         }
     }
 
-    fn hear(&self, mut v: Value) -> Result<(), String> {
+    /// Take in what it says. When it wants something, the answer to that.
+    fn hear(self: &Arc<Self>, mut v: Value) -> Option<Value> {
         let Some(method) = v["method"].as_str().map(String::from) else {
             let answer = match v.get_mut("error").map(Value::take) {
                 Some(e) if !e.is_null() => Err((e["code"].as_i64().unwrap_or(0), short(e["message"].as_str().unwrap_or("it failed"), MAX_WORDS))),
@@ -749,15 +831,14 @@ impl Client {
             if let Some(to) = to {
                 let _ = to.send(answer);
             }
-            return Ok(());
+            return None;
         };
         let params = v.get_mut("params").map(Value::take).unwrap_or_default();
         if let Some(id) = v.get("id").filter(|i| i.is_u64() || i.is_i64() || i.as_str().is_some_and(|s| s.len() < 200)) {
             let mut answer = self.wanted(&method, &params);
             answer["jsonrpc"] = json!("2.0");
             answer["id"] = id.clone();
-            // It does not read, so what it asks for would pile up.
-            return self.to.try_send(framed(&answer)).map_err(|_| "it asks without reading the answers".into());
+            return Some(answer);
         }
         match method.as_str() {
             "textDocument/publishDiagnostics" => self.found(&params),
@@ -765,10 +846,11 @@ impl Client {
                 let token = match &params["token"] {
                     Value::String(s) if s.len() < 200 => s.clone(),
                     Value::Number(n) => n.to_string(),
-                    _ => return Ok(()),
+                    _ => return None,
                 };
                 let mut s = lock(&self.state);
                 let was = s.busy.len();
+                s.worked = true;
                 match params["value"]["kind"].as_str() {
                     Some("begin") if s.busy.len() < MAX_BUSY => _ = s.busy.insert(token),
                     Some("end") => _ = s.busy.remove(&token),
@@ -780,23 +862,33 @@ impl Client {
             }
             "experimental/serverStatus" => {
                 if let Some(q) = params["quiescent"].as_bool() {
-                    let mut s = lock(&self.state);
-                    if s.quiescent != q {
-                        s.docs.values_mut().for_each(|d| d.pulled = None);
-                        (s.quiescent, s.news) = (q, Instant::now());
+                    let changed = {
+                        let mut s = lock(&self.state);
+                        let changed = s.quiescent != Some(q);
+                        if changed {
+                            // What it answered while it knew half of the project is of no use.
+                            s.docs.values_mut().for_each(|d| d.pulled = None);
+                            (s.quiescent, s.news) = (Some(q), Instant::now());
+                            s.loaded |= q;
+                        }
+                        changed
+                    };
+                    if changed && q {
+                        self.pull_again();
                     }
                 }
             }
-            _ => return Ok(()),
+            _ => return None,
         }
         self.told();
-        Ok(())
+        None
     }
 
     fn found(&self, params: &Value) {
         // Nothing outside the project is looked at, so nobody would ask.
         let Some(p) = params["uri"].as_str().and_then(text::path).filter(|p| p.starts_with(&self.around.root)) else { return };
-        let findings = Finding::list(&params["diagnostics"]);
+        let mut findings = Finding::list(&params["diagnostics"]);
+        findings.iter_mut().for_each(|f| f.pushed = true);
         let mut s = lock(&self.state);
         if !s.pushed.contains_key(&p) && !s.docs.contains_key(&p) && s.pushed.len() >= MAX_FILES {
             return;
@@ -805,13 +897,14 @@ impl Client {
         let at = params["version"].as_i64().map_or(now, |v| v.min(now));
         // One about an older text can still come after a newer one.
         if s.pushed.get(&p).is_none_or(|x| x.at <= at) {
-            s.pushed.insert(p, Pushed { at, findings });
+            let sure = params["version"].is_i64() || !s.again.contains(&p);
+            s.pushed.insert(p, Pushed { at, findings, sure });
         }
         s.news = Instant::now();
     }
 
     /// The answer to what a server wants. It may ask for its settings, and gets nothing done.
-    fn wanted(&self, method: &str, params: &Value) -> Value {
+    fn wanted(self: &Arc<Self>, method: &str, params: &Value) -> Value {
         let result = match method {
             "workspace/configuration" => {
                 let part = |i: &Value| match i["section"].as_str() {
@@ -824,8 +917,7 @@ impl Client {
             "workspace/applyEdit" => json!({"applied": false, "failureReason": "Stewpot changes no files for a language server"}),
             "window/showDocument" => json!({"success": false}),
             "workspace/diagnostic/refresh" => {
-                // Asked again at the next look.
-                lock(&self.state).docs.values_mut().for_each(|d| d.pulled = None);
+                self.pull_again();
                 Value::Null
             }
             "window/showMessageRequest" | "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => Value::Null,
@@ -835,7 +927,7 @@ impl Client {
     }
 
     /// Watch over the process until it ends, and clean up behind it.
-    async fn keep(self: Arc<Self>, mut child: Child, read: tokio::task::JoinHandle<Option<String>>, run: ServerRun) {
+    async fn keep(self: Arc<Self>, mut child: Child, read: tokio::task::JoinHandle<Option<String>>, run: ServerRun, held: Option<InUse>) {
         let pid = child.id().unwrap_or(0);
         let mut said = None;
         let idle = async {
@@ -875,7 +967,13 @@ impl Client {
         let _ = child.start_kill();
         let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(Result::ok);
         if let Some(home) = self.around.temporary.clone() {
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(home)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(home);
+                held.map(InUse::over)
+            })
+            .await;
+        } else {
+            drop(held);
         }
         let ending = {
             let mut s = lock(&self.state);
@@ -913,6 +1011,23 @@ impl Drop for Told<'_> {
     }
 }
 
+/// One question for the findings of a file, until it has an answer or nobody waits for it.
+struct Pulling(Arc<Client>);
+
+impl Drop for Pulling {
+    fn drop(&mut self) {
+        let again = {
+            let mut s = lock(&self.0.state);
+            s.pulling -= 1;
+            s.pulling == 0 && std::mem::take(&mut s.stale)
+        };
+        if again {
+            self.0.pull_again();
+        }
+        self.0.told();
+    }
+}
+
 /// Takes a question back when nobody waits for its answer.
 struct Forget<'a>(&'a Client, u64);
 
@@ -946,9 +1061,15 @@ async fn exited(child: &mut Child, pid: u32) {
     }
 }
 
-async fn write(mut to: ChildStdin, mut rx: mpsc::Receiver<Vec<u8>>, stop: CancellationToken) {
+async fn write(mut to: ChildStdin, mut first: mpsc::Receiver<Vec<u8>>, mut rx: mpsc::Receiver<Vec<u8>>, stop: CancellationToken) {
     let all = async {
-        while let Some(m) = rx.recv().await {
+        loop {
+            let m = tokio::select! {
+                biased;
+                Some(m) = first.recv() => m,
+                Some(m) = rx.recv() => m,
+                else => return,
+            };
             if to.write_all(&m).await.is_err() || to.flush().await.is_err() {
                 return;
             }

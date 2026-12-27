@@ -1172,6 +1172,15 @@ fn language_servers_are_listed_suggested_and_tried() {
     assert!(!ok && said.contains("there is no language server other here"), "{said}");
     let (_, said) = run(&["run", "--approve-all", "go"]);
     assert!(said.contains("Language server toy: 1 new error: b.toy:1 do not write BAD"), "{said}");
+    // As rust-analyzer does it: slow, with nothing at first, and the compiler says what it found on its own.
+    std::fs::write(f.dir.path().join("data/config.toml"), toy_server(&["--pull".into(), "--rust".into(), "--slow=3".into()])).unwrap();
+    std::fs::write(f.ws().join("a.toy"), "BAD\nTYPE\n").unwrap();
+    let (_, said) = run(&["lsp", "test", "toy", "a.toy"]);
+    assert!(said.contains("In the file it finds:\n    1:1: error[E1]: do not write BAD\n    2:2: error[E2]: cannot find TYPE\n"), "{said}");
+    assert!(said.contains("Waiting for toy"), "{said}");
+    std::fs::write(f.dir.path().join("data/config.toml"), "[lsp_servers.toy]\ncommand = \"no-such-server\"\nextensions = [\".toy\"]\n").unwrap();
+    let (ok, said) = run(&["lsp", "test", "toy"]);
+    assert!(!ok && said.contains("no-such-server is not installed") && !said.contains("network"), "{said}");
 }
 
 /// With the sandbox of this computer: it reads the project and writes in its own folder only. No key of

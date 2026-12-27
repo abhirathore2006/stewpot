@@ -26,6 +26,8 @@ const MAX_PLACES: usize = 50;
 const MAX_SYMBOLS: usize = 200;
 const MAX_HOVER: usize = 4000;
 const MAX_LINE: usize = 200;
+/// What is said when a server says nothing.
+const SILENT: [&str; 5] = ["It says nothing about this place.", "It defines nothing.", "No errors and no warnings.", "Nothing so far.", "It found nothing."];
 
 /// `core.lsp`.
 pub struct LspTool;
@@ -113,7 +115,10 @@ async fn answer(input: &Value, ctx: &ToolContext) -> Result<ToolResult, ToolErro
 
 /// Ask one server.
 async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: &str, path: Option<&Path>, input: &Value, ctx: &ToolContext) -> Result<String, ToolError> {
-    let failed = |c: Option<&Client>, why: &str| ToolError::Failed(format!("The language server {} cannot be used: {}", slot.server.name, slot.trouble(s, c, why)));
+    let failed = |c: Option<&Client>, why: &str| {
+        super::heard(rt, s, slot, None);
+        ToolError::Failed(format!("The language server {} cannot be used: {}", slot.server.name, slot.trouble(s, c, why)))
+    };
     let c = slot.ensure(rt, s).await.map_err(|e| failed(None, &e))?;
     let until = Instant::now() + READY;
     let can = c.up(until).await.map_err(|e| failed(Some(&c), &e.to_string()))?;
@@ -156,7 +161,7 @@ async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: 
             outline(&v, 0, &|t| s.clean(t), &mut lines);
             let more = lines.len().saturating_sub(MAX_SYMBOLS);
             lines.truncate(MAX_SYMBOLS);
-            listed(lines, more, "It defines nothing.")
+            listed(lines, more, SILENT[1])
         }
         (_, Some(p), Some(text)) => {
             let (line, byte) = place(&text, u64_arg(input, "line"), str_arg(input, "symbol")).map_err(ToolError::InvalidInput)?;
@@ -174,18 +179,16 @@ async fn one(rt: &crate::runtime::Runtime, s: &Session, slot: &Slot, operation: 
             match operation {
                 "hover" => {
                     let said = cut(&s.clean(hover(&v["contents"], 0).trim()), MAX_HOVER);
-                    // It does not say which file the words are from.
-                    if let Some(f) = crate::outside::in_project(s).filter(|_| !said.is_empty()) {
-                        s.mark(stewpot_protocol::OutsideKind::File, &f);
-                    }
-                    if said.is_empty() { "It says nothing about this place.".into() } else { said }
+                    if said.is_empty() { SILENT[0].into() } else { said }
                 }
                 _ => places(&v, can.encoding, ctx, s).await,
             }
         }
         _ => return Err(ToolError::InvalidInput("path is required".into())),
     };
-    super::heard(rt, s, &c, &out);
+    // Places come with their files, and the lines there are read by Stewpot. The rest is what it says.
+    let known = matches!(operation, "definition" | "references") || SILENT.contains(&out.as_str());
+    super::heard(rt, s, slot, known.then_some(&*out));
     if !ready {
         out.push_str(&format!("\n[The language server {} has not read the whole project yet, so this may be incomplete.]", slot.server.name));
     }
@@ -226,7 +229,7 @@ async fn diagnostics(s: &Session, c: &Arc<Client>, can: &Can, p: &Path, text: &s
     // Hints are for an editor to show in grey.
     let all: Vec<&Finding> = found.iter().filter(|f| f.severity <= 2).collect();
     let lines = all.iter().take(MAX_PLACES).map(|f| cut(&s.clean(&line_of(f, text, can.encoding, "")), 600)).collect();
-    let out = listed(lines, all.len().saturating_sub(MAX_PLACES), if done { "No errors and no warnings." } else { "Nothing so far." });
+    let out = listed(lines, all.len().saturating_sub(MAX_PLACES), if done { SILENT[2] } else { SILENT[3] });
     if done { out } else { format!("{out}\n[The language server did not say in time that it is done with this file.]") }
 }
 
@@ -307,7 +310,7 @@ async fn places(v: &Value, encoding: Encoding, ctx: &ToolContext, s: &Session) -
             _ => {}
         }
     }
-    listed(lines, more, "It found nothing.") + &closed(shut)
+    listed(lines, more, SILENT[4]) + &closed(shut)
 }
 
 async fn symbols_found(v: &Value, ctx: &ToolContext, s: &Session) -> String {
@@ -325,7 +328,7 @@ async fn symbols_found(v: &Value, ctx: &ToolContext, s: &Session) -> String {
             Spot::Nowhere => {}
         }
     }
-    listed(lines, more, "It found nothing.") + &closed(shut)
+    listed(lines, more, SILENT[4]) + &closed(shut)
 }
 
 /// What a file defines, one in a line, the inner ones further in. Not more than can be shown is kept.
