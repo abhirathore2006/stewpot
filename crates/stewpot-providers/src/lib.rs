@@ -10,6 +10,7 @@
 //!   Completions, including local endpoints without an API key (MDL-4).
 //! - [`ChatGptProvider`] (`chatgpt`): the Responses API on the user's own ChatGPT plan, after
 //!   signing in with ChatGPT.
+//! - [`speech`]: recordings into text, by a server with the OpenAI API.
 //! - [`FakeProvider`] (`fake`): a scripted model for tests and deterministic
 //!   replay (SDK-9).
 //!
@@ -26,6 +27,7 @@ pub mod fake;
 mod http;
 pub mod openai;
 pub mod pricing;
+pub mod speech;
 pub mod sse;
 
 pub use chatgpt::ChatGptProvider;

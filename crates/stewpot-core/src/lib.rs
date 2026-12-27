@@ -29,6 +29,7 @@ mod files;
 mod models;
 pub mod declarative;
 pub mod denied;
+pub mod dictation;
 #[cfg(unix)]
 pub mod door;
 pub mod detect;

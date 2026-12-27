@@ -105,6 +105,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("telemetry.forbid", Kind::Always),
     ("telemetry.only", Kind::Always),
     ("telemetry.forbid_content", Kind::Always),
+    ("dictation", Kind::Plain),
     ("notifications.web", Kind::Plain),
     ("notifications.kinds", Kind::Plain),
 ];

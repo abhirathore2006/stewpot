@@ -85,6 +85,8 @@ pub fn about(method: &str) -> Option<&'static str> {
         "agent/stop" => "Stop what an agent does now, and let it rest.",
         "agent/pause_all" => "Pause every agent at once.",
         "agent/delete" => "Delete a named agent.",
+        "dictation/get" => "Who turns speech into text there, and where the sound goes.",
+        "dictation/transcribe" => "Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.",
         "attachment/read" => "A picture or PDF that went with a message.",
         "artifact/list" => "Pages and files that agents made for people.",
         "artifact/read" => "The content of an artifact, in Base64.",

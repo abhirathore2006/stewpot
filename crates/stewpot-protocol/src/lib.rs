@@ -16,6 +16,7 @@ pub mod attachments;
 pub mod attempts;
 pub mod checks;
 pub mod content;
+pub mod dictation;
 pub mod error;
 pub mod events;
 pub mod flags;
@@ -37,6 +38,7 @@ pub use attachments::{Attachment, AttachmentInput, AttachmentReadParams, Attachm
 pub use attempts::*;
 pub use checks::*;
 pub use content::*;
+pub use dictation::{DictationBy, DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 pub use error::*;
 pub use events::*;
 pub use flags::*;

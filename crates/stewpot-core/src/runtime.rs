@@ -51,6 +51,8 @@ pub struct Runtime {
     pub(crate) calls: crate::repeat::Calls,
     /// This computer's key for stand-ins (MSK-4).
     pub(crate) mask_key: [u8; 32],
+    /// Places for recordings that are being turned into text.
+    pub(crate) dictations: tokio::sync::Semaphore,
     /// The models of the providers, as they listed them last.
     pub(crate) models: crate::models::Listed,
 }
@@ -111,6 +113,7 @@ impl Runtime {
             longrun: Default::default(),
             calls: Default::default(),
             mask_key,
+            dictations: tokio::sync::Semaphore::new(crate::dictation::AT_ONCE),
             models: Default::default(),
         });
         // Before anything connects. If it cannot be used, nothing does, and a session says why.
@@ -121,7 +124,10 @@ impl Runtime {
         rt.cleanup_scratch();
         // It can be a lot, and nobody has to wait for it.
         let (servers, keep) = (crate::paths::normalize(&rt.cfg.data_dir).join("servers"), rt.cfg.scratch_retention);
-        std::thread::spawn(move || crate::lsp::folders::sweep(&servers, keep));
+        std::thread::spawn(move || {
+            crate::dictation::sweep(&servers);
+            crate::lsp::folders::sweep(&servers, keep);
+        });
         std::thread::spawn(move || crate::shared::clean(&all));
         crate::external_agents::sweep(&rt);
         let weak = Arc::downgrade(&rt);

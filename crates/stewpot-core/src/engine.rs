@@ -71,6 +71,8 @@ pub struct EngineConfig {
     pub backends: Option<Arc<dyn crate::interfaces::Backends>>,
     /// Sends notifications to the address the user set. `None`: only the web app can show them.
     pub webhooks: Option<Arc<dyn crate::interfaces::WebhookSender>>,
+    /// Asks the server that turns speech into text. `None`: only a program on this computer can.
+    pub speech: Option<Arc<dyn crate::interfaces::SpeechToText>>,
     /// Reaches browsers while the web app is closed. `None`: nothing does.
     pub push: Option<Arc<dyn crate::interfaces::PushSender>>,
     /// How long an approval request waits before the user gets a notification.
@@ -145,6 +147,7 @@ impl EngineConfig {
             store: None,
             backends: None,
             webhooks: None,
+            speech: None,
             push: None,
             notification_delay: std::time::Duration::from_secs(6),
             notification_worth: std::time::Duration::from_secs(60),

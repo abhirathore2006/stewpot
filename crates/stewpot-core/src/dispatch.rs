@@ -95,6 +95,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
         "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
+        "dictation/get" => ok(crate::dictation::get(rt)),
+        "dictation/transcribe" => ok(crate::dictation::transcribe(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "session/trace" => {
             let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
