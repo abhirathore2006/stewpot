@@ -1180,6 +1180,13 @@ export interface EventBudgetExceeded extends EventBase {
   value: number;
 }
 
+/** A replay is over (TEL-7). It is in the log of the new session. */
+export interface EventReplayFinished extends EventBase {
+  type: "replay.finished";
+  /** How the two runs differ. */
+  report: ReplayReport;
+}
+
 /** A task changed state. */
 export interface EventTaskUpdated extends EventBase {
   type: "task.updated";
@@ -1289,6 +1296,7 @@ export type Event =
   | EventCopyApplied
   | EventCopyDiscarded
   | EventBudgetExceeded
+  | EventReplayFinished
   | EventTaskUpdated
   | EventMessageReceived
   | EventSubagentStarted
@@ -1754,7 +1762,8 @@ export interface OutsideSource {
 /** Kind of parent link. */
 export type ParentKind =
   | "fork" // Forked from an earlier event.
-  | "subagent"; // Started as a subagent.
+  | "subagent" // Started as a subagent.
+  | "replay"; // Runs the parent again with changes (TEL-7).
 
 /** A link to the session and event this one came from. */
 export interface ParentRef {
@@ -1852,6 +1861,47 @@ export interface QuestionRespondParams {
   /** With `accept`: the values of the form, by field name. */
   content?: { [key: string]: unknown } | null;
 }
+
+/** Where two runs part. */
+export interface ReplayDifference {
+  /** Which call, from 1. */
+  call: number;
+  /** The recorded call, cut when it is long. Without one, the recorded run had ended. */
+  recorded?: string | null;
+  /** The call of this run. */
+  replayed?: string | null;
+}
+
+/** How a replay differs from its record. */
+export interface ReplayReport {
+  /** The recorded session. */
+  of: SessionId;
+  /** `finished`, or why it stopped before the end: `budget`, `interrupted`, `error`, `rejected`, `paused` or `stuck`. */
+  reason: string;
+  /** Recorded turns that were not sent. */
+  turns_left: number;
+  /** The recorded run. */
+  recorded: RunFigures;
+  /** This run. */
+  replayed: RunFigures;
+  /** Calls both runs made, with the same input. */
+  same_calls: number;
+  /** Calls answered from the record. */
+  from_record: number;
+  /** Calls that ran in the copy. */
+  ran: number;
+  /** Calls a person would have had to decide, and which were refused. */
+  needed_person: number;
+  /** Where the calls of the two runs part for the first time. */
+  first_difference?: ReplayDifference | null;
+  /** Calls that were not made, because the record has no answer to them. Tool names, once per call. */
+  not_in_record?: string[];
+}
+
+/** Where a replay gets the results of tool calls from (TEL-7). */
+export type ReplayTools =
+  | "copy" // Reading, searching, editing and commands run again, in an own copy of the project and without
+  | "record"; // Nothing runs: every call is answered from the record.
 
 /** A request from client to core. */
 export interface Request {
@@ -1984,6 +2034,28 @@ export type RuleSpec =
   | RuleSpecWrite
   | RuleSpecHost
   | RuleSpecMcp;
+
+/** What a run took and came to. */
+export interface RunFigures {
+  /** Model it ended with. */
+  model: string;
+  /** Turns. */
+  turns: number;
+  /** Answers of the model. */
+  steps: number;
+  /** Tool calls. */
+  calls: number;
+  /** Calls that were refused. */
+  refused: number;
+  /** Calls that failed. */
+  failed: number;
+  /** Tokens, and cost when the price is known. */
+  usage: Usage;
+  /** Time its turns took, with waiting for a person. */
+  duration_ms: number;
+  /** Its last answer, cut when it is long. */
+  answer: string;
+}
 
 /**
  * What a program that runs beside the agent, such as a local MCP server, may use besides what the
@@ -2273,6 +2345,48 @@ export interface SessionListResult {
 export interface SessionRef {
   /** Session ID. */
   session_id: SessionId;
+}
+
+/** `session/replay` parameters (TEL-7). What is left out stays as it was recorded. */
+export interface SessionReplayParams {
+  /** The recorded session. It is only read. */
+  session_id: SessionId;
+  /** Budgets of the whole replay. There is always one for tokens and one for cost. */
+  budgets?: Budgets;
+  /** Build the system prompt from the instructions, skills and memory of now, not from the record. */
+  current_prompt?: boolean;
+  /** More deny rules. */
+  deny?: RuleSpec[];
+  /** Make the session and its copy of the project, but send it nothing. */
+  hold?: boolean;
+  /** Text to add at the end of the system prompt. */
+  instructions?: string | null;
+  /** Another mode. `auto` needs the change_mode scope; `dangerous` is refused. */
+  mode?: Mode | null;
+  /** Another model. */
+  model?: string | null;
+  /** Only say what it would do and may cost. Starts nothing. */
+  preview?: boolean;
+  /** Another first request. */
+  request?: string | null;
+  /** Where tool results come from. */
+  tools?: ReplayTools;
+}
+
+/** `session/replay` result. The replay goes on in the background and ends with `replay.finished`. */
+export interface SessionReplayResult {
+  /** The new session; for a preview, the recorded one. */
+  session: SessionInfo;
+  /** Turns it will send. */
+  turns: number;
+  /** The recorded run. */
+  recorded: RunFigures;
+  /** The limits. A model call that has begun when one is reached still counts, so the last one can go over. */
+  budgets: Budgets;
+  /** Files that could not be put back: the replay starts with what is there now. */
+  left_out?: LeftOut[];
+  /** Files put back in the copy to how they were before the recorded session changed them. */
+  put_back?: string[];
 }
 
 /** `session/resume` parameters. */
@@ -2663,6 +2777,7 @@ export const EVENT_TYPES = [
   "copy.applied",
   "copy.discarded",
   "budget.exceeded",
+  "replay.finished",
   "task.updated",
   "message.received",
   "subagent.started",
@@ -2742,6 +2857,7 @@ export interface Methods {
   "session/fork": { params: SessionForkParams & IdempotencyKey; result: SessionInfo };
   "session/get": { params: SessionRef; result: SessionInfo };
   "session/list": { params: SessionListParams; result: SessionListResult };
+  "session/replay": { params: SessionReplayParams & IdempotencyKey; result: SessionReplayResult };
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
@@ -2825,6 +2941,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/fork": "send_turns",
   "session/get": "read_events",
   "session/list": "read_events",
+  "session/replay": "send_turns",
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
   "session/set_model": "send_turns",

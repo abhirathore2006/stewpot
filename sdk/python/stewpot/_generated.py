@@ -1615,6 +1615,15 @@ class EventBudgetExceeded(EventBase):
     value: float
 
 
+class EventReplayFinished(EventBase):
+    """A replay is over (TEL-7). It is in the log of the new session."""
+
+    type: Literal["replay.finished"]
+
+    #: How the two runs differ.
+    report: ReplayReport
+
+
 class EventTaskUpdated(EventBase):
     """A task changed state."""
 
@@ -1752,6 +1761,7 @@ Event = Union[
     "EventCopyApplied",
     "EventCopyDiscarded",
     "EventBudgetExceeded",
+    "EventReplayFinished",
     "EventTaskUpdated",
     "EventMessageReceived",
     "EventSubagentStarted",
@@ -2384,6 +2394,7 @@ class OutsideSource(TypedDict):
 ParentKind = Literal[
     "fork",  # Forked from an earlier event.
     "subagent",  # Started as a subagent.
+    "replay",  # Runs the parent again with changes (TEL-7).
 ]
 
 
@@ -2523,6 +2534,67 @@ class QuestionRespondParams(_QuestionRespondParamsOptional):
 
     #: What the user chose.
     action: QuestionAction
+
+
+class _ReplayDifferenceOptional(TypedDict, total=False):
+    #: The recorded call, cut when it is long. Without one, the recorded run had ended.
+    recorded: Optional[str]
+
+    #: The call of this run.
+    replayed: Optional[str]
+
+
+class ReplayDifference(_ReplayDifferenceOptional):
+    """Where two runs part."""
+
+    #: Which call, from 1.
+    call: int
+
+
+class _ReplayReportOptional(TypedDict, total=False):
+    #: Where the calls of the two runs part for the first time.
+    first_difference: Optional[ReplayDifference]
+
+    #: Calls that were not made, because the record has no answer to them. Tool names, once per call.
+    not_in_record: List[str]
+
+
+class ReplayReport(_ReplayReportOptional):
+    """How a replay differs from its record."""
+
+    #: The recorded session.
+    of: SessionId
+
+    #: `finished`, or why it stopped before the end: `budget`, `interrupted`, `error`, `rejected`, `paused` or `stuck`.
+    reason: str
+
+    #: Recorded turns that were not sent.
+    turns_left: int
+
+    #: The recorded run.
+    recorded: RunFigures
+
+    #: This run.
+    replayed: RunFigures
+
+    #: Calls both runs made, with the same input.
+    same_calls: int
+
+    #: Calls answered from the record.
+    from_record: int
+
+    #: Calls that ran in the copy.
+    ran: int
+
+    #: Calls a person would have had to decide, and which were refused.
+    needed_person: int
+
+
+# Where a replay gets the results of tool calls from (TEL-7).
+ReplayTools = Literal[
+    "copy",  # Reading, searching, editing and commands run again, in an own copy of the project and without
+    "record",  # Nothing runs: every call is answered from the record.
+]
 
 
 class _RequestOptional(TypedDict, total=False):
@@ -2704,6 +2776,37 @@ RuleSpec = Union[
     "RuleSpecHost",
     "RuleSpecMcp",
 ]
+
+
+class RunFigures(TypedDict):
+    """What a run took and came to."""
+
+    #: Model it ended with.
+    model: str
+
+    #: Turns.
+    turns: int
+
+    #: Answers of the model.
+    steps: int
+
+    #: Tool calls.
+    calls: int
+
+    #: Calls that were refused.
+    refused: int
+
+    #: Calls that failed.
+    failed: int
+
+    #: Tokens, and cost when the price is known.
+    usage: Usage
+
+    #: Time its turns took, with waiting for a person.
+    duration_ms: int
+
+    #: Its last answer, cut when it is long.
+    answer: str
 
 
 class SandboxGrant(TypedDict, total=False):
@@ -3060,6 +3163,69 @@ class SessionRef(TypedDict):
 
     #: Session ID.
     session_id: SessionId
+
+
+class _SessionReplayParamsOptional(TypedDict, total=False):
+    #: Budgets of the whole replay. There is always one for tokens and one for cost.
+    budgets: Budgets
+
+    #: Build the system prompt from the instructions, skills and memory of now, not from the record.
+    current_prompt: bool
+
+    #: More deny rules.
+    deny: List[RuleSpec]
+
+    #: Make the session and its copy of the project, but send it nothing.
+    hold: bool
+
+    #: Text to add at the end of the system prompt.
+    instructions: Optional[str]
+
+    #: Another mode. `auto` needs the change_mode scope; `dangerous` is refused.
+    mode: Optional[Mode]
+
+    #: Another model.
+    model: Optional[str]
+
+    #: Only say what it would do and may cost. Starts nothing.
+    preview: bool
+
+    #: Another first request.
+    request: Optional[str]
+
+    #: Where tool results come from.
+    tools: ReplayTools
+
+
+class SessionReplayParams(_SessionReplayParamsOptional):
+    """`session/replay` parameters (TEL-7). What is left out stays as it was recorded."""
+
+    #: The recorded session. It is only read.
+    session_id: SessionId
+
+
+class _SessionReplayResultOptional(TypedDict, total=False):
+    #: Files that could not be put back: the replay starts with what is there now.
+    left_out: List[LeftOut]
+
+    #: Files put back in the copy to how they were before the recorded session changed them.
+    put_back: List[str]
+
+
+class SessionReplayResult(_SessionReplayResultOptional):
+    """`session/replay` result. The replay goes on in the background and ends with `replay.finished`."""
+
+    #: The new session; for a preview, the recorded one.
+    session: SessionInfo
+
+    #: Turns it will send.
+    turns: int
+
+    #: The recorded run.
+    recorded: RunFigures
+
+    #: The limits. A model call that has begun when one is reached still counts, so the last one can go over.
+    budgets: Budgets
 
 
 class SessionResumeParams(TypedDict, total=False):
@@ -3561,6 +3727,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "copy.applied",
     "copy.discarded",
     "budget.exceeded",
+    "replay.finished",
     "task.updated",
     "message.received",
     "subagent.started",
@@ -3606,6 +3773,7 @@ EventType = Literal[
     "copy.applied",
     "copy.discarded",
     "budget.exceeded",
+    "replay.finished",
     "task.updated",
     "message.received",
     "subagent.started",
@@ -3686,6 +3854,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/fork": MethodSpec("SessionForkParams", "SessionInfo", "send_turns"),
     "session/get": MethodSpec("SessionRef", "SessionInfo", "read_events"),
     "session/list": MethodSpec("SessionListParams", "SessionListResult", "read_events"),
+    "session/replay": MethodSpec("SessionReplayParams", "SessionReplayResult", "send_turns"),
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
@@ -4015,6 +4184,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/list"], params: Optional[SessionListParams] = None
     ) -> SessionListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/replay"], params: SessionReplayParams
+    ) -> SessionReplayResult: ...
 
     @overload
     async def request(

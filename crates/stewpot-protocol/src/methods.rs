@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::content::Usage;
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
@@ -80,7 +81,7 @@ macro_rules! methods {
 /// Methods that take an `idempotency_key` next to their parameters: the same call under the same
 /// key happens once (PROTO-12). `turn/send` and `session/create` have it among their parameters.
 pub const KEYED: &[&str] = &[
-    "session/fork", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
+    "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
     "copy/apply", "copy/discard", "untrusted/forget",
@@ -526,6 +527,141 @@ pub enum RewindAction {
     Replace,
     /// Was not there, and goes away.
     Remove,
+}
+
+// ------------------------------------------------------------------ replay
+
+/// Where a replay gets the results of tool calls from (TEL-7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayTools {
+    /// Reading, searching, editing and commands run again, in an own copy of the project and without
+    /// network. Everything else is answered from the record. Needs a sandbox.
+    #[default]
+    Copy,
+    /// Nothing runs: every call is answered from the record.
+    Record,
+}
+
+/// `session/replay` parameters (TEL-7). What is left out stays as it was recorded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionReplayParams {
+    /// The recorded session. It is only read.
+    pub session_id: SessionId,
+    /// Another model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Another mode. `auto` needs the change_mode scope; `dangerous` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Text to add at the end of the system prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Build the system prompt from the instructions, skills and memory of now, not from the record.
+    #[serde(default)]
+    pub current_prompt: bool,
+    /// Another first request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// More deny rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<RuleSpec>,
+    /// Where tool results come from.
+    #[serde(default)]
+    pub tools: ReplayTools,
+    /// Budgets of the whole replay. There is always one for tokens and one for cost.
+    #[serde(default)]
+    pub budgets: Budgets,
+    /// Only say what it would do and may cost. Starts nothing.
+    #[serde(default)]
+    pub preview: bool,
+    /// Make the session and its copy of the project, but send it nothing.
+    #[serde(default)]
+    pub hold: bool,
+}
+
+/// `session/replay` result. The replay goes on in the background and ends with `replay.finished`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionReplayResult {
+    /// The new session; for a preview, the recorded one.
+    pub session: SessionInfo,
+    /// Turns it will send.
+    pub turns: u32,
+    /// The recorded run.
+    pub recorded: RunFigures,
+    /// The limits. A model call that has begun when one is reached still counts, so the last one can go over.
+    pub budgets: Budgets,
+    /// Files put back in the copy to how they were before the recorded session changed them.
+    #[serde(default)]
+    pub put_back: Vec<String>,
+    /// Files that could not be put back: the replay starts with what is there now.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What a run took and came to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunFigures {
+    /// Model it ended with.
+    pub model: String,
+    /// Turns.
+    pub turns: u32,
+    /// Answers of the model.
+    pub steps: u32,
+    /// Tool calls.
+    pub calls: u32,
+    /// Calls that were refused.
+    pub refused: u32,
+    /// Calls that failed.
+    pub failed: u32,
+    /// Tokens, and cost when the price is known.
+    pub usage: Usage,
+    /// Time its turns took, with waiting for a person.
+    pub duration_ms: u64,
+    /// Its last answer, cut when it is long.
+    pub answer: String,
+}
+
+/// How a replay differs from its record.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplayReport {
+    /// The recorded session.
+    pub of: SessionId,
+    /// `finished`, or why it stopped before the end: `budget`, `interrupted`, `error`, `rejected`, `paused` or `stuck`.
+    pub reason: String,
+    /// Recorded turns that were not sent.
+    pub turns_left: u32,
+    /// The recorded run.
+    pub recorded: RunFigures,
+    /// This run.
+    pub replayed: RunFigures,
+    /// Calls both runs made, with the same input.
+    pub same_calls: u32,
+    /// Where the calls of the two runs part for the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_difference: Option<ReplayDifference>,
+    /// Calls answered from the record.
+    pub from_record: u32,
+    /// Calls that ran in the copy.
+    pub ran: u32,
+    /// Calls that were not made, because the record has no answer to them. Tool names, once per call.
+    #[serde(default)]
+    pub not_in_record: Vec<String>,
+    /// Calls a person would have had to decide, and which were refused.
+    pub needed_person: u32,
+}
+
+/// Where two runs part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplayDifference {
+    /// Which call, from 1.
+    pub call: u32,
+    /// The recorded call, cut when it is long. Without one, the recorded run had ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<String>,
+    /// The call of this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<String>,
 }
 
 // ------------------------------------------------------------------ copies
@@ -1920,6 +2056,7 @@ methods! {
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
+    SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;

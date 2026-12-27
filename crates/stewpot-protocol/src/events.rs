@@ -612,6 +612,13 @@ pub enum EventKind {
         value: f64,
     },
 
+    /// A replay is over (TEL-7). It is in the log of the new session.
+    #[serde(rename = "replay.finished")]
+    ReplayFinished {
+        /// How the two runs differ.
+        report: crate::methods::ReplayReport,
+    },
+
     // ---- Background ----
     /// A task changed state.
     #[serde(rename = "task.updated")]
@@ -721,6 +728,7 @@ impl EventKind {
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
             EventKind::BudgetExceeded { .. } => "budget.exceeded",
+            EventKind::ReplayFinished { .. } => "replay.finished",
             EventKind::TaskUpdated { .. } => "task.updated",
             EventKind::MessageReceived { .. } => "message.received",
             EventKind::SubagentStarted { .. } => "subagent.started",
@@ -792,6 +800,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "copy.applied",
     "copy.discarded",
     "budget.exceeded",
+    "replay.finished",
     "task.updated",
     "message.received",
     "subagent.started",

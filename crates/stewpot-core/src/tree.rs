@@ -169,7 +169,8 @@ mod imp {
             for _ in 0..3 {
                 // Without NONBLOCK a pipe put in its place would block for ever.
                 let fd = fs::openat(&dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
-                settle(meta(&fs::fstat(&fd)?).sig.2);
+                let first = meta(&fs::fstat(&fd)?);
+                settle(first.sig.2);
                 let before = meta(&fs::fstat(&fd)?);
                 if before.kind != Kind::File || before.size > max {
                     return Ok(None);
@@ -177,7 +178,8 @@ mod imp {
                 let mut f = std::fs::File::from(fd);
                 let mut bytes = Vec::with_capacity(before.size as usize);
                 (&mut f).take(max + 1).read_to_end(&mut bytes)?;
-                if meta(&fs::fstat(&f)?) == before && bytes.len() as u64 == before.size {
+                // Changed during the wait: that change has not settled.
+                if first == before && meta(&fs::fstat(&f)?) == before && bytes.len() as u64 == before.size {
                     return Ok(Some((bytes, before)));
                 }
             }
@@ -242,7 +244,7 @@ mod imp {
                 settle(first.sig.2);
                 let before = meta(&fs::fstat(&f)?);
                 let hash = hash_of(&mut f)?;
-                if meta(&fs::fstat(&f)?) == before {
+                if first == before && meta(&fs::fstat(&f)?) == before {
                     return Ok(Some((hash, before)));
                 }
             }

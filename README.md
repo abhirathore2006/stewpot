@@ -31,6 +31,8 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
+| `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
+| `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
 | `stewpot untrusted list\|forget` | Files that sessions changed after reading text from outside, and which of them you have looked at. See [docs/outside-text.md](docs/outside-text.md). |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
@@ -493,6 +495,8 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/rewind.md` | Going back to a checkpoint, what is covered, and several sessions in one folder |
 | `docs/outside-text.md` | What changes once an agent has read a web page, an issue or other text from outside |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
+| `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
+| `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |
 | `docs/install.md` | Installing, starting with the system, updating, removing |
 | `docs/publishing.md` | What a release consists of, and the steps that only the owner can take |

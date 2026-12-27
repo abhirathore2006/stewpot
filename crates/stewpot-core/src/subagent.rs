@@ -161,6 +161,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
         last_seq: 0,
         // Without an own one, it works where its parent does.
         copy: place.clone().or(pmeta.copy),
+        replay: None,
         untrusted: vec![],
     };
     let failed = |e: String| format!("Could not start the subagent: {e}");
