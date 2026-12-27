@@ -1576,10 +1576,26 @@ async fn client_hooks_have_limits() {
         assert_eq!(h.engine.handle(&other, method, p.clone()).await.unwrap_err().kind(), ErrorCode::NotFound, "{method}");
         assert_eq!(h.engine.handle(&less, method, p).await.unwrap_err().kind(), ErrorCode::Forbidden, "{method}");
     }
+    let r = json!({"session_id": id, "request_id": "x", "decision": "reject", "input": {}});
+    assert_eq!(h.call("hook/result", r).await.unwrap_err().kind(), ErrorCode::InvalidParams);
     for i in 0..32 {
         h.call("hook/register", p(json!({"name": format!("h{i}")}))).await.unwrap();
     }
     assert_eq!(h.call("hook/register", p(json!({}))).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    // On disk at once: a service that dies now must not come back without them.
+    let mut dirs = vec![h._dir.path().join("data")];
+    let mut kept = false;
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).unwrap().flatten().map(|f| f.path()) {
+            if f.is_dir() {
+                dirs.push(f);
+            } else {
+                // The log says "client hook h31 registered", which does not count.
+                kept |= std::fs::read(&f).is_ok_and(|b| String::from_utf8_lossy(&b).contains("\"h31\""));
+            }
+        }
+    }
+    assert!(kept);
     // One that is there is changed, not added.
     h.call("hook/register", p(json!({"name": "h0", "timeout_ms": 5}))).await.unwrap();
 }

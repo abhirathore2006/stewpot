@@ -104,10 +104,17 @@ async fn a_hook_without_its_program_refuses_the_call_and_another_takes_its_place
     let s = session(&pot, &client).await;
     assert_eq!(s.add_hook(ClientHook::new("guard")).await.unwrap_err().code(), Some(ErrorCode::InvalidParams));
     let guard = |a: HookAnswer| ClientHook::new("guard").timeout(Duration::from_millis(500)).before(move |_| std::future::ready(a.clone()));
-    s.add_hook(guard(HookAnswer::Reject("the first".into()))).await.unwrap();
+    let first = Arc::new(Mutex::new(0));
+    let n = first.clone();
+    let old = ClientHook::new("guard").before(move |_| {
+        *n.lock().unwrap() += 1;
+        std::future::ready(HookAnswer::Reject("the first".into()))
+    });
+    s.add_hook(old).await.unwrap();
     s.add_hook(guard(HookAnswer::Reject("the second".into()))).await.unwrap();
     let outs = ended(&s.run("go", None).await.unwrap().events);
     assert!(outs[0].0 == ToolOutcome::Rejected && outs[0].1.contains("the second"), "{outs:?}");
+    assert_eq!(*first.lock().unwrap(), 0);
     // Another program has the session now, and does not know of the hook.
     s.close().await.unwrap();
     let again = client.sessions().resume(SessionResumeParams { session_id: Some(s.id().clone()), ..Default::default() }).await.unwrap();
