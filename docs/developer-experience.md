@@ -1,7 +1,8 @@
 # Developer experience: what to build next
 
 What developers ask of coding agents, and where Stewpot stands. Read on 27 December 2026 from the most wanted open issues of
-other agents' repositories, a study of 203 developers, the Stack Overflow survey of 2026 and threads on Hacker News. Numbers are
+other agents' repositories, a study of 203 developers, the Stack Overflow survey of 2026 and threads on Hacker News, and from the docs of
+[Orca](https://orca.dev), a workbench for several agents. Numbers are
 votes (👍) on that day. Votes show what users of one tool want, not what all developers do. Reddit could not be read, and posts
 on X only as search results.
 
@@ -9,16 +10,20 @@ on X only as search results.
 
 | | What | Why | Stewpot today |
 | --- | --- | --- | --- |
-| 1 | A change can be reviewed before it is approved: a real diff, open, on every screen | [239 votes](https://github.com/anthropics/claude-code/issues/33932) and [247](https://github.com/openai/codex/issues/2998) | In the terminal. In the web app only for copies; others are JSON |
+| 1 | A change can be reviewed before it is approved: a real diff, open, on every screen | [239 votes](https://github.com/anthropics/claude-code/issues/33932) and [247](https://github.com/openai/codex/issues/2998) | Built, in the terminal and in the web app |
 | 2 | The project's own checks (tests, types, lint) run before an agent says it is done, and the answer shows what ran | In the survey 48 % trust AI when they can easily validate the answers | [Built](checks.md). The terminal, the web app and SDKs show what ran. Schedules and editors run none yet |
 | 3 | Language servers: errors after an edit, definitions, uses | [519 votes](https://github.com/openai/codex/issues/8745), the most wanted in Codex | None |
-| 4 | Review of all changes of a session: by file, comments on lines that go back to the agent, then commit or open a pull request | The two issues above; [commits by line, 168](https://github.com/zed-industries/zed/issues/45295) | Files can be picked from a copy. No comments, commit or pull request |
-| 5 | Pictures and PDFs in a request, by paste or drop | [199 votes](https://github.com/openai/codex/issues/1797) for PDFs | Models can take pictures, but no screen lets you add one |
-| 6 | What was used: by day, project, agent and model, with what fills the context | [698](https://github.com/anthropics/claude-code/issues/16157) and [477 votes](https://github.com/anthropics/claude-code/issues/38335) about limits that ran out for no visible reason | Per session and agent. No overview |
-| 7 | Commands in the terminal for all that the program can do: change the model, go back, copies, use | [236 votes](https://github.com/openai/codex/issues/11626) for going back in the terminal | `/mode`, `/model`, `/sessions`, `/status`, `/tasks`, `/team`, `/output`; the rest are commands of their own |
-| 8 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | Instructions from the project's top folder; folders can be set one by one |
-| 9 | A side question that does not become part of the work | Wished for on X | None |
-| 10 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | None |
+| 4 | A command that prepares a new copy, such as installing packages, before the agent starts | Without them the checks of a copy fail for the wrong reason. [Orca has it](https://orca.dev/docs/model/orca-yaml) | A copy leaves out `node_modules` and `target`, and the agent is told to install them |
+| 5 | Review of all changes of a session: by file, comments on lines that go back to the agent as one message, then commit or open a pull request, and give failing checks of it back to an agent | The two issues above; [comments sent together](https://orca.dev/docs/review/annotate-ai-diff), as single ones make an agent swing back and forth; [commits by line, 168](https://github.com/zed-industries/zed/issues/45295) | Files can be picked from a copy. No comments, commit or pull request |
+| 6 | Established names: notifications, untrusted content, tasks, subagent, lead agent | Words that people know from other tools need no explaining | Notices, outside text, board, helper, leader |
+| 7 | Subagents one can open, follow, ask and go on with; a lead agent answers their questions | [Orca's orchestration](https://orca.dev/docs/cli/orchestration) | They are not in the list of sessions, end after one answer, and their questions go to the user |
+| 8 | Several attempts at one task, by different models or agents, side by side with their changes and checks | [Orca's recipe](https://orca.dev/docs/recipes/parallel-agents), done by hand there | Each can have a copy. No comparison |
+| 9 | Pictures and PDFs in a request, by paste or drop | [199 votes](https://github.com/openai/codex/issues/1797) for PDFs | Models can take pictures, but no screen lets you add one |
+| 10 | What was used: by day, project, agent and model, with what fills the context | [698](https://github.com/anthropics/claude-code/issues/16157) and [477 votes](https://github.com/anthropics/claude-code/issues/38335) about limits that ran out for no visible reason | Per session and agent. No overview. Requests, results and failures are on separate screens; they belong in one list |
+| 11 | Commands in the terminal for all that the program can do: change the model, go back, copies, use | [236 votes](https://github.com/openai/codex/issues/11626) for going back in the terminal | `/mode`, `/model`, `/sessions`, `/status`, `/tasks`, `/team`, `/output`; the rest are commands of their own |
+| 12 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | Instructions from the project's top folder; folders can be set one by one |
+| 13 | A side question that does not become part of the work | Wished for on X | None |
+| 14 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | None |
 
 ## What Stewpot has to keep
 
