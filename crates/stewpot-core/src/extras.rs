@@ -264,7 +264,7 @@ pub(crate) fn no_service() -> RpcError {
 
 /// Create or update a schedule.
 pub fn schedule_put(rt: &Arc<Runtime>, c: &ClientCtx, spec: ScheduleSpec, create: bool) -> Result<ScheduleInfo, RpcError> {
-    crate::schedule::put(rt, c, spec, create)
+    crate::schedule::put(rt, c, spec, vec![], create)
 }
 
 /// List schedules.

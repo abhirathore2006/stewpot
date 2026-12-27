@@ -544,7 +544,7 @@ pub struct LoadedConfig {
     pub limit_caps: LimitsToml,
     /// Instruction texts with their origin label.
     pub instructions: Vec<(String, String)>,
-    /// The files those came from.
+    /// The files those came from, and those with a project's configuration.
     pub instruction_files: Vec<PathBuf>,
     /// Subagents.
     pub agents: BTreeMap<String, AgentDef>,
@@ -682,7 +682,9 @@ impl Loader<'_> {
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;
             out.review_all = rest.review_all;
-            out.after_untrusted_floor = rest.after_untrusted_floor;
+            // What the user made stricter is a limit like the others.
+            let users = Some(rest.after_untrusted).filter(|v| *v > AfterUntrusted::default());
+            out.after_untrusted_floor = rest.after_untrusted_floor.max(users.unwrap_or(AfterUntrusted::Off));
             out.after_untrusted = rest.after_untrusted.max(out.after_untrusted);
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
@@ -748,6 +750,10 @@ impl Loader<'_> {
         };
         out.items.push(item("config", &path.display().to_string(), origin, None));
         let weak = matches!(layer, policy::Layer::Project | policy::Layer::Imported);
+        if weak {
+            // It describes subagents to the model, and says what they are told.
+            out.instruction_files.push(crate::paths::normalize(path));
+        }
         if let Some(m) = cfg.model {
             if !weak {
                 out.model = Some(m);
@@ -953,6 +959,8 @@ mod tests {
             // An adapter reads only the limits of the user, never what loosens.
             (None, Some("ask"), None, None, &limits[..], Ask),
             (None, Some("off"), None, None, &limits[..], Review),
+            (None, Some("ask"), None, Some(Review), &limits[..], Ask),
+            (None, None, None, Some(Off), &limits[..], Off),
             (Some("ask"), None, None, Some(Off), &limits[..], Ask),
             (Some("ask"), None, None, Some(Off), &[], Ask),
         ] {

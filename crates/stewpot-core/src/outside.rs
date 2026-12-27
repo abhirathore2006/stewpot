@@ -161,10 +161,14 @@ pub(crate) fn at_start(s: &Session) {
     for m in s.cfg.memory.iter().filter(|m| in_memory(&m.origin)) {
         s.mark(OutsideKind::Memory, &format!("{}/{}", m.scope, m.id));
     }
-    if !s.cfg.instruction_files.is_empty() {
+    if !s.cfg.instruction_files.is_empty() || !s.cfg.skills.is_empty() {
         let files = Files::load(&*s.store);
         for f in s.cfg.instruction_files.iter().filter(|f| files.cover(f)) {
             s.mark(OutsideKind::File, &f.display().to_string());
+        }
+        // The prompt has the names and descriptions of skills. Those of others are said to be so there.
+        for k in s.cfg.skills.iter().filter(|k| !k.user_only && files.cover(&k.file)) {
+            s.mark(OutsideKind::File, &k.file.display().to_string());
         }
     }
 }
@@ -425,18 +429,20 @@ pub(crate) fn watch(spec: &ToolSpec, p: &SandboxProfile) -> Option<Reached> {
     (runs(spec) && (p.credentials.is_some() || matches!(p.network, NetworkAccess::Hosts(_)))).then(Reached::default)
 }
 
-/// Before a call runs: it may be about to read a file that holds outside text.
-pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) {
-    // One mark is enough, and the usual case is that there are no such files.
+/// The outside text that a call would bring into a session without any: a file on the list that it
+/// reads, or that is named to a program or to somebody else's tool. This changes nothing, so it can
+/// be asked before the call is decided, and also about a call that is never made.
+pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) -> Option<OutsideSource> {
     if s.has_outside() {
-        return;
+        return None;
     }
+    let source = |name: &str| Some(OutsideSource { kind: OutsideKind::File, name: name.into() });
     let files = Files::load(&*s.store);
     if files.lost {
-        return s.mark(OutsideKind::File, "unknown, because the list of such files cannot be read");
+        return source("unknown, because the list of such files cannot be read");
     }
     if files.all.is_empty() {
-        return;
+        return None;
     }
     let of = roots(s);
     // In a copy, also under the name the file has in the project.
@@ -446,14 +452,19 @@ pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, inpu
         files.holds(&p) || rel.is_some_and(|r| of[1..].iter().any(|o| files.holds(&format!("{o}{r}"))))
     };
     let mut hit = action.reads.iter().find(|p| held(p)).cloned();
-    if hit.is_none() && runs(spec) {
+    if hit.is_none() && (runs(spec) || spec.kind != ToolKind::Builtin) {
         let mut text = String::new();
         strings(input, &mut text);
         let words: Vec<Vec<String>> = action.commands().cloned().collect();
         hit = named(s, &files, &words, &text);
     }
-    if let Some(p) = hit {
-        s.mark(OutsideKind::File, &p);
+    hit.and_then(|p| source(&p))
+}
+
+/// Before a call runs: what it takes with it is in the context from here on.
+pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) {
+    if let Some(t) = taken(s, spec, action, input) {
+        s.mark(t.kind, &t.name);
     }
 }
 
@@ -526,6 +537,9 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
         ToolKind::Client => return Some("it runs in the connected program, where no sandbox holds it".into()),
         _ => {}
     }
+    if spec.kind == ToolKind::Builtin && spec.name == crate::schedule::TOOL {
+        return Some("its runs start later by themselves, when nobody may be there".into());
+    }
     if runs(spec) {
         // A command tool's own word that it only reads does not count, for what runs is not looked at.
         if reads && spec.kind == ToolKind::Builtin {
@@ -555,12 +569,16 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
     action.writes.iter().find(|w| !gone(w) && !inside.iter().any(|r| under(w, r))).map(|w| format!("it writes outside the project, to {w}"))
 }
 
-/// What the policy is told about a call.
-pub(crate) fn care(s: &Session, risk: Option<&str>) -> Option<policy::Care> {
+/// What the policy is told about a call. `taken` is what the call itself would bring in.
+pub(crate) fn care(s: &Session, risk: Option<&str>, taken: Option<&OutsideSource>) -> Option<policy::Care> {
     let level = s.cfg.after_untrusted;
+    let risk = risk.filter(|_| level != AfterUntrusted::Off)?;
     let marks = lock(&s.live).untrusted.clone();
-    let risk = risk.filter(|_| level != AfterUntrusted::Off && !marks.is_empty())?;
-    let reason = format!("{risk}, and this session has read text from outside that may be behind it: {}", say(&marks));
+    let reason = match taken {
+        _ if !marks.is_empty() => format!("{risk}, and this session has read text from outside that may be behind it: {}", say(&marks)),
+        Some(t) => format!("{risk}, and it takes text from outside with it: {t}"),
+        None => return None,
+    };
     Some(policy::Care { reason, always_ask: level == AfterUntrusted::Ask })
 }
 
@@ -575,6 +593,12 @@ pub(crate) fn approved_as(care: bool, signature: &str) -> String {
     if care { format!("{APPROVED}{signature}") } else { signature.to_string() }
 }
 
+/// The outside text of a session in words, if there is any.
+pub(crate) fn described(s: &Session) -> Option<String> {
+    let marks = lock(&s.live).untrusted.clone();
+    (!marks.is_empty()).then(|| say(&marks))
+}
+
 /// The first sources in words, and how many more there are.
 fn say(all: &[OutsideSource]) -> String {
     let first: Vec<String> = all.iter().take(3).map(|s| s.to_string()).collect();
@@ -582,10 +606,11 @@ fn say(all: &[OutsideSource]) -> String {
     first.join("; ") + &if more > 0 { format!("; and {more} more") } else { String::new() }
 }
 
-/// The kinds of outside text, for the reviewer. It gets no names, which outsiders can choose (POL-12).
-pub(crate) fn kinds(s: &Session) -> Vec<String> {
+/// The kinds of outside text behind a call, for the reviewer. It gets no names, which outsiders can
+/// choose (POL-12).
+pub(crate) fn kinds(s: &Session, taken: Option<&OutsideSource>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for m in &lock(&s.live).untrusted {
+    for m in lock(&s.live).untrusted.iter().chain(taken) {
         let k = serde_json::to_value(m.kind).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         if !out.contains(&k) {
             out.push(k);

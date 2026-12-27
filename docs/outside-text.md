@@ -19,7 +19,13 @@ When a risky call then needs you, the question says why:
 > it can send data out through the MCP server github, and this session has read text from outside that may be behind it: a
 > command (docs.example)
 
-`stewpot explain` gives the same reason. In the log each source is one `context.untrusted` event, written before the text
+The call that brings the text in counts too, before it runs. When a script was written by an agent that had read outside text,
+`python script.py` with network asks you and names the script. If you say no, nothing was read, and the session stays as it was.
+
+An answer covers what was known when you were asked. When outside text comes in while a question waits, because another agent
+wrote the script meanwhile or a message arrived, Stewpot asks again and says so.
+
+`stewpot explain` gives the same reason, and changes nothing. In the log each source is one `context.untrusted` event, written before the text
 itself, and `session/get` lists the sources under `untrusted`.
 
 ## The setting
@@ -81,9 +87,10 @@ give it a rule with `after_untrusted = true`.
 | Every result of an MCP server, also of one you trust | The names and descriptions of its tools |
 | A command that reached a host. With open network (`"*"`) or without a sandbox nobody can tell, so every command counts that is not known to stay on this computer | Commands without network |
 | Results of tools that the connected program runs, and of plugin tools that may use the network | Results of Stewpot's own tools, and of hooks |
-| Events that arrive by [webhook](webhooks.md) | Timers and schedules, whose words are yours |
+| Events that arrive by [webhook](webhooks.md) | What you told Stewpot to do with them |
+| Runs of a [schedule](notices.md) that an agent proposed after it had read outside text | Schedules you made yourself, and those of an agent that had read none |
 | Messages that a program sends without being a session, and everything said by a caller over A2A | What you type, and tasks you put on the list |
-| Skills of plugins, of MCP servers and imported ones | Skills in your own folders |
+| Skills of plugins and imported ones | Skills in your own folders |
 | Whatever a session wrote that had read outside text: see below | The same from a session that had not |
 
 A project you cloned does not count either, although other people wrote it. Nearly every session would be marked from its first
@@ -96,8 +103,13 @@ The words can travel, so the mark does too:
 - **Subagents** start with the marks of their parent, and hand theirs back with their answer.
 - **Messages, the task list, artifacts and past sessions:** whoever reads something from a marked session is marked.
 - **Files:** what a marked session changes in a project goes on a list. A session that opens such a file, runs a command that
-  names it, or sees it in a search is marked. `AGENTS.md` is a file like any other here. Work in an
+  names it, gives it to a tool of an MCP server or of the connected program, or sees it in a search is marked. So is a new
+  session whose prompt is made from one: `AGENTS.md`, `.stewpot/config.toml` or a skill of the project. Work in an
   [own copy](copies.md) keeps this when you bring it back.
+- **Schedules:** a schedule that a marked session proposes keeps the mark. The question says so before you approve it, and
+  `stewpot schedules` and the web app show it. Each run is marked before it reads its instructions, and is at least as strict as
+  the session was: `ask` stays `ask`, and `off` does not carry over. Nothing takes the mark off the schedule, also when you
+  change its words, pause it or restart Stewpot. To be rid of it, remove the schedule and make it yourself.
 - **Memory:** an entry saved by a marked session marks every session that gets it.
 
 For a session nothing ends it. It holds after a restart, after a long session was summarised, and in a fork that contains the
@@ -128,8 +140,8 @@ Everything else goes on as before: reading, editing the project, and running tes
 
 - **It does not find attacks.** It makes the step that does harm visible. With `review`, auto mode rests on a model's judgement,
   and in dangerous mode nothing changes.
-- **Files are found by name.** A script that opens a file on the list without naming it, and does not show its path, does not
-  mark the session. For changes by commands, the list needs [checkpoints](rewind.md): it lacks files when those are off, and
+- **Files are found by name.** A command that opens a file on the list without naming it, and does not show its path, does not
+  mark the session. That goes for a script that opens another, and for `make` or `npm test`, which read their own files. For changes by commands, the list needs [checkpoints](rewind.md): it lacks files when those are off, and
   files that they do not cover, such as those in `.git`.
 - **Work in the project can do harm later.** An agent can write a bad line into a test or a build script without network. It runs
   when you run it. Look at changes before you use them.

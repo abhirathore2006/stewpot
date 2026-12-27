@@ -160,6 +160,8 @@ pub struct OpenApproval {
     pub capabilities: stewpot_protocol::CapabilityDecl,
     /// What it could do with outside text, if anything (SEC-5).
     pub risk: Option<String>,
+    /// It is for the user, and no other agent may allow it.
+    pub only_person: bool,
 }
 
 /// An answer to an approval request.

@@ -527,9 +527,12 @@ fn decide(rt: &Runtime, leader: &Session, request_id: &str, approve: bool, reaso
     if approve {
         let (action, effect, caps) = {
             let open = lock(&s.approvals);
-            let OpenApproval { action, effect, capabilities, risk, .. } = open.get(request_id).ok_or_else(gone)?;
+            let OpenApproval { action, effect, capabilities, risk, only_person, .. } = open.get(request_id).ok_or_else(gone)?;
             if crate::outside::barred(leader, &s, risk.as_deref()) {
                 return Err("You or that agent have read text from outside, and this call could do harm with it, so only the user can approve it.".into());
+            }
+            if *only_person {
+                return Err("This request is for the user, so only the user can approve it.".into());
             }
             (action.clone(), *effect, crate::tool::policy_capabilities(capabilities, &leader.env))
         };

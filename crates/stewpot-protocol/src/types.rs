@@ -141,6 +141,8 @@ pub enum OutsideKind {
     File,
     /// Another session that had read outside text.
     Session,
+    /// A schedule that was set up by a session that had read outside text.
+    Schedule,
 }
 
 /// One source of outside text in a session's context.
@@ -167,6 +169,7 @@ impl std::fmt::Display for OutsideSource {
             OutsideKind::Memory => write!(f, "memory {n}, saved after outside text was read"),
             OutsideKind::File => write!(f, "the file {n}, changed after outside text was read"),
             OutsideKind::Session => write!(f, "session {n}, which had read some"),
+            OutsideKind::Schedule => write!(f, "the schedule {n}, set up after outside text was read"),
         }
     }
 }

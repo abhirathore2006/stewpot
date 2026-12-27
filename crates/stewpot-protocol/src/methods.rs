@@ -12,7 +12,7 @@ use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskI
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
 use crate::tools::ToolSpec;
-use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, SessionId, SessionInfo};
+use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, OutsideSource, SessionId, SessionInfo};
 
 /// A protocol method.
 pub trait Method {
@@ -1129,6 +1129,10 @@ pub struct ScheduleSpec {
     /// In auto mode, send every call to the reviewer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_all: bool,
+    /// How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+    /// `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_untrusted: Option<AfterUntrusted>,
 }
 
 fn utc() -> String {
@@ -1160,6 +1164,10 @@ pub struct ScheduleInfo {
     pub history: Vec<ScheduleRun>,
     /// Who created it.
     pub created_by: String,
+    /// The outside text that the session which proposed it had read, and that may be behind its
+    /// words. Its runs count as having read outside text from the start. An update keeps this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untrusted: Vec<OutsideSource>,
 }
 
 /// One run of a schedule.

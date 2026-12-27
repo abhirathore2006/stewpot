@@ -872,9 +872,11 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let risk = crate::outside::risk(rt, &s, &spec, &action, effect);
-    let care = crate::outside::care(&s, risk.as_deref());
+    let taken = risk.as_ref().and_then(|_| crate::outside::taken(&s, &spec, &action, &p.input));
+    let care = crate::outside::care(&s, risk.as_deref(), taken.as_ref());
     let pol = lock(&s.live).policy.clone().with_care(care);
-    let d = stewpot_policy::decide(&pol, &caps, &action, &[]);
+    let asks = crate::schedule::verdict(&s, &spec, &p.input);
+    let d = stewpot_policy::decide(&pol, &caps, &action, asks.as_slice());
     let (decision, source, rule, reason) = describe(&d, pol.mode().into_protocol());
     Ok(PolicyExplainResult { decision, source, rule, reason, effect })
 }

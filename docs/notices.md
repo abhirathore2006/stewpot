@@ -136,6 +136,7 @@ A schedule keeps the mode, tools and rules it was made with, and every run start
 | `--tools core.read,core.edit` | `tools` | Runs have no other tools |
 | `--allow RULE` | `allow` | Runs do this without asking. It answers approvals in advance, so it needs `answer_approvals` |
 | `--deny RULE` | `deny` | Runs never do this |
+| `--after-untrusted` | `after_untrusted` | How strict runs are after [text from outside](outside-text.md): `review` or `ask`. `off` and `review` need `change_mode`. A change can only make it stricter |
 | | `review_all` | In auto mode, the reviewer sees every call |
 
 A rule is `tool:NAME`, `command:PROGRAM ARG…`, `read:PATH`, `write:PATH`, `path:PATH` or `host:NAME`. Whoever changes or resumes a
@@ -145,4 +146,5 @@ that goes on in a session that exists already uses that session's rules; it is r
 An agent proposes a schedule with `core.schedule`. No mode, rule, hook, reviewer or leading agent can approve it, only you or a
 client with `answer_approvals`, each time. The question shows the times, the instructions, the mode and what the runs may do
 without asking. The schedule gets the tools, rules and model of the session, in manual mode unless the agent asks for another one
-that is no looser. The session's budgets are not carried over. Subagents cannot propose one.
+that is no looser. The session's budgets are not carried over. Subagents cannot propose one. When the session had read
+[text from outside](outside-text.md), the question says so, and every run counts as having read it too.

@@ -2343,6 +2343,7 @@ OutsideKind = Literal[
     "memory",  # Memory saved by a session that had read outside text.
     "file",  # A file changed by a session that had read outside text.
     "session",  # Another session that had read outside text.
+    "schedule",  # A schedule that was set up by a session that had read outside text.
 ]
 
 
@@ -2683,6 +2684,10 @@ class _ScheduleInfoOptional(TypedDict, total=False):
     #: Since when it is paused. Then it runs only when asked to with `schedule/run`.
     paused_at: Optional[str]
 
+    #: The outside text that the session which proposed it had read, and that may be behind its
+    #: words. Its runs count as having read outside text from the start. An update keeps this.
+    untrusted: List[OutsideSource]
+
 
 class ScheduleInfo(_ScheduleInfoOptional):
     """A schedule and its state (SCH-9)."""
@@ -2722,6 +2727,10 @@ class ScheduleRun(TypedDict):
 
 
 class _ScheduleSpecOptional(TypedDict, total=False):
+    #: How strict runs are after outside text (SEC-5); what the user set when absent. Anything but
+    #: `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
+    after_untrusted: Optional[AfterUntrusted]
+
     #: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals
     #: in advance. What the administrator and the user deny when a run starts still wins.
     allow: List[RuleSpec]
