@@ -791,7 +791,7 @@ fn text_from_outside_makes_a_run_stricter() {
     let shell = |c: String| json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": c}}]});
     let f = Fixture::new(json!({"steps": [
         shell(format!("curl -sS http://localhost:{port}/ > got.md")),
-        shell("sh -c 'echo x > second'".into()),
+        shell("echo x > second".into()),
         {"text": "done"}
     ]}));
     std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
