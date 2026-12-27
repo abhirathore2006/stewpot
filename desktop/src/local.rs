@@ -263,11 +263,15 @@ mod tests {
 
     #[test]
     fn a_free_port_is_chosen() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let taken = l.local_addr().unwrap().port();
-        assert_ne!(port(Some(&format!("http://127.0.0.1:{taken}"))), taken);
-        drop(l);
-        assert_eq!(port(Some(&format!("http://127.0.0.1:{taken}"))), taken);
+        // Another program may take a port right after it is given back, but not every time.
+        let kept = (0..10).any(|_| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let taken = l.local_addr().unwrap().port();
+            assert_ne!(port(Some(&format!("http://127.0.0.1:{taken}"))), taken);
+            drop(l);
+            port(Some(&format!("http://127.0.0.1:{taken}"))) == taken
+        });
+        assert!(kept, "a free port was never chosen");
         assert_ne!(port(Some("https://pot.example.com:8443")), 8443);
     }
 
