@@ -1362,6 +1362,17 @@ async fn it_leads_agents_with_other_models_in_their_own_copies() {
     assert!(!given.contains("core.history") && denied.matches("core.history").count() > 0, "{given}");
 }
 
+/// It is not told what ends in the background, so it gets an ID at once and waits for that.
+#[tokio::test]
+async fn a_subagent_in_the_background_reports_when_it_is_waited_for() {
+    let model = vec![call("c1", "core.shell", json!({"command": "sleep 1"})), Message::assistant_text("Written.")];
+    let p = place(Setting { model, toml: DEV.into(), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"tool_to_the_end": ["agent", {"agent": "dev", "task": "Write it.", "background": true}]}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(said(&end).contains("<late after waiting: Subagent dev ") && said(&end).contains("Written."), "{end}");
+}
+
 #[tokio::test]
 async fn it_may_be_silent_while_a_call_runs() {
     let model = vec![call("c1", "core.shell", json!({"command": "sleep 3"})), Message::assistant_text("Slept.")];

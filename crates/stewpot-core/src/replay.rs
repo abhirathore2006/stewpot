@@ -254,10 +254,7 @@ impl Replay {
             p.push_str(e);
         }
         if let Some(c) = copy {
-            let notice = crate::copies::notice(c);
-            if !p.contains(notice.trim()) {
-                p.push_str(&notice);
-            }
+            p = crate::copies::without_notice(&p) + &crate::copies::notice(c);
         }
         p
     }

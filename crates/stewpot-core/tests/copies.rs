@@ -507,6 +507,12 @@ async fn subagents_in_own_copies() {
     assert!(out[3].contains("changed no files"), "{}", out[3]);
     let all = h.copies().await;
     assert_eq!(all.len(), 2, "a copy without changes goes by itself");
+    // Each is told its own folder, and which one is the original.
+    for c in &all {
+        let log = h.call("events/read", json!({"session_id": c.session_id})).await.unwrap();
+        let told = log["events"][0]["system_prompt"].as_str().unwrap();
+        assert!(told.contains(&format!("copy of a project: the folder {},", c.path)) && told.contains(&format!("The project itself is at {}:", h.ws.display())), "{told}");
+    }
 
     let look = |a: &str, c: &str| copy(json!({"action": a, "copy": c}));
     let out = h.turn(&s, &[&copy(json!({"action": "list"})), &look("diff", "COPY1"), &look("take", "COPY1"), &look("take", "COPY2"), &look("discard", "COPY2")]).await;

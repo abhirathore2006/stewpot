@@ -185,9 +185,16 @@ impl Bridge {
         }
     }
 
-    async fn call(&self, name: &str, input: Value, taken_back: &CancellationToken) -> Result<String, String> {
+    async fn call(&self, name: &str, mut input: Value, taken_back: &CancellationToken) -> Result<String, String> {
         // Nobody would see or answer what it does between turns.
         let Some(Running { host, over, open }) = self.with.running() else { return Err("no turn is running".into()) };
+        // What ends in the background is told between the steps of a model, and this agent has none that are
+        // seen. So it gets the ID at once, and the result when it waits for it.
+        let at_once = input["background"] == json!(true);
+        if at_once {
+            input["background"] = json!(false);
+        }
+        let patience = if at_once { Duration::ZERO } else { self.patience };
         let id = if name == WAIT {
             input["call"].as_str().unwrap_or_default().to_string()
         } else {
@@ -233,7 +240,7 @@ impl Bridge {
                 }
                 return Err("taken back".into());
             }
-            _ = tokio::time::sleep(self.patience) => {
+            _ = tokio::time::sleep(patience) => {
                 return Ok(format!("Not done yet. This is {id}: call the tool {WAIT} with {{\"call\": \"{id}\"}} for its result, as often as needed. If you end your turn before, it is stopped."));
             }
         };

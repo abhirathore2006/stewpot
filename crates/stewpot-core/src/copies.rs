@@ -269,16 +269,28 @@ pub(crate) fn protect(p: &mut SandboxProfile, rules: &[policy::Rule]) {
     }
 }
 
-/// What an agent in a copy is told.
+/// How the words about a copy begin, now and in earlier versions, and how they end.
+const NOTICE: [&str; 2] = ["\n\nYour workspace is your own copy of a project: ", "\n\nYour workspace is your own copy of the project "];
+const NOTICE_END: &str = "install or build again if you need them.";
+
+/// What an agent in a copy is told. Both folders by name: told only of the original, a model took that
+/// for its own.
 pub(crate) fn notice(place: &InCopy) -> String {
     format!(
-        "\n\nYour workspace is your own copy of the project {}, with its uncommitted changes. Work only in the copy: you can read \
-         the project itself, but not change it, and paths that name it mean the original. Nothing you do reaches the project \
-         until the user or the agent that started you brings your changes back. Only files are brought back, so commits you \
-         make stay in the copy. Folders that tools make, such as node_modules or target, are not in it; install or build again \
-         if you need them.",
+        "{}the folder {}, with the uncommitted changes there were. Work only in it. The project itself is at {}: you can read it, but \
+         not change it. Nothing you do reaches the project until the user or the agent that started you brings your changes \
+         back. Only files are brought back, so commits you make stay in the copy. Folders that tools make, such as \
+         node_modules or target, are not in it; {NOTICE_END}",
+        NOTICE[0],
+        place.path,
         place.of.first().map_or("", String::as_str)
     )
+}
+
+/// A system prompt without what [`notice`] said, for a second run in another copy.
+pub(crate) fn without_notice(prompt: &str) -> String {
+    let at = NOTICE.iter().find_map(|n| prompt.find(n)).and_then(|i| Some((i, i + prompt[i..].find(NOTICE_END)? + NOTICE_END.len())));
+    at.map_or(prompt.into(), |(from, to)| format!("{}{}", &prompt[..from], &prompt[to..]))
 }
 
 /// What rules say about single files.
@@ -1833,6 +1845,18 @@ mod tests {
 
     fn place(path: &str, of: &[&str]) -> InCopy {
         InCopy { id: "copy_x".into(), path: path.into(), of: of.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// A second run in another copy is told of that one only, also when the first was of an earlier version.
+    #[test]
+    fn the_words_about_a_copy_can_be_replaced() {
+        let one = notice(&place("/copies/1", &["/ws"]));
+        assert!(one.contains("the folder /copies/1,") && one.contains("is at /ws:"));
+        let earlier = format!("\n\nYour workspace is your own copy of the project /ws, with its uncommitted changes. {NOTICE_END}");
+        for n in [one, earlier] {
+            assert_eq!(without_notice(&format!("before{n}\n\nafter")), "before\n\nafter");
+        }
+        assert_eq!(without_notice("before"), "before");
     }
 
     /// Text of others in a copy that an earlier version made still counts.
