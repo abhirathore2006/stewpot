@@ -27,6 +27,9 @@ pub(crate) struct Meta {
     pub sig: (u64, i64, i64),
 }
 
+/// What is in a folder: a name, unless it is not text, and what it is.
+type Entry = (Option<String>, Meta);
+
 /// The names of a relative path, unless it could lead out.
 fn parts(rel: &str) -> io::Result<Vec<&str>> {
     let v: Vec<&str> = rel.split('/').collect();
@@ -133,12 +136,12 @@ mod imp {
         }
 
         /// The names in a folder; `None` for one that is not text. `""` is the root.
-        pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+        pub fn list(&self, rel: &str) -> io::Result<Vec<Entry>> {
             Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
         }
 
         /// The same; `None` for a folder that holds more than `most`.
-        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<Entry>>> {
             let dir = if rel.is_empty() { self.dir(&[])? } else { self.dir(&parts(rel)?)? };
             let mut out = vec![];
             for e in fs::Dir::read_from(&dir)? {
@@ -392,12 +395,12 @@ mod imp {
             Ok(p)
         }
 
-        pub fn list(&self, rel: &str) -> io::Result<Vec<(Option<String>, Meta)>> {
+        pub fn list(&self, rel: &str) -> io::Result<Vec<Entry>> {
             Ok(self.list_up_to(rel, usize::MAX)?.unwrap_or_default())
         }
 
         /// The same; `None` for a folder that holds more than `most`.
-        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<(Option<String>, Meta)>>> {
+        pub fn list_up_to(&self, rel: &str, most: usize) -> io::Result<Option<Vec<Entry>>> {
             let dir = if rel.is_empty() { self.path.clone() } else { self.at(rel)? };
             let mut out = vec![];
             for e in std::fs::read_dir(dir)? {
