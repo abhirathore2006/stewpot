@@ -57,7 +57,7 @@ impl Home {
             std::fs::write(h.path("bin").join(name), FAKE).unwrap();
             std::fs::set_permissions(h.path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::copy(env!("CARGO_BIN_EXE_stewpot"), h.path("bin/stewpot")).unwrap();
+        place(&h.path("bin/stewpot"));
         std::fs::write(h.path("script.json"), r#"{"steps": []}"#).unwrap();
         h
     }
@@ -100,6 +100,19 @@ impl Drop for Home {
     }
 }
 
+/// Put the program at `to`, and wait until it can be started. A program that another test starts during
+/// the copy holds the file open for a moment, and Linux starts no file that is open for writing.
+fn place(to: &std::path::Path) {
+    std::fs::copy(env!("CARGO_BIN_EXE_stewpot"), to).unwrap();
+    for _ in 0..500 {
+        match Command::new(to).arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(10)),
+            r => return assert!(r.unwrap().status.success()),
+        }
+    }
+    panic!("{} stays busy", to.display());
+}
+
 fn said(o: Output) -> (bool, String) {
     (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
@@ -124,7 +137,7 @@ fn install_status_update_restart_and_uninstall() {
     assert_eq!(std::fs::metadata(h.path(".stewpot/service.log")).unwrap().permissions().mode() & 0o777, 0o600);
 
     // Another build at the same place, as after an update.
-    std::fs::copy(env!("CARGO_BIN_EXE_stewpot"), h.path("bin/new")).unwrap();
+    place(&h.path("bin/new"));
     std::fs::rename(h.path("bin/new"), h.path("bin/stewpot")).unwrap();
     let (ok, out) = h.run(&["status"]);
     assert!(ok && out.contains("was updated") && out.contains("stewpot service restart"), "{out}");
