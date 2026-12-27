@@ -8,17 +8,38 @@
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#1d3b4a">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/code.css">
+<script src="/logic.js" defer></script>
+<script src="/base.js" defer></script>
+<script src="/link.js" defer></script>
 <script src="/code.js" defer></script>
+<script src="/tickets.js" defer></script>
+<script src="/log.js" defer></script>
+<script src="/dictation.js" defer></script>
+<script src="/composer.js" defer></script>
+<script src="/trace.js" defer></script>
+<script src="/panel.js" defer></script>
+<script src="/session.js" defer></script>
+<script src="/pages.js" defer></script>
+<script src="/agents.js" defer></script>
+<script src="/schedules.js" defer></script>
+<script src="/settings.js" defer></script>
+<script src="/notifications.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body class="app">
 <a class="skip" href="#screen">Skip to content</a>
-<nav id="nav" aria-label="Screens"></nav>
+<nav id="side" aria-label="Sessions and pages"></nav>
 <div id="offline" role="status" hidden>Connection lost. Reconnecting…</div>
 <main id="screen" tabindex="-1"></main>
+<aside id="panel" aria-label="Panel of the session" hidden></aside>
 <dialog id="ask"></dialog>
+<dialog id="palette" aria-label="Find everything"></dialog>
+<div id="menu" hidden></div>
 <div id="toast" role="status"></div>
 </body>
 </html>

@@ -318,15 +318,18 @@ const Code = (() => {
   }
 
   // ---------------------------------------------------------------- drawing
-  const wide = matchMedia('(min-width: 64rem)');
   const stored = () => { try { return localStorage.getItem('diff'); } catch { return null; } };
   let split = stored() === 'split';
   const views = new WeakMap(); // node -> draw it again
-  /** Two sides get more of the page than one. */
-  const room = () => document.documentElement.classList.toggle('two-sides', split && wide.matches);
-  const redrawAll = () => { room(); document.querySelectorAll('.lines').forEach((n) => views.get(n)?.()); };
-  room();
-  wide.addEventListener('change', redrawAll);
+  /** Two sides need this much room, in pixels. Each box looks for itself. */
+  const ROOM = 720;
+  const redrawAll = () => document.querySelectorAll('.lines').forEach((n) => views.get(n)?.());
+  const setSplit = (on) => {
+    split = on;
+    try { localStorage.setItem('diff', split ? 'split' : 'one'); } catch { /* for this page only */ }
+    redrawAll();
+    document.querySelectorAll('.both-sides').forEach((b) => b.setAttribute('aria-pressed', split));
+  };
 
   /** Fill in one line: its pieces, with the parts that changed marked, and nothing that cannot be seen left out. */
   function paint(cell, text, pieces, marks) {
@@ -384,21 +387,24 @@ const Code = (() => {
   const ending = (r) => (r.k === ' ' && r.t.endsWith('\r') ? r.t.slice(0, -1) : r.t);
 
   /** Draws rows into a box: the first ones at once, the others when somebody gets there. `talk` lets
-   *  people comment: `on(side, line)` when they press a number, `under(side, line)` for what is below a line. */
-  function lines(rows, { lang, kind, label, two, talk }) {
-    const box = make('div', `lines ${kind}`);
+   *  people comment: `on(side, line)` when they press a number, `under(side, line)` for what is below a line.
+   *  With `flow`, the box is as long as its lines, and that element is what scrolls. */
+  function lines(rows, { lang, kind, label, two, talk, flow }) {
+    const box = make('div', `lines ${kind}${flow ? ' flow' : ''}`);
     // Only what may need scrolling is a stop for the keyboard.
-    if (rows.length > 12) box.tabIndex = 0;
+    if (rows.length > 12 && !flow) box.tabIndex = 0;
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', label);
-    let watch = null, turn = 0;
+    let watch = null, turn = 0, apart = false;
+    const fits = () => !!two && split && box.clientWidth >= ROOM;
     const most = rows.reduce((n, r) => Math.max(n, r.a || 0, r.b || 0), 0);
     const total = rows.length;
 
     function begin() {
       watch?.disconnect();
       turn++;
-      const mine = turn, side = !!two && split && wide.matches;
+      const mine = turn, side = fits();
+      apart = side;
       box.replaceChildren();
       box.classList.toggle('two', side);
       box.classList.toggle('plain', !most);
@@ -473,11 +479,14 @@ const Code = (() => {
         if (mine !== turn || all || !seen.some((e) => e.isIntersecting)) return;
         // Asked again, since it may still be in sight.
         if (piece()) { watch.unobserve(foot); watch.observe(foot); }
-      }, { root: box, rootMargin: '800px' });
+      }, { root: flow || box, rootMargin: '800px' });
       watch.observe(foot);
     }
     begin();
-    if (two) views.set(box, begin);
+    if (two) {
+      views.set(box, begin);
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (fits() !== apart) begin(); }).observe(box);
+    }
     return box;
   }
 
@@ -504,7 +513,7 @@ const Code = (() => {
   const copyButton = (text) => button('Copy', () => copyText(text()), 'plain');
 
   /** Code, or any text: its language, a button that copies it, and the lines. `first` numbers them. */
-  function block(text, { lang, name, first, label } = {}) {
+  function block(text, { lang, name, first, label, flow } = {}) {
     const l = known(lang), all = String(text ?? '').split('\n');
     // The end of the last line begins no other one.
     if (all.length > 1 && all.at(-1) === '') all.pop();
@@ -513,7 +522,7 @@ const Code = (() => {
     const bar = make('div', 'bar');
     bar.append(put(make('span', 'wrap'), title), copyButton(() => String(text ?? '')));
     const node = make('div', 'code');
-    node.append(bar, lines(rows, { lang: l, kind: 'text', label: label || title || 'Code' }));
+    node.append(bar, lines(rows, { lang: l, kind: 'text', label: label || title || 'Code', flow }));
     return node;
   }
 
@@ -527,16 +536,13 @@ const Code = (() => {
     return n;
   }
 
-  /** One file that changed or would change. `text` is a unified diff, or `rows` are given. */
-  function diff({ path, text, rows = parse(text), copy, talk }) {
+  /** One file that changed or would change. `text` is a unified diff, or `rows` are given. With `flow`
+   *  there are only the lines: the name is on what they are in. */
+  function diff({ path, text, rows = parse(text), copy, talk, flow }) {
+    if (flow) return lines(rows, { lang: langOf(path), kind: 'diff', label: `Changes in ${clean(path)}`, two: true, talk, flow });
     const node = make('div', 'code change-of'), bar = make('div', 'bar');
     const changed = rows.some((r) => r.k === '+' || r.k === '-');
-    const both = button('Side by side', () => {
-      split = !split;
-      try { localStorage.setItem('diff', split ? 'split' : 'one'); } catch { /* for this page only */ }
-      redrawAll();
-      document.querySelectorAll('.both-sides').forEach((b) => b.setAttribute('aria-pressed', split));
-    }, 'plain both-sides', `side-${path}`);
+    const both = button('Side by side', () => setSplit(!split), 'plain both-sides', `side-${path}`);
     both.setAttribute('aria-pressed', split);
     // The whole path is in the line above it, or shows when somebody points at the name.
     const name = put(make('strong', 'wrap path'), String(path || 'File').split('/').pop());
@@ -594,12 +600,7 @@ const Code = (() => {
     body.append(says('Comparing with the file…'));
     node.append(body, sent(a.input, `d${a.request_id}`));
 
-    // In a session, the end of the page stays in sight when this takes more room.
-    const fill = (...nodes) => {
-      const follow = node.closest('.session') && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
-      body.replaceChildren(...nodes);
-      if (follow) window.scrollTo(0, document.documentElement.scrollHeight);
-    };
+    const fill = (...nodes) => body.replaceChildren(...nodes);
 
     async function look(again) {
       const late = new Promise((_, no) => setTimeout(() => no(new Error('there was no answer in time')), 15000));
@@ -674,5 +675,5 @@ const Code = (() => {
     if (was.length) requestAnimationFrame(() => was.forEach(([n, y]) => { n.scrollTop = y; }));
   }
 
-  return { block, diff, approval, step, sent, langOf, keepPlace, inside: { scan, parse, compare, wordMarks, between, oddIn, editOf, exact } };
+  return { block, diff, approval, step, sent, langOf, keepPlace, counts, parse, copyText, setSplit, get split() { return split; }, inside: { scan, parse, compare, wordMarks, between, oddIn, editOf, exact } };
 })();
