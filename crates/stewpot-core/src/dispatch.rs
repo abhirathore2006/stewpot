@@ -1171,8 +1171,11 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     let taken = risk.as_ref().and_then(|_| crate::outside::taken(&s, &spec, &action, &p.input));
     let care = crate::outside::care(&s, risk.as_deref(), taken.as_ref());
     let pol = lock(&s.live).policy.clone().with_care(care);
-    let asks = crate::schedule::verdict(&s, &spec, &p.input);
-    let d = stewpot_policy::decide(&pol, &caps, &action, asks.as_slice());
+    let mut asks: Vec<_> = crate::schedule::verdict(&s, &spec, &p.input).into_iter().collect();
+    if let Some(why) = plan.person.filter(|_| pol.mode() != stewpot_policy::Mode::Dangerous) {
+        asks.push(stewpot_policy::HookVerdict { name: spec.name.clone(), outcome: stewpot_policy::HookOutcome::Ask(why) });
+    }
+    let d = stewpot_policy::decide(&pol, &caps, &action, &asks);
     let (decision, source, rule, reason) = describe(&d, pol.mode().into_protocol());
     Ok(PolicyExplainResult { decision, source, rule, reason, effect })
 }

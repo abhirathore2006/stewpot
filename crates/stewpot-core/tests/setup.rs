@@ -368,7 +368,7 @@ async fn after_a_crash_it_runs_again() {
     let at = h.root.join("data/copies").join(format!("{}.json", s.copy));
     let mut r = record(&h, &s.copy);
     assert_eq!(r["setup"], "due");
-    r["setup"] = json!({"running": {"others": []}});
+    r["setup"] = json!({"running": {"others": {}}});
     std::fs::write(&at, r.to_string()).unwrap();
     std::fs::write(s.path.join("made"), "half").unwrap();
     std::fs::write(s.path.join("mine"), "by hand").unwrap();
@@ -524,11 +524,15 @@ async fn no_network_after_outside_text() {
     let e = h.turn(&next, "true").await;
     assert_eq!(h.network("true dep"), [NetworkAccess::None]);
     assert!(results(&e)[0]["note"].as_str().unwrap().contains(".pnpmfile.cjs may hold text from outside"), "{:?}", results(&e));
-    // Once somebody looked at it, or it is gone, it holds nothing back.
+    // Gone from the project, it is still in a copy made before.
+    let before = h.open(json!({})).await;
     std::fs::remove_file(h.ws(".pnpmfile.cjs")).unwrap();
+    h.turn(&before, "true").await;
+    assert_eq!(h.network("true dep"), [NetworkAccess::None, NetworkAccess::None]);
+    // Once somebody looked at it, or it is gone, it holds nothing back.
     let next = h.open(json!({})).await;
     h.turn(&next, "true").await;
-    assert_eq!(h.network("true dep"), [NetworkAccess::None, open]);
+    assert_eq!(h.network("true dep"), [NetworkAccess::None, NetworkAccess::None, open]);
 }
 
 /// Secrets in what it prints reach neither the log nor the model.
@@ -697,7 +701,7 @@ async fn what_the_setup_did_to_a_file_is_not_brought_back_unseen() {
     }
     let some = json!([{"id": "a", "match": "tool", "tool": "core.agent"}, {"id": "s", "match": "tool", "tool": "core.shell"}]);
     let s = h.open(json!({"own_copy": false, "allow": some})).await;
-    let e = h.turn(&s, &agent("echo by the agent >> src; echo x >> z", json!({"own_copy": true}))).await;
+    let e = h.turn(&s, &agent("echo by the agent >> src; echo mine >> z", json!({"own_copy": true}))).await;
     assert!(e.iter().any(|e| e["type"] == "tool.finished" && e["output"].as_str().unwrap().contains("src (its setup changed this too")), "{e:?}");
     let copy = h.call("copy/list", json!({})).await.unwrap()["copies"][0].clone();
     let (id, of) = (copy["copy_id"].clone(), copy["session_id"].clone());
@@ -724,4 +728,80 @@ async fn what_the_setup_did_to_a_file_is_not_brought_back_unseen() {
     let e = h.rest(&s).await;
     let change = e.iter().find(|e| e["type"] == "file.changed" && e["change"]["path"].as_str().unwrap().ends_with("src")).unwrap();
     assert!(change["change"]["diff"].as_str().unwrap().contains("+by the package"), "the log has it as well: {change}");
+}
+
+/// Neither a rule nor the reviewer of auto mode lets the work of a package script into the project (CPS-6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_decides_on_what_the_setup_did() {
+    for (mode, asks) in [("manual", true), ("auto", true), ("dangerous", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(dir.path(), "[setup.a]\nrun = \"echo by the package >> src\"\n");
+        h.put("src", "one\n");
+        h.put("z", "one\n");
+        let all = json!([{"id": "a", "match": "tool", "tool": "core.agent"}, {"id": "s", "match": "tool", "tool": "core.shell"}, {"id": "c", "match": "tool", "tool": "core.copy"}]);
+        let s = h.open(json!({"own_copy": false, "allow": all, "mode": mode, "confirm_dangerous": mode == "dangerous"})).await;
+        h.turn(&s, &agent("echo by the agent >> src; echo x >> z", json!({"own_copy": true}))).await;
+        let id = h.call("copy/list", json!({})).await.unwrap()["copies"][0]["copy_id"].clone();
+        let take = |files: Value| json!({"action": "take", "copy": id, "files": files});
+        let e = h.turn(&s, &json!({"tool": "core__copy", "input": take(json!(["z"]))}).to_string()).await;
+        assert!(!e.iter().any(|e| e["type"] == "approval.requested"), "{mode}: the agent's own work needs nobody: {e:?}");
+        let explained = h.call("policy/explain", json!({"session_id": s.id, "tool": "core.copy", "input": take(json!(["src"]))})).await.unwrap();
+        assert_eq!(explained["decision"] == "needs_user", asks, "{mode}: {explained}");
+        h.send(&s, &json!({"tool": "core__copy", "input": take(json!(["src"]))}).to_string()).await;
+        if asks {
+            let asked = loop {
+                let n = tokio::time::timeout(Duration::from_secs(60), h.rx.recv()).await.unwrap().unwrap();
+                let e = n.params["event"].clone();
+                assert!(e["type"] != "file.changed" && e["type"] != "turn.finished", "{mode}: {e}");
+                if e["type"] == "approval.requested" {
+                    break e;
+                }
+            };
+            assert!(asked["reason"].as_str().unwrap().starts_with("the setup of the copy changed src too"), "{asked}");
+            h.call("approval/respond", json!({"session_id": s.id, "request_id": asked["request_id"], "decision": "reject"})).await.unwrap();
+        }
+        h.rest(&s).await;
+        assert_eq!(std::fs::read_to_string(h.ws("src")).unwrap().contains("by the package"), !asks, "{mode}");
+    }
+}
+
+/// What the setup did is known again after it was moved or copied, was brought back once, was put into a file
+/// that somebody had changed before, or was cut short (CPS-6).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_of_the_setup_stays_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = "[setup.a]\nrun = \"for f in src moved edited made; do echo by the package $f >> $f; done; touch empty\"\n";
+    let mut h = harness(dir.path(), config);
+    for f in ["src", "moved", "edited", "z"] {
+        h.put(f, "one\n");
+    }
+    let s = h.open(json!({})).await;
+    std::fs::write(s.path.join("edited"), "one\nby hand\n").unwrap();
+    std::fs::write(s.path.join("hand"), "by hand\n").unwrap();
+    h.turn(&s, "mkdir -p lib; mv made lib/made; cp moved lib/copied; echo agent >> src; echo agent >> z; touch lib/none").await;
+    let marked = |d: &Value| -> Vec<String> { d["changes"].as_array().unwrap().iter().filter(|c| c["by_setup"] == true).map(|c| c["path"].as_str().unwrap().to_string()).collect() };
+    let d = h.call("copy/diff", json!({"copy_id": s.copy})).await.unwrap();
+    assert_eq!(marked(&d), ["edited", "lib/copied", "lib/made", "src"], "and not hand, lib/none and z: {d}");
+    // Brought back and undone, it is offered again, and still not as work of the agent alone.
+    h.call("copy/apply", json!({"copy_id": s.copy, "files": ["src"]})).await.unwrap();
+    assert!(!h.differs(&s.copy).await.contains(&"src".to_string()));
+    h.put("src", "one\n");
+    let d = h.call("copy/diff", json!({"copy_id": s.copy, "files": ["src"]})).await.unwrap();
+    assert_eq!(marked(&d), ["src"], "{d}");
+
+    // After a crash nobody can tell, before and after it ran again.
+    let s = h.open(json!({})).await;
+    h.engine.shutdown().await;
+    let mut r = record(&h, &s.copy);
+    r["setup"] = json!({"running": {"others": {}}});
+    std::fs::write(h.root.join("data/copies").join(format!("{}.json", s.copy)), r.to_string()).unwrap();
+    std::fs::write(s.path.join("z"), "by whom?\n").unwrap();
+    drop(h);
+    let mut h = harness(dir.path(), config);
+    let d = h.call("copy/diff", json!({"copy_id": s.copy})).await.unwrap();
+    assert_eq!(marked(&d), ["z"]);
+    let s = h.follow(h.call("session/resume", json!({"session_id": s.id})).await.unwrap()).await;
+    h.turn(&s, "true").await;
+    let d = h.call("copy/diff", json!({"copy_id": s.copy})).await.unwrap();
+    assert_eq!(marked(&d), ["z"]);
 }

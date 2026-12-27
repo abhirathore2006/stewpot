@@ -410,8 +410,12 @@ pub(crate) fn held_here(s: &Session) -> Option<String> {
     if roots.iter().any(|r| files.holds(r)) {
         return Some("a file of the project".into());
     }
-    // One that is gone does no harm.
-    let mut here = files.all.iter().filter(|(k, p)| roots.iter().any(|r| under(k, r)) && Path::new(p).symlink_metadata().is_ok());
+    // One that is gone does no harm, but it can be gone in the project and still be in the copy.
+    let there = |p: &str| Path::new(p).symlink_metadata().is_ok();
+    // As they are written, for a disk where that matters.
+    let folders: Vec<PathBuf> = std::iter::once(s.env.workspace.clone()).chain(lock(&s.meta).copy.iter().flat_map(|c| c.of.iter().map(PathBuf::from))).collect();
+    let in_any = |k: &str, p: &str| roots.iter().filter(|r| under(k, r)).any(|r| there(p) || p.get(r.len() + 1..).is_some_and(|rel| folders.iter().any(|f| f.join(rel).symlink_metadata().is_ok())));
+    let mut here = files.all.iter().filter(|(k, p)| in_any(k, p));
     here.find_map(|(k, p)| roots.iter().find(|r| under(k, r)).map(|r| p.get(r.len() + 1..).unwrap_or(p)).map(stewpot_protocol::file_shown))
 }
 

@@ -103,9 +103,9 @@ pub(crate) enum Setup {
     /// They run before the first turn in it.
     Due,
     /// They run, or were cut short with Stewpot itself. What is new is theirs, but for this, which was
-    /// there before they began.
+    /// there before they began, and what it was then.
     Running {
-        others: BTreeSet<String>,
+        others: BTreeMap<String, State>,
         /// Parts that nobody looked into.
         #[serde(default)]
         hidden: BTreeSet<String>,
@@ -115,6 +115,34 @@ pub(crate) enum Setup {
     /// Nothing is left to run. Also said of copies that are older than this.
     #[default]
     Over,
+}
+
+/// What the setup did in a copy. It stays when a file is brought back or changed again, so that a
+/// person is asked each time (CPS-6).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct BySetup {
+    #[serde(default)]
+    paths: BTreeSet<String>,
+    /// Hashes of what it left, to know a file again that was moved or copied.
+    #[serde(default)]
+    texts: BTreeSet<String>,
+    /// It was cut short, so any file may be its work.
+    #[serde(default)]
+    any: bool,
+}
+
+impl BySetup {
+    fn has(&self, path: &str, mine: &State) -> bool {
+        self.any || self.paths.contains(path) || matches!(mine, State::File { hash, .. } if self.texts.contains(hash))
+    }
+
+    fn add(&mut self, path: &str, is: &State) {
+        self.paths.insert(path.into());
+        // Empty files are all the same.
+        if let State::File { hash, size: 1.., .. } = is {
+            self.texts.insert(hash.clone());
+        }
+    }
 }
 
 type Files = BTreeMap<String, Known>;
@@ -145,6 +173,8 @@ struct Record {
     commits: BTreeSet<String>,
     #[serde(default)]
     setup: Setup,
+    #[serde(default)]
+    by_setup: BySetup,
     /// What of the setup did not work, for every agent that comes to work here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     broken: Vec<SetupResult>,
@@ -710,6 +740,7 @@ impl Copies {
         out.unseen = skipped.iter().filter(|(p, why)| !r.skipped.contains_key(*p) && (*why != BY_TOOLS || had_files(&base, p))).map(|(p, _)| p.clone()).collect();
         out.hidden = !out.unseen.is_empty();
         let paths: BTreeSet<&String> = base.keys().chain(out.now.keys()).collect();
+        let cut_short = matches!(r.setup, Setup::Running { .. });
         for p in paths {
             let was = base.get(p).map_or(State::Absent, |k| k.state.clone());
             let mine = out.now.get(p).map_or(State::Absent, |k| k.state.clone());
@@ -734,7 +765,7 @@ impl Copies {
             } else {
                 None
             };
-            let by_setup = base.get(p).is_some_and(|k| k.source.is_some());
+            let by_setup = cut_short || r.by_setup.has(p, &mine);
             out.items.push(Item { path: p.clone(), mine, theirs, conflict, by_setup });
         }
         out.commits = !git::commits(&mine).is_subset(&r.commits);
@@ -748,7 +779,7 @@ impl Copies {
         let mut out = self.compared(r, rules)?;
         if let Setup::Running { others, hidden, commits } = &r.setup {
             if self.hold_setup(&r.place.id)?.is_none() {
-                out.items.retain(|i| others.contains(&i.path));
+                out.items.retain(|i| others.contains_key(&i.path));
                 (out.hidden, out.commits) = (!hidden.is_empty(), !commits.is_empty());
             }
         }
@@ -769,7 +800,9 @@ impl Copies {
         // After a crash nobody can tell what it left from what somebody did since. So all of it counts as
         // work: to show too much is better than to lose some.
         let now = self.compared(&r, rules)?;
-        let others = now.items.into_iter().map(|i| i.path).chain(now.same.into_iter().map(|s| s.0)).collect();
+        let same = now.same.into_iter().map(|(p, k)| (p, k.map_or(State::Absent, |k| k.state)));
+        let others = now.items.into_iter().map(|i| (i.path, i.mine)).chain(same).collect();
+        r.by_setup.any |= matches!(r.setup, Setup::Running { .. });
         let commits = git::commits(&Root::open(Path::new(&r.place.path))?).difference(&r.commits).cloned().collect();
         r.setup = Setup::Running { others, hidden: now.unseen, commits };
         self.save(&r)?;
@@ -789,8 +822,16 @@ impl Copies {
             _ => Default::default(),
         };
         let mut changed = vec![];
-        let paths: BTreeSet<String> = base.keys().chain(now.keys()).filter(|p| !others.contains(*p)).cloned().collect();
+        let paths: BTreeSet<String> = base.keys().chain(now.keys()).cloned().collect();
         for p in paths {
+            // Still work of somebody else, but now with something of the setup in it.
+            if let Some(was) = others.get(&p) {
+                let is = now.get(&p).map_or(State::Absent, |k| k.state.clone());
+                if is != *was {
+                    r.by_setup.add(&p, &is);
+                }
+                continue;
+            }
             let was = base.get(&p).map_or(State::Absent, |k| k.state.clone());
             let is = now.remove(&p);
             if is.as_ref().map_or(State::Absent, |k| k.state.clone()) == was || is.is_none() && !covered(&p, &skipped) {
@@ -801,6 +842,7 @@ impl Copies {
                 changed.push(p.clone());
             }
             let is = is.unwrap_or(Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None });
+            r.by_setup.add(&p, &is.state);
             base.insert(p, Known { source, ..is });
         }
         // A folder of the project that looks like one of a tool now can still get work of the agent.
@@ -1041,6 +1083,7 @@ fn record_of(m: &SessionMeta, place: &InCopy) -> Record {
         skipped: Skipped::new(),
         commits: BTreeSet::new(),
         setup: Setup::Due,
+        by_setup: BySetup::default(),
         broken: vec![],
         outside: vec![],
         done: BTreeSet::new(),
@@ -1380,7 +1423,8 @@ impl Unprepared {
             let then = if o.again { Setup::Due } else { Setup::Over };
             c.end_setup(self.r.clone(), &self.rules, then.clone()).inspect_err(|_| {
                 // Its files show as changes then, but it does not run over the agent's work.
-                let _ = c.save(&Record { setup: then, ..self.r.clone() });
+                let by_setup = BySetup { any: true, ..self.r.by_setup.clone() };
+                let _ = c.save(&Record { setup: then, by_setup, ..self.r.clone() });
             })
         })
         .await?
@@ -1645,7 +1689,16 @@ impl Tool for CopyTool {
                 let items = wanted(input).pick(compared(&rt, &r).map_err(bad)?.items, r.source()).map_err(bad)?;
                 let (keep, take): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.conflict.is_some());
                 let left = if keep.is_empty() { String::new() } else { format!(" {}", names("Left as they are", &keep)) };
+                // The work of a script in some package, which nobody has looked at (CPS-6).
+                let by_setup: Vec<&str> = take.iter().filter(|i| i.by_setup).map(|i| i.path.as_str()).collect();
+                let person = (!by_setup.is_empty()).then(|| {
+                    let some: Vec<String> = by_setup.iter().take(5).map(|p| stewpot_protocol::file_shown(p).to_string()).collect();
+                    let more = if by_setup.len() > 5 { format!(" and {} more", by_setup.len() - 5) } else { String::new() };
+                    let did = if r.by_setup.any || matches!(r.setup, Setup::Running { .. }) { "was cut short and may have changed" } else { "changed" };
+                    format!("the setup of the copy {did} {}{more} too, and only you can let that into the project. To see it: stewpot copies diff {}", some.join(", "), r.place.id)
+                });
                 Ok(CallPlan {
+                    person,
                     summary: format!("bring back changes from {}. {}{left}", r.place.id, names("Files", &take)),
                     writes: take.iter().map(|i| env.workspace.join(&i.path)).collect(),
                     effect: Some(Effect::Mutating),

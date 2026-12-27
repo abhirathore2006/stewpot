@@ -106,7 +106,10 @@ After a crash of Stewpot nobody can tell the two apart, so everything that is di
 
 **If the agent then edits such a file, the whole file comes back**, with what the setup did to it, which can be the work of a script in some package. So
 the line about the setup names the files of the project that it changed. `stewpot copies diff` and the web app compare with the file in the project, so they show both parts, and say so at the
-file. So does the list that `stewpot copies apply` shows before it asks, and the question when an agent wants to take it.
+file. So does the list that `stewpot copies apply` shows before it asks, and the question when an agent wants to take it. That question goes to you
+also in auto mode and when a rule allows the call; only `dangerous` mode asks nobody. The agent can still take the other files.
+The mark stays when such a file is moved, copied or brought back once. A file that was moved and then edited is not recognised. After a setup that was cut
+short by a crash, you are asked about every file of that copy.
 
 **What holds it**
 

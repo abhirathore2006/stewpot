@@ -602,7 +602,7 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-3 |They MUST run in the sandbox, with deny rules, masking and limits, and write only in the copy and where the user or the administrator said. The network MUST be closed unless one of them named hosts, and closed after text from outside unless they said otherwise beforehand. |
 |CPS-4 |They MUST be over before the agent starts. How each ended MUST be an event with name, command, outcome, time and output, and MUST be shown. A failure MUST reach the agent as data, and whoever started it. |
 |CPS-5 |They MUST run once in each copy, also when several sessions start in it at the same time. Interrupted ones MUST end with all they started, and run again before the next turn. |
-|CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. When a file comes back that they changed too, that MUST be shown before. |
+|CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. When a file comes back that they changed too, that MUST be shown before, and when an agent brings it back a person MUST decide unless the mode is dangerous. |
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 

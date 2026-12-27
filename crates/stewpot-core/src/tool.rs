@@ -71,6 +71,8 @@ pub struct CallPlan {
     pub summary: String,
     /// MCP server and tool, for MCP calls.
     pub mcp: Option<(String, String)>,
+    /// Why a person has to answer for this call: no rule, reviewer or lead agent does. Dangerous mode asks nobody.
+    pub person: Option<String>,
 }
 
 /// A tool error.
