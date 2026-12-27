@@ -270,6 +270,14 @@ impl Engine {
         }
     }
 
+    /// Change one setting in the user's own file (CFG-11). It is no method of the protocol, so that
+    /// nothing that speaks it can get here: not an agent, a tool, a program with a token or an editor.
+    /// The only caller is the web app's address, for a browser in which a person has just typed a code
+    /// from this computer. Blocks while it writes.
+    pub fn change_setting(&self, client: &ClientCtx, change: &crate::settings::Change) -> Result<(), crate::settings::Refused> {
+        crate::settings::change(&self.inner, client, change)
+    }
+
     /// The client with the sessions of the agent it is bound to: the agent's own, and those of the
     /// subagents below it. Every request goes through here.
     pub fn bound<'a>(&self, client: &'a ClientCtx) -> std::borrow::Cow<'a, ClientCtx> {

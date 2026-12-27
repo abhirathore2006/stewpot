@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
-use stewpot_auth::{TokenIssuer, LOGIN_CODE_TTL};
+use stewpot_auth::{TokenIssuer, LOGIN_CODE_TTL, SETTINGS_TTL};
 
 use crate::{setup, Common};
 
@@ -14,6 +14,9 @@ pub enum WebCmd {
         #[arg(long)]
         open: bool,
     },
+    /// Print a code with which a browser that is signed in may change your settings for 15 minutes.
+    /// It works once, for ten minutes.
+    Settings,
     /// List the browsers that are signed in.
     Devices,
     /// Sign a browser out. Its open pages stop within seconds.
@@ -47,6 +50,12 @@ pub fn main(common: &Common, cmd: WebCmd) -> Result<()> {
             eprintln!("Open this link in the browser you want to sign in. It works once, for {} minutes:\n", LOGIN_CODE_TTL.as_secs() / 60);
             // After the #, so it never reaches a server, a proxy or their logs.
             println!("{url}/#code={code}");
+        }
+        WebCmd::Settings => {
+            let code = issuer.create_settings_code(&stewpot_server::current_user())?;
+            eprintln!("Paste this code under Settings in the web app or the desktop app. It works once, for {} minutes.", LOGIN_CODE_TTL.as_secs() / 60);
+            eprintln!("That browser may then change your settings for {} minutes:\n", SETTINGS_TTL.as_secs() / 60);
+            println!("{code}");
         }
         WebCmd::Devices => {
             let devices = issuer.devices()?;

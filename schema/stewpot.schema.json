@@ -7445,6 +7445,204 @@
         }
       ]
     },
+    "SettingChoice": {
+      "description": "One setting that can be changed in the web app.",
+      "properties": {
+        "about": {
+          "description": "What it is about, for guardrails and outside agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/SettingCounts",
+          "description": "When a change counts."
+        },
+        "from": {
+          "description": "Whose value it is: `administrator`, `user` or `built-in`.",
+          "type": "string"
+        },
+        "held": {
+          "description": "`locked`: it cannot be changed. `limited`: it can only be made stricter than what the\nadministrator set.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SettingKind",
+          "description": "What can be chosen."
+        },
+        "now": {
+          "description": "What counts, without that of a project. Null: nobody set it. For masking, `mixed` when not the\nsame thing happens everywhere."
+        },
+        "options": {
+          "description": "For a choice: the values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "own": {
+          "description": "Whether the user's file sets it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "now",
+        "own",
+        "from",
+        "held",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "SettingCounts": {
+      "description": "When a change of a setting counts.",
+      "oneOf": [
+        {
+          "const": "new_sessions",
+          "description": "For sessions that are new.",
+          "type": "string"
+        },
+        {
+          "const": "opened_sessions",
+          "description": "For sessions that start or are opened again. Those that are open keep what they have.",
+          "type": "string"
+        },
+        {
+          "const": "at_once",
+          "description": "At once, for everything this service connects to and each command it starts.",
+          "type": "string"
+        }
+      ]
+    },
+    "SettingKind": {
+      "description": "What can be chosen for a setting.",
+      "oneOf": [
+        {
+          "const": "model",
+          "description": "A model, as `provider/model`.",
+          "type": "string"
+        },
+        {
+          "const": "choice",
+          "description": "One of the options.",
+          "type": "string"
+        },
+        {
+          "const": "switch",
+          "description": "On or off.",
+          "type": "string"
+        },
+        {
+          "const": "hosts",
+          "description": "A list of hosts.",
+          "type": "string"
+        }
+      ]
+    },
+    "SettingShown": {
+      "description": "One setting that counts.",
+      "properties": {
+        "from": {
+          "description": "`administrator`, `user`, `project` or `built-in`.",
+          "type": "string"
+        },
+        "held": {
+          "description": "`locked`, `limited`, or empty.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Its name, as in the file.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Its value, or the names of what is in it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value",
+        "from",
+        "held"
+      ],
+      "type": "object"
+    },
+    "SettingsListParams": {
+      "description": "`settings/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Folder whose configuration counts too, if the user trusted it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SettingsListResult": {
+      "description": "`settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.\n\nNo method changes a setting: the web app has an address of its own for that, which a person opens\nwith a code from the computer that runs Stewpot.",
+      "properties": {
+        "administrator": {
+          "description": "The administrator's file, if there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changeable": {
+          "description": "Those that a person can change in the web app, also when nobody set them.",
+          "items": {
+            "$ref": "#/$defs/SettingChoice"
+          },
+          "type": "array"
+        },
+        "file": {
+          "description": "The user's file.",
+          "type": "string"
+        },
+        "left_out": {
+          "description": "What does not count, and why.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "problem": {
+          "description": "Why the files cannot be used. No session starts then, and the lists are empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "description": "Every setting that somebody set or locked.",
+          "items": {
+            "$ref": "#/$defs/SettingShown"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Stands for the user's file as it was read. A change names it, so that it is not made to another one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "file",
+        "settings",
+        "changeable",
+        "left_out"
+      ],
+      "type": "object"
+    },
     "StopReason": {
       "description": "Why the model stopped.",
       "oneOf": [
@@ -9116,6 +9314,16 @@
         "$ref": "#/$defs/SessionInfo"
       },
       "scope": "send_turns"
+    },
+    "settings/list": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SettingsListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SettingsListResult"
+      },
+      "scope": "manage_config"
     },
     "task/cancel": {
       "keyed": true,

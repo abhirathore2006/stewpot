@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use stewpot_policy::glob_match;
@@ -200,6 +200,9 @@ pub fn model(provider: &str, model: &str) -> Result<(), String> {
 /// Read the files, and hold this program to them from now on. Everything that connects somewhere
 /// does this first.
 pub fn follow(data_dir: &Path, place: &Place) -> Result<Admin, String> {
+    // One at a time: else one that read the files before a change could be the last to say what holds.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let admin = place.read();
     set(data_dir, Reach::read(data_dir, &admin));
     admin

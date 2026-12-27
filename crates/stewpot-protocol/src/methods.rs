@@ -1107,6 +1107,104 @@ pub struct ConfigExplainResult {
     pub skipped: Vec<ConfigItem>,
 }
 
+/// `settings/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsListParams {
+    /// Folder whose configuration counts too, if the user trusted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// `settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.
+///
+/// No method changes a setting: the web app has an address of its own for that, which a person opens
+/// with a code from the computer that runs Stewpot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsListResult {
+    /// Stands for the user's file as it was read. A change names it, so that it is not made to another one.
+    pub version: String,
+    /// The user's file.
+    pub file: String,
+    /// The administrator's file, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub administrator: Option<String>,
+    /// Why the files cannot be used. No session starts then, and the lists are empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Every setting that somebody set or locked.
+    pub settings: Vec<SettingShown>,
+    /// Those that a person can change in the web app, also when nobody set them.
+    pub changeable: Vec<SettingChoice>,
+    /// What does not count, and why.
+    pub left_out: Vec<String>,
+}
+
+/// One setting that counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingShown {
+    /// Its name, as in the file.
+    pub key: String,
+    /// Its value, or the names of what is in it.
+    pub value: String,
+    /// `administrator`, `user`, `project` or `built-in`.
+    pub from: String,
+    /// `locked`, `limited`, or empty.
+    pub held: String,
+}
+
+/// One setting that can be changed in the web app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingChoice {
+    /// Its name.
+    pub key: String,
+    /// What can be chosen.
+    pub kind: SettingKind,
+    /// For a choice: the values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// What counts, without that of a project. Null: nobody set it. For masking, `mixed` when not the
+    /// same thing happens everywhere.
+    pub now: serde_json::Value,
+    /// Whether the user's file sets it.
+    pub own: bool,
+    /// Whose value it is: `administrator`, `user` or `built-in`.
+    pub from: String,
+    /// `locked`: it cannot be changed. `limited`: it can only be made stricter than what the
+    /// administrator set.
+    pub held: String,
+    /// What it is about, for guardrails and outside agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// When a change counts.
+    pub counts: SettingCounts,
+}
+
+/// What can be chosen for a setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    /// A model, as `provider/model`.
+    Model,
+    /// One of the options.
+    Choice,
+    /// On or off.
+    Switch,
+    /// A list of hosts.
+    Hosts,
+}
+
+/// When a change of a setting counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingCounts {
+    /// For sessions that are new.
+    NewSessions,
+    /// For sessions that start or are opened again. Those that are open keep what they have.
+    OpenedSessions,
+    /// At once, for everything this service connects to and each command it starts.
+    AtOnce,
+}
+
 /// One configuration item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigItem {
@@ -2205,6 +2303,7 @@ methods! {
     PolicyExplain = "policy/explain", Some(Scope::ReadEvents), PolicyExplainParams => PolicyExplainResult;
     ConfigGet = "config/get", Some(Scope::ManageConfig), SessionRef => ConfigGetResult;
     ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
+    SettingsList = "settings/list", Some(Scope::ManageConfig), SettingsListParams => SettingsListResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;
     TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;

@@ -3807,6 +3807,113 @@ SessionState = Literal[
 ]
 
 
+_SettingChoiceRequired = TypedDict(
+    "_SettingChoiceRequired",
+    {
+        # Its name.
+        "key": "str",
+        # What can be chosen.
+        "kind": "SettingKind",
+        # What counts, without that of a project. Null: nobody set it. For masking, `mixed` when not the
+        # same thing happens everywhere.
+        "now": "Any",
+        # Whether the user's file sets it.
+        "own": "bool",
+        # Whose value it is: `administrator`, `user` or `built-in`.
+        "from": "str",
+        # `locked`: it cannot be changed. `limited`: it can only be made stricter than what the
+        # administrator set.
+        "held": "str",
+        # When a change counts.
+        "counts": "SettingCounts",
+    },
+)
+
+
+class SettingChoice(_SettingChoiceRequired, total=False):
+    """One setting that can be changed in the web app."""
+
+    #: What it is about, for guardrails and outside agents.
+    about: Optional[str]
+
+    #: For a choice: the values.
+    options: List[str]
+
+
+# When a change of a setting counts.
+SettingCounts = Literal[
+    "new_sessions",  # For sessions that are new.
+    "opened_sessions",  # For sessions that start or are opened again. Those that are open keep what they have.
+    "at_once",  # At once, for everything this service connects to and each command it starts.
+]
+
+
+# What can be chosen for a setting.
+SettingKind = Literal[
+    "model",  # A model, as `provider/model`.
+    "choice",  # One of the options.
+    "switch",  # On or off.
+    "hosts",  # A list of hosts.
+]
+
+
+_SettingShownRequired = TypedDict(
+    "_SettingShownRequired",
+    {
+        # Its name, as in the file.
+        "key": "str",
+        # Its value, or the names of what is in it.
+        "value": "str",
+        # `administrator`, `user`, `project` or `built-in`.
+        "from": "str",
+        # `locked`, `limited`, or empty.
+        "held": "str",
+    },
+)
+
+
+class SettingShown(_SettingShownRequired):
+    """One setting that counts."""
+
+
+class SettingsListParams(TypedDict, total=False):
+    """`settings/list` parameters."""
+
+    #: Folder whose configuration counts too, if the user trusted it.
+    workspace: Optional[str]
+
+
+class _SettingsListResultOptional(TypedDict, total=False):
+    #: The administrator's file, if there is one.
+    administrator: Optional[str]
+
+    #: Why the files cannot be used. No session starts then, and the lists are empty.
+    problem: Optional[str]
+
+
+class SettingsListResult(_SettingsListResultOptional):
+    """`settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.
+
+    No method changes a setting: the web app has an address of its own for that, which a person opens
+    with a code from the computer that runs Stewpot.
+    """
+
+    #: Stands for the user's file as it was read. A change names it, so that it is not made to another one.
+    version: str
+
+    #: The user's file.
+    file: str
+
+    #: Every setting that somebody set or locked.
+    settings: List[SettingShown]
+
+    #: Those that a person can change in the web app, also when nobody set them.
+    changeable: List[SettingChoice]
+
+    #: What does not count, and why.
+    left_out: List[str]
+
+
 # Why the model stopped.
 StopReason = Literal[
     "end_turn",  # Finished its answer.
@@ -4371,6 +4478,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
+    "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
@@ -4732,6 +4840,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/set_model"], params: SessionSetModelParams
     ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["settings/list"], params: Optional[SettingsListParams] = None
+    ) -> SettingsListResult: ...
 
     @overload
     async def request(
