@@ -319,7 +319,11 @@ async fn refuse_stops_a_request_a_call_and_a_result() {
     assert!(out[0].starts_with("[Withheld by Stewpot") && !out[0].contains("Ann"), "{out:?}");
     assert!(out[1].contains("Refused by masking"), "{out:?}");
     assert!(h.server.lock().unwrap().is_empty());
-    assert!(!h.log(&id).await.contains("4111") && !h.sent().contains("4111"));
+    // Four digits alone are also in IDs, hashes and times, by chance.
+    for said in [h.log(&id).await, h.sent()] {
+        let at = said.find(CARD).or_else(|| said.replace([' ', '-'], "").find(&CARD.replace([' ', '-'], "")[..8]));
+        assert!(at.is_none(), "{said}");
+    }
 }
 
 /// `report` changes nothing, and still counts once.

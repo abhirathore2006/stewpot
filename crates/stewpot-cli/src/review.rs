@@ -138,7 +138,14 @@ fn file(f: &ReviewFile) {
     if let Some(n) = &f.note {
         println!("Not only this session: {}", reveal(n));
     }
-    print!("{}", reveal(&f.diff));
+    print!("{}", lines(&f.diff));
+}
+
+/// The lines of a change, with what is hidden in them. A line end of Windows in a line that stays says
+/// nothing, and in a file of such lines it would be at each.
+fn lines(diff: &str) -> String {
+    let end = |l: &str| l.strip_suffix("\r\n").filter(|_| l.starts_with(' ')).map(|l| format!("{l}\n"));
+    diff.split_inclusive('\n').map(|l| reveal(&end(l).unwrap_or_else(|| l.into()))).collect()
 }
 
 /// Ask at the terminal. An empty line is no answer.
@@ -218,7 +225,12 @@ fn show(c: &ReviewComment) {
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::{lines, place};
+
+    #[test]
+    fn hidden_characters_are_shown_where_something_changes() {
+        assert_eq!(lines(" a\r\n-b\n+b\r\n c\rd\r\n"), " a\n-b\n+b<d>\n c<d>d\n");
+    }
 
     #[test]
     fn a_line_comes_after_the_last_colon() {

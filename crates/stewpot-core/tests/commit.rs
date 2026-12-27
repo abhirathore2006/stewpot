@@ -913,7 +913,7 @@ async fn cut_short(how: &str) -> usize {
         let bin = h.root.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let (count, real) = (h.root.join("count").display().to_string(), real.display());
-        let script = format!("#!/bin/sh\nif [ ! -e '{count}' ]; then exec '{real}' \"$@\"; fi\necho x >> '{count}'\nif [ \"$(grep -c x '{count}')\" = {n} ]; then case {how} in\nfail) echo no space left >&2; exit 128;;\nkill) kill -9 $PPID; exit 1;;\nesac; '{real}' \"$@\"; kill -9 $PPID; fi\nexec '{real}' \"$@\"\n");
+        let script = format!("#!/bin/sh\nif [ ! -e '{count}' ]; then exec '{real}' \"$@\"; fi\necho x >> '{count}'\nif [ \"$(grep -c x '{count}')\" = {n} ]; then case {how} in\nfail) echo no space left >&2; exit 128;;\nkill) kill -9 $PPID; exit 1;;\nesac; '{real}' \"$@\"; kill -9 $PPID; exit 1; fi\nexec '{real}' \"$@\"\n");
         std::fs::write(bin.join("git"), script).unwrap();
         std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let before = h.seen();

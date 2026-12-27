@@ -764,7 +764,7 @@ fn rewind_shows_asks_and_can_be_undone() {
 #[test]
 fn review_shows_takes_comments_and_sends_them() {
     let f = Fixture::new(json!({"steps": [
-        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo agent > README.md; echo agent > new"}}]},
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": format!("echo agent> README.md{THEN} echo agent> new")}}]},
         {"text": "done"}
     ]}));
     let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
