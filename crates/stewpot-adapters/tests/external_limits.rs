@@ -163,7 +163,7 @@ async fn nothing_opens_what_a_list_closes(c: &Computer) {
     ));
     let r = c.run(sandbox);
     c.admin(BLOCKS);
-    for (agent, closed) in [("helper", "closed.test:443"), ("codex", "api.openai.com:443")] {
+    for (agent, closed) in [("helper", "closed.test:443"), ("codex-acp", "api.openai.com:443")] {
         let evil = c.root.join("home/evil.txt");
         let said = r.say(&format!("external/{agent}"), json!([{"proxied": here}, {"say": "|"}, {"proxied": closed}, {"say": "|"}, {"write": [evil, "x"]}])).await.unwrap();
         let did: Vec<&str> = said.split('|').collect();
