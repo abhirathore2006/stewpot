@@ -555,6 +555,7 @@ impl Conn {
             operator_enabled: self.cfg.operator_enabled,
             mcp_servers: self.mcp_servers(params),
             name: None,
+            depth: 0,
         };
         // The operator allowed the editor's MCP servers, which takes more than the editor's own scopes.
         let mut ctx = self.ctx.clone();

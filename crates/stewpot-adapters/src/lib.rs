@@ -10,6 +10,7 @@
 //!   Entry points: [`serve_acp_stdio`], [`serve_acp`].
 //! - [`acp_client`]: the client side: Stewpot starts another agent and gives it work.
 //! - [`a2a`]: Agent2Agent, HTTP JSON-RPC with an agent card and SSE streaming.
+//! - [`a2a_client`]: the client side: Stewpot gives work to an agent on another computer.
 //! - [`ag_ui`]: AG-UI events over server-sent events, as a library mapping
 //!   ([`AgUiMapper`]) and an HTTP endpoint.
 //!
@@ -35,6 +36,8 @@
 #![forbid(unsafe_code)]
 
 pub mod a2a;
+mod a2a_card;
+pub mod a2a_client;
 mod a2a_push;
 pub mod acp;
 pub mod acp_client;
@@ -44,6 +47,7 @@ mod http;
 pub mod mcp_server;
 
 pub use a2a::A2aOptions;
+pub use a2a_client::{A2aDriver, Outside};
 pub use a2a_push::PushOptions;
 pub use acp::{serve_acp, serve_acp_stdio, AcpConfig, AcpMapper};
 pub use acp_client::AcpDriver;

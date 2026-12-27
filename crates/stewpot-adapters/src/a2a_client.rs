@@ -149,6 +149,8 @@ struct Heard {
 #[derive(Default)]
 struct Events {
     buf: Vec<u8>,
+    /// So much of `buf` has no end of a line.
+    looked: usize,
     data: String,
     any: bool,
 }
@@ -159,8 +161,9 @@ impl Events {
         self.buf.extend_from_slice(bytes);
         let mut out = vec![];
         let mut from = 0;
-        while let Some(n) = self.buf[from..].iter().position(|b| *b == b'\n') {
-            let line = self.buf[from..from + n].strip_suffix(b"\r").unwrap_or(&self.buf[from..from + n]);
+        while let Some(n) = self.buf[self.looked..].iter().position(|b| *b == b'\n') {
+            let end = self.looked + n;
+            let line = self.buf[from..end].strip_suffix(b"\r").unwrap_or(&self.buf[from..end]);
             if line.is_empty() {
                 if std::mem::take(&mut self.any) {
                     out.push(std::mem::take(&mut self.data));
@@ -172,9 +175,11 @@ impl Events {
                 self.any = true;
                 self.data.push_str(&String::from_utf8_lossy(d.strip_prefix(b" ").unwrap_or(d)));
             }
-            from += n + 1;
+            from = end + 1;
+            self.looked = from;
         }
         self.buf.drain(..from);
+        self.looked = self.buf.len();
         if self.buf.len() + self.data.len() > MAX_BODY {
             return Err(Fault::Final(format!("it sent an event of more than {MAX_BODY} bytes")));
         }
@@ -454,7 +459,7 @@ impl Talk {
     /// Say something to it, and follow what it does until it rests.
     async fn exchange(&self, card: &Card, text: &str, trace: Option<&str>, heard: &mut Heard, host: &dyn OutsideHost) -> Result<Rest, Fault> {
         let at = lock(&self.at).clone();
-        let mut message = json!({"messageId": uuid::Uuid::new_v4().to_string(), "role": "ROLE_USER", "parts": [{"text": text}]});
+        let mut message = json!({"messageId": stewpot_core::ids::new_id("msg"), "role": "ROLE_USER", "parts": [{"text": text}]});
         for (k, v) in [("taskId", &at.task), ("contextId", &at.context)] {
             if let Some(v) = v {
                 message[k] = json!(v);
@@ -594,5 +599,24 @@ impl OutsideTalk for Talk {
     async fn close(&self) {
         self.open.store(false, Ordering::Relaxed);
         self.cancel().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_come_in_any_pieces() {
+        let text = ": hi\r\n\r\nevent: x\ndata: one\ndata:two\n\nid: 1\n\ndata: \u{e9}\r\n\r\ndata: not whole\n";
+        for size in 1..text.len() {
+            let mut e = Events::default();
+            let got: Vec<String> = text.as_bytes().chunks(size).flat_map(|c| e.push(c).unwrap()).collect();
+            assert_eq!(got, ["one\ntwo", "\u{e9}"], "{size}");
+        }
+        // One without end is refused, and does not take ever longer to look at.
+        let (mut e, began) = (Events::default(), Instant::now());
+        let refused = (0..MAX_BODY / 1000 + 1).any(|_| e.push(&[b'x'; 1000]).is_err());
+        assert!(refused && began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 }

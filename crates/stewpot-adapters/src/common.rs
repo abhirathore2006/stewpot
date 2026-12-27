@@ -108,6 +108,8 @@ pub(crate) struct OpenSpec<'a> {
     pub mcp_servers: Vec<McpServerSpec>,
     /// A name to find the session by later.
     pub name: Option<String>,
+    /// How many agents called each other before this session.
+    pub depth: usize,
 }
 
 fn adapter_disabled(flag: &str) -> RpcError {
@@ -128,6 +130,7 @@ pub(crate) async fn create_session(engine: &Engine, ctx: &ClientCtx, spec: OpenS
         "mcp_servers": spec.mcp_servers,
         "config_sources": [{"kind": "user_limits"}],
         "untrusted_input": spec.defaults.untrusted_input,
+        "depth": spec.depth,
     });
     if spec.operator_enabled {
         p["flags"] = json!([{"name": spec.flag, "enabled": true, "source": "cli"}]);

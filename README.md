@@ -227,7 +227,8 @@ time can each work in their [own copy](docs/copies.md) of the project, and the a
 
 Codex, Gemini CLI, Goose, OpenCode, Claude Agent and other programs that speak the Agent Client Protocol can work as subagents
 and team members, once you name them in `~/.stewpot/config.toml`. What they ask for goes through your rules; what they do by
-themselves is held by the sandbox, in their own copy of the project. [Outside agents](docs/outside-agents.md).
+themselves is held by the sandbox, in their own copy of the project. Agents on other computers that speak Agent2Agent 1.0 work
+by their address, and you see what is sent to them. [Outside agents](docs/outside-agents.md).
 
 It works the other way round too: Claude Code, Codex and others can give Stewpot work as an MCP server. You alone give permission.
 
@@ -543,7 +544,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-storage` | State in Postgres, large things in S3-compatible services |
 | `crates/stewpot-server` | stdio and WebSocket (TLS) transports |
-| `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, and AG-UI (HTTP) adapters over the public engine API |
+| `crates/stewpot-adapters` | ACP (stdio), A2A 1.0 and 0.3, AG-UI (HTTP) and MCP adapters over the public engine API, and the client sides of ACP and A2A |
 | `crates/stewpot-cli` | The `stewpot` binary |
 | `crates/stewpot` | Rust SDK |
 | `desktop` | The desktop app, built apart from the rest |

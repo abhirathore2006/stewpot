@@ -4539,11 +4539,11 @@
           ]
         },
         "protocol": {
-          "description": "What it speaks: `acp`.",
+          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
           "type": "string"
         },
         "sandboxed": {
-          "description": "It runs in Stewpot's sandbox.",
+          "description": "It runs in Stewpot's sandbox. Never one on another computer.",
           "type": "boolean"
         },
         "write": {
@@ -4574,11 +4574,11 @@
           "type": "string"
         },
         "protocol": {
-          "description": "What it speaks: `acp`.",
+          "description": "What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.",
           "type": "string"
         },
         "sandboxed": {
-          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself (ADP-12). False: nothing holds that.",
+          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.",
           "type": "boolean"
         }
       },

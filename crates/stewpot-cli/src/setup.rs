@@ -178,7 +178,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
         client: stewpot_mcp::ClientOptions { sign_ins: Some(sign_ins), ..Default::default() },
         ..Default::default()
     })));
-    cfg.outside = Some(Arc::new(stewpot_adapters::AcpDriver::default()));
+    cfg.outside = Some(Arc::new(stewpot_adapters::Outside::default()));
     // An outside agent that starts Stewpot again passes this on, so that they cannot start each other
     // without an end. What is not a number counts as deep.
     cfg.depth = depth();

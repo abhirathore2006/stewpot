@@ -3,7 +3,8 @@
 Stewpot can give work to other coding agents on your computer: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, or any
 program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) version 1. Such an agent works in a
 session like any other: as a subagent, as a member of a team, or by itself. Stewpot starts it, passes messages on, asks you
-when it wants something, keeps its limits, and shows what it did.
+when it wants something, keeps its limits, and shows what it did. Agents on other computers work too, see
+[remote agents](#remote-agents).
 
 None is on until you say so in `~/.stewpot/config.toml`:
 
@@ -37,7 +38,8 @@ The administrator's file (`/etc/stewpot/config.toml`) wins: an entry there canno
 enabled = false
 ```
 
-there allows no others.
+there allows no others. With `locked = ["outside_agents"]` under [`[admin]`](settings.md) only those in that file count. Where
+the administrator locks the model, outside agents are no subagents either.
 
 ## What holds it
 
@@ -105,6 +107,44 @@ What each asks for, and what its maker says about being started by other program
 On Linux a file that does not exist yet cannot be closed. If Codex makes one of its settings files there, Stewpot tells you to
 look at it.
 
+## Remote agents
+
+An agent on another computer that speaks [Agent2Agent](https://a2a-protocol.org) (A2A) 1.0 is named by its address, and is
+then used like the others:
+
+```toml
+[outside_agents.far]
+url = "https://agents.example.com"     # its card is read from /.well-known/agent-card.json there
+key_file = "~/.keys/far"               # if it wants a key; sent as "Authorization: Bearer ..."
+description = "Knows our orders"
+```
+
+No sandbox holds it, and it can do nothing on your computer. What matters is what you tell it:
+
+- **Every message to it goes through your rules** as the tool `outside.send`, and is shown to you before it is sent. To allow
+  it always, add `{ id = "far", match = "host", host = "agents.example.com" }` to `allow`. A deny rule for the host stops it.
+- If the session has read [text from outside](outside-text.md), or another agent wrote the words, you are asked in spite of such
+  a rule, because something else may be behind them. The agent's own earlier answers do not count for what you type yourself.
+- It gets the words, its key, how deep agents are nested, and the trace if telemetry is on. Not your name, the project, its
+  folder or the session's ID. So say in the task what it has to know; it cannot read your files.
+- Its questions are shown to you as coming from it. Never give a password there. If it wants you to sign in somewhere, you are
+  told, and do that yourself.
+- Files it returns are named, not loaded.
+
+The key and the task go only to the server you named. Its card cannot send them to another; if messages belong elsewhere,
+name that address as `endpoint`. Redirects are not followed. Addresses inside your network, and `http://`, need
+`allow_internal = true`.
+
+What a card says is the word of its maker, and is shown as that. If the maker gave you a public key (a JSON Web Key, or a set
+of them), name the file as `card_keys`. Then nothing is sent unless the card has a signature made with it. A key that the
+card only points to is not fetched, as it proves nothing.
+
+If the connection breaks, Stewpot looks after the task and goes on where it was. When you stop the turn, it is told to cancel.
+It may go on all the same, also when Stewpot itself ends: that is up to the other side.
+
+Only JSON-RPC of A2A 1.0 is spoken: no version 0.3, gRPC, REST, push updates or extended cards. An agent that insists on an
+extension is refused. **No published agent has been tried**: the tests use a made-up one, and Stewpot's own A2A side.
+
 ## Settings
 
 | Setting | Meaning |
@@ -116,6 +156,11 @@ look at it.
 | `key_file`, `key_env` | A file with a key, and the variable to give it in |
 | `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) |
 | `own_copy` | `false` lets it work in the project itself |
+| `url` | A remote agent, instead of `command`. Of the settings above only `enabled`, `description` and `key_file` go with it |
+| `endpoint` | Where its messages go, if not where its card says |
+| `key_header` | The header for the key, if not `Authorization` |
+| `allow_internal` | `true` allows an address on this computer or in your network |
+| `card_keys` | A file with public keys, one of which must have signed its card |
 
 ## Limits and costs
 
@@ -127,7 +172,10 @@ A turn ends when the agent says nothing for 30 minutes without waiting for you, 
 does not stop within ten seconds when told to. Then it is ended with everything it started. After ten minutes without work it
 is ended too, and told the conversation when it is needed again.
 
-Agents that start each other may nest at most three deep, counted through `STEWPOT_DEPTH` across programs too.
+For a remote agent there are also limits on the size of a card (1 MB) and an answer (12 MB), and at most ten questions in a turn.
+
+Agents that start each other may nest at most three deep, counted through `STEWPOT_DEPTH` across programs too. Remote agents get
+the count in the header `stewpot-depth`, which only another Stewpot understands.
 
 ## What does not work
 

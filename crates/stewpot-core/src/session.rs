@@ -157,6 +157,8 @@ pub struct Live {
     pub hook_stop: Option<String>,
     /// Where outside text in the context came from (SEC-5). Only ever grows; see `outside`.
     pub untrusted: Vec<stewpot_protocol::OutsideSource>,
+    /// The words about to be sent to a remote agent are all the user's own.
+    pub(crate) typed: bool,
 }
 
 /// An approval request nobody has answered yet.
@@ -937,6 +939,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             waited: Default::default(),
             loaded: Default::default(),
             fresh: Some(resumed),
+            typed: false,
             hook_stop: None,
             untrusted: vec![],
         }),

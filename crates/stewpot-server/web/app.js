@@ -96,7 +96,7 @@ const tokens = (n) => `${n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + '
 const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
 const folder = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
 const short = (path) => String(path).replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
-const OUTSIDE_TOOLS = { 'outside.permission': 'its own tool', 'outside.reported': 'did by itself:', 'outside.read': 'read', 'outside.write': 'edit' };
+const OUTSIDE_TOOLS = { 'outside.permission': 'its own tool', 'outside.reported': 'did by itself:', 'outside.read': 'read', 'outside.write': 'edit', 'outside.send': 'send words' };
 const toolName = (t) => OUTSIDE_TOOLS[t] || String(t).replace(/^core\./, '');
 const firstLine = (s) => String(s ?? '').split('\n')[0];
 
@@ -268,7 +268,14 @@ const OUTSIDE_MODEL = 'outside/';
 /** The outside agents that can work here. None on a Stewpot that does not know them, or for a client that may not ask. */
 const outsideAgents = async () => (await call('outside/list').catch(() => ({ agents: [] }))).agents.filter((a) => a.enabled && !a.problem);
 /** What holds an outside agent, in words. */
-const heldBy = (o) => (o.sandboxed ? 'What it asks for goes through your rules. What it does by itself is not seen before it happens, and only the sandbox holds it.' : 'It runs without a sandbox: only what it asks for goes through your rules, and nothing holds what it does by itself.');
+const heldBy = (o) => (o.protocol === 'a2a' ? 'It is on another computer and can do nothing here. It gets only the words that your rules let through.' : o.sandboxed ? 'What it asks for goes through your rules. What it does by itself is not seen before it happens, and only the sandbox holds it.' : 'It runs without a sandbox: only what it asks for goes through your rules, and nothing holds what it does by itself.');
+
+/** Who asks a question: at the beginning of a sentence, and short. */
+const asker = (q) => {
+  const n = q.server || '';
+  if (n.startsWith(OUTSIDE_MODEL)) return [`The outside agent ${n.slice(OUTSIDE_MODEL.length)}`, n.slice(OUTSIDE_MODEL.length)];
+  return [`The MCP server ${n}`, n || 'the server'];
+};
 
 const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A session');
 
@@ -365,10 +372,10 @@ function questionTicket(q, done) {
     };
     answer = el('form', { class: 'stack', on: { submit } }, fields.map((f) => f.node),
       typed && el('p', { class: 'small quiet' }, 'Do not type passwords, keys or codes here.'),
-      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'main', 'data-key': `y${key}` }, fields.length ? `Send to ${q.server || 'the server'}` : 'Yes'), no));
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'main', 'data-key': `y${key}` }, fields.length ? `Send to ${asker(q)[1]}` : 'Yes'), no));
   }
   const node = el('article', { class: 'ticket' },
-    el('h2', null, `The MCP server ${q.server || ''} asks you`),
+    el('h2', null, `${asker(q)[0]} asks you`),
     el('p', { class: 'small quiet' }, 'In a call of ', who(q)),
     el('p', { class: 'text' }, q.question),
     answer);
@@ -541,7 +548,7 @@ const sessions = {
         fields: [
           folderField(workspaces),
           el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
-          outside.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), outside.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.sandboxed ? '' : ' (without a sandbox)'}`)))),
+          outside.length > 0 && el('label', null, 'Who does it', el('select', { name: 'by' }, el('option', { value: '' }, 'Stewpot'), outside.map((a) => el('option', { value: a.name }, `${a.name}: ${a.description}${a.protocol === 'a2a' ? ' (on another computer)' : a.sandboxed ? '' : ' (without a sandbox)'}`)))),
           outside.length > 0 && el('p', { class: 'small quiet' }, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
           el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'own' }), el('span', null, 'Work in its own copy of the folder', el('span', { class: 'small quiet' }, 'The folder stays as it is until you bring the changes back.'))),
           el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
@@ -695,7 +702,7 @@ function sessionScreen(id) {
       else if (e.decision === 'rejected') note(`Blocked: ${e.reason}`, true);
     },
     'approval.requested': (e) => pending.set(e.request_id, e),
-    'question.requested': (e) => { pending.set(e.request_id, e); note(`${e.server || 'A tool'} asked you: ${e.question}`); },
+    'question.requested': (e) => { pending.set(e.request_id, e); note(`${e.server ? asker(e)[1] : 'A tool'} asked you: ${e.question}`); },
     'approval.resolved': (e) => {
       pending.delete(e.request_id);
       const by = e.timed_out ? 'Nobody answered in time' : e.decision === 'reject' ? `${e.by || 'You'} rejected it` : `${e.by || 'You'} allowed it${e.decision === 'allow_session' ? ' for this session' : ''}`;

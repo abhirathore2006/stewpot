@@ -24,6 +24,10 @@ pub async fn list(common: &Common, json: bool) -> Result<()> {
         println!("{}  {}\n  {}", clean(&a.name), clean(&a.description), clean(&state));
         if a.enabled {
             println!("  give it work: stewpot run --model outside/{} \"...\"", clean(&a.name));
+            if a.protocol == "a2a" {
+                println!("  on another computer, at {}; it can do nothing here, and gets only the words that your rules let through", clean(&a.network.join(", ")));
+                continue;
+            }
             println!("  what it asks for goes through your rules; {}", match a.sandboxed {
                 true => "what it does by itself is held by the sandbox only",
                 false => "nothing holds what it does by itself, as its sandbox is off",

@@ -30,6 +30,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
 | Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
 | Outside agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
+| Remote agents (A2A) | **Untrusted** | On computers the user chose to send tasks to. Nothing holds them; they can do nothing here, and all they say, their card included, is data. |
 | Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
 
 ## Trust boundaries
@@ -142,6 +143,11 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | It hangs, floods or crashes | Limits on message size, messages, text, calls and open requests; time limits for start, silence and stopping; memory and processes as for a command. It is ended with all it started, and only its own turn fails. |
 | Agents start each other without end | At most three deep, counted across programs through a variable. A program that drops it is still in the sandbox, where Stewpot's folder is closed. |
 | A second run, a measurement or a fork makes it act again | Those sessions have no outside agents, and one that is the work of an outside agent cannot be used for them. |
+
+| A remote agent is used to carry things out | Each message is checked as the tool `outside.send` with its host, and shown to the user. After text from outside, or when other agents wrote the words, a person decides whatever rule there is. ID of the session, names and folders are not sent. What the user or an allowed agent writes into a task does go out. ADP-5 |
+| Its card or a redirect leads the task or key elsewhere | Only the server the user named gets them; redirects are not followed, and internal addresses need `allow_internal`, judged by the address the connection goes to. A signature counts only with a key the user gave. |
+| A remote agent asks for a password, or pretends to be Stewpot | Its question is shown under its name as text without control characters, at most ten in a turn. The user can still be talked into something. |
+| A remote agent goes on after it was stopped | It is told to cancel. Nothing more can be done from here, and the documentation says so. |
 
 ### Programs that use Stewpot over MCP
 
@@ -258,7 +264,7 @@ These are accepted for now and listed so nobody relies on protection that does n
 - **Subagent approvals** appear only on the child session; a client that does not subscribe to it lets them time out as rejections.
 - **Without a sandbox, an agent can change where notices and telemetry go.** Its commands then run as you, and can run `stewpot notices` and `stewpot telemetry` as you do. The receiver also learns the names of your agents and when they need you.
 - **Redaction in telemetry is by value too.** With `--include-content`, a secret Stewpot does not know, such as one in a file an agent reads, reaches the collector.
-- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported.
+- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, but not with conformance kits. A2A file parts, gRPC and REST are not supported. The client sides of ACP and A2A have met made-up agents only.
 - **The desktop app is as safe as the web view of the system**, which gets its fixes with the system's updates. Its sign-in is a cookie in that web view's folder, readable by the user's other programs. Builds are not signed by a developer.
 - **Releases (CSEC-16)** are prepared but there is none. Archives come with checksums and a bill of materials; the signed record of who built them is off until the owner publishes, and nothing is signed with an Apple certificate. `install.sh` finds a damaged archive, not a forged one.
 - **An installed service trusts its place.** launchd or systemd starts whatever is at the path of the program. Whoever can write there, or to the service's file, runs as you at the next start; that is anyone who can already run programs as you. Agents in the sandbox cannot.

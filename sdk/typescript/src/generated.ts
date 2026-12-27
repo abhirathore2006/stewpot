@@ -1749,11 +1749,11 @@ export interface OutsideAgentInfo {
   name: string;
   /** What it is. */
   description: string;
-  /** What it speaks: `acp`. */
+  /** What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one. */
   protocol: string;
   /** The user or the administrator set it up, so it can be started. */
   enabled: boolean;
-  /** It runs in Stewpot's sandbox. */
+  /** It runs in Stewpot's sandbox. Never one on another computer. */
   sandboxed: boolean;
   /** Works in an own copy of the project. */
   own_copy: boolean;
@@ -1771,11 +1771,11 @@ export interface OutsideAgentInfo {
 export interface OutsideAgentRef {
   /** Its name in the configuration. */
   name: string;
-  /** What it speaks: `acp`. */
+  /** What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one. */
   protocol: string;
   /**
    * It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
-   * what it does by itself (ADP-12). False: nothing holds that.
+   * what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
    */
   sandboxed: boolean;
 }

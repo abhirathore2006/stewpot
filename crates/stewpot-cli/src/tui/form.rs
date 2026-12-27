@@ -276,7 +276,7 @@ impl Form {
 
     /// Lines of the panel, and where the cursor is.
     pub fn panel(&self, w: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
-        let mut lines: Vec<Line> = vec![vec![bold(format!("The MCP server {} asks you", self.server))]];
+        let mut lines: Vec<Line> = vec![vec![bold(crate::run::asks(&self.server))]];
         if let Some(who) = &self.who {
             lines[0].push(dim(format!("  in a call of {}", clean(who))));
         }

@@ -2387,13 +2387,13 @@ class OutsideAgentInfo(_OutsideAgentInfoOptional):
     #: What it is.
     description: str
 
-    #: What it speaks: `acp`.
+    #: What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.
     protocol: str
 
     #: The user or the administrator set it up, so it can be started.
     enabled: bool
 
-    #: It runs in Stewpot's sandbox.
+    #: It runs in Stewpot's sandbox. Never one on another computer.
     sandboxed: bool
 
     #: Works in an own copy of the project.
@@ -2412,11 +2412,11 @@ class OutsideAgentRef(TypedDict):
     #: Its name in the configuration.
     name: str
 
-    #: What it speaks: `acp`.
+    #: What it speaks: `acp` for a program on this computer, `a2a` for an agent on another one.
     protocol: str
 
     #: It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
-    #: what it does by itself (ADP-12). False: nothing holds that.
+    #: what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
     sandboxed: bool
 
 

@@ -10,7 +10,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | Standard | Version | Supported | Section |
 | --- | --- | --- | --- |
 | Agent Client Protocol | v1 (schema 1.39.1) | Agent side and client side, on stdio | [ACP](#agent-client-protocol) |
-| Agent2Agent | 1.0 and 0.3 | Server side, JSON-RPC over HTTP | [A2A](#agent2agent) |
+| Agent2Agent | 1.0; 0.3 as a server only | Server side and client side, JSON-RPC over HTTP | [A2A](#agent2agent) |
 | Model Context Protocol | 2026-07-28; 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05 (client only) | Client side and server side, tools only | [MCP](#model-context-protocol) |
 | OpenTelemetry | OTLP 1.x over HTTP with JSON; GenAI conventions as of December 2026, in development | Sending traces and metrics | [OpenTelemetry](#opentelemetry) |
 | AG-UI | 0.0.37 | Server side, server-sent events | [Others](#others) |
@@ -59,8 +59,8 @@ made-up agent. No published agent has been tried.
 
 ## Agent2Agent
 
-`stewpot service --a2a`. Specification: <https://a2a-protocol.org/v1.0.0/specification/>. Stewpot answers other agents; it
-does not call them yet.
+`stewpot service --a2a`. Specification: <https://a2a-protocol.org/v1.0.0/specification/>. Stewpot answers other agents,
+and can [call them](#calling-other-agents).
 
 | Part | State | Test in `stewpot-adapters`, file `a2a` |
 | --- | --- | --- |
@@ -80,6 +80,25 @@ Where Stewpot differs or the standard leaves a choice:
 - Only schemes whose credentials can be sent as they are, so not `Digest`. `token` goes into `X-A2A-Notification-Token`, as in
   version 0.3 and the official libraries; the 1.0 text names no header for it.
 - At most 5 configurations for a task and 200 in all. Adding one to a finished task is an `UnsupportedOperationError`.
+
+### Calling other agents
+
+Stewpot as the client, version 1.0 only: [outside-agents.md](outside-agents.md#remote-agents). The tests are in
+`stewpot-adapters`, file `a2a_client`, with a made-up agent and with Stewpot's own server side. No published agent has been
+tried.
+
+| Part | State | Test |
+| --- | --- | --- |
+| Every request fits the published schema | Built, for sending messages | `it_gets_a_task_and_answers`; `the_schema_check_finds_mistakes` |
+| `SendStreamingMessage`, `SendMessage`, `GetTask`, `SubscribeToTask` | Built | `it_gets_a_task_and_answers`, `without_streaming_and_after_a_break_it_is_looked_after` |
+| `CancelTask` | Built | `stopping_tells_it_to_stop` |
+| `INPUT_REQUIRED`, `AUTH_REQUIRED` | Built: a question to the user. No credentials are passed on | `what_it_asks_goes_to_the_user` |
+| Signatures of agent cards | Built: ES256, ES384, EdDSA and RS256, with keys from the user only; `jku` is not fetched | `a_signature_counts_only_with_a_key_of_the_users`, `an_rsa_signature_of_the_rfc`, `the_canonical_form_is_that_of_the_specification` |
+| Files in answers | Named, not loaded | `it_gets_a_task_and_answers` |
+| Security schemes of the card, extensions, push updates, extended card, 0.3, gRPC, HTTP+JSON | Not used. A required extension is an error | |
+
+- The card is used for the address and for whether it can stream. An address on another server is refused unless the user
+  named it.
 
 ## Model Context Protocol
 
@@ -157,7 +176,7 @@ Also:
 | TEL-2 | Spans for turns, model calls, tools, hooks and policy decisions | Built | The same |
 | TEL-3 | Off by default; content only by opt-in, redacted | Built | `content_goes_only_when_asked_for_and_without_secrets`; in `stewpot-cli`: `telemetry_goes_where_the_user_says_and_without_content` |
 | TEL-4 | Metrics for tokens, cache, cost, latency, tools, approvals, verdicts and compactions | Built | `spans_and_metrics_follow_the_conventions_and_hold_no_content`. |
-| TEL-6 | Trace context to MCP servers, subagents and A2A peers | Partial | MCP and subagents: see MCP-9 and the first test. Stewpot calls no A2A peers yet, and does not take over the trace of its callers |
+| TEL-6 | Trace context to MCP servers, subagents and A2A peers | Built | MCP and subagents: see MCP-9 and the first test. A2A: `it_gets_a_task_and_answers` in `stewpot-adapters`, file `a2a_client`. Stewpot does not take over the trace of its callers |
 
 Where Stewpot differs or the standard leaves a choice:
 

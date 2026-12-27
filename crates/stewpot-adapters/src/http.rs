@@ -421,7 +421,7 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
         Err(_) => return error_response(413, "request body too large or unreadable"),
     };
     match target {
-        Target::A2a => a2a::handle_rpc(state, &token, a2a_version.as_deref(), &body).await,
+        Target::A2a => a2a::handle_rpc(state, &token, a2a_version.as_deref(), depth, &body).await,
         Target::AgUiRun => ag_ui::handle_run(state, &token, &body).await,
         Target::AgUiApproval => ag_ui::handle_approval(state, &token, &body).await,
         Target::Mcp => handle_mcp(state, &token, &mcp_headers, depth, &body).await,

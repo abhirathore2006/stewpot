@@ -24,12 +24,12 @@ code and its tests on 27 December 2026.
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 19 | 2 | 6 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 12 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
-| [Adapters](#adapters) | 11 | 0 | 2 | 1 |
+| [Adapters](#adapters) | 12 | 0 | 2 | 0 |
 | [Settings](#settings) | 9 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
 | [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 5 | 0 | 5 | 2 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 6 | 0 | 4 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 403** | **245** | **15** | **92** | **51** |
+| **All 403** | **247** | **15** | **91** | **50** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -61,8 +61,7 @@ medium up to a week, large more.
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 | 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
-After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), Stewpot as an A2A client (ADP-5), and denied
-files that appear while a command runs on Linux (POL-5).
+After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), and denied files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
 
@@ -74,6 +73,7 @@ differently.
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
 | Outside agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent | A made-up agent, and the published ACP schema | Any of these agents |
+| Remote agents (A2A) | A made-up agent, the published A2A schema, and Stewpot's own A2A side | Any published agent |
 | Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
 | Incoming webhooks | The examples GitHub and Standard Webhooks publish | GitHub itself |
@@ -136,7 +136,7 @@ What each asks for: [requirements.md](requirements.md#session-identity-and-resum
 | SID-6 | Built | `engine::a_fork_starts_from_an_earlier_event`, `longrun::subagent_returns_its_answer_to_the_parent` |
 | SID-7 | Built | `engine::other_owners_cannot_see_sessions` |
 | SID-8 | Built | `acp::sessions_are_listed_resumed_closed_and_deleted`, `a2a::stream_emits_task_then_updates_and_context_continues`. A2A task IDs are forgotten when the service restarts |
-| SID-9 | Built, not tested | The MCP client never sends it. No test looks for it |
+| SID-9 | Built, not tested | Remote agents do not get it: `a2a-client::it_gets_a_task_and_answers`. The MCP client never sends it either, but no test looks for that |
 | SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Rules and flags from files are read again, not restored as they were |
 | SID-11 | Built | `engine::dangerous_mode_is_confirmed_again_on_resume` |
 | SID-12 | Built | `engine::sessions_are_listed_by_folder_agent_and_time`, `engine::resume_in_a_new_engine_keeps_context` |
@@ -454,7 +454,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-2 | Built | `engine::manual_mode_asks_and_runs_on_approval`: the tests of the core run without any adapter |
 | ADP-3 | Built | `acp::prompt_streams_updates_and_permission_round_trip` |
 | ADP-4 | Built | `a2a::version_1_uses_its_own_message_format` |
-| ADP-5 | Missing |  |
+| ADP-5 | Built | `a2a-client::it_gets_a_task_and_answers`, `a2a-client::a_leader_and_a_team_use_it`, `a2a-client::sending_goes_through_the_rules`, `a2a-client::what_it_asks_goes_to_the_user`, `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a-client::stewpot_can_be_the_other_side`. No published agent has been tried |
 | ADP-6 | Built | `ag-ui::run_streams_text_events` |
 | ADP-7 | Partial | The event exists and clients show its text form, but nothing sends one |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
@@ -529,7 +529,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-3 | Built | `cli::telemetry_goes_where_the_user_says_and_without_content`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | TEL-4 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
 | TEL-5 | Partial | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_leader_answers_for_the_user_and_is_named_in_the_log`. Installing a plugin and approving a hook are not |
-| TEL-6 | Partial | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. Not A2A |
+| TEL-6 | Built | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. A2A: `a2a-client::it_gets_a_task_and_answers` |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
 | TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets are taken out when the log is written; there is no step for it at export, and logs have no retention period |
@@ -786,6 +786,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
+| a2a-client | [crates/stewpot-adapters/tests/a2a_client.rs](../crates/stewpot-adapters/tests/a2a_client.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | outside-agents | [crates/stewpot-adapters/tests/outside_agents.rs](../crates/stewpot-adapters/tests/outside_agents.rs) |
 | mcp-server | [crates/stewpot-adapters/tests/mcp_server.rs](../crates/stewpot-adapters/tests/mcp_server.rs) |
