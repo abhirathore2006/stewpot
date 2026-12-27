@@ -7,7 +7,7 @@ use super::form::Reply;
 use super::screen::Screen;
 use super::text::{colored, flat, plain, span, Color, Line, Style, Theme};
 use super::commands;
-use super::view::{Action, App, Info, Key, Then, COMMANDS};
+use super::view::{Action, App, Info, Key, Speaking, Then, COMMANDS};
 
 fn app() -> App {
     let info = Info { session: "main".into(), model: "p/some-model".into(), workspace: "/w/shop".into(), copy_of: None, sandbox: "seatbelt".into(), remote: None, home: "/home/u".into(), name: None };
@@ -639,4 +639,71 @@ fn a_review_lists_files_and_comments() {
         want("a.rs", "changed, +2 -1, 1 comment", Then::ReviewFile("a.rs".into())),
         want("Remove the comment on a.rs:-1", "why?", Then::Uncomment("m1".into())),
     ]);
+}
+
+#[test]
+fn it_is_always_seen_that_somebody_listens() {
+    let mut a = app();
+    let ago = Instant::now() - Duration::from_secs(72);
+    a.speaking = Some(Speaking::Listening { since: ago, to: "speech.example.com".into() });
+    assert!(live(&a).contains("● Listening 1:12") && live(&a).contains("speech.example.com") && live(&a).contains("esc: throw away"), "{}", live(&a));
+    // Also under the list of commands, a choice, and a request, where the usual line is not.
+    type_in(&mut a, "/");
+    assert!(live(&a).contains("● Listening"), "{}", live(&a));
+    a.pick("Which one?", vec![("one".into(), String::new(), Action::Quit)], 0);
+    assert!(live(&a).contains("● Listening"));
+    a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
+    assert!(live(&a).contains("● Listening") && live(&a).contains("needs your answer"));
+    a.offline = Some("The link is down".into());
+    assert!(live(&a).contains("● Listening"));
+    for (w, h) in [(20, 6), (30, 10)] {
+        assert!(flat(&a.live(w, h, Instant::now()).0).contains("● Listening 1:1"), "{w}");
+    }
+}
+
+#[test]
+fn keys_end_a_dictation_before_anything_else() {
+    let mut a = app();
+    assert_eq!(a.key(Key::Ctrl('t'), later()), Some(Action::Dictate));
+    a.running = true;
+    a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
+    let listening = Speaking::Listening { since: Instant::now(), to: "w".into() };
+    a.speaking = Some(listening.clone());
+    // Nothing is approved, stopped or sent by the key that was meant for this.
+    for (k, does) in [(Key::Enter, Action::HeardOut), (Key::Ctrl('t'), Action::HeardOut), (Key::Esc, Action::Hush), (Key::Ctrl('c'), Action::Hush)] {
+        assert_eq!(a.key(k, later()), Some(does), "{k:?}");
+    }
+    let mut a = app();
+    type_in(&mut a, "Look at");
+    a.speaking = Some(Speaking::Writing { since: Instant::now() });
+    assert_eq!((a.key(Key::Enter, later()), a.key(Key::Esc, later())), (None, Some(Action::Hush)));
+    assert!(a.input.text() == "Look at" && live(&a).contains("Writing it down"));
+    a.speaking = None;
+    type_in(&mut a, " x");
+    a.input.set("");
+    type_in(&mut a, "/dictate");
+    assert_eq!(a.key(Key::Enter, later()), Some(Action::Dictate));
+}
+
+#[test]
+fn dictated_words_go_where_the_cursor_is_and_are_no_command() {
+    let mut a = app();
+    type_in(&mut a, "Look  now");
+    for _ in 0..4 {
+        a.key(Key::Left, later());
+    }
+    a.said("at the\ncart");
+    assert_eq!(a.input.text(), "Look at the cart now");
+    a.input.set("(");
+    a.said("one\u{1b}[2J\u{202e}");
+    assert!(!a.input.text().contains(['\u{1b}', '\u{202e}']));
+    for bad in ["/mode dangerous", " /quit", "!/quit"] {
+        let mut a = app();
+        a.said(bad);
+        assert!(matches!(a.key(Key::Enter, later()), Some(Action::Send(m)) if !m.text.starts_with(['/', '!'])), "{bad}");
+    }
+    // Between words it is the user's own text that decides.
+    a.input.set("open");
+    a.said("/etc/hosts");
+    assert_eq!(a.input.text(), "open /etc/hosts");
 }

@@ -460,8 +460,37 @@ const Logic = (() => {
     return dollars(c) + (r.unpriced ? ` and ${r.unpriced} ${r.unpriced === 1 ? 'call' : 'calls'} at an unknown price` : '');
   }
 
+  // ---------------------------------------------------------------- sound
+  const RATE = 16000;
+  /** What a microphone gave, as one WAV file with the 16,000 samples a second that speech models want. Each new
+   *  sample is the middle of the old ones it stands for, so high notes do not come back as low ones. */
+  function wav(parts, rate) {
+    const len = parts.reduce((n, p) => n + p.length, 0), all = new Float32Array(len), step = Math.max(1, rate / RATE), out = Math.floor(len / step);
+    let at = 0, loud = 0;
+    for (const p of parts) { all.set(p, at); at += p.length; }
+    const bytes = new Uint8Array(44 + out * 2), v = new DataView(bytes.buffer), text = (i, s) => [...s].forEach((c, k) => { bytes[i + k] = c.charCodeAt(0); });
+    text(0, 'RIFF'); v.setUint32(4, 36 + out * 2, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    const real = Math.round(rate / step);
+    v.setUint32(24, real, true); v.setUint32(28, real * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); text(36, 'data'); v.setUint32(40, out * 2, true);
+    for (let i = 0; i < out; i++) {
+      const from = Math.floor(i * step), to = Math.min(len, Math.max(from + 1, Math.floor((i + 1) * step)));
+      let sum = 0;
+      for (let k = from; k < to; k++) sum += all[k];
+      const x = Math.max(-1, Math.min(1, sum / (to - from)));
+      loud = Math.max(loud, Math.abs(x));
+      v.setInt16(44 + i * 2, Math.round(x * 32767), true);
+    }
+    const seconds = out / real;
+    return { bytes, seconds, zero: loud === 0, quiet: loud < 0.003 || seconds < 0.3 };
+  }
+  function base64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
   return {
-    attemptState, fileDid, changedLines, checkWord, attemptCost,
+    wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
     lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };

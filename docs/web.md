@@ -38,10 +38,11 @@ The address names the session, the tab and the file, so a link opens the same vi
 - The ring shows how full the model's context is, where the log says so.
 
 **Dictation.** The microphone turns speech into text in the box, where you can correct it. Nothing is sent before you press Send.
-The browser does this, not Stewpot: some send the sound to a service of their maker. Unless the browser says that it can do it on
-your device, the app asks before the first time, and **Settings** takes the yes back. It ends when you press the button again,
-leave the session or hide the page. It needs an `https` address or the computer itself, and a browser that can do it; others say
-why not, and the dictation of your keyboard works there. Only the app's own page may ask for the microphone; artifacts cannot.
+If you [set up a program or server](dictation.md) for it, the page records and your Stewpot turns it into text. Otherwise the browser
+does it: some send the sound to a service of their maker. Before sound leaves your device for the first time, the app asks and says
+where it goes, and **Settings** takes the yes back. It ends when you press the button again, leave the session or hide the page.
+It needs an `https` address or the computer itself. Where it cannot be done the button says why, and the dictation of your
+keyboard works there. Only the app's own page may ask for the microphone; artifacts cannot.
 
 ## Several attempts
 

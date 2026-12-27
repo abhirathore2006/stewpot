@@ -354,6 +354,26 @@ impl Copies<'_> {
     }
 }
 
+/// `client.dictation()`
+#[derive(Clone, Copy, Debug)]
+pub struct Dictation<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Dictation<'_> {
+    /// Who turns speech into text there, and where the sound goes.
+    /// `dictation/get`, needs the `send_turns` scope.
+    pub async fn get(&self) -> Result<p::DictationGetResult, Error> {
+        self.client.ask("dictation/get", json!({})).await
+    }
+
+    /// Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.
+    /// `dictation/transcribe`, needs the `send_turns` scope.
+    pub async fn transcribe(&self, params: p::DictationTranscribeParams) -> Result<p::DictationTranscribeResult, Error> {
+        self.client.ask("dictation/transcribe", serde_json::to_value(params)?).await
+    }
+}
+
 /// `client.external_agents()`
 #[derive(Clone, Copy, Debug)]
 pub struct ExternalAgents<'a> {
@@ -1165,6 +1185,11 @@ impl Client {
         Copies { client: self }
     }
 
+    /// The functions about dictation.
+    pub fn dictation(&self) -> Dictation<'_> {
+        Dictation { client: self }
+    }
+
     /// The functions about external agents.
     pub fn external_agents(&self) -> ExternalAgents<'_> {
         ExternalAgents { client: self }
@@ -1598,6 +1623,8 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("copy/diff", "copies.diff", None),
     ("copy/discard", "copies.discard", None),
     ("copy/list", "copies.list", None),
+    ("dictation/get", "dictation.get", None),
+    ("dictation/transcribe", "dictation.transcribe", None),
     ("external_agent/list", "external_agents.list", None),
     ("file/find", "files.find", Some("files.find")),
     ("file/list", "files.list", Some("files.list")),

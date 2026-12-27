@@ -68,10 +68,16 @@ function composer(of) {
   const form = el('form', { class: 'composer', on: { submit } }, suggest, files.node, box, heard, el('div', { class: 'controls' }, start, mode, model, el('span', { class: 'gap' }), hint, context, mic, go));
   let found = [], at = 0, typed = null, asking = 0, sending = false;
 
-  function hear(words) {
+  /** `now` and `seconds`: what dictation does, when its words come only at the end. */
+  function hear(words, now, seconds) {
     heard.hidden = words === null;
-    heard.replaceChildren(...(words === null ? [] : [el('strong', null, 'Listening. '), clean(words || 'Speak now. Escape ends it.')]));
+    if (words === null) { heard.replaceChildren(); return; }
+    if (now && heard.firstChild?.textContent === now) { if (seconds !== undefined) heard.children[1].textContent = clock(seconds); return; }
+    // The seconds are not read out one by one.
+    heard.replaceChildren(...(now ? [el('strong', null, now), el('span', { class: 'clock', 'aria-hidden': 'true' }, seconds === undefined ? '' : clock(seconds)), ...(seconds === undefined ? [] : ['Press the microphone again when you are done. ', button('Throw away', () => Dictation.drop(), 'small')])]
+      : [el('strong', null, 'Listening. '), clean(words || 'Speak now. Escape ends it.')]));
   }
+  const clock = (s) => ` ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} `;
   function grow() { box.style.height = 'auto'; box.style.height = `${box.scrollHeight + 2}px`; }
   function draw() {
     const m = of.mode(), something = !!box.value.trim() || files.count > 0, stop = of.busy() && !something;
@@ -93,6 +99,8 @@ function composer(of) {
   async function submit(e) {
     e?.preventDefault();
     if (sending) return;
+    // Nobody has read these words yet, so they are not sent along: they go into the box first.
+    if (Dictation.late) { Dictation.stop(); return; }
     if (!box.value.trim() && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
     let text = box.value.trim();
     const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1));
@@ -155,7 +163,7 @@ function composer(of) {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); take(found[at]); return; }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shut(); return; }
     }
-    if (e.key === 'Escape' && Dictation.on) { e.preventDefault(); e.stopPropagation(); Dictation.stop(); return; }
+    if (e.key === 'Escape' && Dictation.on) { e.preventDefault(); e.stopPropagation(); Dictation.drop(); return; }
     // On a phone, Enter makes a new line.
     const mod = e.metaKey || e.ctrlKey, usual = keep.get('enter', 'enter') === 'enter' && matchMedia('(hover: hover)').matches;
     if (e.key === 'Enter' && !e.shiftKey && (mod || usual)) { e.preventDefault(); form.requestSubmit(); }

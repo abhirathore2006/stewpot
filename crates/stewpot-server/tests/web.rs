@@ -180,7 +180,7 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     let (cookie, _) = w.sign_in("Laptop").await;
     assert!(w.get("/", &cookie).await.2.contains("app.js"));
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
-    let other = files.filter(|f| f.ends_with(".js") && !["signin.js", "worker.js", "theme.js"].contains(&f.as_str()) && !SCRIPTS.iter().any(|(p, _)| p[1..] == **f)).collect::<Vec<_>>();
+    let other = files.filter(|f| f.ends_with(".js") && !["signin.js", "worker.js", "theme.js", "recorder.js"].contains(&f.as_str()) && !SCRIPTS.iter().any(|(p, _)| p[1..] == **f)).collect::<Vec<_>>();
     assert!(other.is_empty(), "nobody loads these: {other:?}");
     let page = w.get("/", &cookie).await.2;
     let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|l| l.split('"').next()).collect();
@@ -359,6 +359,8 @@ async fn only_the_apps_own_page_may_use_the_microphone() {
     let (cookie, _) = w.sign_in("laptop").await;
     let head = w.get("/", &cookie).await.1;
     assert!(head.contains("permissions-policy: ") && head.contains("microphone=(self)") && head.contains("camera=()") && head.contains("geolocation=()"), "{head}");
+    // Recording runs apart from the page, in a script of the app that only a signed-in browser gets.
+    assert!(w.get("/recorder.js", &cookie).await.0 == 200 && w.get("/recorder.js", "").await.0 == 401);
     // What it may load and run stays as strict as without it.
     assert!(head.contains("script-src 'self'; style-src 'self';") && head.contains("require-trusted-types-for 'script'") && !head.contains("unsafe"), "{head}");
     for (path, cookie) in [("/", ""), ("/signin.js", ""), ("/app.js", &*cookie), ("/style.css", ""), ("/worker.js", ""), ("/auth/devices", &*cookie), ("/nothing", &*cookie)] {
@@ -458,7 +460,7 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
     for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget",
-        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "task/list", "session/fork", "session/ask", "attachment/read"] {
+        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder and media types.

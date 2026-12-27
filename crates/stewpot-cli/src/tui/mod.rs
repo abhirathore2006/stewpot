@@ -4,6 +4,7 @@ mod commands;
 pub mod form;
 mod input;
 mod screen;
+mod speak;
 pub mod text;
 mod view;
 
@@ -182,6 +183,7 @@ struct Ui {
     reviewed: std::collections::HashMap<String, String>,
     /// Where a side question says why it has no answer. It is asked while everything else goes on.
     aside: mpsc::UnboundedSender<String>,
+    speech: speak::Speech,
     exit: Option<ExitCode>,
 }
 
@@ -295,6 +297,15 @@ impl Ui {
                 Some(f) => self.app.input.attach(f),
                 None => self.app.note("There is no picture in the clipboard."),
             }),
+            Action::Dictate => self.dictate().await,
+            Action::HeardOut => {
+                self.heard_out();
+                Ok(())
+            }
+            Action::Hush => {
+                self.hush();
+                Ok(())
+            }
             Action::Steer(t) => {
                 let mut p = json!({"session_id": id});
                 t.clone().into_params(&mut p);
@@ -577,7 +588,9 @@ pub async fn run(start: Start) -> Result<ExitCode> {
 
     let mut wait = backend.first_events();
     let (aside, mut unanswered) = mpsc::unbounded_channel();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, exit: None };
+    let (said, mut words) = mpsc::unbounded_channel();
+    let speech = speak::Speech::new(Box::new(reader.microphone()), said);
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, speech, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
@@ -677,7 +690,11 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                 }
             }
             Some(why) = unanswered.recv() => ui.app.no_answer(&why),
+            Some((n, w)) = words.recv() => ui.words(n, w),
             _ = tick.tick() => {
+                if ui.speech.over() {
+                    ui.heard_out();
+                }
                 let connected = ui.backend.remote().is_some_and(|r| r.connected());
                 if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {
                     ui.ended(&reason);
@@ -685,6 +702,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             }
         }
     };
+    ui.speech.stop();
     drop(raw);
     if ui.app.chat {
         let at = ui.backend.remote().map(|r| format!("--remote={} ", r.name())).unwrap_or_default();

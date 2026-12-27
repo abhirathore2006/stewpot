@@ -23,7 +23,7 @@ on X only as search results.
 | 11 | Commands in the terminal for all that the program can do: change the model, go back, copies, use | [236 votes](https://github.com/openai/codex/issues/11626) for going back in the terminal | [Built](../README.md#the-terminal-interface): `/model` with a list, `/rewind`, `/copies`, `/review` with comments, `/usage`, `/fork`. No `/compact`: the engine sums up by itself only |
 | 12 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | [Built](settings.md#instructions-of-a-project), and [the folders](settings.md#where-the-folders-are) |
 | 13 | A side question that does not become part of the work | Wished for on X | Built: `/btw` in the terminal and the web app, `stewpot btw`, and `session/ask` for clients |
-| 14 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | None |
+| 14 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | [Built](dictation.md), in the terminal, the web and desktop app and the SDKs: a program or server that you name turns it into text. Stewpot installs none. Not tried with a real microphone |
 
 ## What Stewpot has to keep
 

@@ -29,6 +29,7 @@ code and its tests on 27 December 2026.
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Pictures and PDFs in a request](#pictures-and-pdfs-in-a-request) | 12 | 0 | 0 | 0 |
+| [Dictation](#dictation) | 10 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Attempts](#attempts) | 8 | 0 | 0 | 0 |
@@ -52,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 495** | **363** | **16** | **84** | **32** |
+| **All 505** | **373** | **16** | **84** | **32** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -92,6 +93,7 @@ differently.
 | Postgres and object storage | Real Postgres 14 and 18, and one S3-compatible server, in CI | AWS S3, Cloudflare R2, hosted Postgres |
 | OpenTelemetry | A receiver written for the tests | A real collector |
 | ACP, A2A and AG-UI | The official client libraries, by hand, before the changes of 26 December 2026 | An editor, or another agent; pushed A2A updates |
+| Dictation | Stand-ins for the recorder, the program and the server, and Chromium with sound made in the page | A microphone, whisper.cpp, a real service, Firefox and Safari |
 | Desktop app | Linux in CI. By hand on macOS | Notifications, the count in the Dock and the menu bar icon on macOS; a Stewpot behind real HTTPS |
 
 ## Design principles
@@ -552,6 +554,23 @@ No test asks a real model.
 | ATT-11 | Built | `admin::the_administrator_forbids_attachments` `attachments::attachments_can_be_forbidden` |
 | ATT-12 | Built | `attachments::files_count_as_context` `attachments::a_summary_names_the_files_that_are_gone` `attachments::the_oldest_pictures_leave_first` |
 
+## Dictation
+
+What each asks for: [requirements.md](requirements.md#dictation). How it is used: [dictation.md](dictation.md). Tried with stand-ins only, on no real microphone.
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| DIC-1 | Built | `dictation::a_project_has_no_say`, `dictation::without_a_setting_it_says_what_to_set`, `dictation-words::the_administrator_can_forbid_it`, `dictation-words::the_administrator_decides_first`, `cli-dictation::it_shows_who_does_it_and_how_to_set_it` |
+| DIC-2 | Built | `speech::the_form_is_the_usual_one`, `speech::what_goes_wrong_is_told_without_the_key`, `recorder::a_key_goes_to_its_own_address_only`, `cli-dictation::a_stored_key_goes_with_the_recording` |
+| DIC-3 | Built | `dictation::sound_goes_only_where_the_person_agreed`, `tui::a_server_gets_nothing_without_a_yes`, `recorder::agreeing_is_for_one_place`, `web-logic::a recording goes where the settings say, after a yes that names the place` |
+| DIC-4 | Built | `cli-dictation::the_program_is_held_by_the_sandbox`, `dictation::where_a_sandbox_is_required_no_program_runs_without_one`, `dictation::what_an_agent_put_into_its_folder_is_not_run`. Without a sandbox, as on Windows, nothing holds it |
+| DIC-5 | Built | `tui::what_is_said_becomes_text_in_the_box`, `tui-words::it_is_always_seen_that_somebody_listens`, `tui-words::keys_end_a_dictation_before_anything_else`, `tui-words::dictated_words_go_where_the_cursor_is_and_are_no_command` |
+| DIC-6 | Built | `recorder::a_recorder_runs_until_it_is_stopped`, `recorder::one_that_is_thrown_away_leaves_nothing`, `recorder::it_is_said_why_nothing_was_recorded`, `recorder::a_recorder_gets_no_keys_and_no_more_room_than_there_is`, `recorder::a_recorder_is_one_that_is_installed_and_never_of_the_project`. Not tested on Windows |
+| DIC-7 | Built | `dictation::nothing_that_was_said_stays_behind`, `dictation::sound_and_words_are_not_in_debug_output`, `tui::what_is_said_becomes_text_in_the_box` |
+| DIC-8 | Built | `speech::the_lists_of_the_network_hold`, `speech::nobody_is_sent_on_to_another_address`, `speech::sound_never_crosses_the_internet_unencrypted`, `speech::a_silent_server_is_not_waited_for`, `cli-dictation::a_blocked_server_is_not_reached` |
+| DIC-9 | Built | `sound::the_content_says_what_a_recording_is`, `sound::long_large_and_tiny_recordings_are_refused`, `dictation::what_is_no_recording_is_refused_before_anything_starts`, `dictation::it_takes_no_longer_than_the_settings_say_and_few_at_once`, `dictation-words::words_are_one_line_of_plain_text` |
+| DIC-10 | Built | `web-logic::a recording that is thrown away is not sent, and its words go nowhere`, `web-logic::a recording ends at its longest time, and silence is not sent`, `web-logic::where dictation is forbidden, the browser's own service is no way around` |
+
 ## Project checks
 
 What each asks for: [requirements.md](requirements.md#project-checks). How it works: [checks.md](checks.md).
@@ -637,7 +656,7 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | WEB-3 | Built | `web::a_page_of_the_app_saves_the_trace_of_a_session`, `web::a_client_gets_the_trace_of_its_own_session`, `otlp::a_stored_session_becomes_a_trace_without_content` |
 | WEB-4 | Built | `web::no_script_of_the_app_makes_markup_from_text`, `web-code::text of a model becomes text, and what cannot be seen gets a mark` |
 | WEB-5 | Built, not tested | Buttons are hidden without the scope. The service refuses the call in any case: `authz::token_matrix` |
-| WEB-6 | Built | `web-logic::what is said becomes text in the box, after a yes, and is never sent`, `web::only_the_apps_own_page_may_use_the_microphone`. Never tried with a real microphone |
+| WEB-6 | Built | `web-logic::what is said becomes text in the box, after a yes, and is never sent`, `web-logic::a recording goes where the settings say, after a yes that names the place`, `web::only_the_apps_own_page_may_use_the_microphone`. Never tried with a real microphone |
 | WEB-7 | Built | `web-theme::two states never look the same, for who sees fewer colours too`, `web-theme::nothing rests on colour in monochrome`, `tui-words::themes_are_chosen`, `look::what_means_something_else_looks_different` |
 | WEB-8 | Built | `web-theme::text and marks can be read in every theme and mode`, `web-theme::every colour is a token of theme.css`, `look::all_text_can_be_read`, `tui-words::signs_say_what_colours_say` |
 | WEB-9 | Built | `web-theme::the choice is there before the page is, and follows the system when it is left to it` |
@@ -910,6 +929,12 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| dictation | [crates/stewpot-core/tests/dictation.rs](../crates/stewpot-core/tests/dictation.rs) |
+| dictation-words | [crates/stewpot-core/src/dictation.rs](../crates/stewpot-core/src/dictation.rs) |
+| sound | [crates/stewpot-core/src/dictation/sound.rs](../crates/stewpot-core/src/dictation/sound.rs) |
+| speech | [crates/stewpot-providers/tests/speech.rs](../crates/stewpot-providers/tests/speech.rs) |
+| recorder | [crates/stewpot-cli/src/dictation.rs](../crates/stewpot-cli/src/dictation.rs) |
+| cli-dictation | [crates/stewpot-cli/tests/dictation.rs](../crates/stewpot-cli/tests/dictation.rs) |
 | attachments | [crates/stewpot-core/tests/attachments.rs](../crates/stewpot-core/tests/attachments.rs) |
 | picture | [crates/stewpot-media/src/picture.rs](../crates/stewpot-media/src/picture.rs) |
 | pdf | [crates/stewpot-media/src/pdf/tests.rs](../crates/stewpot-media/src/pdf/tests.rs) |

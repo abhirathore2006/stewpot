@@ -280,7 +280,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && k === 'b') { e.preventDefault(); act('side', 'key'); return; }
   if (mod && k === 'j') { e.preventDefault(); act('panel', 'key'); return; }
   if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); act(e.key === 'ArrowDown' ? 'next' : 'previous', 'key'); return; }
-  if (e.key === 'Escape' && Dictation.on) { Dictation.stop(); return; }
+  if (e.key === 'Escape' && Dictation.on) { Dictation.drop(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   if (e.key === '?') { e.preventDefault(); showKeys(); } else if (k === 'n') { e.preventDefault(); DO.new(); }
   else if (!screenIsPage()) {

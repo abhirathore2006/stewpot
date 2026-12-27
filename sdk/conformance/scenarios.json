@@ -259,7 +259,9 @@
         {"do": "client.notifications.list", "get": {"web": false}},
         {"do": "client.notifications.set", "with": {"web": false, "kinds": ["budget_exceeded"]}, "get": {"kinds": ["budget_exceeded"]}},
         {"do": "client.notifications.test", "fails": "conflict"},
-        {"do": "client.notifications.watching", "with": {}}
+        {"do": "client.notifications.watching", "with": {}},
+        {"do": "client.dictation.get", "get": {"by": "nobody", "why": "~[dictation]"}},
+        {"do": "client.dictation.transcribe", "with": {"data": "UklGRg=="}, "fails": "unavailable"}
       ]
     }
   ]

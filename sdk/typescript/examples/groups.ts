@@ -1,6 +1,7 @@
 // A short example for each group of functions. The parts are in docs/sdk-reference.md, and the tests run all of it.
 // `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
 // token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
+import { readFileSync } from "node:fs";
 import { Stewpot, attachment, foldActivity, type EventQuestionRequested } from "@stewpot/sdk";
 
 /** `ask` puts a yes-or-no question to a person. */
@@ -124,6 +125,10 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   const inbox = (await client.inbox.list()).items;
   for (const i of inbox) console.log(i.kind, i.session.title, i.reason ?? "waits for you");
   await client.inbox.seen({ sessions: inbox.map((i) => i.session.session_id) });
+  // -- dictation
+  const speech = await client.dictation.get();
+  console.log(speech.by === "nobody" ? speech.why : `The sound goes to ${speech.to}`);
+  if (speech.by !== "nobody") console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
   // -- usage
   const used = await client.usage.get({ workspace });
   for (const r of used.rows) console.log(r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd);

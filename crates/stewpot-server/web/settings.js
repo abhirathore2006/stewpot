@@ -65,6 +65,9 @@ const FILE_ONLY = {
   models: [
     { key: 'fallback_models', name: 'Models to fall back to', about: 'Tried in this order when the usual one does not answer.', line: `fallback_models = ["openai/gpt-5"]` },
     { key: 'compaction_model', name: 'Model that shortens long sessions', about: 'Without one, the session\u2019s own model does it.', line: `compaction_model = "openai/gpt-5-mini"` },
+    { key: 'dictation', name: 'Dictation', about: 'A program of yours, or a server, that turns speech into text. Without one, the browser does it if it can.', words: 'speech voice microphone whisper transcription', line: `[dictation]
+command = "whisper-cli"
+args = ["-m", "~/models/ggml-base.bin", "-l", "{language}", "-nt", "-np", "-f", "{file}"]` },
   ],
   permissions: [
     { key: 'allow', name: 'Allow rules', about: 'What runs without asking you. Each lets more through, so a person writes them on the computer.', words: 'permissions rule', line: `[[allow]]
@@ -263,8 +266,9 @@ function appearanceRows() {
     pickOne('vision', 'Colour vision', 'Chooses colours that stay apart for you. Signs and words say the same in each.', Theme.VISIONS.map((v) => [v, VISION_NAMES[v]]), Theme.get('vision'), theme('vision'), 'colour color blind blindness protanopia deuteranopia tritanopia achromatopsia monochrome'),
     pickOne('text', 'Text size', null, [['small', 'Small'], ['usual', 'Usual'], ['large', 'Large'], ['largest', 'Largest']], Theme.get('text'), theme('text'), 'font zoom'),
     pickOne('enter', 'Key that sends a message', 'The other one makes a new line. On a phone, only the button sends.', [['enter', 'Enter'], ['mod', `${MOD}Enter`]], keep.get('enter', 'enter'), (v) => keep.set('enter', v === 'enter' ? null : v), 'keyboard'),
-    pickOne('spoken', 'Language you dictate in', null, [['', 'That of this browser'], ...['en-US', 'en-GB', 'en-IN', 'de-DE', 'es-ES', 'fr-FR', 'hi-IN', 'it-IT', 'ja-JP', 'ko-KR', 'nl-NL', 'pl-PL', 'pt-BR', 'zh-CN'].map((l) => [l, new Intl.DisplayNames([], { type: 'language' }).of(l)])], keep.get('dictation.lang', ''), (v) => keep.set('dictation.lang', v || null), 'microphone speech voice'),
+    pickOne('spoken', 'Language you dictate in', 'Without a choice it is that of this browser, or what the settings of your own program or server say.', [['', 'Not chosen'], ...['en-US', 'en-GB', 'en-IN', 'de-DE', 'es-ES', 'fr-FR', 'hi-IN', 'it-IT', 'ja-JP', 'ko-KR', 'nl-NL', 'pl-PL', 'pt-BR', 'zh-CN'].map((l) => [l, new Intl.DisplayNames([], { type: 'language' }).of(l)])], keep.get('dictation.lang', ''), (v) => keep.set('dictation.lang', v || null), 'microphone speech voice'),
     ...(keep.get('dictation.away', false) ? [{ key: 'away', name: 'Dictation through the browser\u2019s maker', about: 'You agreed that the browser may send what you say to its maker.', value: 'Agreed', action: button('Take it back', () => { keep.set('dictation.away', null); toast('It asks again next time'); refresh(true); }, '', 'away') }] : []),
+    ...(keep.get('dictation.to', null) ? [{ key: 'spoken-to', name: 'Where dictation goes', about: `You agreed that what you say goes to ${clean(keep.get('dictation.to', ''))} to become text.`, value: 'Agreed', action: button('Take it back', () => { keep.set('dictation.to', null); toast('It asks again next time'); refresh(true); }, '', 'spoken-to') }] : []),
     { key: 'keys', name: 'Keys', about: 'What the keyboard can do here.', value: `${MOD}K finds everything`, words: 'keyboard shortcuts', action: button('Show all', showKeys, '', 'show-keys') },
   ];
 }

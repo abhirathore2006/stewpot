@@ -83,9 +83,10 @@ The [threat model](threat-model.md) has the rest.
 
 ## Dictation
 
-The [microphone button](web.md#the-message-box) uses what the web view of the system has. On a Mac that is Apple's speech recognition:
-macOS asks for the microphone and for speech recognition the first time, and Apple may get the sound. On Linux the web view has none, and the button
-says so. The dictation of the system works in the box everywhere. This was not tried with a real microphone.
+The [microphone button](web.md#the-message-box) uses [your own program or server](dictation.md) if you set one up, and otherwise what the
+web view of the system has. On a Mac that is Apple's speech recognition:
+macOS asks for the microphone and for speech recognition the first time, and Apple may get the sound. On Linux the web view has none, and
+without a setting the button says so. The dictation of the system works in the box everywhere. This was not tried with a real microphone.
 
 ## Limits
 

@@ -883,3 +883,147 @@ fn copies_are_brought_back_and_deleted_in_the_interface() {
     t.press("/quit\r");
     assert_eq!(t.exit(), 0);
 }
+
+/// A computer with a recorder and a program for speech that stand in for real ones. No microphone is used.
+fn with_dictation(more: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    for d in ["ws", "data"] {
+        std::fs::create_dir_all(at.join(d)).unwrap();
+    }
+    let samples: Vec<u8> = (0..16_000).map(|i| ((f64::from(i) * 0.2).sin() * 9000.0) as i16).flat_map(i16::to_le_bytes).collect();
+    std::fs::write(at.join("tone.wav"), stewpot_core::dictation::sound::wav(16_000, &samples)).unwrap();
+    let script = |name: &str, text: String| {
+        std::fs::write(at.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(at.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script("recorder", format!("trap 'exit 0' INT\ncat {0}/tone.wav\necho $$ >> {0}/pids\nwhile :; do sleep 0.05; done", at.display()));
+    script("whisper", "echo ' /quit the parser is broken, please fix it.'".into());
+    let config = more.replace("AT", &at.display().to_string()) + &format!("[dictation.recorder]\ncommand = \"{}/recorder\"\n", at.display());
+    std::fs::write(at.join("data/config.toml"), config).unwrap();
+    dir
+}
+
+/// Turns every recording into the same words.
+fn speech_server() -> (String, Arc<Mutex<Vec<usize>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (url, seen) = (format!("http://{}", l.local_addr().unwrap()), Arc::new(Mutex::new(vec![])));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for sock in l.incoming() {
+            let (mut sock, mut buf, mut chunk) = (sock.unwrap(), vec![], [0u8; 8192]);
+            while !buf.ends_with(b"--\r\n") {
+                match sock.read(&mut chunk) {
+                    Ok(n @ 1..) => buf.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            log.lock().unwrap().push(buf.len());
+            let _ = write!(sock, "HTTP/1.1 200 OK\r\ncontent-length: 26\r\nconnection: close\r\n\r\n{{\"text\":\"from the server\"}}");
+        }
+    });
+    (url, seen)
+}
+
+fn recorders(t: &Term) -> Vec<i32> {
+    std::fs::read_to_string(t.dir.path().join("pids")).unwrap_or_default().lines().map(|l| l.parse().unwrap()).collect()
+}
+
+fn gone(pid: i32) {
+    let until = Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 only asks.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < until, "the recorder still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// DIC-5, DIC-6: speak, correct, send; throw a recording away; and the recorder ends with Stewpot.
+#[test]
+fn what_is_said_becomes_text_in_the_box() {
+    let mut t = start_in(with_dictation("[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n"), json!({"steps": [{"text": "Fixed."}]}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("Look: \x14");
+    assert!(t.wait("● Listening 0:0").contains("to whisper"));
+    t.wait("Listening 0:01");
+    t.press("\r");
+    let end = t.wait("the parser is broken");
+    assert!(end.contains("Look: quit the parser is broken, please fix it.") && !end.contains("Listening") && !end.contains("Simmering"), "it waits in the box: {end}");
+    gone(recorders(&t)[0]);
+    // At the start of the box it is no command either.
+    t.press("\x15/dictate\r");
+    t.wait("● Listening 0:01");
+    t.press("\x14");
+    t.wait("❯ quit the parser is broken");
+    // Thrown away.
+    t.press("\x15\x14");
+    t.wait("● Listening");
+    t.press("\x1b");
+    t.wait("What should Stewpot do?");
+    gone(*recorders(&t).last().unwrap());
+    t.press("\x14");
+    t.wait("● Listening");
+    let until = Instant::now() + Duration::from_secs(10);
+    while recorders(&t).len() < 4 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: the process is ours and not waited for yet.
+    unsafe { libc::kill(t.child.0.id() as i32, libc::SIGTERM) };
+    t.exit();
+    gone(recorders(&t)[3]);
+    let log = std::fs::read_dir(t.dir.path().join("data/sessions")).unwrap().next().unwrap().unwrap().path().join("events.jsonl");
+    assert!(!std::fs::read_to_string(log).unwrap().contains("parser"), "nothing of it is in the log");
+}
+
+/// DIC-3: before the first sound goes to a server the user is asked, and told which one.
+#[test]
+fn a_server_gets_nothing_without_a_yes() {
+    let (url, seen) = speech_server();
+    // Not a loopback address by its name, so it counts as elsewhere. The connection itself fails.
+    let far = url.replace("127.0.0.1", "speech.invalid");
+    let mut t = start_in(with_dictation(&format!("[dictation]\nbase_url = \"{far}\"\nmodel = \"m\"\n")), json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("\x14");
+    t.wait("What you say goes to speech.invalid");
+    t.press("\r");
+    t.wait("Nothing was changed.");
+    assert!(recorders(&t).is_empty(), "the microphone stays off");
+    t.press("\x14");
+    t.wait("Agree, and listen");
+    std::thread::sleep(Duration::from_millis(200));
+    t.press("\x1b[B\r");
+    t.wait("● Listening");
+    t.press("\x1b");
+    t.wait("What should Stewpot do?");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("\x14");
+    t.wait("● Listening 0:01");
+    t.press("\x14");
+    t.wait("speech.invalid cannot be reached");
+    assert!(seen.lock().unwrap().is_empty());
+    // On this computer nobody has to be asked.
+    let mut t = start_in(with_dictation(&format!("[dictation]\nbase_url = \"{url}\"\nmodel = \"m\"\n")), json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("\x14");
+    t.wait("● Listening 0:01");
+    t.press("\x14");
+    t.wait("❯ from the server");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn it_says_why_nobody_can_listen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = start_in(dir, json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("\x14");
+    t.wait("dictation is not set up");
+    let dir = with_dictation("[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n");
+    std::fs::remove_file(dir.path().join("recorder")).unwrap();
+    let mut t = start_in(dir, json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("\x14");
+    t.wait("could not be started");
+}

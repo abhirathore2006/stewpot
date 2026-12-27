@@ -16,12 +16,17 @@ pub async fn transcribe(s: Speech<'_>) -> Result<String, String> {
     let url = reqwest::Url::parse(&url).map_err(|_| "base_url of [dictation] is not a web address")?;
     // Without encryption only on this computer and inside the network, whatever a name leads to.
     let client = if url.scheme() == "http" { stewpot_net::guarded(url.as_str(), true, s.timeout)?.1 } else { build_client() };
+    let host = url.host_str().unwrap_or_default().to_string();
     let (kind, body) = form(&s);
     let mut req = client.post(url).timeout(s.timeout).header("content-type", kind).body(body);
     if let Some(k) = s.key {
         req = req.bearer_auth(k);
     }
-    let mut resp = send(req, s.key).await.map_err(|e| e.message)?;
+    let mut resp = send(req, s.key).await.map_err(|e| match e.message.strip_prefix("network error: ") {
+        // The first words of the library say only that something was sent.
+        Some(_) => format!("{host} cannot be reached, or it took too long"),
+        None => e.message,
+    })?;
     let mut body = vec![];
     while let Some(c) = resp.chunk().await.map_err(|e| network_error(e).message)? {
         body.extend_from_slice(&c);

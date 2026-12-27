@@ -25,6 +25,7 @@ const DIFF_LINES: usize = 24;
 pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "Keys and commands"),
     ("attach", "Add a picture or a PDF: /attach shot.png"),
+    ("dictate", "Speak instead of typing; the words go into the box (ctrl+t)"),
     ("mode", "Choose how much Stewpot may do without asking"),
     ("model", "Choose the model, or name it: /model provider/name"),
     ("btw", "Ask something on the side; the agent does not see it"),
@@ -53,6 +54,10 @@ pub enum Action {
     Attach(String),
     /// The same for the picture in the clipboard.
     AttachClipboard,
+    /// Listen to the user, stop listening and write down the words, or throw them away.
+    Dictate,
+    HeardOut,
+    Hush,
     Interrupt,
     Quit,
     SetMode(Mode),
@@ -89,6 +94,17 @@ pub enum Then {
     ReviewSend,
     /// Take a comment out again.
     Uncomment(String),
+    /// Listen: the user agreed that what they say goes to `place`.
+    Dictate { to: String, place: String },
+}
+
+/// What dictation does now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Speaking {
+    /// The microphone is on.
+    Listening { since: Instant, to: String },
+    /// What was said becomes text.
+    Writing { since: Instant },
 }
 
 /// A message with its files. Those that its text does not name are named after it.
@@ -241,6 +257,8 @@ pub struct App {
     pub running: bool,
     /// Shown instead of the status while the link to another computer is down.
     pub offline: Option<String>,
+    /// Whether the user is being listened to.
+    pub speaking: Option<Speaking>,
     /// Show the message box. Off when running a single prompt.
     pub chat: bool,
     /// Answer approval requests with yes.
@@ -394,6 +412,7 @@ impl App {
             input: Input::default(),
             running: false,
             offline: None,
+            speaking: None,
             chat: true,
             approve_all: false,
             blocks: VecDeque::new(),
@@ -1273,7 +1292,7 @@ impl App {
 
     fn live_parts(&self, w: usize, height: usize, now: Instant) -> (Vec<Line>, (usize, usize)) {
         let (mut bottom, mut cursor) = if let Some(a) = self.asks.front() {
-            let below = self.offline.is_some() as usize;
+            let below = (self.offline.is_some() || self.speaking.is_some()) as usize;
             let (l, c) = self.ask_panel(a, w.saturating_sub(4), height.saturating_sub(3 + below));
             let (mut out, c) = framed(l, c, w, Color::Ember, "needs your answer");
             if below > 0 {
@@ -1281,7 +1300,7 @@ impl App {
             }
             (out, c)
         } else if let Some(q) = self.questions.front() {
-            let below = self.offline.is_some() as usize;
+            let below = (self.offline.is_some() || self.speaking.is_some()) as usize;
             let (l, c) = q.panel(w.saturating_sub(4), height.saturating_sub(3 + below));
             let (mut out, c) = framed(l, c, w, Color::Ember, "a question for you");
             if below > 0 {
@@ -1306,7 +1325,11 @@ impl App {
                 let name = fit(name, name_w);
                 l.push(choice(i == p.sel, vec![plain(format!("{name:name_w$}  ")), dim(fit(desc, w.saturating_sub(name_w + 10)))], None));
             }
-            framed(l, (above + p.sel - from, 0), w, Color::Ember, "")
+            let (mut out, c) = framed(l, (above + p.sel - from, 0), w, Color::Ember, "");
+            if self.speaking.is_some() {
+                out.push(self.status(w));
+            }
+            (out, c)
         } else if self.chat {
             self.message_box(w, height)
         } else {
@@ -1400,20 +1423,29 @@ impl App {
 
         let found = self.matches();
         // As many as fit, with the chosen one among them.
-        let room = height.saturating_sub(out.len()).max(1);
+        let room = height.saturating_sub(out.len() + self.speaking.is_some() as usize).max(1);
         let chosen = self.palette.min(found.len().saturating_sub(1));
         for (i, (n, d)) in found.iter().enumerate().skip((chosen + 1).saturating_sub(room)).take(room) {
             let mut l = vec![plain("  ")];
             l.extend(choice(i == chosen, vec![plain(format!("/{n:<10}")), dim(*d)], None));
             out.push(l);
         }
-        if found.is_empty() {
+        if found.is_empty() || self.speaking.is_some() {
             out.push(self.status(w));
         }
         (out, cursor)
     }
 
     fn status(&self, w: usize) -> Line {
+        // Before everything else: nobody may be listened to without seeing it.
+        if let Some(s) = &self.speaking {
+            let clock = |t: &Instant| format!("{}:{:02}", t.elapsed().as_secs() / 60, t.elapsed().as_secs() % 60);
+            let (what, more) = match s {
+                Speaking::Listening { since, to } => (format!("  ● Listening {}", clock(since)), format!("  to {}  ctrl+t: done  esc: throw away", fit(to, 30))),
+                Speaking::Writing { since } => (format!("  ○ Writing it down {}", clock(since)), "  esc: throw away".into()),
+            };
+            return vec![colored(what.clone(), Color::Ember), dim(fit(&more, w.saturating_sub(what.chars().count())))];
+        }
         if self.quit_asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return vec![colored("  Press ctrl+c again to leave", Color::Ember)];
         }
@@ -1451,6 +1483,12 @@ impl App {
         self.typed();
     }
 
+    /// Words that were dictated go where the cursor is.
+    pub fn said(&mut self, words: &str) {
+        self.input.say(&clean(words));
+        self.typed();
+    }
+
     /// Whether a paste goes into the message box now.
     pub fn takes_files(&self) -> bool {
         self.asks.is_empty() && self.questions.is_empty() && self.pick.is_none() && self.chat
@@ -1465,6 +1503,15 @@ impl App {
 
     /// Handle a key.
     pub fn key(&mut self, k: Key, now: Instant) -> Option<Action> {
+        if let Some(s) = &self.speaking {
+            match (k, s) {
+                (Key::Esc | Key::Ctrl('c'), _) => return Some(Action::Hush),
+                (Key::Enter | Key::Ctrl('t'), Speaking::Listening { .. }) => return Some(Action::HeardOut),
+                // The message would leave without the words that are on their way.
+                (Key::Enter | Key::Ctrl('t'), _) => return None,
+                _ => {}
+            }
+        }
         if k == Key::Ctrl('c') {
             if self.running {
                 // A second one leaves even when the turn does not stop.
@@ -1577,6 +1624,7 @@ impl App {
             }
             Key::Ctrl('d') if self.input.is_empty() => return Some(Action::Quit),
             Key::Ctrl('v') => return Some(Action::AttachClipboard),
+            Key::Ctrl('t') => return Some(Action::Dictate),
             Key::Newline | Key::Ctrl('j') => self.input.insert("\n"),
             Key::Up | Key::Ctrl('p') => self.input.up(),
             Key::Down | Key::Ctrl('n') => self.input.down(),
@@ -1651,6 +1699,7 @@ impl App {
         match name {
             "quit" => return Some(Action::Quit),
             "output" => self.full_output(),
+            "dictate" => return Some(Action::Dictate),
             "attach" if arg.is_empty() => self.error("Which file? /attach and its path, or ctrl+v for a picture in the clipboard."),
             "attach" => return Some(Action::Attach(arg.into())),
             "help" => {
@@ -1661,6 +1710,7 @@ impl App {
                     ("shift+tab", "Change mode: plan, manual, auto"),
                     ("esc", "Stop the current turn"),
                     ("ctrl+v", "Add the picture in the clipboard. You can also drop files here"),
+                    ("ctrl+t", "Speak instead of typing, and again when you are done. esc throws it away"),
                     ("up, down", "Earlier messages"),
                     ("ctrl+c", "Stop, clear the box, or leave when pressed twice"),
                 ] {

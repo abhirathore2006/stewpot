@@ -41,7 +41,7 @@ const NAMES: &[(&str, &str)] = &[
 ];
 
 /// Namespaces that have no plural.
-const ONE: &[&str] = &["memory", "policy", "config", "telemetry", "mcp", "review", "untrusted", "scratch", "masking", "usage", "context", "inbox"];
+const ONE: &[&str] = &["memory", "policy", "config", "telemetry", "mcp", "review", "untrusted", "scratch", "masking", "usage", "context", "inbox", "dictation"];
 
 /// A function of the SDKs.
 #[derive(Clone, Debug)]

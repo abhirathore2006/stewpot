@@ -51,7 +51,7 @@ pub struct DictationGetResult {
 }
 
 /// `dictation/transcribe` parameters.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DictationTranscribeParams {
     /// The sound: WAV, FLAC, Ogg (Opus or Vorbis) or MP3, in base64. Its content says which.

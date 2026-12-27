@@ -929,6 +929,56 @@ export type DeliveryState =
   | "delivered" // The receiver took it.
   | "failed"; // Given up.
 
+/** Who turns speech into text. */
+export type DictationBy =
+  | "nobody" // Nobody: it is not set up, or the administrator forbids it.
+  | "program" // A program on the computer that runs Stewpot.
+  | "server"; // A server that the user named.
+
+/** `dictation/get` result. */
+export interface DictationGetResult {
+  /** Who turns speech into text. */
+  by: DictationBy;
+  /** Most bytes of one recording. */
+  max_bytes: number;
+  /** Most seconds of one recording. */
+  max_seconds: number;
+  /** The administrator forbids it. Do not use another service instead. */
+  forbidden?: boolean;
+  /** The language that is spoken, such as `en`, when the settings name one. */
+  language?: string | null;
+  /** Whether the sound stays on the computer that runs Stewpot. */
+  local?: boolean;
+  /** The model that the server is asked for. */
+  model?: string | null;
+  /** The name of the program, or the host of the server. Tell the person before sound goes there. */
+  to?: string | null;
+  /** Why nobody does, and what to set. */
+  why?: string | null;
+}
+
+/** `dictation/transcribe` parameters. */
+export interface DictationTranscribeParams {
+  /** The sound: WAV, FLAC, Ogg (Opus or Vorbis) or MP3, in base64. Its content says which. */
+  data: string;
+  /**
+   * The language that is spoken, such as `en` or `de-DE`. Otherwise the one in the settings counts, and
+   * without one the program or server finds out.
+   */
+  language?: string | null;
+  /**
+   * Where the person agreed that the sound goes: `to` of `dictation/get`. It is refused when the settings
+   * say another place by now.
+   */
+  to?: string | null;
+}
+
+/** `dictation/transcribe` result. */
+export interface DictationTranscribeResult {
+  /** The words, on one line, for the message box. Never send them by themselves. Empty when nothing was heard. */
+  text: string;
+}
+
 /** What a tool call does to the world. */
 export type Effect =
   | "read_only" // Reads only.
@@ -4289,6 +4339,8 @@ export interface Methods {
   "copy/diff": { params: CopyDiffParams; result: CopyDiffResult };
   "copy/discard": { params: CopyDiscardParams & IdempotencyKey; result: Empty };
   "copy/list": { params: CopyListParams; result: CopyListResult };
+  "dictation/get": { params: Empty; result: DictationGetResult };
+  "dictation/transcribe": { params: DictationTranscribeParams; result: DictationTranscribeResult };
   "events/read": { params: EventsReadParams; result: EventsReadResult };
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "external_agent/list": { params: Empty; result: ExternalListResult };
@@ -4402,6 +4454,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "copy/diff": "read_events",
   "copy/discard": "manage_config",
   "copy/list": "read_events",
+  "dictation/get": "send_turns",
+  "dictation/transcribe": "send_turns",
   "events/read": "read_events",
   "events/subscribe": "read_events",
   "external_agent/list": "read_events",

@@ -39,6 +39,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot masking [show\|try\|set]` | Keys that agents come across are hidden before they are stored, shown or sent. See, try and change the rules, also for personal data. See [docs/masking.md](docs/masking.md). |
 | `stewpot guardrails [show\|sets\|try\|use\|drop]` | Checks of requests, calls, results and answers that refuse, ask, hide or report. See [docs/guardrails.md](docs/guardrails.md). |
 | `stewpot checks [run]` | The project's own checks, such as its tests, which run before an agent is done. Lists and suggests them, or runs them now. Also lists and suggests what [prepares a copy](docs/copies.md#setup-install-what-a-copy-lacks). See [docs/checks.md](docs/checks.md). |
+| `stewpot dictation [test]` | Who turns speech into text for the message box, and whether it works. See [docs/dictation.md](docs/dictation.md). |
 | `stewpot lsp [test]` | Language servers, which tell an agent about new errors after each change and answer its questions about the code. Lists, suggests and tries them. See [docs/language-servers.md](docs/language-servers.md). |
 | `stewpot btw last "why this library?"` | Ask a session something on the side. Its agent does not see it. |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
@@ -298,7 +299,7 @@ stewpot web revoke tok_…                     # or --all; open pages stop withi
 ```
 
 [Three columns](docs/web.md): your sessions, the conversation, and a panel with the changes, the files, every call with its time and cost,
-the subagents and the details. Choose the mode and the model below the message, add [pictures and PDFs](docs/attachments.md), or dictate it. Pause agents and set
+the subagents and the details. Choose the mode and the model below the message, add [pictures and PDFs](docs/attachments.md), or [dictate it](docs/dictation.md). Pause agents and set
 their limits, answer requests, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
 an [own copy](docs/copies.md) of the folder, several models can do [the same task](docs/attempts.md) side by side, and you can [go back](docs/rewind.md) to before a change, or [run a session again](docs/replay.md) with another
 model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all. `?` lists the keys.
@@ -462,6 +463,7 @@ work as usual.
 | `/copies` | [Own copies](docs/copies.md) of the project: see what differs, bring it back, or delete one |
 | `/fork`, `/fork copy` | Go on in a new session that knows all until here; with `copy`, in an own copy of the project |
 | `/usage` | Tokens and cost, by model and purpose, and how full the context is |
+| `/dictate`, `ctrl+t` | [Speak instead of typing](docs/dictation.md), with a program or server you name. The text goes into the box, and nothing is sent |
 | `/sessions`, `/output` | Switch sessions; see all output of the last step |
 
 What changes files is shown first, and asks. No comes first there. Long conversations are summed up by themselves, so there is no command for it.

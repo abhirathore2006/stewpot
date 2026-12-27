@@ -84,6 +84,17 @@ impl Input {
         self.text.insert_str(self.at, &s);
         self.at += s.len();
     }
+    /// Put dictated words where the cursor is, apart from what stands around it. At the start of the box
+    /// they never become a command, whatever they are.
+    pub fn say(&mut self, words: &str) {
+        let start = self.text[..self.at].trim().is_empty();
+        let words = if start { words.trim_start_matches(['/', '!', ' ']) } else { words }.trim();
+        let before = self.text[..self.at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let after = self.text[self.at..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        if !words.is_empty() {
+            self.insert(&format!("{}{}{}", if before { " " } else { "" }, words.replace('\n', " "), if after { " " } else { "" }));
+        }
+    }
     fn prev(&self) -> usize {
         self.text[..self.at].char_indices().next_back().map_or(0, |(i, _)| i)
     }

@@ -45,6 +45,7 @@ administrator blocks names and has no `only` list: nobody could say which name i
 | Commands, tools and hooks in the sandbox, and local MCP servers | Through the proxy of the sandbox. `sandbox.network` has to open the host as well |
 | Credentials for commands | Before a key is added |
 | Model providers, and signing in to them | Each request |
+| The server for [dictation](dictation.md) | Each request |
 | Remote MCP servers, and signing in to them | Each request |
 | [External agents](external-agents.md) on this computer | Through the proxy of the sandbox. Neither the hosts Stewpot knows an agent needs nor `sandbox.network` opens what a list closes |
 | External agents on other computers (A2A) | Each request |
