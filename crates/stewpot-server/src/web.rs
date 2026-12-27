@@ -2,8 +2,8 @@
 //!
 //! The files are part of the binary. Everything the app does goes through `/ws`, which runs
 //! the same connection loop, scopes and limits as [`crate::WsServer`]; the only other requests
-//! are the ones that handle the sign-in cookie, change settings or make a commit, which no method of
-//! the protocol does. Every request is checked for its Host, and the
+//! are the ones that handle the sign-in cookie, change settings, make a commit or push
+//! it, which no method of the protocol does. Every request is checked for its Host, and the
 //! WebSocket and every POST also for its Origin, because browsers send cookies along with
 //! requests made by other sites. Someone who is not signed in gets the sign-in page and no more.
 
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::settings::{Change, Refused};
-use stewpot_core::{ClientCtx, CommitParams, Engine};
+use stewpot_core::{ChecksSendParams, ClientCtx, CommitParams, Engine, PushParams};
 use stewpot_protocol::{ErrorCode, NotificationType, RpcError, Scope, SessionId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -30,7 +30,7 @@ use crate::ws::{serve_accepted, socket_limits, ServeError};
 const MAX_HEAD: usize = 16 * 1024;
 /// A list of hosts is the longest thing that is sent.
 const MAX_BODY: usize = 16 * 1024;
-/// A commit names its files, and its message can be long.
+/// A commit names its files, and its message can be long, as can the text of a pull request.
 const MAX_COMMIT: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -396,7 +396,7 @@ impl App {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview" | "/session/trace") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview" | "/session/push" | "/session/push/preview" | "/session/checks" | "/session/checks/send" | "/session/trace") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -431,6 +431,9 @@ impl App {
         };
         if r.path.starts_with("/session/commit") {
             return self.commit(info, r.path == "/session/commit", body);
+        }
+        if r.path.starts_with("/session/push") || r.path.starts_with("/session/checks") {
+            return self.share(info, &r.path, body);
         }
         if r.path == "/session/trace" {
             return self.trace(info, text("session_id"));
@@ -482,6 +485,30 @@ impl App {
         let done = match make {
             true => self.engine.commit(&client, &p).map(|d| json!(d)),
             false => self.engine.commit_preview(&client, &p).map(|d| json!(d)),
+        };
+        match done {
+            Ok(d) => Reply::json("200 OK", d),
+            Err(e) => refused(&e),
+        }
+    }
+
+    /// Push and open a pull request, or see its checks (REV-11, REV-14). Only here, as with a commit.
+    fn share(&self, info: TokenInfo, path: &str, body: &Value) -> Reply {
+        let client = client_of(info);
+        let bad = || Reply::error("400 Bad Request", "name a session, and what to do with it");
+        let done = match path {
+            "/session/push" | "/session/push/preview" => {
+                let Ok(p) = serde_json::from_value::<PushParams>(body.clone()) else { return bad() };
+                if path == "/session/push" { self.engine.push(&client, &p).map(|d| json!(d)) } else { self.engine.push_preview(&client, &p).map(|d| json!(d)) }
+            }
+            "/session/checks/send" => {
+                let Ok(p) = serde_json::from_value::<ChecksSendParams>(body.clone()) else { return bad() };
+                tokio::runtime::Handle::current().block_on(self.engine.send_checks(&client, p)).map(|d| json!(d))
+            }
+            _ => {
+                let Some(id) = body["session_id"].as_str() else { return bad() };
+                self.engine.pull_checks(&client, &SessionId(id.into())).map(|d| json!(d))
+            }
         };
         match done {
             Ok(d) => Reply::json("200 OK", d),
@@ -593,7 +620,7 @@ where
         return Ok(());
     }
     let length = r.header("content-length").map_or(Some(0), |l| l.parse::<usize>().ok());
-    let most = if r.path.starts_with("/session/commit") { MAX_COMMIT } else { MAX_BODY };
+    let most = if r.path.starts_with("/session/commit") || r.path.starts_with("/session/push") { MAX_COMMIT } else { MAX_BODY };
     let Some(length) = length.filter(|l| *l <= most) else {
         return send(&app, &mut stream, Reply::error("413 Content Too Large", "too large")).await;
     };

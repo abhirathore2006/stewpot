@@ -533,7 +533,7 @@ async fn changes_are_reviewed_and_commented_on_from_the_browser() {
 
 /// A commit takes a signed-in browser on a page of the app. The engine's own rules are tested with it.
 #[tokio::test]
-async fn only_a_page_of_the_app_reaches_a_commit() {
+async fn only_a_page_of_the_app_reaches_a_commit_or_a_push() {
     let w = start(None).await;
     let ws = w._dir.path().join("work");
     std::fs::create_dir_all(&ws).unwrap();
@@ -551,11 +551,22 @@ async fn only_a_page_of_the_app_reaches_a_commit() {
         let (status, _, body) = w.post(path, &cookie, p.clone()).await;
         assert!(status == 409 && (body.contains("own copy") || body.contains("Git repository")), "{status} {body}");
     }
-    for m in ["review/commit", "session/commit", "review/push"] {
+    // The same for a push, and for the checks of a pull request.
+    let q = json!({"session_id": p["session_id"], "pull": true, "title": "T", "state": "x", "text": "x"});
+    for path in ["/session/push/preview", "/session/push", "/session/checks", "/session/checks/send"] {
+        assert_eq!(w.post_from("Origin: https://evil.example\r\n", path, &cookie, q.clone()).await.0, 403, "{path}");
+        assert_eq!(w.post_from("", path, &cookie, q.clone()).await.0, 403, "{path}");
+        assert_eq!(w.post(path, "", q.clone()).await.0, 401, "{path}");
+        assert_eq!(w.post(path, &cookie, json!({"pull": 1})).await.0, 400, "{path}");
+        let (status, _, body) = w.post(path, &cookie, q.clone()).await;
+        assert!(status == 409 && body.contains("own copy"), "{path}: {status} {body}");
+    }
+    for m in ["review/commit", "session/commit", "review/push", "session/push", "session/checks", "session/checks/send"] {
         assert_eq!(call(&mut s, m, p.clone()).await["error"]["data"]["code"], "method_not_found", "{m}");
     }
     w.issuer.revoke_device(&device).unwrap();
     assert_eq!(w.post("/session/commit", &cookie, p).await.0, 401);
+    assert_eq!(w.post("/session/push", &cookie, q).await.0, 401);
 }
 
 // ------------------------------------------------------------------ Web Push

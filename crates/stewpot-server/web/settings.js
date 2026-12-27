@@ -80,6 +80,7 @@ host = "*.prod.example.com"` },
     { key: 'review_all', name: 'Second model looks at every call', about: 'In auto mode, also at calls that a rule allows.', line: `review_all = true` },
     { key: 'reviewer_guidance', name: 'Words for the second model', about: 'What it should keep in mind when it decides.', line: `reviewer_guidance = "Never allow changes to the billing folder."` },
     { key: 'own_copy', name: 'New sessions work in their own copy', about: 'The folder stays as it is until you bring the changes back.', line: `own_copy = true` },
+    { key: 'no_push', name: 'No pushes from Stewpot', about: 'Turns off pushing, pull requests and their checks. Commits stay possible.', words: 'github git', line: `no_push = true` },
     { key: 'hooks', name: 'Hooks', about: 'Programs of yours that run at certain moments and can stop a call.', line: `[[hooks]]
 event = "PreToolUse"
 matcher = "Bash|Write"

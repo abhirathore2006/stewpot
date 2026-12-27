@@ -87,6 +87,85 @@ function drawn(node, load, draw) {
   return { again, close: () => { closed = true; } };
 }
 
+// ------------------------------------------------------------------ push, pull request, checks
+/** Show what goes where, and do it after a yes. `kept` is what somebody wrote before it had to be shown again. */
+async function pushDialog(id, pull, kept, after) {
+  const would = await post('/session/push/preview', { session_id: id, pull, ...kept });
+  let done, anew;
+  const fact = (name, ...value) => el('div', null, el('dt', null, name), el('dd', { class: 'wrap' }, value));
+  const f = await ask({
+    title: pull ? 'Push and open a pull request?' : 'Push?', action: pull ? 'Push and open' : 'Push', danger: would.warnings.length > 0, wide: true,
+    body: [
+      kept && el('p', { class: 'hot', role: 'status' }, 'Nothing was pushed yet. What goes, or what to know about it, is different now.'),
+      el('dl', { class: 'facts-list' },
+        fact('To', el('strong', null, would.repository), ` on ${would.server}`, el('br'), el('code', { class: 'small' }, would.address)),
+        fact('Branch', el('strong', null, would.branch), would.new && ', which is new there'),
+        fact('With', would.programs.join(' and '), el('span', { class: 'small quiet' }, el('br'), 'with your own sign-in. Hooks do not run, and nothing is forced.'))),
+      el('h3', null, would.commits.length ? `${plural(would.commits.length, 'commit')} that it does not have` : 'Its commits are all there already'),
+      would.commits.length > 0 && el('ul', { class: 'list goes', tabIndex: 0, 'aria-label': 'Commits that go' }, would.commits.map((c) => el('li', null, el('span', { class: 'wrap' }, c.subject), el('span', { class: 'small quiet wrap' }, el('code', null, c.commit.slice(0, 10)), ` by ${c.author}`)))),
+      would.warnings.length > 0 && el('ul', { class: 'lost' }, would.warnings.map((w) => el('li', { class: 'wrap' }, w))),
+    ],
+    fields: [
+      pull && [
+        el('label', null, 'Title', el('input', { name: 'title', required: true, maxLength: 250, value: kept?.title ?? would.title })),
+        el('label', null, 'Text ', el('span', { class: 'small quiet' }, 'optional'), el('textarea', { name: 'text', rows: 5, maxLength: 60000, value: kept?.text ?? would.text })),
+        el('label', null, 'For the branch ', el('span', { class: 'small quiet' }, would.in_pull === would.commits.length ? '' : `with ${plural(would.in_pull, 'commit')} in all`), el('input', { name: 'base', required: true, value: would.base, spellcheck: false, autocapitalize: 'off' })),
+        el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'draft', checked: !!kept?.draft }), el('span', null, 'As a draft')),
+      ],
+      would.warnings.length > 0 && el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'yes', required: true }), el('span', null, 'Push it all the same')),
+    ],
+    work: async (v) => {
+      const p = pull ? { title: v.title, text: v.text, base: v.base.trim(), draft: !!v.draft } : {};
+      // Another branch has other commits, and a key can be in the new words: that is shown before it goes.
+      if (pull) {
+        const now = await post('/session/push/preview', { session_id: id, pull, ...p });
+        if (now.state !== would.state || now.warnings.join() !== would.warnings.join()) { anew = p; return; }
+      }
+      done = await post('/session/push', { session_id: id, pull, ...p, state: would.state, confirmed: !!v.yes });
+    },
+  });
+  if (anew) { await pushDialog(id, pull, anew, after); return; }
+  if (!f) return;
+  const link = done.pull?.link || done.link, said = done.pull ? `Opened pull request ${done.pull.number}` : `Pushed ${done.branch} to ${done.to}`;
+  if (link || done.problem) tell(said, done.problem && el('p', { class: 'wrap' }, done.problem), link && el('p', null, !done.pull && 'The server says: ', outLink(link, link)));
+  else toast(said);
+  after();
+}
+const outLink = (href, text) => el('a', { class: 'wrap', href, target: '_blank', rel: 'noopener noreferrer' }, text);
+const CHECK_LOOK = { failed: ['Failed', 'warn', 'bad'], running: ['Running', 'schedules', ''], cancelled: ['Cancelled', 'close', 'quiet'], passed: ['Passed', 'check', 'good'], skipped: ['Skipped', 'next', 'quiet'] };
+
+/** The pull request of the branch, asked for only when somebody opens this. */
+function pullPart(id, ctx) {
+  const inside = el('div', { class: 'pull', 'aria-live': 'polite' });
+  let shown = false;
+  const look = async () => {
+    if (!shown) inside.replaceChildren(el('p', { class: 'quiet' }, 'Asking GitHub…'));
+    let s;
+    try { s = await post('/session/checks', { session_id: id }); } catch (e) { inside.replaceChildren(el('p', { class: 'wrap' }, e.message), el('div', { class: 'row' }, button('Try again', look))); return; }
+    shown = true;
+    const again = button('Look again', look, '', 'look'), p = s.pull, failed = s.checks.filter((c) => c.state === 'failed');
+    inside.replaceChildren(...(p ? [
+      el('p', { class: 'wrap' }, p.link ? outLink(p.link, `${p.title}`) : p.title, ` number ${p.number} `, el('span', { class: 'tag' }, p.state)),
+      el('p', { class: 'small quiet wrap' }, `${p.branch} into ${p.base}, ${s.repository} on ${s.server}`),
+      s.other && el('p', { class: 'small' }, 'The branch here has another commit than the pull request.'),
+      s.checks.length ? el('ul', { class: 'list checks' }, s.checks.map((c) => { const [word, sign, look] = CHECK_LOOK[c.state]; return el('li', { class: 'entry' }, el('span', { class: 'wrap' }, c.link ? outLink(c.link, c.name) : c.name), el('span', { class: `small check-state ${look}` }, icon(sign, 'small-icon'), word)); })) : el('p', { class: 'small quiet' }, 'It has no checks yet.'),
+      s.more && el('p', { class: 'small quiet' }, 'There are more checks than these.'),
+    ] : [el('p', { class: 'wrap' }, `There is no pull request for ${s.branch} on ${s.repository}.`)]).filter(Boolean),
+    el('div', { class: 'row' }, failed.length > 0 && may('send_turns') && button('Give the failed checks to the agent', () => give(failed), 'main', 'give'), again, el('span', { class: 'small quiet' }, s.age ? `Asked ${s.age} s ago` : 'Asked just now')));
+  };
+  const give = async (failed) => {
+    const f = await ask({
+      title: `Give the agent ${plural(failed.length, 'failed check')}?`, action: 'Send',
+      body: [el('p', null, 'It gets your words, and after them the name of each check and the end of its log, as text that somebody else wrote. The session counts as one that read untrusted content.'), failed.length > 5 && el('p', null, 'The first five have their logs with them.')],
+      fields: el('label', null, 'What it should do', el('textarea', { name: 'text', rows: 3, required: true, maxLength: 10000, value: 'Please find out why these checks fail, and fix it.' })),
+      work: (v) => post('/session/checks/send', { session_id: id, text: v.text }),
+    });
+    if (f) { ctx.began(); if (phone.matches) location.hash = sessionLink(id); }
+  };
+  const node = el('details', { class: 'said-all', 'data-key': 'pull', on: { toggle: () => { if (node.open && !shown) look(); } } }, el('summary', null, 'Pull request and checks'), inside);
+  return { node, again: () => { shown = false; if (node.open) look(); } };
+}
+
 // ------------------------------------------------------------------ changes
 function changesTab(id, ctx) {
   const node = el('div', { class: 'changes' }), chosen = new Set(); // files to commit
@@ -98,6 +177,11 @@ function changesTab(id, ctx) {
   };
   const view = drawn(node, load, draw);
   const again = () => view.again(true);
+  const pulls = pullPart(id, ctx);
+  const push = (pull) => pushDialog(id, pull, null, pulls.again);
+  const pushes = (e) => { menu(e.currentTarget, { label: 'Push', rows: [
+    { label: 'Push the branch', about: 'Shows the commits first.', icon: 'send', on: () => push(false) },
+    { label: 'Push and open a pull request', about: 'At GitHub, with its program gh.', icon: 'link', on: () => push(true) }] }); };
 
   const commit = async () => {
     const files = [...chosen], would = await post('/session/commit/preview', { session_id: id, files });
@@ -130,8 +214,10 @@ function changesTab(id, ctx) {
         tell(text, [
           done.problem && el('p', null, done.problem),
           done.careful && el('p', { class: 'wrap' }, done.careful),
-          done.commands.length > 0 && [el('p', { class: 'wrap' }, `It is on this computer only. Stewpot does not push. To send it to ${done.to || 'origin'} yourself, run this in the project’s folder, with your own sign-in and hooks:`),
-            done.commands.map((c) => Code.block(c, { lang: 'sh' }))],
+          done.can_push && [el('p', { class: 'wrap' }, 'It is on this computer only.'),
+            el('div', { class: 'row' }, [['Push…', false], done.can_pull && ['Push and open a pull request…', true]].filter(Boolean).map(([label, pull]) => button(label, () => { $('ask').close(); return push(pull); }, pull ? 'main' : '')))],
+          done.commands.length > 0 && el('details', { open: !done.can_push }, el('summary', null, 'Push it yourself'), el('p', { class: 'wrap' }, `To send it to ${done.to || 'origin'} with your own sign-in and hooks, run this in the project’s folder:`),
+            done.commands.map((c) => Code.block(c, { lang: 'sh' }))),
         ]);
       } else toast(text);
     }
@@ -206,14 +292,16 @@ function changesTab(id, ctx) {
         iconButton('trash', 'Remove', async () => { await call('review/uncomment', { session_id: id, comment_id: c.comment_id }); await again(); }, '', `r${c.comment_id}`)));
     const leaf = (f) => el('li', null, el('button', { type: 'button', class: 'leaf', 'data-key': `t${f.path}`, on: { click: () => { location.hash = sessionLink(id, 'changes', f.path); show(f.path); } } }, icon('file'), el('span', { class: 'target' }, f.name), plusMinus(size({ path: f.path }).plus, size({ path: f.path }).minus)));
     const branch = (t) => el('ul', { class: 'tree' }, t.folders.map((f) => el('li', null, el('span', { class: 'leaf folder' }, icon('folder'), f.name), branch(f))), t.files.map(leaf));
-    if (!d.files.length) return [d.comments.length > 0 && el('ul', { class: 'list' }, d.comments.map(said)), empty('No changes', d.left_out.length ? 'Nothing that can be shown is changed. See below for what is not covered.' : 'No file differs from how it was before this session.'), notCovered(d.left_out)];
+    const share = can && button('Push', pushes, '', 'push');
+    if (!d.files.length) return [can && el('div', { class: 'changes-top' }, el('span'), el('div', { class: 'row' }, share)), can && pulls.node, d.comments.length > 0 && el('ul', { class: 'list' }, d.comments.map(said)), empty('No changes', d.left_out.length ? 'Nothing that can be shown is changed. See below for what is not covered.' : 'No file differs from how it was before this session.'), notCovered(d.left_out)];
     queueMicrotask(() => { if (wanted) show(wanted); });
     return [
       el('div', { class: 'changes-top' },
         el('p', null, el('strong', null, plural(d.files.length, 'file')), ' ', plusMinus(sum.plus, sum.minus), ' ', d.copy_id ? el('span', { class: 'quiet small' }, 'in ', el('a', { href: `#/copy/${encodeURIComponent(d.copy_id)}` }, 'its own copy')) : null),
         el('div', { class: 'row' }, choice('Layout', [['one', 'One column'], ['split', 'Side by side']], Code.split ? 'split' : 'one', (v) => { Code.setSplit(v === 'split'); node.querySelectorAll('.choice.two-ways button').forEach((b, i) => b.setAttribute('aria-pressed', String((i === 1) === Code.split))); if (v === 'split' && node.clientWidth < 760) toast('Side by side shows when the panel is wide enough. Drag its edge, or use Wide view.'); }, 'two-ways not-phone'),
-          d.copy_id ? el('a', { class: 'button', href: `#/copy/${encodeURIComponent(d.copy_id)}` }, 'Bring back') : can && go,
+          d.copy_id ? el('a', { class: 'button', href: `#/copy/${encodeURIComponent(d.copy_id)}` }, 'Bring back') : can && [go, share],
           d.comments.length > 0 && may('send_turns') && button(`Send ${plural(d.comments.length, 'comment')}`, send(d), 'main', 'send'))),
+      can && pulls.node,
       d.comments.length > 0 && el('details', { class: 'said-all', open: true, 'data-key': 'comments' }, el('summary', null, 'Comments not sent yet'), el('ul', { class: 'list' }, d.comments.map(said))),
       el('div', { class: 'changes-in' },
         d.files.length > 1 && el('details', { class: 'files-of', open: d.files.length < 13 && !phone.matches, 'data-key': 'tree' }, el('summary', null, 'All files'), branch(Logic.tree(d.files.map((x) => x.path)))),

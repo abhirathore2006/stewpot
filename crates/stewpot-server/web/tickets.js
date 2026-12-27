@@ -41,7 +41,7 @@ const UNTRUSTED = {
   command: (n) => `a command (${n})`, mcp_server: (n) => `the MCP server ${n}`, client_tool: (n) => `the tool ${n}`, tool: (n) => `the tool ${n}`,
   event: (n) => `an event (${n})`, message: (n) => `a message from ${n}`, input: (n) => `turns written by ${n}`, skill: (n) => `the skill ${n}`,
   memory: (n) => `memory ${n}, saved after untrusted content was read`, file: (n) => `the file ${n}, changed after untrusted content was read`, session: (n) => `session ${n}, which had read some`,
-  schedule: (n) => `the schedule ${n}, set up after untrusted content was read`, agent: (n) => `the external agent ${n}`,
+  schedule: (n) => `the schedule ${n}, set up after untrusted content was read`, pull_request: (n) => `checks of the pull request ${n}`, agent: (n) => `the external agent ${n}`,
 };
 /** How the project's checks ended, in the words that the terminal uses too. */
 function checksText(e) {
