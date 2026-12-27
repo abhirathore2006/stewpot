@@ -177,7 +177,8 @@ def do(step):
         method, params = arg
         say(json.dumps(ask(method, params)))
     elif what == "may":
-        params = {"toolCall": arg["call"], "options": arg.get("options", ONCE)}
+        call = json.loads(json.dumps(arg["call"]).replace("OUR-SERVER", given[0]["name"] if given else ""))
+        params = {"toolCall": call, "options": arg.get("options", ONCE)}
         say("[" + json.dumps(ask("session/request_permission", params)["outcome"]) + "]")
     elif what == "terminal":
         t = ask("terminal/create", arg)
@@ -305,7 +306,7 @@ while True:
         else:
             given = m["params"]["mcpServers"]
             for d in given:
-                servers[d["name"]] = Server(d)
+                servers[d["name"].split("_")[0]] = Server(d)
             mode = HOW if HOW and HOW != "switches" else "external-sandbox"
             offers = [mode]
             if HOW.startswith("claude"):

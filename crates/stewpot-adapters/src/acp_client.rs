@@ -739,7 +739,7 @@ impl ExternalDriver for AcpDriver {
         let door = tools.map(|t| stewpot_core::door::Door::open(&t.door).map(|d| (d, t)).map_err(|e| format!("the way to its tools could not be made: {e}"))).transpose()?;
         #[cfg(unix)]
         let servers = match &door {
-            Some((_, t)) => json!([{"name": "stewpot", "command": "/bin/sh", "args": ["-c", stewpot_core::door::SCRIPT, "stewpot", t.door], "env": []}]),
+            Some((_, t)) => json!([{"name": t.server, "command": "/bin/sh", "args": ["-c", stewpot_core::door::SCRIPT, "stewpot", t.door], "env": []}]),
             None => json!([]),
         };
         #[cfg(not(unix))]

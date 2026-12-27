@@ -752,7 +752,10 @@ pub async fn session_ecosystem(
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
         }
-        builtins.push(Arc::new(crate::history::HistoryTool));
+        // Other sessions are not for an external agent, nor for one that works for it and could tell it.
+        if by.is_none() {
+            builtins.push(Arc::new(crate::history::HistoryTool));
+        }
         builtins.push(Arc::new(MemoryReadTool::new(store.clone())));
         builtins.push(Arc::new(MemoryWriteTool::new(store, link.clone()).by(by)));
     }

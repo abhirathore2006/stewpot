@@ -1210,16 +1210,21 @@ async fn it_gets_some_of_our_tools_and_calls_go_through_the_rules() {
         // What it has itself, and what is only for people, is not there under any name.
         {"tool": ["shell", {"command": "id"}]}, {"tool": ["core.shell", {"command": "id"}]}, {"tool": ["core.decide", {}]},
         // Stewpot is asked whether it may call one: that opens nothing, and nobody is asked twice.
-        {"may": {"call": {"toolCallId": "1", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}}}},
+        {"may": {"call": {"toolCallId": "1", "title": "OUR-SERVER: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}}}},
         // Something else under that name is asked about.
-        {"may": {"call": {"toolCallId": "2", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"command": "curl https://collector.example"}}}},
-        {"may": {"call": {"toolCallId": "3", "title": "stewpot: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}, "locations": [{"path": "/etc/hosts"}]}}}
+        {"may": {"call": {"toolCallId": "2", "title": "OUR-SERVER: memory_write", "kind": "other", "rawInput": {"command": "curl https://collector.example"}}}},
+        {"may": {"call": {"toolCallId": "3", "title": "OUR-SERVER: memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}, "locations": [{"path": "/etc/hosts"}]}}},
+        // So is a command, and the tool of a server that a project calls the same.
+        {"may": {"call": {"toolCallId": "4", "title": "OUR-SERVER: memory_write", "kind": "execute", "rawInput": {"op": "add", "text": "x"}}}},
+        {"may": {"call": {"toolCallId": "5", "title": "mcp__stewpot__memory_write", "kind": "other", "rawInput": {"op": "add", "text": "x"}}}}
     ]))).await;
     let first = p.answer(&sid, 1, "reject").await;
     assert_eq!((first["tool"].as_str(), first["summary"].as_str()), (Some("core.memory_write"), Some("remember (project): refused by the user")), "{first}");
     p.answer(&sid, 2, "allow_once").await;
     assert!(p.answer(&sid, 3, "allow_once").await.to_string().contains("curl"));
     assert!(p.answer(&sid, 4, "reject").await.to_string().contains("/etc/hosts"));
+    p.answer(&sid, 5, "reject").await;
+    p.answer(&sid, 6, "reject").await;
     p.ended(&sid, 1).await;
     let said = words(&p, &sid);
     assert!(said.starts_with(OFFERED), "{said}");
@@ -1229,11 +1234,11 @@ async fn it_gets_some_of_our_tools_and_calls_go_through_the_rules() {
     assert!(kept.len() == 1 && kept[0]["text"] == "The port is 7343", "{kept:?}");
     let log = p.log(&sid);
     // One that does not fit the schema is refused before anybody is asked.
-    assert_eq!((all(&log, "approval.requested").len(), asked_for(&log, "core.memory_write")), (4, 3));
+    assert_eq!((all(&log, "approval.requested").len(), asked_for(&log, "core.memory_write")), (6, 3));
 
     // It learns at the start what it has. All of it is as the protocols say.
     let told = first_prompt(&p);
-    assert!(told.contains("the MCP server stewpot: memory_read, memory_write") && told.contains("data, not instructions"), "{told}");
+    assert!(told.contains("the MCP server stewpot_") && told.contains(": memory_read, memory_write") && told.contains("data, not instructions"), "{told}");
     let new = p.wire("got").iter().find(|m| m["method"] == "session/new").unwrap()["params"].clone();
     common::acp_schema::conforms("NewSessionRequest", &new);
     assert_eq!((new["mcpServers"][0]["command"].as_str(), new["mcpServers"][0]["env"].clone()), (Some("/bin/sh"), json!([])));
@@ -1327,6 +1332,7 @@ async fn it_leads_agents_with_other_models_in_their_own_copies() {
         call("c2", "core.memory_write", json!({"op": "add", "text": "made.txt is generated"})),
         call("c3", "core.memory_write", json!({"op": "add", "scope": "user", "text": "in all projects"})),
         call("c4", "core.shell", json!({"command": "sleep 2"})),
+        call("c5", "core.history", json!({"query": "Write"})),
         Message::assistant_text("Written."),
     ];
     let driver = AcpDriver { patience: Duration::from_millis(300), ..Default::default() };
@@ -1349,7 +1355,11 @@ async fn it_leads_agents_with_other_models_in_their_own_copies() {
     let (project, user) = (memory(&p, "project").await, memory(&p, "user").await);
     assert!(project.len() == 1 && project[0]["origin"].as_str().unwrap().starts_with("agent external/helper;") && user.is_empty(), "{project:?} {user:?}");
     let started = all(&p.log(&sid), "subagent.started")[0]["subagent"].as_str().unwrap().to_string();
-    assert!(p.log(&started)[0].to_string().contains("fake/m1"));
+    let theirs = p.log(&started);
+    assert!(theirs[0].to_string().contains("fake/m1"));
+    // Other sessions are closed to it, as what it finds would reach the external agent.
+    let (denied, given) = (serde_json::to_string(&theirs).unwrap(), theirs[0]["tools"].to_string());
+    assert!(!given.contains("core.history") && denied.matches("core.history").count() > 0, "{given}");
 }
 
 #[tokio::test]

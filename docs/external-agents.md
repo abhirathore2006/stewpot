@@ -116,9 +116,10 @@ In the administrator's file, `"*"` holds for the agents of all users. A project 
 **Each call goes the way of every other call**: deny rules, hooks, guardrails, allow rules, the mode with its reviewer or you,
 limits, masking, and the log. That the program asked its own permission first, or not, changes nothing. When it asks Stewpot
 whether it may use one of these tools, the answer is yes unless a deny rule names `external.own_tool`, as that opens nothing:
-the call is checked when it comes, and you are asked once and not twice.
+the call is checked when it comes, and you are asked once and not twice. The MCP server has another name in each session, so that
+a server of a project cannot pass for it.
 
-- **Its subagents work in their own copies**, whatever it says, and never with more rights than its session. To use another
+- **Its subagents work in their own copies**, whatever it says, and never with more rights than its session. Like it, they cannot read other sessions. To use another
   model, name an agent for it with [`[agents.NAME]`](settings.md) and `model`. One without a name is a second one of itself.
 - **It cannot approve anything.** An external agent that leads others is not asked about their requests, so you are, and no
   setting changes that. To be asked less, write an allow rule, use auto mode with a `reviewer_model`, or have an agent with a model

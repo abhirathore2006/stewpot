@@ -44,12 +44,18 @@ struct Pipes {
 }
 
 impl Door {
-    /// Make the pipes in the folder, which no program uses now. What was in it is removed.
+    /// Make the folder anew, and the pipes in it. No program uses it now, but an earlier one could have put
+    /// a link in its place: that is removed, and never followed.
     pub fn open(dir: &Path) -> io::Result<Door> {
-        for e in std::fs::read_dir(dir)? {
-            let e = e?;
-            if e.file_type()?.is_dir() { std::fs::remove_dir_all(e.path())? } else { std::fs::remove_file(e.path())? }
+        use std::os::unix::fs::DirBuilderExt;
+        match dir.symlink_metadata() {
+            // This does not follow links either, also when one comes in between.
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(dir)?,
+            Ok(_) => std::fs::remove_file(dir)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
         let dir = openat(CWD, dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
         let ready = Some(Pipes::make(&dir)?);
         Ok(Door { dir, ready })
@@ -101,6 +107,11 @@ fn remove(dir: &OwnedFd) {
     }
 }
 
+/// Open one end of a pipe, and not what a link in its place leads to.
+fn end(dir: &OwnedFd, name: &str, how: OFlags) -> io::Result<std::fs::File> {
+    Ok(openat(dir, name, how | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?.into())
+}
+
 impl Pipes {
     /// The program may run already and put links there, which are never followed.
     fn make(dir: &OwnedFd) -> io::Result<Pipes> {
@@ -108,7 +119,7 @@ impl Pipes {
         for n in [IN, OUT] {
             mkfifoat(dir, n, Mode::RUSR | Mode::WUSR)?;
         }
-        let end = |n: &str, how: OFlags| -> io::Result<std::fs::File> { Ok(openat(dir, n, how | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?.into()) };
+        let end = |n: &str, how: OFlags| end(dir, n, how);
         let (from, back) = (Receiver::from_file(end(IN, OFlags::RDONLY)?)?, Receiver::from_file(end(OUT, OFlags::RDONLY)?)?);
         let (hold, to) = (Sender::from_file(end(IN, OFlags::WRONLY)?)?, Sender::from_file(end(OUT, OFlags::WRONLY)?)?);
         Ok(Pipes { from, to, _ends: (hold, back) })
@@ -170,8 +181,16 @@ mod tests {
         // As the program could, whose sandbox has the folder open.
         std::fs::rename(&dir, t.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(&other, &dir).unwrap();
+        std::fs::write(other.join("mine"), "x").unwrap();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(100), door.wait()).await;
-        assert_eq!((std::fs::read_dir(&other).unwrap().count(), std::fs::read_dir(t.path().join("moved")).unwrap().count()), (0, 2));
+        // Nor for the next program: what the link leads to is not emptied.
+        Door::open(&dir).unwrap();
+        assert!(dir.symlink_metadata().unwrap().is_dir() && dir.join(IN).exists());
+        // Nor does a link in the place of a pipe.
+        std::os::unix::fs::symlink(other.join("mine"), dir.join("link")).unwrap();
+        let held = std::fs::File::open(&dir).unwrap().into();
+        assert!(end(&held, "link", OFlags::RDONLY).is_err() && end(&held, IN, OFlags::RDONLY).is_ok());
+        assert_eq!((std::fs::read_dir(&other).unwrap().count(), std::fs::read_dir(t.path().join("moved")).unwrap().count()), (1, 2));
         drop(c.stdin.take());
         let _ = c.wait();
     }
