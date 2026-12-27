@@ -1410,7 +1410,7 @@ async fn only_the_program_of_the_session_comes_in() {
     // While its server runs nobody else gets in, and a new one can take its place.
     p.send(&sid, &task(json!([{"another": 0}, {"again": 0}, {"tools": 0}, {"another": 0}]))).await;
     let end = p.ended(&sid, 2).await;
-    assert_eq!(said(&end), format!("[1]{OFFERED}[1]"), "{end}");
+    assert_eq!(said(&end), format!("[refused]{OFFERED}[refused]"), "{end}");
     // It ends with the session.
     p.call("session/close", json!({"session_id": sid})).await.unwrap();
     assert!(!door.exists());

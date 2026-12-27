@@ -254,7 +254,7 @@ def do(step):
     elif what == "another":
         # What another program in the sandbox could do.
         r = subprocess.run([given[0]["command"], *given[0]["args"]], input="{}\n", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        say("[%d%s]" % (r.returncode, r.stdout))
+        say("[%s%s]" % ("in" if r.returncode == 0 else "refused", r.stdout))
     elif what == "door":
         say(given[0]["args"][-1])
     elif what == "tool_after":
