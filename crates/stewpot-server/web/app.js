@@ -98,6 +98,8 @@ const folder = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || pa
 const short = (path) => String(path).replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
 const OUTSIDE_TOOLS = { 'outside.permission': 'its own tool', 'outside.reported': 'did by itself:', 'outside.read': 'read', 'outside.write': 'edit', 'outside.send': 'send words' };
 const toolName = (t) => OUTSIDE_TOOLS[t] || String(t).replace(/^core\./, '');
+/** What an outside agent says that it did: its own words, and the files that are not in them. */
+const outsideCall = (i) => i.title && [i.title, ...(Array.isArray(i.paths) ? i.paths : []).filter((p) => !String(i.title).includes(folder(p))).map(short)].join(' ');
 const firstLine = (s) => String(s ?? '').split('\n')[0];
 
 let toastTimer;
@@ -695,7 +697,7 @@ function sessionScreen(id) {
     },
     'tool.requested': (e) => {
       const input = e.input && typeof e.input === 'object' ? e.input : {};
-      const about = input.command || input.path || input.pattern || input.query || input.url || input.title || input.action || '';
+      const about = input.command || input.path || input.pattern || input.query || input.url || outsideCall(input) || input.action || '';
       const result = el('span', { class: 'quiet' });
       const step = Code.step(e), show = () => { if (node.open) step.draw(); };
       const node = el('details', { class: 'step', on: { toggle: show } }, el('summary', null, el('strong', null, toolName(e.tool)), ' ', firstLine(about), ' ', step.total, result), step.node);

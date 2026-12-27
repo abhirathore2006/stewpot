@@ -36,7 +36,7 @@ use stewpot_protocol::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::confine::{Around, Loaded, ServerRun, Whose};
+use crate::confine::{AgentNeeds, Around, Loaded, ServerRun, Whose};
 use crate::eventlog::EventMeta;
 use crate::guardrails;
 use crate::ids::new_id;
@@ -66,6 +66,10 @@ const GRACE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(600);
 /// Text of the program's that is kept for one field, such as a title.
 const MAX_FIELD: usize = 2000;
+/// Longest command that is written down for a call it made by itself.
+const MAX_COMMAND: usize = 8000;
+/// How long a call that says nothing about itself is kept back, for the details that may follow.
+const MOMENT: Duration = Duration::from_secs(2);
 /// Largest file it is given or may write.
 const MAX_FILE: usize = 10 * 1024 * 1024;
 
@@ -174,8 +178,14 @@ struct Known {
     key_env: Option<&'static str>,
     /// Variables that must not be set, as they would have a sign-in or a false name used.
     refused_env: &'static [&'static str],
+    /// Variables with a program that it starts in its turn. That has to be one the user installed too.
+    program_env: &'static [&'static str],
+    /// Variables for its folder for temporary files, besides the usual ones.
+    tmp_env: &'static [&'static str],
     /// The mode it must be in before it is given work, when it runs in the sandbox.
     mode: Option<&'static str>,
+    /// Modes it may change to by itself, as it may do less in them.
+    stricter: &'static [&'static str],
     /// It speaks to itself over the loopback network, which the sandbox of macOS closes.
     loopback: bool,
     note: &'static str,
@@ -195,7 +205,10 @@ const NONE: Known = Known {
     closed: &[],
     key_env: None,
     refused_env: &[],
+    program_env: &[],
+    tmp_env: &[],
     mode: None,
+    stricter: &[],
     loopback: false,
     note: "",
 };
@@ -272,6 +285,12 @@ const KNOWN: &[Known] = &[
             "CLAUDE_CONFIG_DIR",
             "ANTHROPIC_AUTH_TOKEN",
         ],
+        program_env: &["CLAUDE_CODE_EXECUTABLE"],
+        // Without it, it wants a folder in /tmp, which the sandbox closes.
+        tmp_env: &["CLAUDE_CODE_TMPDIR"],
+        // It starts in its mode `auto`, in which it decides by itself and asks nobody.
+        mode: Some("default"),
+        stricter: &["plan"],
         note: "Works with an Anthropic API key only. Install @agentclientprotocol/claude-agent-acp.",
         ..NONE
     },
@@ -391,6 +410,17 @@ impl OutsideAgent {
         let mut env: BTreeMap<String, String> = known.env.iter().map(|(k, v)| (k.to_string(), if v.starts_with('~') { at_home(v, home).display().to_string() } else { v.to_string() })).collect();
         env.extend(t.env);
         env.remove(DEPTH_VAR);
+        for k in known.program_env {
+            if let Some(p) = env.get_mut(*k) {
+                *p = at_home(p, home).display().to_string();
+                if !Path::new(p).is_absolute() {
+                    return Err(format!("{k} must be a path that is written out, or start with ~/"));
+                }
+                if known.closed.iter().any(|c| Path::new(p).starts_with(at_home(c, home))) {
+                    return Err(format!("{k} must not be in a folder that stays closed for it, which are {}", known.closed.join(", ")));
+                }
+            }
+        }
         Ok(OutsideAgent {
             name: name.into(),
             description: t.description.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| if known.about.is_empty() { format!("The outside agent {name}") } else { known.about.into() }),
@@ -517,6 +547,14 @@ impl OutsideAgent {
                 return Some(self.known.note.into());
             }
         }
+        for p in self.programs() {
+            if crate::confine::inside(Path::new(p), theirs) {
+                return Some(format!("the program {p} is in the project, or where agents write. {} has to start the one you installed", self.name));
+            }
+            if !Path::new(p).is_file() {
+                return Some(format!("the program {p} was not found"));
+            }
+        }
         let named = Path::new(&self.command);
         if named.is_absolute() {
             // It would get the folders that are opened for the agent it stands in for.
@@ -559,6 +597,11 @@ impl OutsideAgent {
     /// What a session of it says about it.
     pub(crate) fn as_ref(&self) -> OutsideAgentRef {
         OutsideAgentRef { name: self.name.clone(), protocol: self.protocol().into(), sandboxed: self.remote.is_none() && !self.is_off() }
+    }
+
+    /// Programs that it starts in its turn, as far as `env` names them.
+    fn programs(&self) -> impl Iterator<Item = &String> {
+        self.known.program_env.iter().filter_map(|k| self.env.get(*k))
     }
 
     /// Its settings, which it must not change.
@@ -660,9 +703,25 @@ pub struct OutsideStart {
     /// The sandbox and limits.
     pub run: ServerRun,
     /// The mode it must be in before it is given work.
-    pub mode: Option<String>,
+    pub mode: Option<OutsideMode>,
     /// What it may ask Stewpot to do for it.
     pub can: OutsideCan,
+}
+
+/// The mode a program has to work in, by its own name for that. One that leaves it is ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideMode {
+    /// It is put into this one, if it offers it.
+    pub want: String,
+    /// It may change to these too, as it may do less in them.
+    pub stricter: Vec<String>,
+}
+
+impl OutsideMode {
+    /// Whether it may work in the mode `now`.
+    pub fn holds(&self, now: &str) -> bool {
+        self.want == now || self.stricter.iter().any(|m| m == now)
+    }
 }
 
 /// How to speak to one on another computer (ADP-5). Nothing here says who the user is.
@@ -732,6 +791,10 @@ pub struct OutsideReport {
     pub kind: Option<String>,
     /// Files it names.
     pub paths: Vec<String>,
+    /// The input of its tool, as far as it told. Null: it said nothing about that.
+    pub input: Value,
+    /// It says that the call runs. Before that, more may come about what the call is.
+    pub begun: bool,
     /// `Some(true)`: done. `Some(false)`: failed. `None`: still running.
     pub done: Option<bool>,
     /// What came out.
@@ -885,6 +948,9 @@ pub fn quoted(w: &str) -> String {
     if plain { w.into() } else { format!("'{}'", w.replace('\'', r"'\''")) }
 }
 
+/// How the input of somebody else's tool names a file.
+const PATH_KEYS: [&str; 7] = ["path", "file_path", "filePath", "filepath", "abs_path", "absolute_path", "notebook_path"];
+
 fn host_in(input: &Value) -> Option<String> {
     let v = ["url", "uri", "address"].iter().find_map(|k| input[*k].as_str())?;
     url::Url::parse(v).ok()?.host_str().map(str::to_string)
@@ -895,7 +961,7 @@ fn plan_of(input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError> {
     let (agent, title, kind) = (input["agent"].as_str().unwrap_or_default(), input["title"].as_str().unwrap_or_default(), input["kind"].as_str().unwrap_or_default());
     let own = &input["input"];
     let mut paths: Vec<PathBuf> = input["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| env.resolve(p)).collect();
-    for k in ["path", "file_path", "filePath", "filepath", "abs_path", "absolute_path", "notebook_path"] {
+    for k in PATH_KEYS {
         paths.extend(own[k].as_str().map(|p| env.resolve(p)));
     }
     paths.sort();
@@ -1059,6 +1125,9 @@ struct Tally {
     /// Calls it reported, by its ID: ours, the title, when it began.
     open: HashMap<String, (String, String, Instant)>,
     seen: BTreeSet<String>,
+    /// Calls that are not written down yet, as it has not said what they are: the log cannot be
+    /// changed later.
+    vague: Vec<(OutsideReport, Instant)>,
     reports: u32,
 }
 
@@ -1101,6 +1170,24 @@ fn cut(s: &str, max: usize) -> String {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
     }
+}
+
+/// Whether a call says what it is: the command, the files, or whatever else a tool of its kind takes.
+/// Some programs report a call as soon as their model begins to write it, with an empty input.
+fn says_what(r: &OutsideReport) -> bool {
+    let empty = match &r.input {
+        Value::Null => true,
+        Value::Object(o) => o.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::String(s) => s.trim().is_empty(),
+        _ => false,
+    };
+    command_in(&r.input).is_some()
+        || match r.kind.as_deref() {
+            Some("execute") => false,
+            Some("read" | "edit" | "delete" | "move") => !r.paths.is_empty() || PATH_KEYS.iter().any(|k| r.input[*k].is_string()),
+            _ => !r.paths.is_empty() || !empty,
+        }
 }
 
 impl Host {
@@ -1222,6 +1309,40 @@ impl Host {
         self.said(text.trim().into(), stop_reason);
     }
 
+    /// Write down a call it made by itself.
+    fn did(&self, t: &mut Tally, r: OutsideReport, began: Instant) {
+        let call = new_id("out");
+        let title = r.title.unwrap_or_else(|| "(no title)".into());
+        // Hidden before it is cut: half a secret is not known as one.
+        let command = command_in(&r.input);
+        // Some call a command by itself, and cut that.
+        let title = command.as_ref().filter(|c| c.starts_with(&title)).unwrap_or(&title);
+        let title = cut(&self.stored(title), MAX_FIELD);
+        let mut paths = r.paths;
+        paths.extend(PATH_KEYS.iter().filter_map(|k| r.input[*k].as_str()).map(String::from));
+        let mut known = BTreeSet::new();
+        paths.retain(|p| known.insert(p.clone()));
+        let paths: Vec<String> = paths.iter().take(20).map(|p| cut(&self.stored(p), MAX_FIELD)).collect();
+        let mut input = json!({"agent": self.name, "title": title, "kind": cut(r.kind.as_deref().unwrap_or("other"), 40), "paths": paths});
+        if let Some(c) = command {
+            input["command"] = cut(&self.stored(&c), MAX_COMMAND).into();
+        }
+        let meta = EventMeta { call_id: Some(call.clone()), ..self.meta.clone() };
+        self.log(t, EventKind::ToolRequested { tool: REPORTED.into(), input, client_side: false }, meta);
+        t.open.insert(r.id, (call, title, began));
+    }
+
+    /// Write down calls that it says nothing more about. Of one with an input that is still empty, the
+    /// rest is on its way, however long its model takes for that.
+    fn overdue(&self, all: bool) {
+        let mut t = lock(&self.tally);
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut t.vague).into_iter().partition(|(r, began)| all || r.input.is_null() && began.elapsed() > MOMENT);
+        t.vague = wait;
+        for (r, began) in due {
+            self.did(&mut t, r, began);
+        }
+    }
+
     fn closed(&self, t: &mut Tally, id: &str, outcome: ToolOutcome, output: String) {
         let Some((call, _, began)) = t.open.remove(id) else { return };
         let meta = EventMeta { call_id: Some(call), ..self.meta.clone() }.with_provenance(Provenance::Tool);
@@ -1287,16 +1408,19 @@ impl OutsideHost for Host {
             self.settle(&mut t, StopReason::ToolUse);
             t.reports += 1;
             t.seen.insert(r.id.clone());
-            let call = new_id("out");
-            let title = cut(r.title.as_deref().unwrap_or("(no title)"), MAX_FIELD);
-            let paths: Vec<String> = r.paths.iter().take(20).map(|p| cut(p, MAX_FIELD)).collect();
-            let input = json!({"agent": self.name, "title": title, "kind": cut(r.kind.as_deref().unwrap_or("other"), 40), "paths": paths});
-            let meta = EventMeta { call_id: Some(call.clone()), ..self.meta.clone() };
-            self.log(&mut t, EventKind::ToolRequested { tool: REPORTED.into(), input, client_side: false }, meta);
-            t.open.insert(r.id.clone(), (call, title, Instant::now()));
+            t.vague.push((r.clone(), Instant::now()));
         }
-        if let Some(ok) = r.done {
-            self.closed(&mut t, &r.id, if ok { ToolOutcome::Ok } else { ToolOutcome::Error }, cut(&r.output, 8000));
+        let (id, done, output) = (r.id.clone(), r.done, cut(&r.output, 8000));
+        if let Some(i) = t.vague.iter().position(|v| v.0.id == r.id) {
+            if says_what(&r) || r.begun || r.done.is_some() {
+                let (_, began) = t.vague.remove(i);
+                self.did(&mut t, r, began);
+            } else {
+                t.vague[i].0 = r;
+            }
+        }
+        if let Some(ok) = done {
+            self.closed(&mut t, &id, if ok { ToolOutcome::Ok } else { ToolOutcome::Error }, output);
         }
     }
 
@@ -1521,11 +1645,17 @@ fn prepare(rt: &Runtime, s: &Session, a: &OutsideAgent, depth: usize) -> Result<
     };
     let owner = lock(&s.meta).owner.clone();
     let around = Around { sandbox: &rt.cfg.sandbox, home, data_dir: &rt.cfg.data_dir, owner: &owner, workspace: &s.env.workspace, deny: &deny, limits: s.cfg.command_limits() };
-    let run = crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own: vec![] });
+    let more = AgentNeeds {
+        programs: a.programs().cloned().collect(),
+        tmp_env: a.known.tmp_env,
+        // Not what the copy's own repository names: the agent can write that.
+        read: lock(&s.meta).copy.iter().flat_map(crate::copies::InCopy::lent).collect(),
+    };
+    let run = crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own: vec![] }, more);
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(env.clone());
     let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };
-    let mode = a.known.mode.filter(|_| run.sandbox.is_some()).map(String::from);
+    let mode = a.known.mode.filter(|_| run.sandbox.is_some()).map(|m| OutsideMode { want: m.into(), stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
     let key = format!("{} {:?} {:?} {env:?} {can:?} {}", a.command, a.args, mode, run.key());
     Ok((OutsideStart { name: a.name.clone(), command, own_env: env, run, mode, can }, crate::ids::sha256_hex(key.as_bytes())))
 }
@@ -1761,6 +1891,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         tokio::select! {
             r = &mut work => break r.unwrap_or_else(|e| Err(format!("an internal error: {e}"))),
             _ = look.tick() => {
+                host.overdue(false);
                 if left.is_none() && over(lock(&host.tally).reports) {
                     host.stop.cancel();
                 }
@@ -1785,6 +1916,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     // Late words must not appear after the end of the turn.
     host.stop.cancel();
 
+    host.overdue(true);
     let spoke = {
         let mut t = lock(&host.tally);
         let spoke = !t.text.trim().is_empty();
@@ -2000,6 +2132,9 @@ mod tests {
         let a = made("claude-agent", "key_file = \"~/k\"\nargs = [\"--debug\"]").unwrap();
         assert_eq!(a.args, ["--debug", "--hide-claude-auth"]);
         assert_eq!(a.key, Some(("ANTHROPIC_API_KEY".into(), home().join("k"))));
+        let named = |p: &str| made("claude-agent", &format!("key_file = \"~/k\"\nenv = {{ CLAUDE_CODE_EXECUTABLE = \"{p}\" }}"));
+        assert_eq!(named("~/.local/bin/claude").unwrap().env["CLAUDE_CODE_EXECUTABLE"], "/home/someone/.local/bin/claude");
+        assert!(named("claude").unwrap_err().contains("written out") && named("~/.claude/local/claude").unwrap_err().contains("stays closed"));
         assert!(made("mine", "").unwrap_err().contains("needs a command"));
         assert!(made("a/b", "command = \"x\"").is_err());
         assert!(!format!("{:?}", made("mine", "command = \"x\"\nenv = { K = \"secret\" }").unwrap()).contains("secret"));

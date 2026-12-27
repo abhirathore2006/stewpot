@@ -60,7 +60,8 @@ Two different things, and it matters which:
   only ever allows a thing once. If an agent offers no answer but "always", the answer is no.
 - **What it does by itself is not seen before it happens.** An outside agent is a program with tools of its own, and decides by
   itself when to ask. For that there is the sandbox: it changes files in the project and in the folders below, reads the
-  system's files and what you name, and reaches only the hosts below. Your deny rules for files and hosts hold there too.
+  system's files, [what building needs](#what-its-commands-can-read) and what you name, and reaches only the hosts below. Your
+  deny rules for files and hosts hold there too.
 
 So it also works in [its own copy](copies.md) of the project, and you bring back what you want. `own_copy = false` lets it work
 in the project itself. In plan mode it can change nothing.
@@ -77,11 +78,29 @@ a hidden value keeps the value, or is refused.
 shown before a guardrail that can change it has looked. **What it does by itself cannot be looked at**: neither masked, nor
 stopped by a guardrail. It reads files as they are, and sends what it likes to the hosts it may reach.
 
-What it reports it did is shown as "did by itself". That is its own word; Stewpot did not check it. Its changes to files are
-found by comparing the project before and after, so [going back](rewind.md) covers them.
+What it reports it did is shown as "did by itself", with the command or the files. That is its own word; Stewpot did not check
+it. Some agents report a call as soon as their model begins to write it. Such a call is shown when the agent says what it is, or
+when it ends. Its changes to files are found by comparing the project before and after, so [going back](rewind.md) covers them.
 
 Everything it says counts as [text from outside](outside-text.md). It gets none of Stewpot's keys, and of your environment only
 `PATH`, `HOME`, the locale and the like, and what `env` says. The project's folder and your words are all it is told.
+
+### What its commands can read
+
+Commands of Stewpot's own `core.shell` can read every file that no rule closes. Those of an outside agent get less, all of it
+only for reading:
+
+- the system's files, the folders on your `PATH`, and the folder its own program is installed in;
+- for Rust, `~/.rustup/toolchains`, `~/.rustup/settings.toml`, `~/.cargo/registry` and `~/.cargo/git`. The rest of `~/.cargo`
+  stays closed, as sign-ins to package registries are there. The agent has a home of its own, so `RUSTUP_HOME` and `CARGO_HOME`
+  tell its commands where these are. `cargo` can use the packages that you have already. To let it load others, name
+  `index.crates.io` and `static.crates.io` in `sandbox.network`; it then keeps them in its own home;
+- in its own copy, the Git objects of the project's repository, which the copy's repository borrows. So `git status`, `git diff`
+  and `git commit` work there. Nothing in the project's own `.git` can be changed. If that repository borrows objects from
+  another one, or is a submodule, name the folder with the objects in `sandbox.read`.
+
+Tools of other languages that are not in the system's folders have to be named in `sandbox.read`. Look first whether their
+folder has a sign-in in it.
 
 ## Signing in
 
@@ -98,8 +117,10 @@ Others must not be able to read the file (`chmod 600`).
 
 ## The known agents
 
-These were read in their published source on 27 December 2026. **None of them has been run with Stewpot yet**: the tests use a
-made-up agent.
+These were read in their published source on 27 December 2026. **None of these entries has been run with Stewpot yet**: the tests
+use a made-up agent. Claude Code has been run once, on 27 December 2026 on macOS, through an entry of its own
+(`[outside_agents.<name>]` with a `command`) and a key for another endpoint: it answered, reported its cost, and changed code in
+its own copy, all in the sandbox. The entry `claude-agent` itself, and signing in with a Claude plan, have not been run.
 
 | Name | Program | Reaches | Changes besides the project | Needs |
 | --- | --- | --- | --- | --- |
@@ -123,8 +144,15 @@ What each asks for, and what its maker says about being started by other program
   [Goose in Zed](https://goose-docs.ai/docs/guides/zed).
 - **OpenCode** asks as its own settings say. It is made to be started by other programs:
   [OpenCode ACP](https://opencode.ai/docs/acp/).
-- **Claude Agent** asks only for calls that its own settings do not allow already, and never uses Stewpot's file or terminal
-  methods, so for it the sandbox matters most. It works with an API key only. Its entry always hides the other sign-ins,
+- **Claude Agent** starts in its mode `auto`, in which it decides by itself and asks nobody. Stewpot puts it into the mode
+  `default`, in which it asks before changes and commands. It may go from there into `plan`, in which it changes nothing. If it
+  goes into any other mode, it is ended. Also in `default` it does not ask for what its settings allow, which includes
+  `.claude/settings.json` in the project, nor for commands that it takes for harmless, such as `ls`. An entry with a name of your
+  own is not put into a mode, so there it asks nobody unless its settings say so. It never uses Stewpot's file or terminal
+  methods, so for it the sandbox matters most. To have it start the Claude Code that you installed and not the one that came with
+  the adapter, name that: `env = { CLAUDE_CODE_EXECUTABLE = "~/.local/bin/claude" }`. It must not be in the project or in
+  `~/.claude`. Its temporary files go into its own home (`CLAUDE_CODE_TMPDIR`); an entry of your own has to set that variable, as
+  Claude Code wants a folder in `/tmp` otherwise and does not start in the sandbox. It works with an API key only. Its entry always hides the other sign-ins,
   refuses variables that carry one, and cannot run without the sandbox, which keeps `~/.claude` and the keychain closed:
   [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance).
 

@@ -149,11 +149,30 @@ pub struct Confined {
     /// What to write in the config to give it more, up to the values.
     setting: String,
     what: &'static str,
+    /// Variables that it gets besides, unless its own say otherwise.
+    vars: Vec<(&'static str, PathBuf)>,
+    /// Links to make in its home, and where they lead.
+    links: Vec<(PathBuf, PathBuf)>,
     /// What the server names itself, is there, and stays closed.
     closed: Vec<PathBuf>,
     /// Given by the user, but a link that others control leads elsewhere.
     astray: Vec<String>,
 }
+
+/// What an outside agent needs besides what its entry in the config says.
+#[derive(Default)]
+pub(crate) struct AgentNeeds {
+    /// Programs that it starts in its turn, which the user named.
+    pub programs: Vec<String>,
+    /// Further variables for its folder for temporary files.
+    pub tmp_env: &'static [&'static str],
+    /// Folders to read.
+    pub read: Vec<PathBuf>,
+}
+
+/// What the build tools of Rust read in the user's home: compilers, and packages that were loaded. Not
+/// `~/.cargo` itself, which has sign-ins to package registries.
+const RUST: [&str; 4] = [".rustup/toolchains", ".rustup/settings.toml", ".cargo/registry", ".cargo/git"];
 
 impl std::fmt::Debug for Confined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -529,6 +548,8 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
                 _ => format!("[[sandbox.allow]]\nfrom = {}\nserver = {}", quoted(&from.written()), quoted(&spec.name)),
             },
             what: "server",
+            vars: vec![],
+            links: vec![],
             closed,
             astray,
         }),
@@ -537,9 +558,32 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
 }
 
 /// How an outside agent is started (ADP-12): as a server of the user's, in the session's folder.
-pub(crate) fn agent(around: &Around, a: &Loaded) -> ServerRun {
+///
+/// Its commands have to be able to build the project, as those of `core.shell` are, which can read all
+/// that no rule closes. It gets less: what is named here, for reading. Rules that close any of that go
+/// before.
+pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun {
     let mut run = server(around, &[], a);
     if let Some(c) = &mut run.sandbox {
+        let grant = a.spec.sandbox.clone().unwrap_or_default();
+        let written = grant.write.iter().filter_map(|w| place(w, around.home));
+        let ground = Ground::new(around.home, written.chain([around.workspace.to_path_buf()]));
+        let open = |p: PathBuf| ground.real(&p).filter(|p| p.exists() && !too_wide(p, &ground.home));
+        let rust: Vec<Option<PathBuf>> = RUST.iter().map(|p| open(around.home.join(p))).collect();
+        let path = a.spec.env.get("PATH").map(String::as_str).unwrap_or_default();
+        let programs = needs.programs.iter().flat_map(|p| installed(p, true, path, around.workspace, &[], &ground).open);
+        c.profile.read_roots.extend(rust.iter().flatten().cloned().chain(needs.read).chain(programs));
+        // It has a home of its own, so its commands would not find these. Where it may load packages by
+        // itself, it does that into its own folder, as these cannot be written.
+        let loads = grant.network.iter().any(|h| h.trim() == "*" || h.trim().ends_with("crates.io"));
+        let home = c.home.clone().unwrap_or_default();
+        c.vars = needs.tmp_env.iter().map(|k| (*k, home.join("tmp"))).collect();
+        c.vars.extend(rust[0].as_ref().and_then(|p| Some(("RUSTUP_HOME", p.parent()?.to_path_buf()))));
+        if !loads && (rust[2].is_some() || rust[3].is_some()) {
+            let cargo = home.join("cargo");
+            c.links = [("registry", &rust[2]), ("git", &rust[3])].into_iter().filter_map(|(n, p)| Some((cargo.join(n), p.clone()?))).collect();
+            c.vars.push(("CARGO_HOME", cargo));
+        }
         c.setting = format!("[outside_agents.{}.sandbox]", key(&a.spec.name));
         c.what = "agent";
     }
@@ -585,6 +629,8 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
             _ => format!("[[sandbox.allow]]\nfrom = {}\nhook = {}", quoted(&from.written()), quoted(&h.name)),
         },
         what: "hook",
+        vars: vec![],
+        links: vec![],
         closed: vec![],
         astray,
     })
@@ -690,6 +736,17 @@ impl Confined {
             set("HOME", home.display().to_string());
             for k in ["TMPDIR", "TMP", "TEMP"] {
                 set(k, tmp.display().to_string());
+            }
+            for (k, v) in &self.vars {
+                set(k, v.display().to_string());
+            }
+            for (at, to) in &self.links {
+                at.parent().map_or(Ok(()), make_private).map_err(|e| SandboxError(format!("{}: {e}", at.display())))?;
+                // One that is there stays. What it may read does not depend on where it leads.
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(to, at);
+                #[cfg(not(unix))]
+                let _ = to;
             }
             if !self.profile.open_network() {
                 // Without it, Node's `fetch` does not know about proxies.

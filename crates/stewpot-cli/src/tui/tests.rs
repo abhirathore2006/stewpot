@@ -189,6 +189,22 @@ fn model_command_shows_or_changes_the_model() {
 }
 
 /// The live part never outgrows the screen, at any size and in any state.
+/// Another agent's steps show the command or the file, not only what it calls them.
+#[test]
+fn an_outside_agents_steps_say_what_was_done() {
+    for (input, want) in [
+        (json!({"title": "Terminal", "kind": "execute", "paths": [], "command": "cargo test"}), "cargo test"),
+        (json!({"title": "Edit", "kind": "edit", "paths": ["/w/src/a.rs"]}), "Edit /w/src/a.rs"),
+        (json!({"title": "Edit src/a.rs", "kind": "edit", "paths": ["/w/src/a.rs"]}), "Edit src/a.rs"),
+        (json!({"title": "Run it", "kind": "execute", "input": {"command": "make"}}), "make"),
+    ] {
+        assert_eq!(crate::run::outside_call(&input), want);
+    }
+    let mut a = app();
+    feed(&mut a, "c1", json!({"type": "tool.requested", "tool": "outside.reported", "input": {"agent": "x", "title": "Terminal", "kind": "execute", "paths": [], "command": "cargo test"}}));
+    assert!(live(&a).contains("Did cargo test"), "{}", live(&a));
+}
+
 #[test]
 fn fits_every_size() {
     let mut a = app();
