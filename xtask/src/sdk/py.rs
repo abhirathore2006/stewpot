@@ -24,11 +24,11 @@ const RESERVED: &[&str] = &[
     "METHODS", "NOTIFICATIONS", "TypedRequests", "PROTOCOL_VERSION", "EVENT_TYPES", "EventType",
 ];
 
-fn lit(s: &str) -> String {
+pub(super) fn lit(s: &str) -> String {
     serde_json::to_string(s).expect("strings serialise")
 }
 
-fn is_ident(s: &str) -> bool {
+pub(super) fn is_ident(s: &str) -> bool {
     let mut c = s.chars();
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
@@ -37,7 +37,7 @@ fn is_ident(s: &str) -> bool {
 
 /// Render a type. `quote` wraps references in quotes, for expressions that are
 /// evaluated at import time (aliases), where later definitions are not yet bound.
-fn ty(t: &Ty, quote: bool) -> String {
+pub(super) fn ty(t: &Ty, quote: bool) -> String {
     match t {
         Ty::Any => "Any".into(),
         Ty::Null => "None".into(),
@@ -59,7 +59,7 @@ fn ty(t: &Ty, quote: bool) -> String {
     }
 }
 
-fn docstring(out: &mut String, doc: &Option<String>, indent: &str) {
+pub(super) fn docstring(out: &mut String, doc: &Option<String>, indent: &str) {
     let Some(d) = doc else { return };
     let d = d.replace('\\', "\\\\").replace("\"\"\"", "\\\"\\\"\\\"");
     let lines: Vec<&str> = d.lines().collect();
@@ -181,7 +181,7 @@ fn def(out: &mut String, d: &Def) {
             };
             for v in variants {
                 let mut fields =
-                    vec![Field { name: tag.clone(), ty: Ty::Lit(v.tag_value.clone()), required: true, doc: None }];
+                    vec![Field { name: tag.clone(), ty: Ty::Lit(v.tag_value.clone()), required: true, doc: None, format: None, default: None }];
                 fields.extend(v.fields.iter().cloned());
                 typed_dict(out, &v.name, &v.doc, &bases, &fields);
             }

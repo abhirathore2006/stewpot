@@ -58,10 +58,10 @@ class Relay:
             w.transport.abort()
 
 
-@unittest.skipIf(websockets is None, "websockets >= 13 not installed")
-@unittest.skipUnless(BINARY.exists(), f"no core binary at {BINARY}")
-class ReconnectTests(unittest.IsolatedAsyncioTestCase):
-    child = client = None
+class Pot(unittest.IsolatedAsyncioTestCase):
+    """A service with a relay before it."""
+
+    child = client = relay = None
 
     async def pot(self, steps, *args):
         tmp = tempfile.TemporaryDirectory(prefix="stewpot-re-", ignore_cleanup_errors=True)
@@ -79,7 +79,7 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         self.links = []
 
     def base(self):
-        return ["--data-dir", str(self.dir / "data"), "--scratch-dir", str(self.dir / "scratch")]
+        return ["--data-dir", str(self.dir / "data"), "--scratch-dir", str(self.dir / "scratch"), "--copies-dir", str(self.dir / "copies")]
 
     def cli(self, *args):
         return subprocess.run([str(BINARY), *args, *self.base()], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=True).stdout
@@ -110,8 +110,9 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         if self.client is not None:
             await self.client.close()
         await self.stop()
-        self.relay.server.close()
-        self.relay.cut()
+        if self.relay is not None:
+            self.relay.server.close()
+            self.relay.cut()
 
     async def stored(self, session):
         return (await self.client.request("events/read", {"session_id": session.id}))["events"]
@@ -127,6 +128,10 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         self.relay.deaf = False
         self.relay.cut()
 
+
+@unittest.skipIf(websockets is None, "websockets >= 13 not installed")
+@unittest.skipUnless(BINARY.exists(), f"no core binary at {BINARY}")
+class ReconnectTests(Pot):
     async def test_an_approval_is_answered_over_a_new_connection(self):
         await self.pot([EDIT, {"text": "written"}])
         client = await self.connect()

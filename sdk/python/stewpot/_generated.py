@@ -4335,6 +4335,14 @@ SessionState = Literal[
 ]
 
 
+class SessionTraceResult(TypedDict):
+    """`session/trace` result."""
+
+    #: The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
+    #: which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+    trace: Any
+
+
 _SettingChoiceRequired = TypedDict(
     "_SettingChoiceRequired",
     {
@@ -5225,6 +5233,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
+    "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
     "shared_task/add": MethodSpec("SharedTaskAddParams", "SharedTask", "send_turns"),
     "shared_task/list": MethodSpec("SharedTaskListParams", "SharedTaskListResult", "read_events"),
@@ -5627,6 +5636,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/set_model"], params: SessionSetModelParams
     ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/trace"], params: SessionRef
+    ) -> SessionTraceResult: ...
 
     @overload
     async def request(

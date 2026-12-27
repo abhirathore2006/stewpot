@@ -1,3 +1,4 @@
+import { ClientApi, SessionsBase, type ParamsArgs } from "./api.js";
 import { StewpotError, TransportError } from "./errors.js";
 import {
   EVENT_TYPES,
@@ -6,13 +7,13 @@ import {
   type Event,
   type EventApprovalRequested,
   type EventNotification,
+  type IdempotencyKey,
   type InitializeResult,
   type MethodName,
   type Methods,
   type SessionCreateParams,
+  type SessionForkParams,
   type SessionInfo,
-  type SessionListParams,
-  type SessionListResult,
   type SessionResumeParams,
 } from "./generated.js";
 import { LinkConnection, type LinkOptions } from "./link.js";
@@ -23,16 +24,16 @@ import { StdioTransport, WebSocketTransport, type Transport } from "./transport.
 /** SDK version, reported to the core in `initialize`. */
 export const SDK_VERSION = "0.1.0";
 
-/** Arguments of `request(method, ...)`: params may be omitted when every field is optional. */
-export type ParamsArgs<M extends MethodName> = {} extends Methods[M]["params"]
-  ? [params?: Methods[M]["params"]]
-  : [params: Methods[M]["params"]];
+export type { ParamsArgs };
+
+/**
+ * An answer to an approval request. With `seen`, the `state` that `session.approvals.preview` gave, a yes only
+ * counts while the file is still as it was shown.
+ */
+export type ApprovalAnswer = ApprovalDecision | { decision: ApprovalDecision; seen?: string };
 
 /** Decides an approval request (POL-9). Throwing or returning anything else rejects. */
-export type ApprovalHandler = (
-  request: EventApprovalRequested,
-  session: Session,
-) => ApprovalDecision | Promise<ApprovalDecision>;
+export type ApprovalHandler = (request: EventApprovalRequested, session: Session) => ApprovalAnswer | Promise<ApprovalAnswer>;
 
 /** Options shared by every way of connecting. */
 export interface ClientOptions {
@@ -113,36 +114,48 @@ export class EventRouter {
   }
 }
 
+/** `client.sessions`. What starts or goes on with a session gives a {@link Session} to work with. */
+export class Sessions extends SessionsBase {
+  constructor(private readonly stewpot: Stewpot) {
+    super(stewpot);
+  }
+
+  /** Start a session. `workspace` defaults to the current directory. */
+  async create(params: Omit<SessionCreateParams, "workspace"> & { workspace?: string } = {}): Promise<Session> {
+    return this.stewpot.adopt(await this.client.request("session/create", { ...params, workspace: params.workspace ?? process.cwd() }));
+  }
+
+  /** Go on with a session, or attach to it, by ID or name (SID-3, SID-4). */
+  async resume(params: SessionResumeParams | string): Promise<Session> {
+    return this.stewpot.adopt(await this.client.request("session/resume", typeof params === "string" ? { session_id: params } : params));
+  }
+
+  /** Start a second session with what the first one said, up to a point. */
+  async fork(params: (SessionForkParams & IdempotencyKey) | string): Promise<Session> {
+    return this.stewpot.adopt(await this.client.request("session/fork", typeof params === "string" ? { session_id: params } : params));
+  }
+}
+
 /** A connection to the Stewpot core. */
-export class Stewpot {
+export class Stewpot extends ClientApi {
   private readonly rpc: Connection;
   /** @internal */
   readonly link?: LinkConnection;
   /** @internal */
   readonly router = new EventRouter();
   private initResult?: InitializeResult;
-  private readonly sessions = new Set<Session>();
+  private readonly live = new Set<Session>();
   /** @internal */
   defaultApproval?: ApprovalHandler;
 
-  /** Session lifecycle methods. */
-  readonly session = {
-    /** Create a session. `workspace` defaults to the current directory. */
-    create: async (params: Omit<SessionCreateParams, "workspace"> & { workspace?: string } = {}) =>
-      this.adopt(
-        await this.request("session/create", { ...params, workspace: params.workspace ?? process.cwd() }),
-      ),
-    /** Resume (or attach to) a session by ID or name (SID-3, SID-4). */
-    resume: async (params: SessionResumeParams | string) =>
-      this.adopt(
-        await this.request("session/resume", typeof params === "string" ? { session_id: params } : params),
-      ),
-    /** List sessions this client may see. */
-    list: (params: SessionListParams = {}): Promise<SessionListResult> => this.request("session/list", params),
-  };
+  /** Sessions: start, find and go on with them. */
+  readonly sessions: Sessions = new Sessions(this);
+  /** The same as {@link sessions}. */
+  readonly session: Sessions = this.sessions;
 
   /** Build a client on any transport. Most callers want {@link spawn} or {@link connect}. */
   constructor(transport: Transport | LinkConnection, opts: ClientOptions = {}) {
+    super();
     this.defaultApproval = opts.onApproval;
     if (transport instanceof LinkConnection) {
       this.rpc = this.link = transport;
@@ -150,7 +163,7 @@ export class Stewpot {
       this.rpc = new RpcConnection(transport, (method, params) => this.notified(method, params));
     }
     this.rpc.onClose((err) => {
-      for (const s of this.sessions) s.connectionClosed(err);
+      for (const s of this.live) s.connectionClosed(err);
     });
   }
 
@@ -215,7 +228,7 @@ export class Stewpot {
     if (method === "event") this.router.dispatch(params);
     if (method === "subscription.failed") {
       const key = (params as { subscription: string }).subscription;
-      for (const s of this.sessions) s.subscriptionFailed(key);
+      for (const s of this.live) s.subscriptionFailed(key);
     }
   }
 
@@ -241,20 +254,20 @@ export class Stewpot {
   /** Set the approval handler sessions use when they have none of their own. */
   onApproval(handler: ApprovalHandler | undefined): void {
     this.defaultApproval = handler;
-    for (const s of this.sessions) s.refreshHandlers();
+    for (const s of this.live) s.refreshHandlers();
   }
 
   /** Wrap a session description in a {@link Session}. */
   adopt(info: SessionInfo): Session {
     const s = new Session(this, info);
-    this.sessions.add(s);
+    this.live.add(s);
     s.refreshHandlers();
     return s;
   }
 
   /** @internal */
   forget(session: Session): void {
-    this.sessions.delete(session);
+    this.live.delete(session);
   }
 
   /** Close the connection; a spawned core is stopped. */

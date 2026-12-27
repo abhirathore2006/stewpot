@@ -7,11 +7,11 @@ use anyhow::Result;
 
 use super::{Def, Field, Model, Shape, Ty};
 
-fn lit(s: &str) -> String {
+pub(super) fn lit(s: &str) -> String {
     serde_json::to_string(s).expect("strings serialise")
 }
 
-fn is_ident(s: &str) -> bool {
+pub(super) fn is_ident(s: &str) -> bool {
     let mut c = s.chars();
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_' || f == '$')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '$')
@@ -25,7 +25,7 @@ fn key(s: &str) -> String {
     }
 }
 
-fn ty(t: &Ty) -> String {
+pub(super) fn ty(t: &Ty) -> String {
     match t {
         Ty::Any => "unknown".into(),
         Ty::Null => "null".into(),
@@ -45,7 +45,7 @@ fn ty(t: &Ty) -> String {
 }
 
 /// A JSDoc comment at `indent`.
-fn jsdoc(out: &mut String, doc: &Option<String>, indent: &str) {
+pub(super) fn jsdoc(out: &mut String, doc: &Option<String>, indent: &str) {
     let Some(d) = doc else { return };
     let d = d.replace("*/", "*\\/");
     let lines: Vec<&str> = d.lines().collect();

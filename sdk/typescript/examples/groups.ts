@@ -1,0 +1,136 @@
+// A short example for each group of functions. The parts are in docs/sdk-reference.md, and the tests run all of it.
+// `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
+// token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
+import { Stewpot, attachment, type EventQuestionRequested } from "@stewpot/sdk";
+
+/** `ask` puts a yes-or-no question to a person. */
+export async function groups(client: Stewpot, workspace: string, ask: (what: string) => Promise<boolean>): Promise<void> {
+  // -- sessions
+  const session = await client.sessions.create({ workspace, mode: "manual", name: "greeting" });
+  const turn = await session.run("Say hello");
+  console.log(turn.text);
+  // -- approvals
+  session.onApproval(async (request) => {
+    // What an edit would change, and the state of the file that this is about.
+    const shown = request.tool === "core.edit" ? await session.approvals.preview(request.request_id) : undefined;
+    const yes = await ask(shown?.diff ?? request.summary);
+    return { decision: yes ? "allow_once" : "reject", seen: shown?.state };
+  });
+  // --
+  await session.run("Change the greeting, and keep what you learned");
+  // -- files
+  const { paths } = await session.files.find("notes");
+  const file = await session.files.read({ path: paths[0]! });
+  console.log(file.content);
+  // -- attachments
+  const look = await session.run("What does this say?", { attachments: [attachment("menu.pdf", pdf)] });
+  for (const e of look.events) {
+    if (e.type === "turn.started") for (const a of e.attachments ?? []) console.log((await session.attachment(a.id)).content.length);
+  }
+  // -- review
+  const { files } = await session.review.get();
+  for (const file of files) console.log(file.path, file.diff);
+  await session.review.comment({ path: files[0]!.path, line: 1, side: "new", state: files[0]!.state, text: "Is this polite?" });
+  await session.review.send({ text: "Please look at my comments." });
+  // -- questions
+  const answer = (e: EventQuestionRequested) =>
+    session.questions.respond({ request_id: e.request_id, action: "accept", content: { size: "large" } });
+  // --
+  await answer({ request_id: "none" } as EventQuestionRequested).catch(() => undefined);
+  // -- tasks
+  for (const task of (await session.tasks.list()).tasks) {
+    if (task.state === "working") await session.tasks.cancel(task.task_id);
+  }
+  // -- timers
+  for (const timer of (await session.timers.list()).timers) {
+    console.log(timer.fires_at, timer.note);
+    await session.timers.cancel(timer.timer_id);
+  }
+  // -- scratch
+  const notes = await session.scratch.read("notes.md");
+  console.log(notes.content);
+  // -- tools
+  const { tools } = await session.tools.list();
+  console.log(tools.map((t) => `${t.name}: ${t.capabilities.effect}`));
+  // -- policy
+  const why = await session.policy.explain({ tool: "core.read", input: { path: ".env" } });
+  console.log(why.decision, why.reason);
+  // -- config
+  const { items, skipped } = await session.config.explain();
+  console.log(`${items.length} rules, skills and servers loaded, ${skipped.length} not`);
+  // -- copies
+  const own = await client.sessions.create({ workspace, own_copy: true });
+  const { changes, copy } = await client.copies.diff(own.info.copy!.copy_id);
+  // Bring the changes back, and drop the copy.
+  if (changes.length && (await ask(`Take over ${changes.length} files?`))) await client.copies.apply(copy.copy_id);
+  await own.close();
+  await client.copies.discard({ copy_id: copy.copy_id, unmerged: true });
+  // -- artifacts
+  const { artifacts } = await client.artifacts.list({ workspace });
+  for (const a of artifacts) {
+    const page = await client.artifacts.read(a.id);
+    console.log(a.title, atob(page.content));
+  }
+  // -- memory
+  const { entries } = await client.memory.list({ workspace, query: "greeting" });
+  for (const e of entries) await client.memory.erase({ workspace, scope: e.scope, id: e.id });
+  // -- agents
+  await client.agents.create({ name: "gardener", description: "looks after the plums", session: { workspace }, daily: { max_tokens: 100_000 } });
+  const { members } = await client.agents.team();
+  console.log(members.map((m) => `${m.name}: ${m.activity}`));
+  await client.agents.delete("gardener");
+  // -- messages
+  await client.messages.send({ to: session.id, text: "The plums are ripe." });
+  // -- shared_tasks
+  const todo = await client.sharedTasks.add({ workspace, title: "Pick the plums", details: "The ripe ones." });
+  await client.sharedTasks.remove(todo.id);
+  // -- schedules
+  await client.schedules.create({ name: "nightly", when: "cron:0 7 * * *", time_zone: "Europe/Berlin", prompt: "Look for dead links.", workspace });
+  await client.schedules.pause("nightly");
+  for (const s of (await client.schedules.list()).schedules) console.log(s.spec.name, s.next_fire, s.history?.length);
+  await client.schedules.delete("nightly");
+  // -- notifications
+  const { notifications } = await client.notifications.list();
+  for (const n of notifications) console.log(n.created_at, n.message);
+  // -- models
+  const { models, default: usual } = await client.models.list();
+  console.log(usual, models.map((m) => m.model));
+  // -- masking
+  const hidden = await client.masking.check({ text: "Write to anna@plums.org", masking: { kinds: { email: "hide" } } });
+  console.log(hidden.text);
+  // -- guardrails
+  const guardrails = { rule: [{ name: "no-prices", at: ["answer" as const], words: ["price"], then: "refuse" as const }] };
+  const tried = await client.guardrails.check({ text: "The price is secret", at: "answer", guardrails });
+  console.log(tried.tried);
+  // -- mcp
+  for (const server of (await client.mcp.list()).servers) console.log(server.name, server.state);
+  // -- external_agents
+  const { agents } = await client.externalAgents.list();
+  console.log(agents.filter((a) => a.enabled).map((a) => a.name));
+  // -- telemetry
+  for (const to of (await client.telemetry.get()).to) console.log(to.host, to.signals, to.content);
+  // -- settings
+  const settings = await client.settings.list({ workspace });
+  for (const s of settings.changeable) console.log(s.key, s.now, s.from);
+  // -- flags
+  const { flags } = await client.flags.list();
+  console.log(flags.filter((f) => f.stage === "experimental").map((f) => f.name));
+  // -- untrusted
+  const { files: marked } = await client.untrusted.list({ workspace });
+  if (marked.length && (await ask(`Trust ${marked.join(", ")}?`))) await client.untrusted.forget({ workspace, files: marked });
+  // --
+  await session.interrupt();
+  await session.delete();
+}
+
+const pdf = Buffer.from(
+  "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n" +
+    "4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 9 Tf (plums) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF",
+);
+
+if (process.argv[2]?.startsWith("ws")) {
+  const client = await Stewpot.connect(process.argv[2], process.env.STEWPOT_TOKEN ?? "");
+  await groups(client, process.argv[3] ?? process.cwd(), async () => false);
+  await client.close();
+}

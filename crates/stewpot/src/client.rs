@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 
-use futures::{SinkExt, Stream, StreamExt};
+use futures::Stream;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use stewpot_core::{ClientCtx, Engine};
@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::error::{decode_rpc_error, Error};
+use crate::link::{Link, WsOptions};
 
 /// Most events kept for a subscription the client has not registered yet.
 const EARLY_BUFFER_LIMIT: usize = 4096;
@@ -45,12 +46,14 @@ type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
 enum Backend {
     /// A newline-delimited or message-framed JSON-RPC peer; lines go to the writer task.
     Wire(mpsc::UnboundedSender<String>),
+    /// A WebSocket, which is made anew when it is lost.
+    Link(Arc<Link>),
     /// A linked engine.
     InProcess { engine: Engine, ctx: ClientCtx },
 }
 
 #[derive(Default)]
-struct Router {
+pub(crate) struct Router {
     closed: bool,
     subs: HashMap<String, mpsc::UnboundedSender<Event>>,
     /// Events for subscriptions whose `events/subscribe` answer has not been
@@ -61,7 +64,7 @@ struct Router {
 }
 
 impl Router {
-    fn deliver(&mut self, subscription: &str, event: Event) {
+    pub(crate) fn deliver(&mut self, subscription: &str, event: Event) {
         if let Some(tx) = self.subs.get(subscription) {
             if tx.send(event).is_err() {
                 self.subs.remove(subscription);
@@ -89,12 +92,12 @@ impl Router {
         rx
     }
 
-    fn unregister(&mut self, subscription: &str) {
+    pub(crate) fn unregister(&mut self, subscription: &str) {
         self.subs.remove(subscription);
         self.dead.insert(subscription.to_string());
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.closed = true;
         self.subs.clear();
         self.early.clear();
@@ -105,7 +108,7 @@ pub(crate) struct Inner {
     backend: Backend,
     next_id: AtomicI64,
     pending: Mutex<(bool, Pending)>,
-    router: Mutex<Router>,
+    router: Arc<Mutex<Router>>,
     init: OnceLock<InitializeResult>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     _child: Mutex<Option<tokio::process::Child>>,
@@ -124,11 +127,15 @@ impl Drop for Inner {
 
 impl Inner {
     fn new(backend: Backend, child: Option<tokio::process::Child>) -> Arc<Self> {
+        Self::with_router(backend, child, Arc::default())
+    }
+
+    fn with_router(backend: Backend, child: Option<tokio::process::Child>, router: Arc<Mutex<Router>>) -> Arc<Self> {
         Arc::new(Inner {
             backend,
             next_id: AtomicI64::new(1),
             pending: Mutex::new((false, HashMap::new())),
-            router: Mutex::new(Router::default()),
+            router,
             init: OnceLock::new(),
             tasks: Mutex::new(vec![]),
             _child: Mutex::new(child),
@@ -207,6 +214,7 @@ impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self.inner.backend {
             Backend::Wire(_) => "wire",
+            Backend::Link(_) => "websocket",
             Backend::InProcess { .. } => "in_process",
         };
         f.debug_struct("Client").field("transport", &kind).finish_non_exhaustive()
@@ -261,49 +269,49 @@ impl Client {
         Self::wire(reader, writer, None).handshake(None).await
     }
 
-    /// Connect to a running server over WebSocket. The token is sent as an
-    /// `Authorization: Bearer` header and in `initialize`.
+    /// Connect to a running server over WebSocket. The token is sent as an `Authorization: Bearer` header and in
+    /// `initialize`, and only to this computer or over an encrypted connection (`wss://`). A lost connection is
+    /// made again, and events go on where they stopped.
     pub async fn connect_ws(url: &str, token: &str) -> Result<Client, Error> {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        use tokio_tungstenite::tungstenite::http::HeaderValue;
-        use tokio_tungstenite::tungstenite::Message as Ws;
+        Self::connect_ws_with(url, token, WsOptions::default()).await
+    }
 
-        let mut req = url.into_client_request().map_err(|e| Error::Transport(e.to_string()))?;
-        let auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| Error::Transport(e.to_string()))?;
-        req.headers_mut().insert("Authorization", auth);
-        let (ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| Error::Transport(e.to_string()))?;
-        let (mut sink, mut stream) = ws.split();
+    /// The same with options, such as the certificate of a server with its own.
+    pub async fn connect_ws_with(url: &str, token: &str, opts: WsOptions) -> Result<Client, Error> {
+        let router = Arc::<Mutex<Router>>::default();
+        let hello = serde_json::to_value(hello(Some(token.into())))?;
+        let (link, info, keep) = Link::open(url, token, hello, opts, router.clone()).await?;
+        let inner = Inner::with_router(Backend::Link(link), None, router);
+        inner.tasks.lock().unwrap().push(tokio::spawn(keep));
+        let _ = inner.init.set(info);
+        Ok(Client { inner })
+    }
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let inner = Inner::new(Backend::Wire(tx), None);
-        let writer = tokio::spawn(async move {
-            while let Some(line) = rx.recv().await {
-                if sink.send(Ws::Text(line)).await.is_err() {
-                    break;
-                }
-            }
-            let _ = sink.close().await;
-        });
-        let weak = Arc::downgrade(&inner);
-        let reader = tokio::spawn(async move {
-            while let Some(msg) = stream.next().await {
-                let Some(inner) = weak.upgrade() else { return };
-                match msg {
-                    Ok(Ws::Text(t)) => inner.handle_incoming(&t),
-                    Ok(Ws::Binary(b)) => match std::str::from_utf8(&b) {
-                        Ok(t) => inner.handle_incoming(t),
-                        Err(_) => tracing::warn!("ignoring non-UTF-8 binary frame"),
-                    },
-                    Ok(Ws::Close(_)) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-            if let Some(inner) = weak.upgrade() {
-                inner.shutdown();
-            }
-        });
-        inner.tasks.lock().unwrap().extend([writer, reader]);
-        Client { inner }.handshake(Some(token.to_string())).await
+    /// Whether the server can be reached now. A lost WebSocket connection is made again by itself.
+    pub fn connected(&self) -> bool {
+        match &self.inner.backend {
+            Backend::Link(l) => l.connected(),
+            Backend::Wire(_) => !self.inner.pending.lock().unwrap().0,
+            Backend::InProcess { .. } => true,
+        }
+    }
+
+    /// Whether a lost connection is made again.
+    pub(crate) fn reconnects(&self) -> bool {
+        matches!(self.inner.backend, Backend::Link(_))
+    }
+
+    /// Since when the server can be reached, if it can.
+    pub(crate) fn up_since(&self) -> Option<tokio::time::Instant> {
+        match &self.inner.backend {
+            Backend::Link(l) => l.since(),
+            _ => None,
+        }
+    }
+
+    /// Whether events may be about things that were settled while nobody was connected.
+    pub(crate) fn reopening(&self) -> bool {
+        matches!(&self.inner.backend, Backend::Link(l) if l.reopening())
     }
 
     /// Link an engine in-process with every scope. Calls go straight to
@@ -374,13 +382,7 @@ impl Client {
     }
 
     async fn handshake(self, token: Option<String>) -> Result<Client, Error> {
-        let params = InitializeParams {
-            protocol_version: crate::PROTOCOL_VERSION.into(),
-            client: ClientInfo { name: crate::CLIENT_NAME.into(), version: env!("CARGO_PKG_VERSION").into() },
-            capabilities: capabilities(),
-            token,
-        };
-        let result = self.call::<stewpot_protocol::Initialize>(params).await?;
+        let result = self.call::<stewpot_protocol::Initialize>(hello(token)).await?;
         let _ = self.inner.init.set(result);
         Ok(self)
     }
@@ -403,6 +405,7 @@ impl Client {
                 }
                 engine.handle(ctx, method, params).await.map_err(Error::Rpc)
             }
+            Backend::Link(l) => l.request(method, params).await,
             Backend::Wire(tx) => {
                 let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
                 let (otx, orx) = oneshot::channel();
@@ -436,6 +439,19 @@ impl Client {
         decode_result(v)
     }
 
+    /// The same with a key: a second call with it does nothing again, and gives the answer of the first. Over a
+    /// WebSocket the calls that need one have a key without this.
+    pub async fn call_once<M: Method>(&self, params: M::Params, key: &str) -> Result<M::Result, Error> {
+        let mut v = serde_json::to_value(params)?;
+        v["idempotency_key"] = json!(key);
+        decode_result(self.request(M::NAME, v).await?)
+    }
+
+    /// What the generated functions call.
+    pub(crate) async fn ask<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, Error> {
+        decode_result(self.request(method, params).await?)
+    }
+
     /// Subscribe to a session's events from `from_seq` (1 replays everything).
     pub async fn subscribe(&self, session_id: &SessionId, from_seq: u64) -> Result<EventStream, Error> {
         let r = self
@@ -443,6 +459,15 @@ impl Client {
             .await?;
         let rx = self.inner.router.lock().unwrap().register(&r.subscription);
         Ok(EventStream { subscription: r.subscription, rx, inner: Arc::downgrade(&self.inner) })
+    }
+}
+
+fn hello(token: Option<String>) -> InitializeParams {
+    InitializeParams {
+        protocol_version: crate::PROTOCOL_VERSION.into(),
+        client: ClientInfo { name: crate::CLIENT_NAME.into(), version: env!("CARGO_PKG_VERSION").into() },
+        capabilities: capabilities(),
+        token,
     }
 }
 
@@ -497,6 +522,9 @@ impl Stream for EventStream {
 impl Drop for EventStream {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
+            if let Backend::Link(l) = &inner.backend {
+                l.forget(&self.subscription);
+            }
             inner.router.lock().unwrap().unregister(&self.subscription);
         }
     }

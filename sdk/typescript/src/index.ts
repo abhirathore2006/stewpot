@@ -13,9 +13,11 @@
  */
 export {
   Stewpot,
+  Sessions,
   EventRouter,
   SDK_VERSION,
   cleanEnv,
+  type ApprovalAnswer,
   type ApprovalHandler,
   type ClientOptions,
   type ConnectOptions,
@@ -23,6 +25,7 @@ export {
   type SpawnOptions,
 } from "./client.js";
 export { StewpotError, TransportError } from "./errors.js";
+export { ActivityFolder, foldActivity, type Activity, type FoldedCall, type FoldedModelCall, type FoldedTurn, type Waiting } from "./activity.js";
 export { MessageFolder, foldMessages, type FoldedMessage } from "./fold.js";
 export { LinkConnection, type LinkOptions } from "./link.js";
 export { RpcConnection, type Connection } from "./rpc.js";
@@ -37,4 +40,5 @@ export {
 } from "./session.js";
 export { LineSplitter, StdioTransport, WebSocketTransport, type Transport } from "./transport.js";
 export * from "./generated.js";
+export * as api from "./api.js";
 export * as testing from "./testing.js";

@@ -188,3 +188,16 @@ test("what was written while a message was on its way stays", () => {
   assert.equal(L.rest('Fix it\nand test it', 'Fix it'), 'and test it');
   assert.equal(L.rest('Something else', 'Fix it'), 'Something else');
 });
+
+test("the SDKs work out the same from events as this app", () => {
+  const shared = JSON.parse(readFileSync(new URL('../../../sdk/conformance/activity.json', import.meta.url), 'utf8')), want = shared.activity;
+  const c = L.conversation(), s = L.spans();
+  for (const e of shared.events) { c.add(e); s.add(e); }
+  assert.deepEqual(c.turns.map((t) => t.answer?.text ?? null), want.turns.map((t) => t.answer));
+  assert.deepEqual(c.turns.map((t) => Object.fromEntries([...t.files].map(([p, n]) => [p, { added: n.plus, removed: n.minus }]))), want.turns.map((t) => t.files));
+  assert.deepEqual([...c.calls.values()].map((x) => [x.tool, x.state, x.plus, x.minus]), want.calls.map((x) => [x.tool, x.state, x.added, x.removed]));
+  const of = (kind) => s.list.filter((x) => x.kind === kind);
+  assert.deepEqual(of('turn').map((x) => x.ms), want.turns.map((t) => t.ms));
+  assert.deepEqual(of('tool').map((x) => x.ms), want.calls.map((x) => x.ms));
+  assert.deepEqual(of('model').filter((x) => x.usage).map((x) => [x.ms, x.usage]), want.model_calls.map((x) => [x.ms, x.usage]));
+});

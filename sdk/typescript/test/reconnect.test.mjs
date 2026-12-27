@@ -1,99 +1,17 @@
 // A real service, and a relay in between that can cut the connection or lose what the service says.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import net from "node:net";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { Stewpot, WebSocketTransport } from "../dist/index.js";
-import { fakeModelScript } from "../dist/testing.js";
 import { until } from "./helpers.mjs";
+import { Pot, binary } from "./pot.mjs";
 
-const binary = fileURLToPath(new URL("../../../target/debug/stewpot", import.meta.url));
 const skip = !existsSync(binary) && `no core binary at ${binary}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () =>
-  new Promise((resolve) => {
-    const s = net.createServer().listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-
-class Relay {
-  open = new Set();
-  deaf = false;
-  refuse = false;
-  static async start(target) {
-    const r = new Relay();
-    r.server = net.createServer((c) => {
-      if (r.refuse) return c.destroy();
-      const s = net.connect(target, "127.0.0.1");
-      for (const [from, to] of [[c, s], [s, c]]) {
-        r.open.add(from);
-        // The service only answers to its own address.
-        if (from === c) from.once("data", (b) => to.write(b.toString("latin1").replace(`127.0.0.1:${r.port}`, `127.0.0.1:${target}`), "latin1") && from.on("data", (b) => to.write(b)));
-        else from.on("data", (b) => r.deaf || to.write(b));
-        from.on("error", () => {});
-        from.on("close", () => (to.destroy(), r.open.delete(from)));
-      }
-    });
-    await new Promise((ok) => r.server.listen(0, "127.0.0.1", ok));
-    r.port = r.server.address().port;
-    return r;
-  }
-  cut() {
-    for (const s of this.open) s.destroy();
-  }
-}
-
-class Pot {
-  static async start(t, steps, args = []) {
-    const p = new Pot();
-    p.dir = mkdtempSync(join(tmpdir(), "stewpot-re-"));
-    p.ws = join(p.dir, "ws");
-    mkdirSync(p.ws);
-    p.args = args;
-    p.port = await freePort();
-    await p.serve(steps);
-    p.relay = await Relay.start(p.port);
-    p.token = p.run("token", "issue", "--preset", "admin").match(/\S{30,}/)[0];
-    t.after(async () => {
-      await p.client?.close();
-      p.child.kill("SIGKILL");
-      p.relay.server.close();
-      p.relay.cut();
-    });
-    return p;
-  }
-  base = () => ["--data-dir", join(this.dir, "data"), "--scratch-dir", join(this.dir, "scratch")];
-  run(...args) {
-    return execFileSync(binary, [...args, ...this.base()], { encoding: "utf8" });
-  }
-  async serve(steps) {
-    if (this.child) {
-      const gone = new Promise((r) => this.child.once("exit", r));
-      this.child.kill("SIGKILL");
-      await gone;
-    }
-    const script = fakeModelScript(steps, { dir: this.dir });
-    this.child = spawn(binary, ["service", "--ws", `127.0.0.1:${this.port}`, "--fake-model", script, ...this.args, ...this.base()], { stdio: ["ignore", "ignore", "pipe"] });
-    let log = "";
-    this.child.stderr.on("data", (b) => (log += b));
-    await until(() => log.includes("service running"), 15_000);
-  }
-  async connect(opts) {
-    this.links = [];
-    this.client = await Stewpot.connect(`ws://127.0.0.1:${this.relay.port}`, this.token, { onLink: (s) => this.links.push(s), ...opts });
-    return this.client;
-  }
-  async stored(session) {
-    return (await this.client.request("events/read", { session_id: session.id })).events;
-  }
-}
 
 const edit = { tool_calls: [{ id: "c1", name: "core.edit", input: { path: "new.txt", new_string: "once" } }] };
 

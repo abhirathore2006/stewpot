@@ -1,0 +1,164 @@
+"""A short example for each group of functions.
+
+The parts are in docs/sdk-reference.md, and the tests run all of it.
+``python groups.py wss://pot.example.com:7341 /work/shop`` runs it against your own service, with a token in
+``STEWPOT_TOKEN``. It makes a session, an agent and a schedule, and removes them.
+"""
+
+import asyncio
+import base64
+import os
+import sys
+from typing import Awaitable, Callable
+
+from stewpot import Stewpot, StewpotError, attachment
+
+PDF = (b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+       b"3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n"
+       b"4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 9 Tf (plums) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF")
+
+
+async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable[bool]]) -> None:
+    """``ask`` puts a yes-or-no question to a person."""
+    # -- sessions
+    session = await client.sessions.create(workspace=workspace, mode="manual", name="greeting")
+    turn = await session.run("Say hello")
+    print(turn.text)
+
+    # -- approvals
+    @session.on_approval
+    async def decide(request):
+        if request["tool"] != "core.edit":
+            return "allow_once" if await ask(request["summary"]) else "reject"
+        # What the edit would change, and the state of the file that this is about.
+        shown = await session.approvals.preview(request["request_id"])
+        return {"decision": "allow_once" if await ask(shown["diff"]) else "reject", "seen": shown["state"]}
+
+    # --
+    await session.run("Change the greeting, and keep what you learned")
+    # -- files
+    found = await session.files.find("notes")
+    file = await session.files.read(path=found["paths"][0])
+    print(file.get("content"))
+    # -- attachments
+    look = await session.run("What does this say?", attachments=[attachment("menu.pdf", PDF)])
+    for e in look.events:
+        for a in e.get("attachments", []) if e["type"] == "turn.started" else []:
+            info, content = await session.attachment(a["id"])
+            print(info["name"], len(content))
+    # -- review
+    changed = (await session.review.get())["files"]
+    for f in changed:
+        print(f["path"], f.get("diff"))
+    await session.review.comment("Is this polite?", path=changed[0]["path"], line=1, side="new", state=changed[0]["state"])
+    await session.review.send(text="Please look at my comments.")
+
+    # -- questions
+    async def answer(e):
+        await session.questions.respond(request_id=e["request_id"], action="accept", content={"size": "large"})
+
+    # --
+    try:
+        await answer({"request_id": "none"})
+    except StewpotError:
+        pass
+    # -- tasks
+    for task in (await session.tasks.list())["tasks"]:
+        if task["state"] == "working":
+            await session.tasks.cancel(task["task_id"])
+    # -- timers
+    for timer in (await session.timers.list())["timers"]:
+        print(timer["fires_at"], timer["note"])
+        await session.timers.cancel(timer["timer_id"])
+    # -- scratch
+    notes = await session.scratch.read("notes.md")
+    print(notes["content"])
+    # -- tools
+    for tool in (await session.tools.list())["tools"]:
+        print(tool["name"], tool["capabilities"]["effect"])
+    # -- policy
+    why = await session.policy.explain(tool="core.read", input={"path": ".env"})
+    print(why["decision"], why["reason"])
+    # -- config
+    loaded = await session.config.explain()
+    print(len(loaded["items"]), "rules, skills and servers loaded,", len(loaded["skipped"]), "not")
+    # -- copies
+    own = await client.sessions.create(workspace=workspace, own_copy=True)
+    copy_id = own.info["copy"]["copy_id"]
+    changes = (await client.copies.diff(copy_id))["changes"]
+    # Bring the changes back, and drop the copy.
+    if changes and await ask(f"Take over {len(changes)} files?"):
+        await client.copies.apply(copy_id)
+    await own.close()
+    await client.copies.discard(copy_id, unmerged=True)
+    # -- artifacts
+    for a in (await client.artifacts.list(workspace=workspace))["artifacts"]:
+        page = await client.artifacts.read(a["id"])
+        print(a["title"], base64.b64decode(page["content"]).decode())
+    # -- memory
+    for m in (await client.memory.list(workspace, query="greeting"))["entries"]:
+        await client.memory.erase(workspace=workspace, scope=m["scope"], id=m["id"])
+    # -- agents
+    await client.agents.create(name="gardener", description="looks after the plums", session={"workspace": workspace}, daily={"max_tokens": 100_000})
+    for member in (await client.agents.team())["members"]:
+        print(f"{member['name']}: {member['activity']}")
+    await client.agents.delete("gardener")
+    # -- messages
+    await client.messages.send(to=session.id, text="The plums are ripe.")
+    # -- shared_tasks
+    todo = await client.shared_tasks.add(workspace=workspace, title="Pick the plums", details="The ripe ones.")
+    await client.shared_tasks.remove(todo["id"])
+    # -- schedules
+    await client.schedules.create(name="nightly", when="cron:0 7 * * *", time_zone="Europe/Berlin", prompt="Look for dead links.", workspace=workspace)
+    await client.schedules.pause("nightly")
+    for s in (await client.schedules.list())["schedules"]:
+        print(s["spec"]["name"], s.get("next_fire"), len(s.get("history", [])))
+    await client.schedules.delete("nightly")
+    # -- notifications
+    for n in (await client.notifications.list())["notifications"]:
+        print(n["created_at"], n["message"])
+    # -- models
+    models = await client.models.list()
+    print(models.get("default"), [m["model"] for m in models["models"]])
+    # -- masking
+    hidden = await client.masking.check(text="Write to anna@plums.org", masking={"kinds": {"email": "hide"}})
+    print(hidden["text"])
+    # -- guardrails
+    rules = {"rule": [{"name": "no-prices", "at": ["answer"], "words": ["price"], "then": "refuse"}]}
+    tried = await client.guardrails.check(text="The price is secret", at="answer", guardrails=rules)
+    print(tried["tried"])
+    # -- mcp
+    for server in (await client.mcp.list())["servers"]:
+        print(server["name"], server["state"])
+    # -- external_agents
+    print([a["name"] for a in (await client.external_agents.list())["agents"] if a["enabled"]])
+    # -- telemetry
+    for to in (await client.telemetry.get())["to"]:
+        print(to["host"], to["signals"], to.get("content"))
+    # -- settings
+    for setting in (await client.settings.list(workspace=workspace))["changeable"]:
+        print(setting["key"], setting["now"], setting["from"])
+    # -- flags
+    print([f["name"] for f in (await client.flags.list())["flags"] if f["stage"] == "experimental"])
+    # -- untrusted
+    marked = (await client.untrusted.list(workspace=workspace))["files"]
+    if marked and await ask(f"Trust {', '.join(marked)}?"):
+        await client.untrusted.forget(workspace, files=marked)
+    # --
+    await session.interrupt()
+    await session.delete()
+
+
+async def main() -> None:
+    async def no(what: str) -> bool:
+        return False
+
+    client = await Stewpot.connect(sys.argv[1], os.environ["STEWPOT_TOKEN"])
+    try:
+        await groups(client, sys.argv[2] if len(sys.argv) > 2 else os.getcwd(), no)
+    finally:
+        await client.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

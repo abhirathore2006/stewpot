@@ -20,13 +20,16 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
     cast,
 )
 
+from ._api import ClientApi, SessionApi, SessionsBase
 from ._generated import (
     PROTOCOL_VERSION,
     ApprovalDecision,
+    Attachment,
     AttachmentInput,
     CapabilityDecl,
     Event,
@@ -35,7 +38,6 @@ from ._generated import (
     InitializeResult,
     Mode,
     SessionInfo,
-    SessionListResult,
     TurnSendResult,
     TypedRequests,
 )
@@ -49,12 +51,16 @@ from .transport import StdioTransport, Transport, WebSocketTransport
 #: SDK version, reported to the core in ``initialize``.
 SDK_VERSION = "0.1.0"
 
+#: An answer to an approval request: a decision, or ``{"decision": ..., "seen": ...}``. With ``seen``, the
+#: ``state`` that ``session.approvals.preview`` gave, a yes only counts while the file is still as it was shown.
+ApprovalAnswer = Union[ApprovalDecision, Mapping[str, str]]
+
 #: Decides an approval request (POL-9); may be sync or async. Raising, or
 #: returning anything but a valid decision, rejects.
 #: Takes the request, and the session if it has a second parameter.
 ApprovalHandler = Union[
-    Callable[[EventApprovalRequested], Union[ApprovalDecision, Awaitable[ApprovalDecision]]],
-    Callable[[EventApprovalRequested, "Session"], Union[ApprovalDecision, Awaitable[ApprovalDecision]]],
+    Callable[[EventApprovalRequested], Union[ApprovalAnswer, Awaitable[ApprovalAnswer]]],
+    Callable[[EventApprovalRequested, "Session"], Union[ApprovalAnswer, Awaitable[ApprovalAnswer]]],
 ]
 
 #: How long a restarted service has to go on with a turn, in seconds.
@@ -222,22 +228,25 @@ def attachment(name: str, content: bytes) -> AttachmentInput:
     return {"name": name, "data": base64.b64encode(content).decode("ascii")}
 
 
-class Session:
+class Session(SessionApi):
     """A live session: send turns, stream events, answer approvals and tool calls."""
 
     def __init__(self, client: "Stewpot", info: SessionInfo) -> None:
+        self._stewpot = client
         self._client = client
         #: Universal session ID (SID-1).
         self.id: str = info["session_id"]
+        self._id = self.id
+        self._groups(client, self.id)
         #: Latest description returned by the core.
         self.info: SessionInfo = info
         self._live: Optional["asyncio.Future[None]"] = None
         self._listeners: Set[EventStream] = set()
-        self._tools: Dict[str, ClientTool] = {}
+        self._handlers: Dict[str, ClientTool] = {}
         self._approval: Optional[ApprovalHandler] = None
         self._subscription: Optional[str] = None
         # Approvals and tool calls taken on, with the answer once there is one.
-        self._answers: Dict[str, "asyncio.Future[Optional[ApprovalDecision]]"] = {}
+        self._answers: Dict[str, "asyncio.Future[Optional[Dict[str, str]]]"] = {}
         self._answered: Set[str] = set()
         self._tasks: Set["asyncio.Task[Any]"] = set()
         self._ended = False
@@ -270,7 +279,7 @@ class Session:
             self._spawn(self._live_or_end(stream))
             return stream
         holder: Dict[str, str] = {}
-        stream = EventStream(lambda: self._client._unsubscribe(holder["sub"]) if "sub" in holder else None)
+        stream = EventStream(lambda: self._stewpot._unsubscribe(holder["sub"]) if "sub" in holder else None)
 
         async def subscribe() -> None:
             try:
@@ -285,7 +294,7 @@ class Session:
                 if e["type"] == "session.closed":
                     stream.end()
 
-            self._client._router.register(res["subscription"], sink)
+            self._stewpot._router.register(res["subscription"], sink)
 
         self._spawn(subscribe())
         return stream
@@ -345,7 +354,7 @@ class Session:
                     restart = fin["reason"] == "shutdown" or (
                         fin["reason"] == "error" and fin.get("result") == "The turn was interrupted by a restart."
                     )
-                    if self._client._link is None or not restart:
+                    if self._stewpot._link is None or not restart:
                         return done(fin)
                     cut = fin
             raise TransportError("the event stream ended before the turn finished")
@@ -361,7 +370,7 @@ class Session:
                 await asyncio.wait([task], timeout=0.5)
                 if task.done():
                     return task.result()
-                since = self._client._link.since if self._client._link is not None else start
+                since = self._stewpot._link.since if self._stewpot._link is not None else start
                 if since is not None and time.monotonic() - max(start, since) > _GOES_ON:
                     return None
         finally:
@@ -386,6 +395,24 @@ class Session:
         self.info = await self._client.request("mode/set", {"session_id": self.id, "mode": mode})
         return self.info
 
+    async def set_model(self, model: str) -> SessionInfo:
+        """Use another model from the next request on."""
+        self.info = cast(SessionInfo, await self._stewpot.request("session/set_model", {"session_id": self.id, "model": model}))
+        return self.info
+
+    async def fork(
+        self, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False, idempotency_key: Optional[str] = None
+    ) -> "Session":
+        """Start a second session with what this one said, up to ``from_seq`` or its end."""
+        return await self._stewpot.sessions.fork(
+            self.id, from_seq=from_seq, own_copy=own_copy, salvage=salvage, idempotency_key=idempotency_key
+        )
+
+    async def attachment(self, id: str) -> Tuple[Attachment, bytes]:
+        """What is known of a file that went with a message, and its content (ATT-1)."""
+        r = await self.attachments.read(id)
+        return r["info"], base64.b64decode(r["data"])
+
     def on_approval(self, handler: Optional[ApprovalHandler]) -> Optional[ApprovalHandler]:
         """Answer approval requests for this session with ``handler``. Usable as a decorator."""
         self._approval = handler
@@ -396,7 +423,7 @@ class Session:
         """Register a client-side tool and answer the core's calls to it (SDK-4)."""
         await self._ensure_live()
         await self._client.request("tool/register", {"session_id": self.id, "spec": tool.spec()})
-        self._tools[tool.name] = tool
+        self._handlers[tool.name] = tool
 
     async def close(self) -> None:
         """Close the session. Event streams end."""
@@ -405,10 +432,15 @@ class Session:
         finally:
             self._finish()
 
+    async def delete(self) -> None:
+        """Delete the session with its log and scratchpad. Event streams end."""
+        await self._stewpot.request("session/delete", {"session_id": self.id})
+        self._finish()
+
     # ---------------------------------------------------------------- internals
 
     def _refresh_handlers(self) -> None:
-        if self._approval is not None or self._client._default_approval is not None:
+        if self._approval is not None or self._stewpot._default_approval is not None:
             self._spawn(self._ensure_live_quiet())
 
     def _connection_closed(self, error: Optional[BaseException]) -> None:
@@ -450,7 +482,7 @@ class Session:
             "events/subscribe", {"session_id": self.id, "from_seq": self.info["last_seq"] + 1}
         )
         self._subscription = res["subscription"]
-        self._client._router.register(res["subscription"], self._deliver)
+        self._stewpot._router.register(res["subscription"], self._deliver)
 
     def _subscription_failed(self, key: str) -> None:
         """The server is back but does not have the session any more."""
@@ -459,7 +491,7 @@ class Session:
 
     async def _settled(self, e: Mapping[str, Any], kind: str, key: str) -> bool:
         """Whether something was settled while this client was not connected."""
-        link = self._client._link
+        link = self._stewpot._link
         if link is None or not link.reopening:
             return False
         try:
@@ -479,37 +511,38 @@ class Session:
             self._finish()
 
     async def _answer_approval(self, e: EventApprovalRequested) -> None:
-        handler = self._approval or self._client._default_approval
+        handler = self._approval or self._stewpot._default_approval
         key = "approval:" + e["request_id"]
-        if handler is None or (key in self._answers and self._client._link is None):
+        if handler is None or (key in self._answers and self._stewpot._link is None):
             return
         # A restarted service asks again under the same ID, and gets the same answer.
         if key not in self._answers:
             self._answers[key] = asyncio.ensure_future(self._decide(handler, e))
-        decision = await self._answers[key]
-        if decision is None:
+        given = await self._answers[key]
+        if given is None:
             return
         try:
             await self._client.request(
-                "approval/respond", {"session_id": self.id, "request_id": e["request_id"], "decision": decision}
+                "approval/respond", cast(Any, {"session_id": self.id, "request_id": e["request_id"], **given})
             )
         except StewpotError:
             pass
 
-    async def _decide(self, handler: ApprovalHandler, e: EventApprovalRequested) -> Optional[ApprovalDecision]:
+    async def _decide(self, handler: ApprovalHandler, e: EventApprovalRequested) -> Optional[Dict[str, str]]:
         try:
             if await self._settled(cast(Any, e), "approval.resolved", "request_id"):
                 return None
             d = await _maybe_await(_call_approval(handler, e, self))
-            if d in _DECISIONS:
-                return cast(ApprovalDecision, d)
+            given = {k: v for k, v in d.items() if k in ("decision", "seen") and v is not None} if isinstance(d, Mapping) else {"decision": d}
+            if given.get("decision") in _DECISIONS:
+                return given
             _log.error("approval handler returned %r, not one of %s; rejecting", d, ", ".join(sorted(_DECISIONS)))
         except Exception:
             _log.exception("approval handler failed; rejecting %s", e.get("tool"))
-        return "reject"
+        return {"decision": "reject"}
 
     async def _answer_tool(self, e: EventToolRequested) -> None:
-        t = self._tools.get(e["tool"])
+        t = self._handlers.get(e["tool"])
         call_id = e.get("call_id")
         if t is None or not call_id or ("tool:" + call_id) in self._answered:
             return
@@ -538,7 +571,7 @@ class Session:
         for s in list(self._listeners):
             s.end(error)
         self._listeners.clear()
-        self._client._forget(self)
+        self._stewpot._forget(self)
 
 
 async def _hello(
@@ -559,36 +592,44 @@ async def _hello(
     return result
 
 
-class _Sessions:
-    """``client.session``: session lifecycle methods."""
+class Sessions(SessionsBase):
+    """``client.sessions``. What starts or goes on with a session gives a :class:`Session` to work with."""
 
     def __init__(self, client: "Stewpot") -> None:
-        self._client = client
+        super().__init__(client)
+        self._stewpot = client
 
     async def create(self, params: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> Session:
-        """Create a session. ``workspace`` defaults to the current directory.
+        """Start a session. ``workspace`` defaults to the current directory.
 
         Takes a ``SessionCreateParams`` mapping and/or keyword arguments.
         """
         p: Dict[str, Any] = {**(params or {}), **kwargs}
         p.setdefault("workspace", os.getcwd())
-        return self._client.adopt(await self._client.request("session/create", p))
+        return self._stewpot.adopt(await self._stewpot.request("session/create", cast(Any, p)))
 
     async def resume(self, session_id: Optional[str] = None, *, name: Optional[str] = None, confirm_dangerous: bool = False) -> Session:
-        """Resume (or attach to) a session by ID or name (SID-3, SID-4)."""
+        """Go on with a session, or attach to it, by ID or name (SID-3, SID-4)."""
         p: Dict[str, Any] = {"confirm_dangerous": confirm_dangerous}
         if session_id is not None:
             p["session_id"] = session_id
         if name is not None:
             p["name"] = name
-        return self._client.adopt(await self._client.request("session/resume", p))
+        return self._stewpot.adopt(await self._stewpot.request("session/resume", cast(Any, p)))
 
-    async def list(self, **filters: Any) -> SessionListResult:
-        """List sessions this client may see."""
-        return cast(SessionListResult, await self._client.request("session/list", filters))
+    async def fork(
+        self, session_id: str, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False, idempotency_key: Optional[str] = None
+    ) -> Session:
+        """Start a second session with what the first one said, up to a point."""
+        p: Dict[str, Any] = {"session_id": session_id, "own_copy": own_copy, "salvage": salvage}
+        if from_seq is not None:
+            p["from_seq"] = from_seq
+        if idempotency_key is not None:
+            p["idempotency_key"] = idempotency_key
+        return self._stewpot.adopt(await self._stewpot.request("session/fork", cast(Any, p)))
 
 
-class Stewpot(TypedRequests):
+class Stewpot(TypedRequests, ClientApi):
     """A connection to the Stewpot core.
 
     ``request(method, params)`` is typed per method by the generated overloads.
@@ -602,7 +643,7 @@ class Stewpot(TypedRequests):
     ) -> None:
         """Wrap a transport. Most callers want :meth:`spawn` or :meth:`connect`."""
         self._router = EventRouter()
-        self._sessions: Set[Session] = set()
+        self._open: Set[Session] = set()
         self._default_approval = on_approval
         self._info: Optional[InitializeResult] = None
         self._link = transport if isinstance(transport, LinkConnection) else None
@@ -610,8 +651,11 @@ class Stewpot(TypedRequests):
             transport if isinstance(transport, LinkConnection) else RpcConnection(transport, self._notification)
         )
         self._rpc.on_close(self._on_close)
-        #: Session lifecycle methods.
-        self.session = _Sessions(self)
+        self._groups(self)
+        #: Sessions: start, find and go on with them.
+        self.sessions = Sessions(self)
+        #: The same as ``sessions``.
+        self.session = self.sessions
 
     @classmethod
     async def spawn(
@@ -721,25 +765,25 @@ class Stewpot(TypedRequests):
     def on_approval(self, handler: Optional[ApprovalHandler]) -> Optional[ApprovalHandler]:
         """Set the approval handler sessions use when they have none. Usable as a decorator."""
         self._default_approval = handler
-        for s in list(self._sessions):
+        for s in list(self._open):
             s._refresh_handlers()
         return handler
 
     def adopt(self, info: SessionInfo) -> Session:
         """Wrap a session description in a :class:`Session`."""
         s = Session(self, info)
-        self._sessions.add(s)
+        self._open.add(s)
         s._refresh_handlers()
         return s
 
     def _forget(self, session: Session) -> None:
-        self._sessions.discard(session)
+        self._open.discard(session)
 
     def _notification(self, method: str, params: Any) -> None:
         if method == "event":
             self._router.dispatch(params)
         elif method == "subscription.failed":
-            for s in list(self._sessions):
+            for s in list(self._open):
                 s._subscription_failed(params["subscription"])
 
     def _unsubscribe(self, subscription: str) -> None:
@@ -748,7 +792,7 @@ class Stewpot(TypedRequests):
             self._link.drop(subscription)
 
     def _on_close(self, error: Optional[BaseException]) -> None:
-        for s in list(self._sessions):
+        for s in list(self._open):
             s._connection_closed(error)
 
     async def close(self) -> None:

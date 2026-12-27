@@ -3225,6 +3225,15 @@ export type SessionState =
   | "waiting" // Waiting for an approval or an answer.
   | "closed"; // Closed.
 
+/** `session/trace` result. */
+export interface SessionTraceResult {
+  /**
+   * The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
+   * which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+   */
+  trace: unknown;
+}
+
 /** One setting that can be changed in the web app. */
 export interface SettingChoice {
   /** Its name. */
@@ -3888,6 +3897,7 @@ export interface Methods {
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
+  "session/trace": { params: SessionRef; result: SessionTraceResult };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };
   "shared_task/add": { params: SharedTaskAddParams & IdempotencyKey; result: SharedTask };
   "shared_task/list": { params: SharedTaskListParams; result: SharedTaskListResult };
@@ -3988,6 +3998,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
   "session/set_model": "send_turns",
+  "session/trace": "read_events",
   "settings/list": "manage_config",
   "shared_task/add": "send_turns",
   "shared_task/list": "read_events",

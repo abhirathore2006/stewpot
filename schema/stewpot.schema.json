@@ -8401,6 +8401,18 @@
         }
       ]
     },
+    "SessionTraceResult": {
+      "description": "`session/trace` result.",
+      "properties": {
+        "trace": {
+          "description": "The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,\nwhich Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3)."
+        }
+      },
+      "required": [
+        "trace"
+      ],
+      "type": "object"
+    },
     "SettingChoice": {
       "description": "One setting that can be changed in the web app.",
       "properties": {
@@ -10063,6 +10075,7 @@
   },
   "methods": {
     "agent/create": {
+      "about": "Make a named agent that keeps working.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AgentSpec"
@@ -10073,6 +10086,7 @@
       "scope": "manage_config"
     },
     "agent/delete": {
+      "about": "Delete a named agent.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AgentRef"
@@ -10083,6 +10097,7 @@
       "scope": "manage_config"
     },
     "agent/get": {
+      "about": "One named agent.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentRef"
@@ -10093,6 +10108,7 @@
       "scope": "read_events"
     },
     "agent/list": {
+      "about": "All named agents, with their state and use.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10103,6 +10119,7 @@
       "scope": "read_events"
     },
     "agent/pause": {
+      "about": "Let an agent rest after its current step.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -10113,6 +10130,7 @@
       "scope": "send_turns"
     },
     "agent/pause_all": {
+      "about": "Pause every agent at once.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10123,6 +10141,7 @@
       "scope": "send_turns"
     },
     "agent/resume": {
+      "about": "Let it go on.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -10133,6 +10152,7 @@
       "scope": "send_turns"
     },
     "agent/set_lead": {
+      "about": "Choose who may answer the approval requests of an agent, or nobody.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentSetLeadParams"
@@ -10143,6 +10163,7 @@
       "scope": "manage_config"
     },
     "agent/set_limits": {
+      "about": "Replace the daily limits of an agent, and whom it may write to.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentSetLimitsParams"
@@ -10153,6 +10174,7 @@
       "scope": "manage_config"
     },
     "agent/stop": {
+      "about": "Stop what an agent does now, and let it rest.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -10163,6 +10185,7 @@
       "scope": "send_turns"
     },
     "agent/team": {
+      "about": "Everybody who works now: agents, subagents and sessions.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10173,6 +10196,7 @@
       "scope": "read_events"
     },
     "approval/list": {
+      "about": "Open approval requests of all sessions this client may see.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10183,6 +10207,7 @@
       "scope": "read_events"
     },
     "approval/preview": {
+      "about": "What a call that waits for an answer would change in its file.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ApprovalPreviewParams"
@@ -10193,6 +10218,7 @@
       "scope": "answer_approvals"
     },
     "approval/respond": {
+      "about": "Answer an approval request.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ApprovalRespondParams"
@@ -10203,6 +10229,7 @@
       "scope": "answer_approvals"
     },
     "artifact/delete": {
+      "about": "Delete an artifact and its versions.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ArtifactRef"
@@ -10213,6 +10240,7 @@
       "scope": "manage_config"
     },
     "artifact/list": {
+      "about": "Pages and files that agents made for people.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactListParams"
@@ -10223,6 +10251,7 @@
       "scope": "read_events"
     },
     "artifact/publish": {
+      "about": "Give an artifact an address.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ArtifactPublishParams"
@@ -10233,6 +10262,7 @@
       "scope": "manage_config"
     },
     "artifact/read": {
+      "about": "The content of an artifact, in Base64.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactReadParams"
@@ -10243,6 +10273,7 @@
       "scope": "read_events"
     },
     "artifact/unpublish": {
+      "about": "Take the address away.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactRef"
@@ -10253,6 +10284,7 @@
       "scope": "manage_config"
     },
     "attachment/read": {
+      "about": "A picture or PDF that went with a message.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttachmentReadParams"
@@ -10263,6 +10295,7 @@
       "scope": "read_events"
     },
     "config/explain": {
+      "about": "What a session loaded, from where, and what was left out.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10273,6 +10306,7 @@
       "scope": "manage_config"
     },
     "config/get": {
+      "about": "The sources, flags and budgets a session was made with.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10283,6 +10317,7 @@
       "scope": "manage_config"
     },
     "copy/apply": {
+      "about": "Bring the changes of a copy back into the folder, or only show what that would do.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/CopyApplyParams"
@@ -10293,6 +10328,7 @@
       "scope": "answer_approvals"
     },
     "copy/diff": {
+      "about": "What a session changed in its own copy.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/CopyDiffParams"
@@ -10303,6 +10339,7 @@
       "scope": "read_events"
     },
     "copy/discard": {
+      "about": "Delete a copy.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/CopyDiscardParams"
@@ -10313,6 +10350,7 @@
       "scope": "manage_config"
     },
     "copy/list": {
+      "about": "The own copies of folders that sessions work in.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/CopyListParams"
@@ -10323,6 +10361,7 @@
       "scope": "read_events"
     },
     "events/read": {
+      "about": "Read events that are in the log.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/EventsReadParams"
@@ -10333,6 +10372,7 @@
       "scope": "read_events"
     },
     "events/subscribe": {
+      "about": "Get the events of a session as they happen, from a sequence number on.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/EventsSubscribeParams"
@@ -10343,6 +10383,7 @@
       "scope": "read_events"
     },
     "external_agent/list": {
+      "about": "Other agents on that computer that can work here, such as Codex.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10353,6 +10394,7 @@
       "scope": "read_events"
     },
     "file/find": {
+      "about": "Find files by a part of their path.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileFindParams"
@@ -10363,6 +10405,7 @@
       "scope": "send_turns"
     },
     "file/list": {
+      "about": "What is in a folder of the session's workspace.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileRef"
@@ -10373,6 +10416,7 @@
       "scope": "send_turns"
     },
     "file/read": {
+      "about": "A text file of the workspace.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileRef"
@@ -10383,6 +10427,7 @@
       "scope": "send_turns"
     },
     "flags/list": {
+      "about": "The feature flags and their defaults.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10393,6 +10438,7 @@
       "scope": "read_events"
     },
     "guardrails/try": {
+      "about": "Try a text or a call on the guardrails, without a model and without keeping it.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/GuardrailsTryParams"
@@ -10403,6 +10449,7 @@
       "scope": "read_events"
     },
     "initialize": {
+      "about": "Agree on a protocol version, and learn what this client may do.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/InitializeParams"
@@ -10413,6 +10460,7 @@
       "scope": null
     },
     "masking/try": {
+      "about": "Try a text on the masking rules, without keeping it.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/MaskingTryParams"
@@ -10423,6 +10471,7 @@
       "scope": "read_events"
     },
     "mcp/list": {
+      "about": "The MCP servers that are connected, and their state.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10433,6 +10482,7 @@
       "scope": "read_events"
     },
     "memory/erase": {
+      "about": "Delete an entry and every older version of it.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MemoryRef"
@@ -10443,6 +10493,7 @@
       "scope": "manage_config"
     },
     "memory/list": {
+      "about": "What agents remember about a folder.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/MemoryListParams"
@@ -10453,6 +10504,7 @@
       "scope": "read_events"
     },
     "memory/undo": {
+      "about": "Take back the last change of an entry.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MemoryRef"
@@ -10463,6 +10515,7 @@
       "scope": "manage_config"
     },
     "message/send": {
+      "about": "Write to a session as another session or program would.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MessageSendParams"
@@ -10473,6 +10526,7 @@
       "scope": "send_turns"
     },
     "mode/set": {
+      "about": "Change the permission mode. A less strict one needs the `change_mode` scope.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ModeSetParams"
@@ -10483,6 +10537,7 @@
       "scope": "send_turns"
     },
     "model/list": {
+      "about": "The models that can be used, and the usual one.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10493,6 +10548,7 @@
       "scope": "send_turns"
     },
     "notification/list": {
+      "about": "The last notifications, and where they go.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10503,6 +10559,7 @@
       "scope": "read_events"
     },
     "notification/set": {
+      "about": "Choose which notifications there are and where they go.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/NotificationSetParams"
@@ -10513,6 +10570,7 @@
       "scope": "administer"
     },
     "notification/test": {
+      "about": "Send one now.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10523,6 +10581,7 @@
       "scope": "administer"
     },
     "notification/watching": {
+      "about": "Say which session a person looks at, so that it makes no notification.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/NotificationWatchingParams"
@@ -10533,6 +10592,7 @@
       "scope": "read_events"
     },
     "policy/explain": {
+      "about": "Whether a call would run, be asked about or be refused, and why. Runs nothing.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PolicyExplainParams"
@@ -10543,6 +10603,7 @@
       "scope": "read_events"
     },
     "policy/get": {
+      "about": "Mode, rules and sandbox that hold in a session.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10553,6 +10614,7 @@
       "scope": "read_events"
     },
     "question/respond": {
+      "about": "Answer a question of an MCP server or an agent.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/QuestionRespondParams"
@@ -10563,6 +10625,7 @@
       "scope": "answer_approvals"
     },
     "review/comment": {
+      "about": "Comment on a line or a file, or change a comment.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ReviewCommentParams"
@@ -10573,6 +10636,7 @@
       "scope": "send_turns"
     },
     "review/get": {
+      "about": "All files the session changed, as diffs, with the comments on them.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ReviewParams"
@@ -10583,6 +10647,7 @@
       "scope": "read_events"
     },
     "review/send": {
+      "about": "Send the open comments to the agent as one message.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ReviewSendParams"
@@ -10593,6 +10658,7 @@
       "scope": "send_turns"
     },
     "review/uncomment": {
+      "about": "Take a comment back.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ReviewUncommentParams"
@@ -10603,6 +10669,7 @@
       "scope": "send_turns"
     },
     "schedule/create": {
+      "about": "Have a prompt run at times.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleSpec"
@@ -10613,6 +10680,7 @@
       "scope": "manage_schedules"
     },
     "schedule/delete": {
+      "about": "Remove a schedule.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -10623,6 +10691,7 @@
       "scope": "manage_schedules"
     },
     "schedule/list": {
+      "about": "All schedules, with their next time and last runs.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10633,6 +10702,7 @@
       "scope": "read_events"
     },
     "schedule/pause": {
+      "about": "Let a schedule rest.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -10643,6 +10713,7 @@
       "scope": "manage_schedules"
     },
     "schedule/preview": {
+      "about": "The next times of a rule such as `cron:0 7 * * *`. Keeps nothing.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SchedulePreviewParams"
@@ -10653,6 +10724,7 @@
       "scope": "read_events"
     },
     "schedule/resume": {
+      "about": "Have it run again.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -10663,6 +10735,7 @@
       "scope": "manage_schedules"
     },
     "schedule/run": {
+      "about": "Run it now, besides its times.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -10673,6 +10746,7 @@
       "scope": "manage_schedules"
     },
     "schedule/update": {
+      "about": "Replace a schedule.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleSpec"
@@ -10683,6 +10757,7 @@
       "scope": "manage_schedules"
     },
     "scratch/list": {
+      "about": "The files in the scratchpad of a session.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10693,6 +10768,7 @@
       "scope": "read_events"
     },
     "scratch/read": {
+      "about": "Read one of them.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ScratchReadParams"
@@ -10703,6 +10779,7 @@
       "scope": "read_events"
     },
     "session/close": {
+      "about": "Close a session. It can be resumed.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10713,6 +10790,7 @@
       "scope": "send_turns"
     },
     "session/create": {
+      "about": "Start a session in a folder.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionCreateParams"
@@ -10723,6 +10801,7 @@
       "scope": "send_turns"
     },
     "session/delete": {
+      "about": "Delete a session with its log and scratchpad.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10733,6 +10812,7 @@
       "scope": "manage_config"
     },
     "session/fork": {
+      "about": "Start a second session with what the first one said, up to a point.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionForkParams"
@@ -10743,6 +10823,7 @@
       "scope": "send_turns"
     },
     "session/get": {
+      "about": "What is known of a session now: state, model, mode and use.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10753,6 +10834,7 @@
       "scope": "read_events"
     },
     "session/list": {
+      "about": "The sessions this client may see, with their state.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionListParams"
@@ -10763,6 +10845,7 @@
       "scope": "read_events"
     },
     "session/replay": {
+      "about": "Run a finished session again with another model, prompt or rules, to compare.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionReplayParams"
@@ -10773,6 +10856,7 @@
       "scope": "send_turns"
     },
     "session/resume": {
+      "about": "Go on with a session, by its ID or name.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionResumeParams"
@@ -10783,6 +10867,7 @@
       "scope": "send_turns"
     },
     "session/rewind": {
+      "about": "Put files back as they were at a checkpoint, or only show what that would do.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionRewindParams"
@@ -10793,6 +10878,7 @@
       "scope": "send_turns"
     },
     "session/set_model": {
+      "about": "Use another model from the next request on.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionSetModelParams"
@@ -10802,7 +10888,19 @@
       },
       "scope": "send_turns"
     },
+    "session/trace": {
+      "about": "The turns and calls of a session and its subagents as an OTLP trace, without content.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionRef"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionTraceResult"
+      },
+      "scope": "read_events"
+    },
     "settings/list": {
+      "about": "Every setting that counts on that computer, and where it comes from. Nothing here changes one.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SettingsListParams"
@@ -10813,6 +10911,7 @@
       "scope": "manage_config"
     },
     "shared_task/add": {
+      "about": "Add a task for an agent, or for whoever takes it.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskAddParams"
@@ -10823,6 +10922,7 @@
       "scope": "send_turns"
     },
     "shared_task/list": {
+      "about": "The tasks that agents share.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SharedTaskListParams"
@@ -10833,6 +10933,7 @@
       "scope": "read_events"
     },
     "shared_task/release": {
+      "about": "Take a task from the agent that has it, so that another can.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskRef"
@@ -10843,6 +10944,7 @@
       "scope": "send_turns"
     },
     "shared_task/remove": {
+      "about": "Remove a task.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskRef"
@@ -10853,6 +10955,7 @@
       "scope": "send_turns"
     },
     "task/cancel": {
+      "about": "Stop one of them.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TaskRef"
@@ -10863,6 +10966,7 @@
       "scope": "send_turns"
     },
     "task/get": {
+      "about": "One of them, with its output so far.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/TaskRef"
@@ -10873,6 +10977,7 @@
       "scope": "read_events"
     },
     "task/list": {
+      "about": "Background commands and subagents of a session.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10883,6 +10988,7 @@
       "scope": "read_events"
     },
     "telemetry/get": {
+      "about": "Where telemetry goes, and what is in it.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -10893,6 +10999,7 @@
       "scope": "manage_config"
     },
     "timer/cancel": {
+      "about": "Remove a timer.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TimerCancelParams"
@@ -10903,6 +11010,7 @@
       "scope": "manage_schedules"
     },
     "timer/list": {
+      "about": "The timers an agent set for itself.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10913,6 +11021,7 @@
       "scope": "read_events"
     },
     "tool/list": {
+      "about": "The tools the agent of a session has.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10923,6 +11032,7 @@
       "scope": "read_events"
     },
     "tool/register": {
+      "about": "Offer the agent a tool that runs in the client.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ToolRegisterParams"
@@ -10933,6 +11043,7 @@
       "scope": "manage_config"
     },
     "tool/result": {
+      "about": "Give back what a tool that runs in the client found.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ToolResultParams"
@@ -10943,6 +11054,7 @@
       "scope": "send_turns"
     },
     "turn/interrupt": {
+      "about": "Stop the running turn.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -10953,6 +11065,7 @@
       "scope": "send_turns"
     },
     "turn/send": {
+      "about": "Send a message, which starts a turn.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/TurnSendParams"
@@ -10963,6 +11076,7 @@
       "scope": "send_turns"
     },
     "turn/steer": {
+      "about": "Add a message to the work under way. The agent reads it before its next step.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TurnSteerParams"
@@ -10973,6 +11087,7 @@
       "scope": "send_turns"
     },
     "untrusted/forget": {
+      "about": "Say that such files are fine.",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/UntrustedForgetParams"
@@ -10983,6 +11098,7 @@
       "scope": "manage_config"
     },
     "untrusted/list": {
+      "about": "Files that hold content from elsewhere, for which more is asked.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/UntrustedListParams"

@@ -17,12 +17,15 @@
 
 from . import testing
 from ._generated import EVENT_TYPES, METHODS, PROTOCOL_VERSION
+from .activity import Activity, ActivityFolder, FoldedCall, FoldedModelCall, FoldedTurn, Waiting, fold_activity
 from .client import (
     SDK_VERSION,
+    ApprovalAnswer,
     ApprovalHandler,
     ClientTool,
     EventStream,
     Session,
+    Sessions,
     Stewpot,
     ToolCall,
     TurnResult,
@@ -38,19 +41,26 @@ from .rpc import RpcConnection
 from .transport import StdioTransport, Transport, WebSocketTransport
 
 __all__ = [
-    "EVENT_TYPES",
-    "METHODS",
-    "PROTOCOL_VERSION",
-    "SDK_VERSION",
+    "Activity",
+    "ActivityFolder",
+    "ApprovalAnswer",
     "ApprovalHandler",
     "ClientTool",
+    "EVENT_TYPES",
     "EventRouter",
     "EventStream",
+    "FoldedCall",
     "FoldedMessage",
+    "FoldedModelCall",
+    "FoldedTurn",
     "LinkConnection",
+    "METHODS",
     "MessageFolder",
+    "PROTOCOL_VERSION",
     "RpcConnection",
+    "SDK_VERSION",
     "Session",
+    "Sessions",
     "StdioTransport",
     "Stewpot",
     "StewpotError",
@@ -58,9 +68,11 @@ __all__ = [
     "Transport",
     "TransportError",
     "TurnResult",
+    "Waiting",
     "WebSocketTransport",
     "attachment",
     "clean_env",
+    "fold_activity",
     "fold_messages",
     "testing",
     "tool",
