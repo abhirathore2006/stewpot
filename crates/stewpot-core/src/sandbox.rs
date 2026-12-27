@@ -528,6 +528,32 @@ mod tests {
         }
     }
 
+    /// Nothing would hold it to the lists (NET-3).
+    #[test]
+    fn without_a_sandbox_nothing_runs_past_the_administrators_lists() {
+        use crate::reach::{By, Network};
+        let blocks = |by| Network::default().with(by, None, &["evil.test".into()]).unwrap();
+        let mut p = SandboxProfile {
+            read_roots: vec![],
+            write_roots: vec![],
+            deny_paths: vec![],
+            denied: Default::default(),
+            exceptions: vec![],
+            network: NetworkAccess::Any,
+            credentials: None,
+            refused: None,
+            reached: None,
+            limits: Default::default(),
+        };
+        assert!(NoSandbox.wrap(sh("true"), &p).is_ok());
+        p.denied.network = blocks(By::Administrator);
+        assert!(NoSandbox.wrap(sh("true"), &p).unwrap_err().to_string().contains("administrator"));
+        p.denied.network = Network::shut("line 2");
+        assert!(NoSandbox.wrap(sh("true"), &p).is_err());
+        p.denied.network = blocks(By::User);
+        assert!(NoSandbox.wrap(sh("true"), &p).is_ok());
+    }
+
     #[tokio::test]
     async fn runs_and_captures() {
         let out = run_command(&sh("echo hi; echo err >&2; exit 3"), &ResourceLimits::default(), &CancellationToken::new(), None)

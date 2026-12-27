@@ -253,7 +253,7 @@ async fn a_denied_host_gets_no_credential() {
     let o = origin_for("localhost").await;
     for name in ["LocalHost.", "127.0.0.1", "::1"] {
         for network in [NetworkAccess::None, NetworkAccess::Any, NetworkAccess::Hosts(vec!["localhost".into()])] {
-            let denied = |h: &str| stewpot_core::denied::Denied { paths: vec![], hosts: vec![HostPattern::Exact(h.into())] };
+            let denied = |h: &str| stewpot_core::denied::Denied { paths: vec![], hosts: vec![HostPattern::Exact(h.into())], ..Default::default() };
             let c = command_denied(vec![rule(&o)], network, denied(name));
             let mut s = TcpStream::connect(("127.0.0.1", c.proxy.port())).await.unwrap();
             let head = format!("CONNECT localhost:{} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", o.port, c.proxy.proxy_authorization());

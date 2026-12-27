@@ -12,3 +12,6 @@ publish.workspace = true
 stewpot-core.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

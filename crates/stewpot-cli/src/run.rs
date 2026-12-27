@@ -700,6 +700,7 @@ impl Client {
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => line(t.dim(&format!("  {}", clean(&crate::rewind::not_kept(not_kept))))),
             EventKind::WorkspaceConflict { detail, .. } => line(t.ember(&format!("  {}", fit(&clean(detail), 400)))),
             EventKind::ContextUntrusted { source, after_untrusted } => line(t.dim(&format!("  {}", outside(source, *after_untrusted)))),
+            EventKind::NetworkRefused { host, rule } => line(t.dim(&format!("  {}", not_reached(host, rule)))),
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
@@ -802,6 +803,11 @@ impl Told {
         }
         done
     }
+}
+
+/// A host that a command asked for and did not get.
+pub fn not_reached(host: &str, rule: &str) -> String {
+    format!("A command could not reach {}: closed by {}.", crate::tui::clean(host), crate::tui::clean(rule))
 }
 
 /// That text from outside came into the context, and what it changes.

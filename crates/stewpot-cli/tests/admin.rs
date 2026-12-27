@@ -379,6 +379,14 @@ fn an_address_is_judged_by_the_lists_and_the_answer_names_the_rule() {
     assert!(!ok && text.contains("your setting"), "{text}");
     let (_, text) = c.say(&["network", "show"]);
     assert!(text.contains("secret.corp.example") && text.contains("evil.example"), "{text}");
+    // What is set up and would stop working is said before and after the file is in place.
+    let draft = c.at("draft.toml");
+    std::fs::write(&draft, "[network]\nonly = [\"*.corp.example\"]\n").unwrap();
+    for args in [&["config", "check", draft.to_str().unwrap()][..], &["config", "check"]] {
+        let o = c.cmd().args(args).env("OPENAI_BASE_URL", "https://models.example/v1").output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && text.contains("cannot be reached: models.example"), "{text}");
+    }
     // A file that cannot be used is no missing one.
     c.admin("[network]\nonly = 5\n");
     let (ok, text) = c.say(&["network", "check", "a.corp.example"]);
@@ -415,10 +423,10 @@ fn nothing_that_stewpot_connects_to_gets_around_a_block() {
     // The bucket and the database of the user, each as the place of the sessions.
     for (what, place) in [
         ("s3", format!("[storage.s3]\nurl = \"{at}\"\nbucket = \"b\"\n[storage]\nlarge = \"s3\"")),
-        ("postgres", format!("[storage.postgres]\nurl = \"postgres://u@127.0.0.1:{port}/d\"\n[storage]\nsessions = \"postgres\"")),
+        ("postgres", format!("[storage.postgres]\nhost = \"127.0.0.1\"\nport = {port}\ndatabase = \"d\"\nuser = \"u\"\n[storage]\nstate = \"postgres\"")),
     ] {
         c.user(&place);
-        let o = c.cmd().args(["storage", "check"]).env("STEWPOT_S3_ACCESS_KEY_ID", "a").env("STEWPOT_S3_SECRET_ACCESS_KEY", "b").output().unwrap();
+        let o = c.cmd().args(["storage", "show"]).env("STEWPOT_S3_ACCESS_KEY_ID", "a").env("STEWPOT_S3_SECRET_ACCESS_KEY", "b").output().unwrap();
         quiet(what);
         refused(what, &(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)));
     }

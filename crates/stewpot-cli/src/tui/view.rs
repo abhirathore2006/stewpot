@@ -588,6 +588,7 @@ impl App {
             }
             EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
             EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::outside(source, *after_untrusted)),
+            EventKind::NetworkRefused { host, rule } => self.note(&crate::run::not_reached(host, rule)),
             EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
                 self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));

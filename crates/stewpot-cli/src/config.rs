@@ -49,6 +49,31 @@ fn read(file: &Path) -> Result<String> {
     std::fs::read_to_string(file).with_context(|| file.display().to_string())
 }
 
+/// What is set up here and could not be reached with these lists, by name: nothing is looked up.
+fn out_of_reach(data_dir: &Path, admin: &Admin) -> Vec<String> {
+    let network = stewpot_core::reach::Reach::read(data_dir, &Ok(admin.clone())).network;
+    let host = |url: &str| reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from));
+    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let key = |p: &str| stewpot_auth::model_key(data_dir, p).ok().flatten();
+    let mut used: Vec<(&str, Option<String>)> = vec![];
+    if set("ANTHROPIC_API_KEY").is_some() || key("anthropic").is_some() {
+        used.push(("Models of Anthropic", host(&set("ANTHROPIC_BASE_URL").unwrap_or_else(|| stewpot_providers::DEFAULT_ANTHROPIC_BASE_URL.into()))));
+    }
+    if set("OPENAI_API_KEY").is_some() || set("OPENAI_BASE_URL").is_some() || key("openai").is_some() {
+        let at = set("OPENAI_BASE_URL").or_else(|| key("openai").and_then(|k| k.base_url)).unwrap_or_else(|| stewpot_providers::DEFAULT_OPENAI_BASE_URL.into());
+        used.push(("Models at the OpenAI address", host(&at)));
+    }
+    if let Ok(Some(t)) = stewpot_server::OtlpSettings::load(data_dir, admin) {
+        used.push(("Telemetry", host(&t.endpoint)));
+    }
+    if let Ok(s) = stewpot_core::config::StorageToml::load(data_dir, admin) {
+        used.extend(s.postgres.map(|p| ("The database", Some(p.host))));
+        used.extend(s.s3.map(|p| ("The object storage", host(&p.url))));
+    }
+    let closed = |(what, host): (&str, Option<String>)| network.name(&host?).err().map(|r| format!("{what} cannot be reached: {}", r.why));
+    used.into_iter().filter_map(closed).collect()
+}
+
 pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
     let mut cfg = EngineConfig::from_home();
     if let Some(d) = &common.data_dir {
@@ -109,6 +134,9 @@ pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
             }
             println!("{} has no mistakes.", clean(&f.display().to_string()));
             if whose == Whose::Administrator {
+                for l in Admin::from_text(&text, &f).map(|a| out_of_reach(&cfg.data_dir, &a)).unwrap_or_default() {
+                    println!("With it: {}", clean(&l));
+                }
                 println!("Put it at {}, where it, its folder and all above belong to the administrator and nobody else can write. Then run: stewpot config check", cfg.admin.path().display());
             }
             Ok(ExitCode::SUCCESS)
@@ -125,8 +153,13 @@ pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
             let admin = cfg.admin.read();
             let there = |a: &Admin| a.path.as_ref().map_or(format!("there is none ({})", cfg.admin.path().display()), |p| format!("{} is protected and has no mistakes", p.display()));
             say("Administrator", admin.as_ref().map(there).map_err(Clone::clone));
+            let closed = admin.as_ref().map(|a| out_of_reach(&cfg.data_dir, a)).unwrap_or_default();
             let user = stewpot_core::config::user_file(&cfg.data_dir, &admin.unwrap_or_default());
             say("You", user.map(|_| if mine.exists() { format!("{} has no mistakes", mine.display()) } else { format!("no settings yet ({})", mine.display()) }));
+            // No mistake: it may be meant.
+            for l in closed {
+                println!("{}", clean(&l));
+            }
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
     }

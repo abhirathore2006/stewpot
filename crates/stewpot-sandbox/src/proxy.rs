@@ -795,6 +795,10 @@ mod tests {
 
     /// A proxy for a profile with this network and these denied hosts, and what it says to a request.
     fn denying(network: NetworkAccess, hosts: &[&str]) -> Arc<ProxyHandle> {
+        limited(network, hosts, Network::default(), None)
+    }
+
+    fn limited(network: NetworkAccess, hosts: &[&str], lists: Network, reached: Option<Reached>) -> Arc<ProxyHandle> {
         let host = |h: &&str| match h.strip_prefix("*.") {
             _ if *h == "*" => HostPattern::Any,
             Some(d) => HostPattern::Domain(d.into()),
@@ -804,12 +808,12 @@ mod tests {
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],
-            denied: Denied { paths: vec![], hosts: hosts.iter().map(host).collect() },
+            denied: Denied { paths: vec![], hosts: hosts.iter().map(host).collect(), network: lists },
             exceptions: vec![],
             network,
             credentials: None,
             refused: Some(Refused::default()),
-            reached: None,
+            reached,
             limits: Default::default(),
         };
         ProxyPool::new().for_command(&profile, false).unwrap().unwrap()
@@ -853,6 +857,30 @@ mod tests {
         assert!(connect(&p, &format!("127.0.0.1:{port}")).await.starts_with("HTTP/1.1 403"));
         let p = denying(NetworkAccess::Any, &["*"]);
         assert!(connect(&p, &format!("localhost:{port}")).await.starts_with("HTTP/1.1 403"));
+    }
+
+    /// What the administrator closed stays closed, whatever the sandbox of the user opens (NET-3).
+    #[tokio::test]
+    async fn the_administrators_lists_hold_for_commands_and_name_their_rule() {
+        use stewpot_core::reach::By;
+        let (port, _seen) = origin().await;
+        let list = |only: Option<&[&str]>, block: &[&str]| {
+            let own = |l: &[&str]| l.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+            Network::default().with(By::Administrator, only.map(own).as_deref(), &own(block)).unwrap()
+        };
+        let noted = Reached::default();
+        let p = limited(NetworkAccess::Any, &[], list(Some(&["good.test"]), &["127.0.0.0/8"]), Some(noted.clone()));
+        for (to, why) in [("evil.test:1", "network.only"), ("192.0.2.1:1", "network.only"), ("GOOD.test.evil.test:1", "network.only"), (&*format!("localhost:{port}"), "network.block"), (&*format!("[::ffff:127.0.0.1]:{port}"), "network.block")] {
+            let a = connect(&p, to).await;
+            assert!(a.starts_with("HTTP/1.1 403") && a.contains(why), "{to}: {a}");
+        }
+        assert!(!connect(&p, "good.test:1").await.starts_with("HTTP/1.1 403"));
+        let rules = noted.refusals();
+        assert!(rules.contains(&("evil.test".into(), "network.only".into())) && rules.contains(&("localhost".into(), "network.block 127.0.0.0/8".into())), "{rules:?}");
+        // What the administrator allows is not opened by that.
+        let p = limited(NetworkAccess::Hosts(vec!["other.test".into()]), &[], list(Some(&["good.test"]), &[]), Some(noted.clone()));
+        assert!(connect(&p, "good.test:1").await.starts_with("HTTP/1.1 403"));
+        assert!(noted.refusals().contains(&("good.test".into(), "sandbox.network".into())));
     }
 
     /// An address says nothing about the name it belongs to, so it could be that of a denied host.

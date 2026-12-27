@@ -55,7 +55,7 @@ pub struct ApprovedToml {
 impl ApprovedToml {
     /// Whether the entries can mean what they seem to.
     pub fn check(&self) -> Result<(), String> {
-        for e in self.models.iter().flatten().filter(|e| !e.contains('/') && *e != "*") {
+        if let Some(e) = self.models.iter().flatten().find(|e| !e.contains('/') && *e != "*") {
             return Err(format!("[approved] models has {e:?}; write provider/model, such as anthropic/*"));
         }
         for e in self.mcp_servers.iter().flatten() {
