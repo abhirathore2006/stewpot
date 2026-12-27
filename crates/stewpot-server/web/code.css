@@ -39,6 +39,9 @@
 .lines .c span, .lines .c mark { unicode-bidi: isolate; }
 .lines .n { text-align: right; padding-right: .5ch; color: var(--quiet); user-select: none; -webkit-user-select: none; }
 .lines .n::before { content: attr(data-n); }
+.lines button.n { font: inherit; background: none; border: 0; border-radius: 3px; min-height: 0; min-width: 0; padding: 0 .5ch 0 0; display: block; width: 100%; cursor: pointer; }
+.lines button.n:hover { background: var(--line); color: inherit; }
+.lines .said-here { font: .875rem/1.4 system-ui, sans-serif; padding: .5rem .75rem; margin: .25rem .75rem; border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lines .s { text-align: center; font-weight: 700; user-select: none; -webkit-user-select: none; }
 .lines .add { background: var(--add); }
 .lines .del { background: var(--del); }

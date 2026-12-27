@@ -13,6 +13,7 @@ use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskI
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
 use crate::tools::ToolSpec;
+use crate::review::{ReviewComment, ReviewCommentParams, ReviewParams, ReviewResult, ReviewSendParams, ReviewSendResult, ReviewUncommentParams};
 use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, OutsideSource, SessionId, SessionInfo};
 
 /// A protocol method.
@@ -84,7 +85,7 @@ pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "board/add", "board/release", "board/remove",
-    "copy/apply", "copy/discard", "untrusted/forget",
+    "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send",
 ];
 
 /// Look up a method by name.
@@ -2328,6 +2329,10 @@ methods! {
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;
     CopyDiscard = "copy/discard", Some(Scope::ManageConfig), CopyDiscardParams => Empty;
+    ReviewGet = "review/get", Some(Scope::ReadEvents), ReviewParams => ReviewResult;
+    ReviewAdd = "review/comment", Some(Scope::SendTurns), ReviewCommentParams => ReviewComment;
+    ReviewRemove = "review/uncomment", Some(Scope::SendTurns), ReviewUncommentParams => Empty;
+    ReviewSend = "review/send", Some(Scope::SendTurns), ReviewSendParams => ReviewSendResult;
     TurnSend = "turn/send", Some(Scope::SendTurns), TurnSendParams => TurnSendResult;
     TurnInterrupt = "turn/interrupt", Some(Scope::SendTurns), SessionRef => Empty;
     TurnSteer = "turn/steer", Some(Scope::SendTurns), TurnSteerParams => Empty;

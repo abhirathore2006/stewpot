@@ -760,6 +760,39 @@ fn rewind_shows_asks_and_can_be_undone() {
     assert_eq!((read("README.md").unwrap().as_str(), read("new").unwrap().as_str()), ("agent\n", "agent\n"));
 }
 
+/// Changes are shown, a comment waits, and is sent as the user's message, from the command line.
+#[test]
+fn review_shows_takes_comments_and_sends_them() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo agent > README.md; echo agent > new"}}]},
+        {"text": "done"}
+    ]}));
+    let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let review = |args: &[&str]| {
+        let o = f.cmd().arg("review").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = review(&[]);
+    assert!(ok && said.contains("== README.md (changed)") && said.contains("-hello from the pot\n+agent") && said.contains("== new (new)"), "{said}");
+    let (ok, said) = review(&["last", "--file", "new"]);
+    assert!(ok && !said.contains("README.md") && said.contains("== new"), "{said}");
+    let (ok, said) = review(&["send", "last"]);
+    assert!(!ok && said.contains("no comments"), "{said}");
+    let (ok, said) = review(&["comment", "last", "README.md:9", "nowhere"]);
+    assert!(!ok && said.contains("no line 9"), "{said}");
+    let (ok, said) = review(&["comment", "last", "--old", "README.md:1", "keep this"]);
+    assert!(ok && said.contains("> hello from the pot"), "{said}");
+    let (ok, said) = review(&["comment", "last", "new", "not needed"]);
+    let id = said.split_whitespace().next().unwrap().to_string();
+    assert!(ok && review(&["remove", "last", &id]).0, "{said}");
+    let (ok, said) = review(&[]);
+    assert!(ok && said.contains("keep this") && !said.contains("not needed"), "{said}");
+    let (ok, said) = review(&["send", "last", "--json", "One thing"]);
+    assert!(ok && said.contains("One thing") && said.contains("[1] keep this"), "{said}");
+    assert!(!review(&[]).1.contains("keep this"));
+}
+
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
 /// project even where the user opened the folder around it, and the user decides what comes back.
 #[cfg(unix)]

@@ -873,7 +873,7 @@ function sessionScreen(id) {
   stop.hidden = true;
   view = { id, add };
   $('screen').replaceChildren(el('div', { class: 'session' },
-    el('div', { class: 'head' }, el('div', null, title, status, facts), el('div', { class: 'row' }, stop, button('Options', () => sessionOptions(info), '', 'options'))),
+    el('div', { class: 'head' }, el('div', null, title, status, facts), el('div', { class: 'row' }, stop, el('a', { class: 'button', href: `#/review/${id}` }, 'Review'), button('Options', () => sessionOptions(info), '', 'options'))),
     el('div', { class: 'stack' }, log, open, need),
     el('div', { class: 'write' }, form)));
   return poll;
@@ -1179,6 +1179,82 @@ const copy = (id) => {
         d.changes.length ? [el('ul', { class: 'list' }, d.changes.slice(0, most).map(row)),
           d.changes.length > most && [el('br'), button(`Show all ${d.changes.length} files`, () => { most = Infinity; shown = ''; return refresh(); }, '', 'all')]]
           : !d.failed && !c.problem && el('p', { class: 'quiet' }, 'No file differs from the project.'),
+        el('br'),
+        notCovered(d.left_out),
+      ];
+    },
+  };
+};
+
+// ------------------------------------------------------------------ the changes of a session, and comments on them
+const placeOf = (c) => (c.line ? `${c.path}, line ${c.line}${c.side === 'old' ? ' of the earlier text' : ''}` : c.path);
+
+const review = (id) => {
+  let most = 200;
+  const write = async (x, side, line, c) => {
+    const key = onceKey();
+    const f = await ask({
+      title: c ? 'Change the comment' : 'Comment', action: c ? 'Save' : 'Add comment',
+      body: el('p', { class: 'wrap' }, c ? placeOf(c) : line ? placeOf({ path: x.path, side, line }) : x.path),
+      fields: [
+        // From the button of a file, for whoever cannot or does not want to press a line number.
+        !c && !line && [el('label', null, 'Line ', el('span', { class: 'small quiet' }, 'empty for the whole file'), el('input', { name: 'line', type: 'number', min: 1, step: 1 })),
+          el('label', { class: 'check' }, el('input', { name: 'old', type: 'checkbox' }), el('span', null, 'The line is in the earlier text'))],
+        el('label', null, 'Comment', el('textarea', { name: 'text', rows: 4, required: true, maxLength: 10000, value: c?.text || '' })),
+      ],
+      work: (v) => call('review/comment', c ? { session_id: id, comment_id: c.comment_id, text: v.text, idempotency_key: key }
+        : { session_id: id, path: x.path, state: x.state, side: side || (v.old ? 'old' : 'new'), line: line || (v.line ? +v.line : undefined), text: v.text, idempotency_key: key }),
+    });
+    if (f) await refresh(true);
+  };
+  const send = (d) => async () => {
+    const old = d.comments.filter((c) => c.outdated).length, key = onceKey();
+    const f = await ask({
+      title: `Send ${plural(d.comments.length, 'comment')}?`, action: 'Send',
+      body: [el('p', null, 'The agent gets them together, as one message from you, with the file, the number and the text of each line.'),
+        old > 0 && el('p', null, `${old === 1 ? 'The file of one of them' : `The files of ${old} of them`} changed since. The agent is told that the line is from before.`)],
+      fields: el('label', null, 'Something to say first ', el('span', { class: 'small quiet' }, 'optional'), el('textarea', { name: 'text', rows: 3, maxLength: 10000 })),
+      work: (v) => call('review/send', { session_id: id, text: v.text || undefined, idempotency_key: key }),
+    });
+    if (f) location.hash = `#/session/${id}`;
+  };
+  return {
+    title: 'Review',
+    load: seldom(async () => { const [info, d] = await Promise.all([call('session/get', { session_id: id }), call('review/get', { session_id: id })]); return { ...d, workspace: info.workspace }; }),
+    draw: (d) => {
+      const row = (x) => {
+        const mine = d.comments.filter((c) => c.path === x.path);
+        const talk = {
+          on: (side, line) => { write(x, side, line).catch((e) => toast(e.message)); },
+          // One on a file that changed since may belong to another line now, so it is only in the list.
+          under: (side, line) => mine.filter((c) => !c.outdated && c.line === line && (c.side || 'new') === side).map((c) => el('div', { class: 'said-here' }, c.text)),
+        };
+        const inside = el('div');
+        // Drawn when somebody looks: there can be thousands.
+        const show = (e) => {
+          if (!e.currentTarget.open || inside.childNodes.length) return;
+          inside.append(el('div', { class: 'row' }, button('Comment', () => write(x), '', `c${x.path}`)), Code.diff({ path: x.path, text: x.diff, talk }));
+        };
+        return el('li', { class: 'change' }, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
+          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), mine.length > 0 && el('span', { class: 'small' }, ` ${plural(mine.length, 'comment')}`),
+            x.note && el('span', { class: 'small bad wrap' }, ` Not only this session: ${x.note}`)),
+          x.hidden && el('p', { class: 'small' }, 'Some values are hidden, with a mark in their place.'), inside));
+      };
+      const said = (c) => el('li', { class: 'entry' },
+        el('div', { class: 'wrap' }, el('p', { class: 'small quiet wrap' }, placeOf(c)), c.quote !== undefined && el('p', { class: 'small wrap' }, el('code', null, c.quote)), el('p', { class: 'text' }, c.text),
+          c.outdated && el('p', { class: 'small bad' }, 'The file changed since, so this line may be somewhere else now, or gone.')),
+        el('div', { class: 'row' }, button('Edit', () => write(null, null, null, c), 'plain', `e${c.comment_id}`),
+          button('Remove', async () => { await call('review/uncomment', { session_id: id, comment_id: c.comment_id }); await refresh(true); }, 'plain', `r${c.comment_id}`)));
+      return [
+        head('Review', d.comments.length > 0 && button(`Send ${plural(d.comments.length, 'comment')}`, send(d), 'main', 'send'), el('a', { class: 'button', href: `#/session/${id}` }, 'Back to the session')),
+        d.copy_id ? el('p', { class: 'wrap' }, 'What the session changed in ', el('a', { href: `#/copy/${d.copy_id}` }, 'its own copy'), ', compared with the project as it is now.')
+          : el('p', { class: 'wrap' }, `What the session changed in ${short(d.folder)}, from before its first change until now.`),
+        d.files.length > 0 && el('p', { class: 'small quiet' }, 'Press a line number to comment on that line. Comments are kept until you send or remove them.'),
+        el('br'),
+        d.comments.length > 0 && el('section', { class: 'group' }, el('h2', null, 'Comments not sent yet'), el('ul', { class: 'list' }, d.comments.map(said))),
+        d.files.length ? [el('ul', { class: 'list' }, d.files.slice(0, most).map(row)),
+          d.files.length > most && [el('br'), button(`Show all ${d.files.length} files`, () => { most = Infinity; shown = ''; return refresh(); }, '', 'all')]]
+          : el('div', { class: 'empty' }, el('h2', null, 'No changes'), el('p', null, d.left_out.length ? 'Nothing that can be shown is changed. See below for what is not covered.' : 'No file differs from how it was before this session.')),
         el('br'),
         notCovered(d.left_out),
       ];
@@ -1787,12 +1863,12 @@ const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts,
 /** Screens that a phone shows under More. */
 const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notices', 'settings', 'devices'];
 /** Screens about one thing. */
-const ONE = { artifact, copy, rewind };
+const ONE = { artifact, copy, review, rewind };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 
 function drawNav() {
   const [, now] = location.hash.split('/');
-  const current = { session: 'sessions', rewind: 'sessions', copy: 'copies', artifact: 'artifacts' }[now] || now || 'team';
+  const current = { session: 'sessions', rewind: 'sessions', review: 'sessions', copy: 'copies', artifact: 'artifacts' }[now] || now || 'team';
   const link = (k, cls) => el('a', { href: `#/${k}`, class: cls, 'aria-current': current === k ? 'page' : null }, SCREENS[k].title,
     k === 'requests' && waitingCount > 0 && el('span', { class: 'count', 'aria-label': `${waitingCount} waiting` }, waitingCount));
   const last = link('more', 'more');

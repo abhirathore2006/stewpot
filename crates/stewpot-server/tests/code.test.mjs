@@ -135,6 +135,22 @@ test("a long diff is drawn piece by piece, and says what is missing", () => {
   assert.equal(all(long).find(has('c')).textContent.length, 1e6);
 });
 
+test("a comment is on the line whose number was pressed, and is drawn below it", () => {
+  const pressed = [], notes = { 'new:2': 'why?', 'old:2': 'keep this' };
+  const talk = { on: (...where) => pressed.push(where), under: (side, line) => (notes[`${side}:${line}`] ? [Object.assign(new Element('div'), { className: 'said-here' })] : []) };
+  const text = '--- a/x\n+++ b/x\n@@ -1,3 +1,4 @@\n one\n-two\n+2\n+3\n four\n';
+  const node = Code.diff({ path: 'x', text, talk });
+  const press = (label) => all(node).find((n) => n.attributes?.['aria-label'] === label).events.click();
+  press('Comment on line 3');
+  press('Comment on line 3 of the earlier text');
+  assert.deepEqual(pressed, [['new', 3], ['old', 3]]);
+  const piece = all(node).find(has('piece')).childNodes;
+  assert.deepEqual(piece.map((n) => (has('said-here')(n) ? 'comment' : n.className.trim())), ['l', 'l del', 'comment', 'l add', 'comment', 'l add', 'l']);
+  // Where the numbers are not sure, there is nothing to press.
+  const lost = Code.diff({ path: 'x', text: text.replace('+3\n', ''), talk });
+  assert.equal(all(lost).filter((n) => n.attributes?.['aria-label']?.startsWith('Comment on')).length, 0);
+});
+
 test("folded lines can be opened", () => {
   const old = Array.from({ length: 50 }, (_, i) => `line ${i}`), now = [...old];
   now[25] = 'changed';

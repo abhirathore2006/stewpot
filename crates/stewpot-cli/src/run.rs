@@ -1059,6 +1059,40 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     copy.after(drive(c, prompt, running.map(|r| r.0), opts).await)
 }
 
+/// `stewpot review send`: give a session the comments that wait, and show the turn that reads them.
+pub async fn send_review(common: &Common, session: String, text: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+    let (backend, rx) = Backend::open(common, opts.patience()).await?;
+    let id = find(&backend, session).await?;
+    let mut c = Client { backend, rx, term: Term::new(), input: None, held: VecDeque::new(), session: id.clone() };
+    let info = c.call("session/resume", json!({"session_id": id})).await?;
+    let log = c.call("events/read", json!({"session_id": id})).await?;
+    let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+    let running = c.backend.remote().and_then(|_| open_turn(&events));
+    let sent = c.call("review/send", json!({"session_id": id, "text": text})).await?;
+    if !opts.json {
+        eprintln!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len));
+    }
+    if opts.full() {
+        return Told::new(&info).after(full(c.backend, c.rx, info, None, opts, true).await);
+    }
+    c.call("events/subscribe", json!({"session_id": id, "from_seq": events.last().map_or(0, |e| e.seq) + 1})).await?;
+    let turn = match running {
+        // It reads them at its next step.
+        Some((turn, _)) => turn,
+        None => loop {
+            let n = tokio::time::timeout(Duration::from_secs(60), c.rx.recv()).await.context("the agent did not begin; `stewpot resume` shows the session")?.context("the connection ended")?;
+            let begun = serde_json::from_value::<EventNotification>(n.params.clone()).ok().filter(|e| matches!(e.event.kind, EventKind::TurnStarted { .. }));
+            c.held.push_back(n);
+            if let Some(e) = begun {
+                break e.event.turn_id.unwrap_or_default();
+            }
+        },
+    };
+    let reason = c.follow(&turn, &opts).await?;
+    c.backend.shutdown().await;
+    Told::new(&info).after(Ok(exit_for(&reason)))
+}
+
 /// `stewpot explain`.
 pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
     let backend = Backend::open(common, Patience::Waiting).await?.0;

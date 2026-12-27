@@ -81,6 +81,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
             ok(Empty {})
         }
+        "review/get" => ok(crate::review::get(rt, client, params(p)?).await?),
+        "review/comment" => ok(crate::review::comment(rt, client, params(p)?).await?),
+        "review/uncomment" => {
+            crate::review::uncomment(rt, client, params(p)?).await?;
+            ok(Empty {})
+        }
+        "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
         "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
@@ -820,7 +827,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
 }
 
 /// Whether the session takes a text, or a masking rule refuses it.
-fn taken(s: &Session, text: &str) -> Result<(), RpcError> {
+pub(crate) fn taken(s: &Session, text: &str) -> Result<(), RpcError> {
     s.refuses_request(text).map_or(Ok(()), |why| Err(RpcError::forbidden(format!("Not sent: {why}, and a masking rule refuses that. Take it out first."))))
 }
 

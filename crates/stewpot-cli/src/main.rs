@@ -24,6 +24,7 @@ mod external_agents;
 mod remote;
 mod replay;
 mod copies;
+mod review;
 mod rewind;
 mod run;
 mod schedules;
@@ -313,6 +314,8 @@ enum Cmd {
     /// A file that someone else changed after the agent did is left as it is. The conversation goes
     /// on in a new session; the old one stays, and so does a way to undo the rewind.
     Rewind(rewind::RewindArgs),
+    /// See every file a session changed, comment on lines, and send the comments to its agent.
+    Review(review::ReviewArgs),
     /// Run a recorded session again with another model, prompt or mode, and show how the two differ.
     ///
     /// The recorded session and the project stay as they are. Reading, editing and commands run in an
@@ -724,7 +727,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     }
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -784,6 +787,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Review(a) => review::review(&common, a).await,
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
         Cmd::Copies { cmd } => copies::copies(&common, cmd).await,
         Cmd::Events { session, from } => {

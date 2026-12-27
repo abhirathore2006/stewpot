@@ -606,6 +606,16 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 
+## Review of changes
+
+|ID |Requirement |
+|--|--|
+|REV-1 |A person MUST be able to see everything a session changed in one place, by file, from before its first change until now, or for an own copy against the project. Subagents in the same folder and the session it was forked from count. |
+|REV-2 |Who else changed a file, and what cannot be shown, MUST be said with the reason. Stewpot MUST NOT guess. Deny rules and masking MUST hold there. |
+|REV-3 |Comments on lines and files MUST wait, also through a reload and a restart, until the person sends them, and reach the agent as one message. |
+|REV-4 |The comments are the user's words. File names and quoted lines are the project's: they MUST be read from the file by Stewpot, go to the agent as data, and mark the session when the file holds text from outside. |
+|REV-5 |When the file changed since, the person and the agent MUST be told so, and no other line MUST be named instead. |
+
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.
 |ID |Requirement |

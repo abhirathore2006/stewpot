@@ -6433,6 +6433,277 @@
       ],
       "type": "object"
     },
+    "ReviewComment": {
+      "description": "A comment that was not sent yet.",
+      "properties": {
+        "comment_id": {
+          "description": "Comment ID.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line, from 1. Absent for a comment on the file as a whole.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outdated": {
+          "default": false,
+          "description": "The file is no longer as it was when this was written, so the line may be another one.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file, relative to the folder.",
+          "type": "string"
+        },
+        "quote": {
+          "description": "What the line said then.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/ReviewSide",
+          "default": "new",
+          "description": "Which text the line is in."
+        },
+        "text": {
+          "description": "What the user wrote.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "comment_id",
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ReviewCommentParams": {
+      "description": "`review/comment` parameters: add a comment, or change the words of one.",
+      "properties": {
+        "comment_id": {
+          "description": "The comment to change. Its place stays, and only `text` counts.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, from 1. Without it, the comment is on the file as a whole.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "default": "",
+          "description": "For a new one: the file, relative to the folder.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "side": {
+          "$ref": "#/$defs/ReviewSide",
+          "default": "new",
+          "description": "Which text the line is in."
+        },
+        "state": {
+          "default": "",
+          "description": "`state` of the file that the user saw. When it is another by now, the call fails with\n`conflict`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "What the user wrote.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ReviewFile": {
+      "description": "One file in a review.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RewindAction",
+          "description": "What the session did: create, replace or remove it."
+        },
+        "diff": {
+          "description": "A unified diff, or what kind of change it is when there is no text to show.",
+          "type": "string"
+        },
+        "hidden": {
+          "default": false,
+          "description": "Values are hidden in the diff.",
+          "type": "boolean"
+        },
+        "note": {
+          "description": "Why the difference may not be this session's alone, such as that somebody else changed the\nfile too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the folder.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Names the file as it is shown here, before and after. Send it back with a comment.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "action",
+        "diff",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ReviewParams": {
+      "description": "`review/get` parameters.",
+      "properties": {
+        "files": {
+          "description": "Only these files, relative to the folder. Empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "ReviewResult": {
+      "description": "`review/get` result: everything a session changed.",
+      "properties": {
+        "comments": {
+          "default": [],
+          "description": "Comments that were not sent yet, oldest first.",
+          "items": {
+            "$ref": "#/$defs/ReviewComment"
+          },
+          "type": "array"
+        },
+        "copy_id": {
+          "description": "The copy, when the session works in one. The difference is then from the project as it is\nnow. Otherwise it is from before the session's first change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "Files that differ, by name.",
+          "items": {
+            "$ref": "#/$defs/ReviewFile"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "The folder the files are in: the project, or the session's own copy of it.",
+          "type": "string"
+        },
+        "left_out": {
+          "default": [],
+          "description": "What cannot be shown, and why. The session may have changed it.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "folder",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ReviewSendParams": {
+      "description": "`review/send` parameters.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "text": {
+          "description": "Words of the user that go before the comments.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "ReviewSendResult": {
+      "description": "`review/send` result.",
+      "properties": {
+        "sent": {
+          "description": "The comments that were sent. Those marked `outdated` went with a note that their line is\nfrom before the file changed.",
+          "items": {
+            "$ref": "#/$defs/ReviewComment"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sent"
+      ],
+      "type": "object"
+    },
+    "ReviewSide": {
+      "description": "Which text a line number is about.",
+      "oneOf": [
+        {
+          "const": "old",
+          "description": "The file before the change.",
+          "type": "string"
+        },
+        {
+          "const": "new",
+          "description": "The file after it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReviewUncommentParams": {
+      "description": "`review/uncomment` parameters.",
+      "properties": {
+        "comment_id": {
+          "description": "Comment to remove.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "comment_id"
+      ],
+      "type": "object"
+    },
     "RewindAction": {
       "description": "What a rewind does with a file.",
       "oneOf": [
@@ -9625,6 +9896,46 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "answer_approvals"
+    },
+    "review/comment": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/ReviewCommentParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ReviewComment"
+      },
+      "scope": "send_turns"
+    },
+    "review/get": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ReviewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ReviewResult"
+      },
+      "scope": "read_events"
+    },
+    "review/send": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/ReviewSendParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ReviewSendResult"
+      },
+      "scope": "send_turns"
+    },
+    "review/uncomment": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ReviewUncommentParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "send_turns"
     },
     "schedule/create": {
       "keyed": true,

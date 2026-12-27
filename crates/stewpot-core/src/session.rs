@@ -255,6 +255,10 @@ pub struct Input {
     /// It is about the running turn only, whosever words it has.
     #[serde(skip)]
     passing: bool,
+    /// Text of the project that goes along with the user's words: the lines that comments are on. It
+    /// follows them as data, and does not go when they are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<String>,
 }
 
 impl Input {
@@ -495,20 +499,27 @@ impl Session {
 
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
-        self.enqueue(text, from, client, false, false);
+        self.enqueue(text, from, client, false, false, None);
     }
 
     /// Add input that is of use to the running turn. It starts none by itself when that one ends first.
     pub(crate) fn queue_passing(&self, text: String, from: Provenance) {
-        self.enqueue(text, from, None, false, true);
+        self.enqueue(text, from, None, false, true, None);
     }
 
     /// Add an event for the turn that is about to start.
     pub(crate) fn queue_event(&self, text: String, from: Provenance) {
-        self.enqueue(text, from, None, true, false);
+        self.enqueue(text, from, None, true, false, None);
     }
 
-    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool) {
+    /// Add words of the user, and the text of the project they are about.
+    pub(crate) fn queue_about(&self, text: String, data: String, client: String) {
+        let data = self.clean(&data);
+        self.enqueue(text, Provenance::User, Some(client), false, false, Some(data));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool, data: Option<String>) {
         // Here and not when it is logged: after a crash the two are compared. Messages were counted
         // when they were received.
         text = match event || from == Provenance::OtherSession {
@@ -516,7 +527,7 @@ impl Session {
             false => self.clean(&text),
         };
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false, passing });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false, passing, data });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -560,7 +571,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false, passing: false }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false, passing: false, data: None }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }

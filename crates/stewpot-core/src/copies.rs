@@ -48,8 +48,8 @@ const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long to wait for somebody else who uses the copy.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Most text of one file, and of all files, in an answer with differences.
-const MAX_TEXT: u64 = 512 << 10;
-const MAX_ALL_TEXT: usize = 4 << 20;
+pub(crate) const MAX_TEXT: u64 = 512 << 10;
+pub(crate) const MAX_ALL_TEXT: usize = 4 << 20;
 /// Files an event or a list names.
 const MAX_LISTED: usize = 200;
 /// Rule that keeps an agent in a copy from writing to what it is a copy of.
@@ -1070,7 +1070,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
 }
 
 /// The deny rules of a session in the project itself.
-fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
+pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
     let admin = rt.admin()?;
     let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
@@ -1188,6 +1188,26 @@ fn names(what: &str, items: &[Item]) -> String {
     format!("{what}: {}{more}.", if some.is_empty() { "none".into() } else { some.join(", ") })
 }
 
+/// What a file is, for people.
+pub(crate) fn kind_of(s: &State) -> String {
+    match s {
+        State::Absent => "nothing".to_string(),
+        State::File { size, .. } => format!("a file of {size} bytes"),
+        State::Link { to } => format!("a link to {to}"),
+        State::Dir => "a folder".into(),
+        State::Uncovered { why, .. } => why.clone(),
+    }
+}
+
+/// How the permissions of a file change, as a line of its own.
+pub(crate) fn mode_line(was: &State, is: &State) -> String {
+    match (was, is) {
+        (State::File { mode: a, .. }, State::File { mode: b, .. }) if a != b => format!("permissions {a:o} -> {b:o}\n"),
+        (State::Absent, State::File { mode, .. }) if mode & 0o111 != 0 => "a program\n".into(),
+        _ => String::new(),
+    }
+}
+
 /// A unified diff from the source to the copy, or what kind of change it is.
 fn diff(i: &Item, mine: &Root, theirs: &Root) -> String {
     let text = |root: &Root, s: &State| match s {
@@ -1195,21 +1215,10 @@ fn diff(i: &Item, mine: &Root, theirs: &Root) -> String {
         State::Absent => Some(String::new()),
         _ => None,
     };
-    let kind = |s: &State| match s {
-        State::Absent => "nothing".to_string(),
-        State::File { size, .. } => format!("a file of {size} bytes"),
-        State::Link { to } => format!("a link to {to}"),
-        State::Dir => "a folder".into(),
-        State::Uncovered { why, .. } => why.clone(),
-    };
-    let mode = match (&i.theirs, &i.mine) {
-        (State::File { mode: a, .. }, State::File { mode: b, .. }) if a != b => format!("permissions {a:o} -> {b:o}\n"),
-        (State::Absent, State::File { mode, .. }) if mode & 0o111 != 0 => "a program\n".into(),
-        _ => String::new(),
-    };
+    let mode = mode_line(&i.theirs, &i.mine);
     match (text(theirs, &i.theirs), text(mine, &i.mine)) {
         (Some(a), Some(b)) => mode + &crate::difference::unified((&format!("a/{}", i.path), &format!("b/{}", i.path)), &a, &b),
-        _ => format!("{mode}{} -> {}\n", kind(&i.theirs), kind(&i.mine)),
+        _ => format!("{mode}{} -> {}\n", kind_of(&i.theirs), kind_of(&i.mine)),
     }
 }
 
@@ -1351,6 +1360,21 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
         Ok::<_, io::Error>(CopyDiffResult { copy, changes: changes(&items, Some((&mine, &theirs)), &rt.mask()), left_out: short(now.left_out) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
+}
+
+/// Which files of a copy differ from its source, for a review of the session that works in it.
+pub(crate) struct Differs {
+    pub source: PathBuf,
+    /// Each with what stands against bringing it back.
+    pub files: Vec<(String, Option<String>)>,
+    pub left_out: Vec<LeftOut>,
+}
+
+pub(crate) fn differs(rt: &Runtime, id: &str) -> io::Result<Differs> {
+    let r = rt.copies.record(id)?.filter(|r| r.ready && !r.discarded).ok_or_else(|| say("the copy this session worked in is gone"))?;
+    let now = compared(rt, &r)?;
+    let files = now.items.into_iter().map(|i| (i.path, i.conflict.map(|c| c.0))).collect();
+    Ok(Differs { source: r.source().to_path_buf(), files, left_out: now.left_out })
 }
 
 /// Sessions here that work in a copy, or below one of them.
