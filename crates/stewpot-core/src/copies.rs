@@ -1099,14 +1099,14 @@ fn diff(i: &Item, mine: &Root, theirs: &Root) -> String {
 }
 
 /// Items for an answer, with differences when `roots` are given: the copy and its source.
-fn changes(items: &[Item], roots: Option<(&Root, &Root)>, secrets: &[String]) -> Vec<CopyChange> {
+fn changes(items: &[Item], roots: Option<(&Root, &Root)>, mask: &crate::masking::Masker) -> Vec<CopyChange> {
     let mut room = MAX_ALL_TEXT;
     let mut one = |i: &Item| {
         let diff = roots.map(|(mine, theirs)| {
             if room == 0 {
                 return "not shown: too much for one answer; ask for this file\n".to_string();
             }
-            let d = crate::secrets::redact(&diff(i, mine, theirs), secrets);
+            let d = mask.at(stewpot_protocol::MaskPlace::Stored).text(&diff(i, mine, theirs)).into_owned();
             room = room.saturating_sub(d.len());
             d
         });
@@ -1149,7 +1149,7 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
         let now = now?;
         let items = Wanted { files, overwrite: vec![] }.pick(now.items, r.source())?;
         let (mine, theirs) = (Root::open(Path::new(&r.place.path))?, Root::open(r.source())?);
-        Ok::<_, io::Error>(CopyDiffResult { copy, changes: changes(&items, Some((&mine, &theirs)), &rt.cfg.secrets.known_values()), left_out: short(now.left_out) })
+        Ok::<_, io::Error>(CopyDiffResult { copy, changes: changes(&items, Some((&mine, &theirs)), &rt.mask()), left_out: short(now.left_out) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
 }
@@ -1193,11 +1193,11 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
     let done = aside(move || -> io::Result<CopyApplyResult> {
         let want = Wanted { files: p.files, overwrite: p.overwrite };
         let rules = rules_of(&rt, &r)?;
-        let secrets = rt.cfg.secrets.known_values();
+        let mask = rt.mask();
         let now = rt.copies.compare(&r, &rules)?;
         let items = want.pick(now.items, r.source())?;
         if p.preview {
-            return Ok(CopyApplyResult { files: vec![], changes: changes(&items, None, &secrets), left_out: short(now.left_out), replaced: None });
+            return Ok(CopyApplyResult { files: vec![], changes: changes(&items, None, &mask), left_out: short(now.left_out), replaced: None });
         }
         // As a call of an agent that names its files.
         let shared = rt.shared(r.source())?;
@@ -1211,7 +1211,7 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
         crate::outside::brought(&rt, &r.owner, Path::new(&r.place.path), r.source(), files.iter().map(String::as_str));
         let conflicts = done.items.iter().filter(|i| i.conflict.is_some()).map(|i| i.path.clone()).take(MAX_LISTED).collect();
         note(&rt, &r, EventKind::CopyApplied { copy_id: r.place.id.clone(), files: files.iter().take(MAX_LISTED).cloned().collect(), conflicts });
-        Ok(CopyApplyResult { files, changes: changes(&done.items, None, &secrets), left_out: short(done.left_out), replaced: done.replaced.map(|p| p.display().to_string()) })
+        Ok(CopyApplyResult { files, changes: changes(&done.items, None, &mask), left_out: short(done.left_out), replaced: done.replaced.map(|p| p.display().to_string()) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
 }
@@ -1424,7 +1424,8 @@ impl Tool for CopyTool {
                     let items = want.pick(now.items, r.source())?;
                     let (mine, theirs) = (Root::open(Path::new(&r.place.path))?, Root::open(r.source())?);
                     let mut out = names("Files that differ", &items) + "\n";
-                    for c in changes(&items, Some((&mine, &theirs)), &[]) {
+                    let mask = crate::masking::Masker::new(Arc::new(crate::secrets::EnvSecrets::new()), crate::masking::Rules::none(), [0; 32]);
+                    for c in changes(&items, Some((&mine, &theirs)), &mask) {
                         out.push_str(&format!("\n## {}{}\n{}", c.path, c.conflict.map(|w| format!(" (conflict: {w})")).unwrap_or_default(), c.diff.unwrap_or_default()));
                     }
                     Ok(ToolResult::ok(out))

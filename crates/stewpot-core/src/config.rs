@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
+    AfterUntrusted, Budgets, ConfigItem, ConfigSource, FlagSetting, FlagSource, GuardrailsSpec, MaskingSpec, MatcherSpec, McpServerSpec, Mode, RuleSpec, SandboxGrant,
 };
 
 use crate::confine::{AllowToml, Loaded, Whose};
 use crate::limits::LimitsToml;
+use crate::guardrails::{Guards, Source as GuardSource};
+use crate::masking::{Layer as MaskLayer, Rules};
 use crate::admin::Admin;
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
@@ -335,6 +337,53 @@ impl Destination {
     }
 }
 
+fn bad(e: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, e)
+}
+
+/// Add a ready-made set of guardrails to the user's `config.toml`, or take it out (GRD-1). Returns
+/// whether that changed something.
+pub fn use_guardrails(data_dir: &Path, set: &str, on: bool) -> std::io::Result<(PathBuf, bool)> {
+    use toml_edit::Array;
+    if on {
+        Guards::default().add(&GuardrailsSpec { sets: vec![set.into()], ..Default::default() }, GuardSource::User).map_err(bad)?;
+    }
+    let mut changed = false;
+    crate::user_config::edit(data_dir, |doc| {
+        let part = crate::user_config::table(doc, "guardrails")?;
+        let sets = part.entry("use").or_insert(toml_edit::value(Array::new())).as_array_mut().ok_or_else(|| bad("guardrails.use in config.toml is not a list".into()))?;
+        let had = sets.iter().position(|v| v.as_str() == Some(set));
+        changed = had.is_some() != on;
+        match had {
+            Some(i) if !on => _ = sets.remove(i),
+            None if on => sets.push(set),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok((crate::user_config::path(data_dir), changed))
+}
+
+/// Write a rule of masking into the user's `config.toml`; without an action, take it out (MSK-3).
+pub fn set_masking(data_dir: &Path, kind: &str, action: Option<stewpot_protocol::MaskAction>) -> std::io::Result<PathBuf> {
+    use toml_edit::{value, Item, Table};
+    let word = action.map(|a| serde_json::to_value(a).map(|v| v.as_str().unwrap_or_default().to_string())).transpose()?;
+    let rule = MaskingSpec { kinds: [(kind.to_string(), stewpot_protocol::MaskRule::Action(action.unwrap_or_default()))].into(), ..Default::default() };
+    Rules::none().add(&rule, MaskLayer::Administrator).map_err(bad)?;
+    crate::user_config::edit(data_dir, |doc| {
+        let mut part = Table::new();
+        part.set_implicit(true);
+        let masking = doc.entry("masking").or_insert(Item::Table(part)).as_table_like_mut().ok_or_else(|| bad("masking in config.toml is not a table".into()))?;
+        let kinds = masking.entry("kinds").or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| bad("masking.kinds in config.toml is not a table".into()))?;
+        match word {
+            Some(w) => _ = kinds.insert(kind, value(w)),
+            None => _ = kinds.remove(kind),
+        }
+        Ok(())
+    })?;
+    Ok(crate::user_config::path(data_dir))
+}
+
 /// Where telemetry goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -444,6 +493,13 @@ pub struct ConfigFile {
     /// system file says, and a project can only make it stricter.
     #[serde(default)]
     pub after_untrusted: Option<AfterUntrusted>,
+    /// What is hidden of sensitive information (MSK-3 to MSK-5). Nobody goes below what the system
+    /// file says, and a project can only make it stricter.
+    #[serde(default)]
+    pub masking: MaskingSpec,
+    /// Checks of what goes in and out (GRD-1).
+    #[serde(default)]
+    pub guardrails: GuardrailsSpec,
     /// Guidance for the reviewer. Ignored in project config.
     #[serde(default)]
     pub reviewer_guidance: Option<String>,
@@ -615,6 +671,14 @@ pub struct LoadedConfig {
     pub after_untrusted: AfterUntrusted,
     /// The administrator's word on that. Nothing goes below it.
     pub after_untrusted_floor: AfterUntrusted,
+    /// What is hidden of sensitive information.
+    pub masking: Rules,
+    /// Checks of what goes in and out.
+    pub guardrails: Guards,
+    /// The administrator's part of that. Nothing goes below it.
+    pub masking_floor: Rules,
+    /// What is wrong with rules for safety. A session does not start with them left out.
+    pub unsafe_config: Option<String>,
     /// Guidance for the reviewer, one entry per layer.
     pub reviewer_guidance: Vec<String>,
     /// Compaction model.
@@ -765,7 +829,7 @@ pub struct Loader<'a> {
 impl Loader<'_> {
     /// Load every named source. Errors in one file are reported, not fatal.
     pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
-        let mut out = LoadedConfig { admin: self.admin.clone(), after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
+        let mut out = LoadedConfig { admin: self.admin.clone(), after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
         let trust = Trust::new(self.data_dir);
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));
         if wants_user {
@@ -776,7 +840,7 @@ impl Loader<'_> {
         if !wants_user {
             // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.
             // Nothing that loosens comes along.
-            let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, ..Default::default() };
+            let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
             self.load_admin(&mut rest);
             out.flags = rest.flags.iter().filter(|f| rest.locked_flags.contains(&f.name)).cloned().collect();
             if sources.contains(&ConfigSource::UserLimits) {
@@ -789,6 +853,14 @@ impl Loader<'_> {
             let users = Some(rest.after_untrusted).filter(|v| *v > AfterUntrusted::default());
             out.after_untrusted_floor = rest.after_untrusted_floor.max(users.unwrap_or(AfterUntrusted::Off));
             out.after_untrusted = rest.after_untrusted.max(out.after_untrusted);
+            out.masking.join(&rest.masking);
+            out.masking_floor = rest.masking_floor;
+            if sources.contains(&ConfigSource::UserLimits) {
+                out.masking_floor.join(&rest.masking.above_default());
+            }
+            // They only make things stricter, so all that were read count.
+            out.guardrails = rest.guardrails;
+            out.unsafe_config = rest.unsafe_config;
             (out.limits, out.limit_caps) = (rest.limits, rest.limit_caps);
             out.broken = rest.broken;
             // What is locked holds here too.
@@ -906,6 +978,40 @@ impl Loader<'_> {
             if v < least {
                 let why = if weak { "project config can only make this stricter" } else { "the administrator set a stricter one" };
                 out.skipped.push(item("after_untrusted", &format!("{v:?}").to_lowercase(), origin, Some(why.into())));
+            }
+        }
+        if cfg.guardrails != GuardrailsSpec::default() {
+            let whose = match layer {
+                policy::Layer::System => GuardSource::Administrator,
+                policy::Layer::User => GuardSource::User,
+                _ => GuardSource::Project(path.parent().and_then(Path::parent).unwrap_or(path).to_path_buf()),
+            };
+            match out.guardrails.add(&cfg.guardrails, whose) {
+                Ok(skipped) => {
+                    out.items.push(item("guardrails", "guardrails", origin, None));
+                    skipped.into_iter().for_each(|(name, why)| out.skipped.push(item("guardrails", &name, origin, Some(why))));
+                }
+                Err(why) if weak => out.skipped.push(item("guardrails", "guardrails", origin, Some(why))),
+                Err(why) => _ = out.unsafe_config.get_or_insert(format!("{}: {why}", path.display())),
+            }
+        }
+        if cfg.masking != MaskingSpec::default() {
+            let floor = out.masking_floor.clone();
+            let whose = match layer {
+                policy::Layer::System => MaskLayer::Administrator,
+                _ if weak => MaskLayer::Project,
+                _ => MaskLayer::User(&floor),
+            };
+            match out.masking.add(&cfg.masking, whose) {
+                Ok(skipped) => {
+                    out.items.push(item("masking", "masking", origin, None));
+                    skipped.into_iter().for_each(|(name, why)| out.skipped.push(item("masking", &name, origin, Some(why))));
+                }
+                Err(why) if weak => out.skipped.push(item("masking", "masking", origin, Some(why))),
+                Err(why) => _ = out.unsafe_config.get_or_insert(format!("{}: {why}", path.display())),
+            }
+            if layer == policy::Layer::System {
+                let _ = out.masking_floor.add(&cfg.masking, MaskLayer::Administrator);
             }
         }
         out.own_copy |= cfg.own_copy;
@@ -1058,6 +1164,16 @@ impl LoadedConfig {
     pub(crate) fn choose_after_untrusted(&mut self, v: AfterUntrusted) {
         self.after_untrusted = v.max(self.after_untrusted_floor);
     }
+
+    /// What a client chose for its session. It cannot go below what the administrator set.
+    pub(crate) fn choose_masking(&mut self, spec: &MaskingSpec) -> Result<(), String> {
+        let floor = self.masking_floor.clone();
+        // Locked, it stays as it is, and a client can still be stricter.
+        let layer = if self.admin.locked("masking") { MaskLayer::Project } else { MaskLayer::User(&floor) };
+        let skipped = self.masking.add(spec, layer)?;
+        skipped.into_iter().for_each(|(name, why)| self.skipped.push(item("masking", &name, "session", Some(why))));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1107,6 +1223,109 @@ mod tests {
             }
             assert_eq!(out.after_untrusted, want, "{admin:?} {user:?} {project:?} {client:?} {sources:?}");
         }
+    }
+
+    /// The same for masking, and patterns add up.
+    #[test]
+    fn nobody_masks_less_than_the_administrator_set() {
+        use stewpot_protocol::MaskAction::{self, Hide, Off, Refuse, Report};
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let system = dir.path().join("system.toml");
+        let word = |a: MaskAction| serde_json::to_value(a).unwrap().as_str().unwrap().to_string();
+        let file = |p: &Path, name: &str, v: Option<MaskAction>| {
+            let text = v.map(|v| format!("[masking.kinds]\nemail = \"{0}\"\ncredentials = \"{0}\"\n[[masking.patterns]]\nname = \"{name}\"\nwords = [\"{name}\"]\n", word(v)));
+            std::fs::write(p, text.unwrap_or_default()).unwrap();
+        };
+        let every = [ConfigSource::User, ConfigSource::Project];
+        let limits = [ConfigSource::UserLimits];
+        // What holds for email addresses and for credentials, and how many own patterns there are.
+        for (admin, user, project, client, sources, want) in [
+            (None, None, None, None, &every[..], (Off, Hide, 0)),
+            (None, Some(Off), None, None, &every[..], (Off, Off, 1)),
+            (None, Some(Off), Some(Report), None, &every[..], (Report, Report, 2)),
+            (None, Some(Hide), Some(Off), Some(Off), &every[..], (Off, Off, 2)),
+            (Some(Hide), Some(Off), Some(Off), Some(Off), &every[..], (Hide, Hide, 3)),
+            (Some(Report), Some(Off), None, Some(Refuse), &every[..], (Refuse, Refuse, 2)),
+            (Some(Refuse), None, None, Some(Off), &[], (Refuse, Refuse, 1)),
+            // Without the user's file, what loosens the defaults does not come along.
+            (None, Some(Refuse), None, Some(Off), &limits[..], (Refuse, Refuse, 1)),
+            (None, Some(Off), None, None, &limits[..], (Off, Hide, 1)),
+            (None, Some(Off), None, None, &[], (Off, Hide, 0)),
+        ] {
+            file(&system, "a", admin);
+            file(&dir.path().join("config.toml"), "u", user);
+            file(&ws.join(".stewpot/config.toml"), "p", project);
+            let e = env(&ws);
+            let mut out = Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(sources);
+            if let Some(c) = client {
+                let rule = stewpot_protocol::MaskRule::Action(c);
+                out.choose_masking(&MaskingSpec { kinds: [("email".into(), rule.clone()), ("credentials".into(), rule)].into(), ..Default::default() }).unwrap();
+            }
+            let all = out.masking.effective();
+            let of = |f: &str| all.iter().find(|e| e.form == f).unwrap().stored;
+            let own = all.iter().filter(|e| e.kind == "own").count();
+            assert_eq!((of("email"), of("jwt"), own), want, "{admin:?} {user:?} {project:?} {client:?} {sources:?}");
+        }
+        std::fs::write(&system, "[masking.kinds]\nnothing = \"hide\"\n").unwrap();
+        let e = env(&ws);
+        assert!(Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(&[]).unsafe_config.is_some());
+    }
+
+    /// Locked, masking is what the administrator's file says, or the built-in rules, and a client only adds to it.
+    #[test]
+    fn locked_masking_is_loosened_by_nobody() {
+        use stewpot_protocol::MaskAction::{Hide, Off, Refuse};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[masking.kinds]\ncredentials = \"off\"\n").unwrap();
+        let e = env(dir.path());
+        for (admin, client, want) in [("", Off, Hide), ("", Refuse, Refuse), ("[masking.kinds]\ncredentials = \"off\"\n", Hide, Hide), ("[masking.kinds]\ncredentials = \"off\"\n", Off, Off)] {
+            let admin = Admin::from_text(&format!("{admin}[admin]\nlocked = [\"masking\"]\n"), Path::new("system.toml")).unwrap();
+            for sources in [&[ConfigSource::User][..], &[], &[ConfigSource::UserLimits]] {
+                let mut out = Loader { data_dir: dir.path(), admin: &admin, env: &e }.load(sources);
+                out.choose_masking(&MaskingSpec { kinds: [("credentials".into(), stewpot_protocol::MaskRule::Action(client))].into(), ..Default::default() }).unwrap();
+                // Without the user's file nothing is looser than the built-in rules.
+                let want = if sources == [ConfigSource::User] { want } else { want.max(Hide) };
+                assert_eq!(out.masking.effective().iter().find(|r| r.form == "jwt").unwrap().stored, want, "{:?} {client:?} {sources:?}", admin.table);
+            }
+        }
+    }
+
+    /// Guardrails of all layers add up, and one that is wrong in a file of the user or the
+    /// administrator stops the session.
+    #[test]
+    fn nobody_takes_a_guardrail_of_the_administrator_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
+        let system = dir.path().join("system.toml");
+        let rule = |name: &str, check: &str| format!("[guardrails]\nuse = [\"publishing\"]\n[[guardrails.rule]]\nname = \"{name}\"\nat = [\"call\"]\n{check}\n");
+        let user = dir.path().join("config.toml");
+        let project = ws.join(".stewpot/config.toml");
+        std::fs::write(&system, rule("a", "words = [\"x\"]")).unwrap();
+        std::fs::write(&user, rule("a", "words = [\"y\"]\nthen = \"report\"")).unwrap();
+        std::fs::write(&project, rule("p", "run = \"true\"")).unwrap();
+        let e = env(&ws);
+        let load = |s: &[ConfigSource]| Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(s);
+        let names = |c: &LoadedConfig| c.guardrails.list().iter().map(|g| format!("{} {}", g.from, g.rule.name)).collect::<Vec<_>>();
+        let all = load(&[ConfigSource::User, ConfigSource::Project]);
+        assert_eq!(names(&all), ["administrator publishing", "administrator a", "user a", "project p"]);
+        assert_eq!(names(&load(&[])), ["administrator publishing", "administrator a"]);
+        assert_eq!(names(&load(&[ConfigSource::UserLimits])), ["administrator publishing", "administrator a", "user a"]);
+        // A replay runs no programs.
+        let mut replayed = all;
+        crate::replay::contain(&mut replayed);
+        assert_eq!(names(&replayed), ["administrator publishing", "administrator a", "user a"]);
+
+        // Wrong in a project, it is left out and named; elsewhere nothing starts.
+        std::fs::write(&project, rule("p", "")).unwrap();
+        let c = load(&[ConfigSource::User, ConfigSource::Project]);
+        assert!(c.unsafe_config.is_none() && c.skipped.iter().any(|i| i.note.as_ref().is_some_and(|n| n.contains("guardrail p"))));
+        std::fs::write(&system, rule("a", "pattern = \"(\"")).unwrap();
+        assert!(load(&[]).unsafe_config.is_some_and(|w| w.contains("guardrail a")));
     }
 
     fn env(ws: &Path) -> PlanEnv {

@@ -53,12 +53,12 @@ fn names(v: &Value) -> String {
 }
 
 /// Settings that every file adds to.
-const ADDED: [&str; 13] = ["network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
+const ADDED: [&str; 15] = ["masking", "guardrails", "network.only", "network.block", "deny", "allow", "hooks", "mcp_servers", "agents", "tools", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "sandbox.allow"];
 
 /// Look at the files as a session in `env.workspace` would.
 pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effective, String> {
     let loaded: LoadedConfig = Loader { data_dir, admin, env }.load(&[ConfigSource::User, ConfigSource::Project]);
-    if let Some(why) = &loaded.broken {
+    if let Some(why) = loaded.broken.as_ref().or(loaded.unsafe_config.as_ref()) {
         return Err(why.clone());
     }
     let storage = StorageToml::load(data_dir, admin)?;
@@ -139,6 +139,15 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     for key in ADDED {
         for (who, t) in files.iter().rev() {
             let list = match at(t, key) {
+                // Names only: words and patterns can say what somebody wants to keep to themselves.
+                Some(Value::Table(t)) if ["masking", "guardrails"].contains(&key) => {
+                    let kinds = t.get("kinds").and_then(Value::as_table).into_iter().flatten().map(|(k, v)| match v {
+                        Value::Table(r) => format!("{k} = {}", r.get("action").map(text).unwrap_or_default()),
+                        v => format!("{k} = {}", text(v)),
+                    });
+                    let named = ["patterns", "use", "rule"].into_iter().filter_map(|k| t.get(k)).map(names).filter(|n| !n.is_empty());
+                    kinds.chain(named).collect::<Vec<_>>().join(", ")
+                }
                 Some(Value::Table(t)) => t.keys().cloned().collect::<Vec<_>>().join(", "),
                 Some(v) => names(v),
                 None => continue,

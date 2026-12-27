@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    ApprovalDecision, EventKind, FlagSetting, FlagSource, FlagState, Mode, Origin, ParentRef, Provenance, RpcError,
+    ApprovalDecision, EventKind, FlagSetting, FlagSource, FlagState, MaskPlace, Mode, Origin, ParentRef, Provenance, RpcError,
     SessionCreateParams, SessionId, SessionInfo, SessionState, TaskInfo, ToolKind, ToolSpec, Usage,
 };
 use tokio::sync::oneshot;
@@ -233,6 +233,9 @@ pub struct Input {
     /// The prompt hooks let it through.
     #[serde(skip)]
     pub(crate) vetted: bool,
+    /// The guardrails let it through.
+    #[serde(skip)]
+    pub(crate) guarded: bool,
 }
 
 impl Input {
@@ -262,6 +265,12 @@ pub struct Session {
     pub telemetry: Vec<Arc<dyn crate::interfaces::TelemetrySink>>,
     /// What must not turn up in events.
     pub secrets: Arc<dyn crate::secrets::SecretsBroker>,
+    /// Hides sensitive information in what is stored, shown and sent (MSK-1).
+    pub mask: Arc<crate::masking::Masker>,
+    /// What was found and is not in the log yet.
+    pub(crate) found: Mutex<crate::masking::Counts>,
+    /// What questions of guardrails to a model took so far.
+    pub(crate) guard_usage: Mutex<stewpot_protocol::Usage>,
     /// Planning environment.
     pub env: PlanEnv,
     /// Its scratchpad, with the limits on that.
@@ -482,11 +491,24 @@ impl Session {
 
     /// Append an event, logging failures instead of failing the caller.
     pub fn emit(&self, mut kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
-        crate::secrets::redact_event(&mut kind, || self.secrets.known_values());
-        match self.log.append(kind, meta) {
+        // The other texts were counted where they came in.
+        if matches!(kind, EventKind::ModelMessage { .. }) {
+            self.mask.count_event(&kind, &mut lock(&self.found));
+        }
+        self.mask.event(&mut kind, MaskPlace::Stored);
+        match self.log.append(kind, meta.clone()) {
             Ok(e) => {
-                if !e.ephemeral {
-                    self.telemetry.iter().for_each(|t| t.record(&e));
+                if e.ephemeral {
+                    return Some(e);
+                }
+                if !self.telemetry.is_empty() {
+                    let mut told = e.clone();
+                    self.mask.event(&mut told.kind, MaskPlace::Telemetry);
+                    self.telemetry.iter().for_each(|t| t.record(&told));
+                }
+                let found = std::mem::take(&mut *lock(&self.found));
+                if !found.is_empty() {
+                    self.emit(EventKind::SensitiveFound { found: self.mask.named(&found) }, EventMeta { provenance: None, ..meta });
                 }
                 Some(e)
             }
@@ -503,6 +525,17 @@ impl Session {
         }
     }
 
+    /// The text as it is stored and shown. What is found in it is counted.
+    pub(crate) fn clean(&self, text: &str) -> String {
+        self.mask.count(text, &mut lock(&self.found));
+        self.mask.at(MaskPlace::Stored).text(text).into_owned()
+    }
+
+    /// Why a request cannot be taken, when a rule refuses what is in it.
+    pub(crate) fn refuses_request(&self, text: &str) -> Option<String> {
+        self.mask.refuses(MaskPlace::Stored, text).or_else(|| self.mask.refuses(MaskPlace::Model, text))
+    }
+
     /// Add input for the next step boundary, or for the next turn when none is running.
     pub(crate) fn queue(&self, text: String, from: Provenance, client: Option<String>) {
         self.enqueue(text, from, client, false);
@@ -514,12 +547,14 @@ impl Session {
     }
 
     fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool) {
-        // Here and not when it is logged: after a crash the two are compared.
-        if from != Provenance::User {
-            text = crate::secrets::redact(&text, &self.secrets.known_values());
-        }
+        // Here and not when it is logged: after a crash the two are compared. Messages were counted
+        // when they were received.
+        text = match event || from == Provenance::OtherSession {
+            true => self.mask.at(MaskPlace::Stored).text(&text).into_owned(),
+            false => self.clean(&text),
+        };
         let mut inbox = lock(&self.inbox);
-        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false });
+        inbox.push_back(Input { text, from, client, after: self.log.last_seq(), event, vetted: false, guarded: false });
         if inbox.back().is_some_and(Input::lasting) {
             self.save_inbox(&inbox);
         }
@@ -537,7 +572,7 @@ impl Session {
         }
     }
 
-    fn save_inbox(&self, inbox: &VecDeque<Input>) {
+    pub(crate) fn save_inbox(&self, inbox: &VecDeque<Input>) {
         let key = record_key(&self.id, INBOX);
         let kept: Vec<&Input> = inbox.iter().filter(|i| i.lasting()).collect();
         let done = if kept.is_empty() { self.store.delete(&key).map(drop) } else { store::put_json(&*self.store, &key, &kept) };
@@ -555,7 +590,7 @@ impl Session {
         let mut inbox = lock(&self.inbox);
         for i in kept.into_iter().filter(|i| i.from != Provenance::OtherSession && !i.event) {
             let seen = events.iter().find(|e| {
-                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text)
+                e.seq > i.after && !read.contains(&e.seq) && matches!(&e.kind, EventKind::InputAdded { text } | EventKind::TurnStarted { text, .. } if *text == i.text || e.provenance == i.from && crate::guardrails::has_mark(text))
             });
             match seen {
                 Some(e) => _ = read.insert(e.seq),
@@ -563,7 +598,7 @@ impl Session {
             }
         }
         let after = self.log.last_seq();
-        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false }));
+        inbox.extend(messages.into_iter().map(|(text, from)| Input { text, from, client: None, after, event: from != Provenance::OtherSession, vetted: false, guarded: false }));
         if had || !inbox.is_empty() {
             self.save_inbox(&inbox);
         }
@@ -763,6 +798,18 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if let Some(v) = meta.params.after_untrusted {
         cfg.choose_after_untrusted(v);
     }
+    if let Some(m) = &meta.params.masking {
+        cfg.choose_masking(m).map_err(RpcError::invalid_params)?;
+    }
+    if let Some(g) = &meta.params.guardrails {
+        for (name, why) in cfg.guardrails.add(g, crate::guardrails::Source::Session).map_err(RpcError::invalid_params)? {
+            cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "guardrails".into(), name, origin: "session".into(), note: Some(why) });
+        }
+    }
+    if let Some(why) = &cfg.unsafe_config {
+        return Err(RpcError::conflict(format!("the configuration cannot be used, because rules for safety in it are wrong: {why}")));
+    }
+    let mask = Arc::new(crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
     if meta.params.reviewer_model.is_some() {
         cfg.reviewer_model = meta.params.reviewer_model.clone();
     }
@@ -887,6 +934,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         prompt = r.system_prompt(of, prompt, meta.params.system_prompt.as_deref(), meta.copy.as_ref());
     }
 
+    prompt = mask.at(MaskPlace::Stored).text(&prompt).into_owned();
+
     let resumed = matches!(kind, OpenKind::Resume { .. });
     // What to say about the copy, and whether it replaces one that is gone.
     // One for a new session is made before this.
@@ -901,6 +950,9 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         store: rt.store.clone(),
         telemetry: rt.cfg.telemetry.clone(),
         secrets: rt.cfg.secrets.clone(),
+        mask,
+        found: Default::default(),
+        guard_usage: Default::default(),
         env,
         live: Mutex::new(Live {
             policy: pol,

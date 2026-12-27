@@ -81,13 +81,15 @@ do not hold prompts, answers, tool input or output, file names, folders, error m
 
 The **audit log** is sent only if asked for. Each record is an event of the session's log: `stewpot.session.started` and `closed`,
 `policy.decided`, `approval.requested` and `resolved`, `mode.changed`, `config.loaded` and `changed`, `credential.used`,
-`network.refused` and `context.untrusted`. It has the tool, the rule and what decided, the mode, the client that asked, and
-`stewpot.event.seq`, its number in the log, where the rest is. Refusals, a session without a sandbox and dangerous mode have the
+`network.refused`, `context.untrusted`, `sensitive.found`, and `guardrail.checked` when a guardrail found something. It has the
+tool, the rule or guardrail and what it decided, the mode, the client that asked, and `stewpot.event.seq`, its number in the log,
+where the rest is. Refusals, a session without a sandbox and dangerous mode have the
 severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content.
 
 **`--include-content`** adds the reasons and hosts to the audit log, your message and the final answer to `invoke_agent`, and the input and output to `execute_tool`,
 each up to 16 KiB. Stored model keys, the collector's headers, and the values of variables whose names contain `KEY`, `TOKEN`,
-`SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first. Any other secret, or one in another encoding, is sent as it is.
+`SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first, and so is what [masking](masking.md) recognises. A secret it does not
+recognise is sent as it is.
 
 ## The trace goes along
 

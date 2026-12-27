@@ -27,6 +27,7 @@ use stewpot_core::admin::{Admin, Place};
 use stewpot_core::config::{Encoding, Signal, TelemetryToml};
 use stewpot_core::user_config::Telemetry;
 use stewpot_net::{cause, guarded};
+use stewpot_protocol::guardrails::GuardOutcome;
 use stewpot_protocol::{ApprovalDecision, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -619,6 +620,19 @@ impl Otlp {
                 (true, json!({"stewpot.network.rule": rule.split(' ').next()}))
             }
             EventKind::ContextUntrusted { after_untrusted, .. } => (false, json!({"stewpot.after_untrusted": after_untrusted})),
+            // One that found nothing is no decision about anything.
+            EventKind::GuardrailChecked { at, tool, results, .. } if results.iter().any(|r| r.outcome != GuardOutcome::Passed) => {
+                let hit: Vec<_> = results.iter().filter(|r| r.outcome != GuardOutcome::Passed).collect();
+                why = Some(json!(hit.iter().filter_map(|r| r.why.as_ref().map(|w| format!("{}: {w}", r.name))).collect::<Vec<_>>()));
+                (hit.iter().any(|r| matches!(r.outcome, GuardOutcome::Refused | GuardOutcome::Failed)), json!({
+                    "stewpot.guardrail.at": at, "gen_ai.tool.name": tool, "stewpot.guardrail.name": hit.iter().map(|r| &r.name).collect::<Vec<_>>(),
+                    "stewpot.guardrail.outcome": hit.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+                }))
+            }
+            EventKind::SensitiveFound { found } => (false, json!({
+                "stewpot.sensitive.form": found.iter().map(|f| &f.form).collect::<Vec<_>>(), "stewpot.sensitive.action": found.iter().map(|f| f.action).collect::<Vec<_>>(),
+                "stewpot.sensitive.count": found.iter().map(|f| f.count).sum::<u32>(),
+            })),
             _ => return,
         };
         if st.audit.len() >= KEPT {
@@ -892,6 +906,7 @@ impl TelemetrySink for Otlp {
             CallPurpose::Turn => "turn",
             CallPurpose::Compaction => "compaction",
             CallPurpose::Review => "review",
+            CallPurpose::Guardrail => "guardrail",
         };
         let first = c.first_chunk.map(|d| d.as_secs_f64());
         let a = known(json!({
@@ -1124,6 +1139,9 @@ mod tests {
                 json!({"type": "network.refused", "host": "SECRET-HOST", "rule": "network.block SECRET-HOST"}),
                 json!({"type": "config.loaded", "source": "SECRET-PLACE", "items": ["SECRET-ITEM"], "skipped": []}),
                 json!({"type": "config.changed", "what": "SECRET-WHAT", "origin": "client"}),
+                json!({"type": "guardrail.checked", "at": "call", "tool": "core.shell", "results": [
+                    {"name": "calm", "from": "user", "outcome": "passed"}, {"name": "strict", "from": "administrator", "outcome": "refused", "why": "SECRET-GUARD"}]}),
+                json!({"type": "sensitive.found", "found": [{"form": "card", "kind": "personal", "action": "hide", "count": 2}]}),
             ].into_iter().enumerate() {
                 let mut e = event("s", "t9", None, 950 + n as u32, kind);
                 (e.seq, e.client_id) = (40 + n as u64, Some("web".into()));
@@ -1155,6 +1173,10 @@ mod tests {
             assert_eq!((&mode["severityText"], attr(mode, "stewpot.mode.to"), attr(mode, "stewpot.client.id"), attr(mode, "stewpot.event.seq")),
                 (&json!("WARN"), &json!({"stringValue": "dangerous"}), &json!({"stringValue": "web"}), &json!({"intValue": "40"})));
             assert_eq!(attr(named("stewpot.network.refused"), "stewpot.network.rule"), &json!({"stringValue": "network.block"}));
+            let guard = named("stewpot.guardrail.checked");
+            let list = |v: &str| json!({"arrayValue": {"values": [{"stringValue": v}]}});
+            assert_eq!((&guard["severityText"], attr(guard, "stewpot.guardrail.name"), attr(guard, "stewpot.guardrail.outcome")), (&json!("WARN"), &list("strict"), &list("refused")));
+            assert_eq!(attr(named("stewpot.sensitive.found"), "stewpot.sensitive.count"), &json!({"intValue": "2"}));
             let text = Value::Array(all.clone()).to_string();
             assert_eq!(text.contains("SECRET-"), content, "{text}");
             assert_eq!(text.contains("SECRET-HOST") && text.contains("SECRET-REASON") && text.contains("SECRET-ITEM"), content);
