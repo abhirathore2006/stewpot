@@ -40,7 +40,7 @@ Not in it, and named in the `copy.created` event:
 
 | Left out | Why |
 | --- | --- |
-| `node_modules`, `.venv`, `__pycache__` and the like, and folders with a `CACHEDIR.TAG`, such as Cargo's `target` | Tools can make them again, and the agent is told so. It costs time: dependencies have to be installed and built again |
+| `node_modules`, `.venv`, `__pycache__` and the like, and folders with a `CACHEDIR.TAG`, such as Cargo's `target` | Tools can make them again. Name a [setup command](#setup-install-what-a-copy-lacks), and that is done before the agent starts. Without one the agent is told that they are missing |
 | Files that a deny rule closes for reading | A copy must not open them |
 | The Git data of submodules and other repositories inside the project | Their files are there |
 | Sockets, pipes and devices | They have no content |
@@ -59,6 +59,82 @@ only reads old commits from there. If you delete or thoroughly clean up the orig
 working; the files are not affected. No Git program is run to make a copy, and your configuration, hooks, filters and aliases do not come
 along. Only your name and address for commits, and a few settings about line ends and file names, do. With filters such as Git
 LFS, files can therefore show as changed in the copy. Repositories in the `reftable` format get no Git data.
+
+## Setup: install what a copy lacks
+
+Without `node_modules` and the like, builds and the project's [checks](checks.md) fail in a copy for the wrong reason. Name a command
+that prepares each new copy. It is over before the agent starts:
+
+```toml
+[setup.npm]
+run = "npm ci"
+files = ["package-lock.json"]                      # only for projects that have it
+sandbox = { network = ["registry.npmjs.org"] }     # it reaches nothing else
+```
+
+In your own `config.toml` this holds for all your projects; `files` says which. `stewpot checks` suggests one that fits the lock files of
+the folder, and runs and writes nothing. Other tools that make copies or worktrees call this a setup script; the name is the same here.
+
+| Setting | |
+| --- | --- |
+| `run` | The command, for a shell. 0 means that it worked |
+| `files` | Runs only if the project has one of these. Paths start in the project; `*` stands for anything, also over folders |
+| `timeout` | Seconds, 600 by default and at most 3600. The time also counts against the time limit of the turn |
+| `env` | Variables. `STEWPOT_ROOT_PATH` always has the folder of the project itself, which the command can read and not change |
+| `sandbox` | Hosts it may reach, and folders it may read or write besides the copy: `{ network = [], read = [], write = [] }`. Only in your file or the administrator's |
+| `after_untrusted` | `true` keeps its network also after text from outside, see below. Only in your file or the administrator's |
+| `enabled` | `false` turns off one of this name |
+
+Several run one after the other, by name. If one fails, the others run all the same.
+
+**Network.** It is closed, as for every command. A package manager needs its registry, so name that, and no more. For a private one that needs a
+sign-in, also open the file with the sign-in: `read = ["~/.npmrc"]`. The scripts of the packages it installs run with the same
+permissions and could send that file to the hosts you named. What a package manager loads is kept beside the copy
+and deleted with it, because it cannot write to the cache in your home. So every copy loads its packages again and keeps them on disk.
+
+**What you see.** `Setup of the copy: npm succeeded (12 s)` in the terminal, the web app and `stewpot run`; for SDKs the events `setup.started` and `setup.finished`
+with name, command, outcome, time, end code and output of each. If one fails, you see the end of its output.
+
+**If it fails, the agent starts all the same.** Many tasks need nothing installed, and an agent can often go on. It gets the end of the output as data and is told to say what
+it could not check. Whoever started a subagent hears it with the answer. A setup that failed or took too long is not tried again in that copy. One that was
+interrupted, by you or by a crash, runs again before the next turn.
+
+**What it changes is not the agent's work.** Installed files, a changed lock file or new files that Git does not ignore are not in
+`stewpot copies diff`, do not come back with `apply`, and call for no checks. If the agent then edits such a file, it is a change like any other,
+and the whole file comes back, with what the setup did to it. What was changed in the copy by hand or by a hook before the setup is kept apart from it. What you change by hand while it runs is not.
+
+**What holds it**
+
+- One in a project's `.stewpot/config.toml` counts once you [trust](hooks-and-plugins.md) the folder, as its hooks and checks do. It cannot replace yours, and `sandbox` and
+  `after_untrusted` do not count there. You can give it what it needs in your own file. This goes by the name, so it also holds when a `git pull` changes the command:
+
+  ```toml
+  [[sandbox.allow]]
+  from = "/home/ann/project"
+  setup = "npm"
+  network = ["registry.npmjs.org"]
+  ```
+- It runs in the sandbox, with your deny rules, the network rules and the limits, and what it prints is [masked](masking.md).
+- After [text from outside](outside-text.md) it gets no network, and without a sandbox it does not run. This is so when the session has read such text, and when a
+  file that decides what is installed, such as `package.json` or a lock file, was written by a session that had. The line then says why. Most sessions
+  have read nothing before their first turn, but a subagent counts as having read what its parent had. With `after_untrusted = true` under its name you say beforehand that it may; at the level `ask` that does not count either.
+- An administrator can lock one with `locked = ["setup.npm"]`, or all with `"setup"`. Those run in every new copy.
+- `setup = false` under `[flags]` turns it off, also for one session.
+
+**When it runs:** once in each copy, before the first turn of whoever starts first in it. Others that share the copy wait.
+
+| | |
+| --- | --- |
+| Sessions with an own copy, forks with one, subagents, tasks of `fan_out`, [external agents](external-agents.md) | Yes, also in plan mode: it is your command, and changes only the copy |
+| Steps of a `pipeline`, forks and subagents that share a copy | Once for all of them |
+| A session that is opened again | Not again. If its copy was gone and it gets a new one, yes |
+| Copies from before you named a command | Only if no agent has started in them yet |
+| Sessions in the project folder itself | No |
+| Schedules, sessions started over ACP, A2A or AG-UI, clients that name no configuration | Only what the administrator locked, as with [checks](checks.md#where-they-run) |
+| [Replays](replay.md), [`stewpot eval`](evaluation.md) | None. A replay repeats what an agent did, without network, and `eval` makes its own folders |
+
+Servers of the project ([MCP](mcp.md)) and hooks at the start of a session begin before the setup, so they cannot count on what it installs. There is no suggestion for
+Cargo and Go, which keep packages in your home folder. The command can read them there.
 
 ## Bringing work back
 

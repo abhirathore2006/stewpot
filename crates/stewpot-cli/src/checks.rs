@@ -1,12 +1,13 @@
-//! `stewpot checks`: which checks of the project run before an agent is done, and running them now.
+//! `stewpot checks`: which checks of the project run before an agent is done, and running them now. Also
+//! which commands prepare a new copy of it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use stewpot_core::checks::{list, suggest, When};
-use stewpot_core::config::{Loader, Trust};
+use stewpot_core::config::{LoadedConfig, Loader, Trust};
 use stewpot_core::tool::PlanEnv;
 use stewpot_core::EngineConfig;
 use stewpot_protocol::ConfigSource;
@@ -70,7 +71,7 @@ pub async fn main(common: &Common, cmd: Option<ChecksCmd>, workspace: Option<Pat
     }
 }
 
-fn show(common: &Common, ws: &std::path::Path) -> Result<ExitCode> {
+fn show(common: &Common, ws: &Path) -> Result<ExitCode> {
     let mut cfg = EngineConfig::from_home();
     if let Some(d) = &common.data_dir {
         cfg.data_dir = std::path::absolute(d)?;
@@ -81,7 +82,44 @@ fn show(common: &Common, ws: &std::path::Path) -> Result<ExitCode> {
     if let Some(why) = loaded.broken.as_ref().or(loaded.unsafe_config.as_ref()) {
         anyhow::bail!("{why}");
     }
-    let (all, rounds, left_out) = list(&loaded);
+    checks(&cfg, &loaded, ws);
+    setups(&cfg, &loaded, ws);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn origin(o: &str) -> String {
+    format!("from the {} configuration", if o == "system" { "administrator's" } else { o })
+}
+
+fn where_to(cfg: &EngineConfig, ws: &Path) {
+    let mine = stewpot_core::user_config::path(&cfg.data_dir);
+    println!("Put them in {} for all your projects, or in .stewpot/config.toml here for this one.", clean(&mine.display().to_string()));
+    if !Trust::new(&cfg.data_dir).is_trusted(ws) {
+        println!("The file here only counts once you trust this folder: stewpot trust");
+    }
+}
+
+/// The commands that prepare a new copy, or those that would fit (CPS-8).
+fn setups(cfg: &EngineConfig, loaded: &LoadedConfig, ws: &Path) {
+    let all = stewpot_core::setup::list(loaded, &|f| ws.join(f).exists());
+    if !all.is_empty() {
+        println!("\nBefore an agent starts in a new copy of this folder:");
+        for (n, off) in &all {
+            println!("{}", clean(&format!("{:<14} {}", n.name, n.def.run)));
+            let mut facts = vec![origin(&n.origin)];
+            facts.extend(off.clone());
+            println!("{:<14} {}", "", clean(&facts.join("; ")));
+        }
+        return;
+    }
+    let Some(s) = stewpot_core::setup::suggest(ws) else { return };
+    println!("\nA copy of this folder for an agent lacks what is installed here. This would install it there first. Nothing was run or changed:\n\n{}", clean(&s));
+    println!("The hosts under sandbox are the only ones it reaches. They count in your own file, not in a project's.");
+    where_to(cfg, ws);
+}
+
+fn checks(cfg: &EngineConfig, loaded: &LoadedConfig, ws: &Path) {
+    let (all, rounds, left_out) = list(loaded);
     for l in &all {
         let c = &l.check;
         println!("{}", clean(&format!("{:<14} {}", c.name, c.def.run)));
@@ -95,7 +133,7 @@ fn show(common: &Common, ws: &std::path::Path) -> Result<ExitCode> {
         if c.def.before {
             facts.push("also before the first change".into());
         }
-        facts.push(format!("from the {} configuration", if c.origin == "system" { "administrator's" } else { &c.origin }));
+        facts.push(origin(&c.origin));
         facts.extend(l.off.clone());
         println!("{:<14} {}", "", clean(&facts.join("; ")));
     }
@@ -105,18 +143,13 @@ fn show(common: &Common, ws: &std::path::Path) -> Result<ExitCode> {
     if !all.is_empty() {
         println!("\nThey run when an agent wants to end a turn in which it changed such files. It goes on up to {rounds} times without progress.");
         println!("Run them now: stewpot checks run. Without one for a session: stewpot run --skip-check NAME");
-        return Ok(ExitCode::SUCCESS);
+        return;
     }
     println!("No checks are set up for {}.", clean(&ws.display().to_string()));
     let Some(s) = suggest(ws) else {
         println!("\nName the command of one in config.toml, such as:\n\n[checks.tests]\nrun = \"make test\"");
-        return Ok(ExitCode::SUCCESS);
+        return;
     };
     println!("\nWhat is in this folder suggests these. Nothing was run or changed. Keep those you want:\n\n{}", clean(&s));
-    let mine = stewpot_core::user_config::path(&cfg.data_dir);
-    println!("Put them in {} for all your projects, or in .stewpot/config.toml here for this one.", clean(&mine.display().to_string()));
-    if !Trust::new(&cfg.data_dir).is_trusted(ws) {
-        println!("The file here only counts once you trust this folder: stewpot trust");
-    }
-    Ok(ExitCode::SUCCESS)
+    where_to(cfg, ws);
 }

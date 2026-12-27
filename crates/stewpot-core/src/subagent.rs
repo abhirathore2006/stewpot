@@ -234,6 +234,10 @@ async fn run_child(rt: &Arc<Runtime>, parent: &Arc<Session>, child: &Child, task
         Some(l) => format!("{summary}\n\n[Stewpot: {l}]"),
         None => summary,
     };
+    let summary = match crate::setup::line(events.iter()) {
+        Some(l) => format!("{summary}\n\n[Stewpot: {l}]"),
+        None => summary,
+    };
     // Its answer is about to enter the parent's context.
     parent.heard(c);
     // The child's spending counts toward the parent's budget.

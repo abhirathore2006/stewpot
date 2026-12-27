@@ -321,6 +321,7 @@ pub(crate) fn contain(cfg: &mut LoadedConfig) {
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "guardrail".into(), name, origin: "replay".into(), note });
     }
     cfg.checks.clear();
+    cfg.setup.clear();
     cfg.mcp_servers.clear();
     cfg.command_tools.clear();
     cfg.sandbox_allow.clear();

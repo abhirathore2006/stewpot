@@ -638,6 +638,19 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         going_on: bool,
     },
+    /// The commands that prepare the session's new copy start to run (CPS-4).
+    #[serde(rename = "setup.started")]
+    SetupStarted {
+        /// Their names.
+        names: Vec<String>,
+    },
+    /// The commands that prepare the session's new copy ended. The agent starts after this, also
+    /// when one failed (CPS-4).
+    #[serde(rename = "setup.finished")]
+    SetupFinished {
+        /// How each ended.
+        results: Vec<crate::setup::SetupResult>,
+    },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]
     CopyCreated {
@@ -798,6 +811,8 @@ impl EventKind {
             EventKind::GuardrailChecked { .. } => "guardrail.checked",
             EventKind::ChecksStarted { .. } => "checks.started",
             EventKind::ChecksFinished { .. } => "checks.finished",
+            EventKind::SetupStarted { .. } => "setup.started",
+            EventKind::SetupFinished { .. } => "setup.finished",
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
@@ -875,6 +890,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "guardrail.checked",
     "checks.started",
     "checks.finished",
+    "setup.started",
+    "setup.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",

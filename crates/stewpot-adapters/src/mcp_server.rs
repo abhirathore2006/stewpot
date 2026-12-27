@@ -930,6 +930,7 @@ fn entry(e: &Event) -> Option<Value> {
         EventKind::Error { message, .. } => ("error", message.clone()),
         EventKind::TurnFinished { reason, .. } => ("ended", reason.clone()),
         EventKind::ChecksFinished { .. } => ("checks", stewpot_protocol::checks_shown(&e.kind)?.0),
+        EventKind::SetupFinished { .. } => ("setup", stewpot_protocol::setup_shown(&e.kind)?.0),
         _ => return None,
     };
     (!text.trim().is_empty()).then(|| json!({"entry": e.seq, "at": e.ts, "what": what, "text": cut(&text, MAX_ENTRY)}))

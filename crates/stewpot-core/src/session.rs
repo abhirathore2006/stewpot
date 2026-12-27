@@ -331,6 +331,8 @@ pub struct Session {
     /// The checks that say what failed before the first change have had their moment. Who comes
     /// while they run waits for them.
     pub(crate) looked_before: tokio::sync::OnceCell<()>,
+    /// The setup of the copy it works in is over, or there is none.
+    pub(crate) set_up: std::sync::atomic::AtomicBool,
     /// Keeps the copy it works in from being removed, until the session is closed.
     pub(crate) copy: Mutex<Option<std::fs::File>>,
     /// The record it answers from, when it is a replay.
@@ -986,6 +988,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
 
     prompt.push_str(&crate::credentials::notice(rt, &meta.params.credentials));
     prompt.push_str(&meta.copy.as_ref().map(crate::copies::notice).unwrap_or_default());
+    prompt.push_str(&meta.copy.as_ref().and_then(|_| crate::setup::notice(&cfg, &flags)).unwrap_or_default());
 
     if let (Some(r), Some(of)) = (&replay, &meta.replay) {
         prompt = r.system_prompt(of, prompt, meta.params.system_prompt.as_deref(), meta.copy.as_ref());
@@ -1047,6 +1050,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         around_tasks: Default::default(),
         recording: Default::default(),
         looked_before: Default::default(),
+        set_up: Default::default(),
         replay,
         copy: Mutex::new(entered.map(|e| e.held)),
         meta: Mutex::new(meta.clone()),

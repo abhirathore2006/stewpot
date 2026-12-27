@@ -23,6 +23,7 @@ pub mod masking;
 pub mod methods;
 pub mod schema;
 pub mod scope;
+pub mod setup;
 pub mod tools;
 pub mod types;
 
@@ -36,6 +37,7 @@ pub use guardrails::*;
 pub use masking::*;
 pub use methods::*;
 pub use scope::*;
+pub use setup::*;
 pub use tools::*;
 pub use types::*;
 

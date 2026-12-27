@@ -3201,6 +3201,48 @@
           "type": "object"
         },
         {
+          "description": "The commands that prepare the session's new copy start to run (CPS-4).",
+          "properties": {
+            "names": {
+              "description": "Their names.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "setup.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The commands that prepare the session's new copy ended. The agent starts after this, also\nwhen one failed (CPS-4).",
+          "properties": {
+            "results": {
+              "description": "How each ended.",
+              "items": {
+                "$ref": "#/$defs/SetupResult"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "setup.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "results"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The session works in an own copy of its workspace (SUB-5).",
           "properties": {
             "copy_id": {
@@ -7896,6 +7938,90 @@
       ],
       "type": "object"
     },
+    "SetupOutcome": {
+      "description": "How a setup command ended.",
+      "oneOf": [
+        {
+          "const": "succeeded",
+          "description": "It ended with 0.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It ended with another code, or was ended for going over a limit of memory or size.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "It took too long and was ended.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "It was not run, because a rule closes what it does.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "The turn was interrupted. It runs again before the next one.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "It could not run.",
+          "type": "string"
+        }
+      ]
+    },
+    "SetupResult": {
+      "description": "One setup command that ran.",
+      "properties": {
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "How long it ran, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "description": "The exit code, if the command ended by itself.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name in the configuration.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it was refused or could not run, or what was different about this run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/SetupOutcome",
+          "description": "How it ended."
+        },
+        "output": {
+          "description": "The end of what it printed. Empty when it succeeded.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command",
+        "outcome",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
     "StopReason": {
       "description": "Why the model stopped.",
       "oneOf": [
@@ -8724,6 +8850,8 @@
     "guardrail.checked",
     "checks.started",
     "checks.finished",
+    "setup.started",
+    "setup.finished",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -8862,6 +8990,14 @@
       "default": true,
       "description": "Run the project's own checks before the agent is done",
       "name": "checks",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
+      "description": "Prepare new copies of a project with the commands the configuration names",
+      "name": "setup",
       "owner": "core",
       "remove_by": "1.0",
       "stage": "beta"

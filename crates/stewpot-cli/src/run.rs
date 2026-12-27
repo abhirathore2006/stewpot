@@ -19,6 +19,12 @@ use crate::tui::form::{host_of, in_words, option_name, Reply, NO_SECRETS};
 use crate::tui::{self, clean, fit, reveal};
 use crate::Common;
 
+/// The last lines of what a command printed.
+pub fn ending(output: &str) -> Vec<String> {
+    let lines: Vec<&str> = output.lines().collect();
+    lines[lines.len().saturating_sub(10)..].iter().map(|l| fit(&clean(l), 200)).collect()
+}
+
 /// Parse a mode name.
 pub fn parse_mode(s: &str) -> Result<Mode, String> {
     serde_json::from_value(json!(s)).map_err(|_| format!("unknown mode {s}: use plan, manual, auto or dangerous"))
@@ -727,6 +733,16 @@ impl Client {
                 if let Some((told, bad)) = stewpot_protocol::checks_shown(k) {
                     let told = format!("  {}", clean(&told));
                     line(if bad { t.ember(&told) } else { t.dim(&told) });
+                }
+            }
+            EventKind::SetupStarted { names } => line(t.dim(&format!("  Setup of the copy: {}", clean(&names.join(", "))))),
+            k @ EventKind::SetupFinished { results } => {
+                if let Some((told, bad)) = stewpot_protocol::setup_shown(k) {
+                    let told = format!("  {}", clean(&told));
+                    line(if bad { t.ember(&told) } else { t.dim(&told) });
+                }
+                for l in results.iter().flat_map(|r| ending(&r.output)) {
+                    line(t.dim(&format!("    {l}")));
                 }
             }
             EventKind::SensitiveFound { found } => line(t.dim(&format!("  Sensitive: {}", crate::masking::told(found)))),

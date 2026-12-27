@@ -79,6 +79,8 @@ pub mod custom {
     pub const FILE_CHANGED: &str = "stewpot.file_changed";
     /// The project's checks ended; value has the fields of `checks.finished` and a `text`.
     pub const CHECKS_FINISHED: &str = "stewpot.checks_finished";
+    /// The commands that prepare a copy ended; value has the fields of `setup.finished` and a `text`.
+    pub const SETUP_FINISHED: &str = "stewpot.setup_finished";
     /// Model reasoning text.
     pub const THINKING: &str = "stewpot.thinking";
     /// A non-fatal error.
@@ -292,6 +294,11 @@ impl AgUiMapper {
                 let mut value = serde_json::to_value(&ev.kind).unwrap_or_default();
                 value["text"] = json!(stewpot_protocol::checks_shown(&ev.kind).map(|s| s.0));
                 out.push(Self::custom(custom::CHECKS_FINISHED, value));
+            }
+            EventKind::SetupFinished { .. } => {
+                let mut value = serde_json::to_value(&ev.kind).unwrap_or_default();
+                value["text"] = json!(stewpot_protocol::setup_shown(&ev.kind).map(|s| s.0));
+                out.push(Self::custom(custom::SETUP_FINISHED, value));
             }
             EventKind::Error { code, message, retryable } => {
                 self.last_error = Some(message.clone());
@@ -554,6 +561,14 @@ mod tests {
 
     fn types(v: &[Value]) -> Vec<&str> {
         v.iter().map(|e| e["type"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_setup_is_an_event() {
+        use stewpot_protocol::{SetupOutcome, SetupResult};
+        let out = AgUiMapper::new("th", "r1", "s").map(&ev(EventKind::SetupFinished { results: vec![SetupResult { name: "npm".into(), command: "npm ci".into(), outcome: SetupOutcome::Failed, duration_ms: 1000, exit_code: Some(1), output: "no such package".into(), note: None }] }));
+        let got = out.iter().find(|e| e["name"] == "stewpot.setup_finished").unwrap();
+        assert!(got["value"]["text"].as_str().unwrap().contains("npm failed (1 s)") && got["value"]["results"][0]["output"] == "no such package", "{got}");
     }
 
     #[test]

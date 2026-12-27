@@ -29,6 +29,7 @@ code and its tests on 27 December 2026.
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
+| [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
@@ -43,7 +44,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 415** | **279** | **15** | **88** | **33** |
+| **All 423** | **287** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -525,6 +526,21 @@ What each asks for: [requirements.md](requirements.md#project-checks). How it wo
 | CHK-7 | Built | `checks::a_failure_goes_back_to_the_agent` `checks::rounds_without_progress_end` `checks::what_failed_before_is_not_blamed_on_the_agent` (known only with `before = true`) |
 | CHK-8 | Built | `checks::changed_definitions_are_named` `checks-words::files_that_decide_are_found`. Changed tests, and scripts that scripts start, are not named |
 
+## Setup of copies
+
+What each asks for: [requirements.md](requirements.md#setup-of-copies). How it works: [copies.md](copies.md#setup-install-what-a-copy-lacks).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| CPS-1 | Built | `setup-words::mistakes_are_told` `setup-words::a_command_goes_by_files_from_the_top` `setup::only_what_fits_runs` `setup::it_gets_its_variables`. Only tried with made-up commands, not with a package manager and its registry |
+| CPS-2 | Built | `setup::a_project_needs_trust` `setup-words::a_project_gives_itself_nothing` `admin::a_locked_setup_cannot_be_replaced_or_turned_off` |
+| CPS-3 | Built | `cli::a_setup_cannot_leave_the_sandbox` `setup::deny_rules_hold` `setup::no_network_after_outside_text` `setup::what_it_prints_is_masked` `setup::a_failure_is_told_and_nothing_stops`. On Windows there is no sandbox |
+| CPS-4 | Built | `setup::a_copy_is_ready_before_the_agent_starts` `setup::a_failure_is_told_and_nothing_stops` `cli::a_run_says_how_the_setup_of_its_copy_ended` `tui-words::a_setup_shows_while_it_runs_and_how_it_ended` `ag-ui-words::a_setup_is_an_event` `acp-words::how_a_setup_ended_comes_as_text`. The line in the web app has no test |
+| CPS-5 | Built | `setup::agents_that_share_a_copy_run_it_once` `setup::an_interrupted_one_runs_again` `setup::after_a_crash_it_runs_again` |
+| CPS-6 | Built | `setup::a_copy_is_ready_before_the_agent_starts` `setup::work_from_before_it_is_kept` `setup::after_a_crash_it_runs_again` |
+| CPS-7 | Built | `setup::copies_of_subagents_are_prepared` `setup::forks_and_replays` `external-agents::its_copy_is_prepared_first` |
+| CPS-8 | Built | `cli::setups_are_listed_and_suggested` `setup-words::suggestions_come_from_lock_files` |
+
 ## Network control
 
 What each asks for: [requirements.md](requirements.md#network-control).
@@ -737,6 +753,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- |
 | checks | [crates/stewpot-core/tests/checks.rs](../crates/stewpot-core/tests/checks.rs) |
 | checks-words | [crates/stewpot-core/src/checks.rs](../crates/stewpot-core/src/checks.rs) |
+| setup | [crates/stewpot-core/tests/setup.rs](../crates/stewpot-core/tests/setup.rs) |
+| setup-words | [crates/stewpot-core/src/setup.rs](../crates/stewpot-core/src/setup.rs) |
 | settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
 | settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
@@ -821,10 +839,12 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | protobuf | [crates/stewpot-server/src/protobuf.rs](../crates/stewpot-server/src/protobuf.rs) |
 | a2a | [crates/stewpot-adapters/tests/a2a.rs](../crates/stewpot-adapters/tests/a2a.rs) |
 | a2a-client | [crates/stewpot-adapters/tests/a2a_client.rs](../crates/stewpot-adapters/tests/a2a_client.rs) |
+| acp-words | [crates/stewpot-adapters/src/acp.rs](../crates/stewpot-adapters/src/acp.rs) |
 | acp | [crates/stewpot-adapters/tests/acp.rs](../crates/stewpot-adapters/tests/acp.rs) |
 | external-agents | [crates/stewpot-adapters/tests/external_agents.rs](../crates/stewpot-adapters/tests/external_agents.rs) |
 | external-limits | [crates/stewpot-adapters/tests/external_limits.rs](../crates/stewpot-adapters/tests/external_limits.rs) |
 | mcp-server | [crates/stewpot-adapters/tests/mcp_server.rs](../crates/stewpot-adapters/tests/mcp_server.rs) |
+| ag-ui-words | [crates/stewpot-adapters/src/ag_ui.rs](../crates/stewpot-adapters/src/ag_ui.rs) |
 | ag-ui | [crates/stewpot-adapters/tests/ag_ui.rs](../crates/stewpot-adapters/tests/ag_ui.rs) |
 | cli | [crates/stewpot-cli/tests/cli.rs](../crates/stewpot-cli/tests/cli.rs) |
 | admin | [crates/stewpot-cli/tests/admin.rs](../crates/stewpot-cli/tests/admin.rs) |
@@ -834,6 +854,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | service | [crates/stewpot-cli/tests/service.rs](../crates/stewpot-cli/tests/service.rs) |
 | real-service | [scripts/service-test.sh](../scripts/service-test.sh) |
 | remote | [crates/stewpot-cli/tests/remote.rs](../crates/stewpot-cli/tests/remote.rs) |
+| tui-words | [crates/stewpot-cli/src/tui/tests.rs](../crates/stewpot-cli/src/tui/tests.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |
 | real-storage | [crates/stewpot-storage/tests/real.rs](../crates/stewpot-storage/tests/real.rs) |
 | rust-framing | [crates/stewpot/tests/framing.rs](../crates/stewpot/tests/framing.rs) |

@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Matcher, PathPattern};
 use stewpot_protocol::{
     CapabilityDecl, ConfigSource, CopyApplyParams, CopyApplyResult, CopyChange, CopyDiffResult, CopyInfo, CopyRef, Effect, EventKind,
-    FileChange, LeftOut, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, ToolKind, ToolSpec,
+    FileChange, LeftOut, OutsideSource, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, SetupResult, ToolKind, ToolSpec,
 };
 
 use crate::engine::ClientCtx;
@@ -90,6 +90,23 @@ struct Known {
     /// back, and this can be brought once more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<State>,
+    /// What the source had when the setup of the copy changed this. That change is not the agent's, and
+    /// makes no conflict either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<State>,
+}
+
+/// Whether the commands that prepare a copy ran in it (CPS-5).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Setup {
+    /// They run before the first turn in it.
+    Due,
+    /// They run, or were cut short with Stewpot itself. What differs is theirs, but for `others`.
+    Running { others: BTreeSet<String> },
+    /// Nothing is left to run. Also said of copies that are older than this.
+    #[default]
+    Over,
 }
 
 type Files = BTreeMap<String, Known>;
@@ -118,6 +135,14 @@ struct Record {
     /// Commits its repository had at the start.
     #[serde(default)]
     commits: BTreeSet<String>,
+    #[serde(default)]
+    setup: Setup,
+    /// What of the setup did not work, for every agent that comes to work here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    broken: Vec<SetupResult>,
+    /// Where text in their output may come from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outside: Vec<OutsideSource>,
 }
 
 impl Record {
@@ -308,6 +333,43 @@ fn list(root: &Root, closed: &dyn Fn(&str) -> bool) -> io::Result<Listing> {
         }
     }
     Ok(out)
+}
+
+/// How the files of a copy are now. Only those are read that do not look as they did in `base`.
+fn look(mine: &Root, base: &Files, closed: &dyn Fn(&str) -> bool) -> io::Result<(Files, Skipped)> {
+    let all = list(mine, closed)?;
+    let (mut now, mut skipped) = (Files::new(), all.skipped);
+    for (p, m) in all.files {
+        let before = base.get(&p).filter(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
+        let state = match before {
+            Some(k) => k.state.clone(),
+            None => match known(mine, &p, &m) {
+                Ok(s) => s,
+                Err(e) => {
+                    skipped.insert(p, e.to_string());
+                    continue;
+                }
+            },
+        };
+        now.insert(p, Known { state, sig: m.sig, before: None, source: None });
+    }
+    Ok((now, skipped))
+}
+
+fn had_files(base: &Files, d: &str) -> bool {
+    base.range(format!("{d}/")..).take_while(|(p, _)| p.starts_with(&format!("{d}/"))).any(|(_, k)| k.state != State::Absent)
+}
+
+/// Whether a path is in a part that was looked into.
+fn covered(p: &str, skipped: &Skipped) -> bool {
+    let mut up = Some(p);
+    while let Some(d) = up {
+        if skipped.contains_key(d) {
+            return false;
+        }
+        up = d.rsplit_once('/').map(|(d, _)| d);
+    }
+    true
 }
 
 /// What is at a path. A folder has no content of its own here, as in Git.
@@ -538,6 +600,7 @@ impl Copies {
                 let _ = self.clear(&new);
                 let _ = std::fs::remove_file(self.file(&id, "json"));
                 let _ = std::fs::remove_file(self.file(&id, "files"));
+                let _ = std::fs::remove_file(self.file(&id, "setup"));
                 let _ = std::fs::remove_file(self.file(&id, "lock"));
                 return Err(e);
             }
@@ -610,54 +673,29 @@ impl Copies {
         if kept.exists() {
             remove_all(&kept)?;
         }
-        for f in ["files", "json", "lock"] {
+        for f in ["files", "json", "setup", "lock"] {
             let _ = std::fs::remove_file(self.file(&r.place.id, f));
         }
         Ok(())
     }
 
     /// Compare a copy with its source and with how it started.
-    fn compare(&self, r: &Record, rules: &[policy::Rule]) -> io::Result<Compared> {
+    fn compared(&self, r: &Record, rules: &[policy::Rule]) -> io::Result<Compared> {
         let (source, path) = (r.source().to_path_buf(), PathBuf::from(&r.place.path));
         let closed = Closed::new(rules);
         let base = self.base(&r.place.id)?;
         let mine = Root::open(&path).map_err(|e| say(format!("its folder is gone: {e}")))?;
         let theirs = Root::open(&source).map_err(|e| say(format!("the folder it is a copy of is gone: {e}")))?;
-        let all = list(&mine, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
         let mut out = Compared { items: vec![], same: vec![], left_out: vec![], hidden: false, commits: false, now: Files::new() };
-        let mut skipped = all.skipped;
-        for (p, m) in all.files {
-            let before = base.get(&p).filter(|k| k.sig == m.sig && matches!(&k.state, State::File { mode, size, .. } if *mode == m.mode && *size == m.size));
-            let state = match before {
-                Some(k) => k.state.clone(),
-                None => match known(&mine, &p, &m) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        skipped.insert(p, e.to_string());
-                        continue;
-                    }
-                },
-            };
-            out.now.insert(p, Known { state, sig: m.sig, before: None });
-        }
-        let had_files = |d: &str| base.range(format!("{d}/")..).take_while(|(p, _)| p.starts_with(&format!("{d}/"))).any(|(_, k)| k.state != State::Absent);
-        out.hidden = skipped.iter().any(|(p, why)| !r.skipped.contains_key(p) && (why != BY_TOOLS || had_files(p)));
-        let covered = |p: &str| {
-            let mut up = Some(p);
-            while let Some(d) = up {
-                if skipped.contains_key(d) {
-                    return false;
-                }
-                up = d.rsplit_once('/').map(|(d, _)| d);
-            }
-            true
-        };
+        let skipped;
+        (out.now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        out.hidden = skipped.iter().any(|(p, why)| !r.skipped.contains_key(p) && (why != BY_TOOLS || had_files(&base, p)));
         let paths: BTreeSet<&String> = base.keys().chain(out.now.keys()).collect();
         for p in paths {
             let was = base.get(p).map_or(State::Absent, |k| k.state.clone());
             let mine = out.now.get(p).map_or(State::Absent, |k| k.state.clone());
             let undone = base.get(p).and_then(|k| k.before.as_ref()).is_some_and(|b| *b == state(&theirs, p));
-            if was == mine && !undone || !out.now.contains_key(p) && !covered(p) {
+            if was == mine && !undone || !out.now.contains_key(p) && !covered(p, &skipped) {
                 continue;
             }
             let theirs = state(&theirs, p);
@@ -672,7 +710,7 @@ impl Copies {
                 Some((why.clone(), false))
             } else if theirs == State::Dir {
                 Some(("there is a folder in its place".to_string(), false))
-            } else if theirs != was && !undone {
+            } else if theirs != *base.get(p).and_then(|k| k.source.as_ref()).unwrap_or(&was) && !undone {
                 Some(("it was changed in the project too since the copy was made".to_string(), true))
             } else {
                 None
@@ -684,9 +722,78 @@ impl Copies {
         Ok(out)
     }
 
+    /// What differs. While the setup runs, without what it is making. When it was cut short and nobody
+    /// runs it, all of that shows: nothing says then that it is not work.
+    fn compare(&self, r: &Record, rules: &[policy::Rule]) -> io::Result<Compared> {
+        let mut out = self.compared(r, rules)?;
+        if let Setup::Running { others } = &r.setup {
+            if self.hold_setup(&r.place.id)?.is_none() {
+                out.items.retain(|i| others.contains(&i.path));
+                (out.hidden, out.commits) = (false, false);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Hold the setup of a copy, so that only one session runs it. `None`: another one does.
+    fn hold_setup(&self, id: &str) -> io::Result<Option<File>> {
+        let mut o = OpenOptions::new();
+        o.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        wait_for(o.open(self.file(id, "setup"))?, true, Duration::ZERO)
+    }
+
+    /// The setup is about to run. What differs by now is not its work.
+    fn begin_setup(&self, mut r: Record, rules: &[policy::Rule]) -> io::Result<Record> {
+        // Cut short, it goes on from where it began and not from what it left.
+        if r.setup == Setup::Due {
+            r.setup = Setup::Running { others: self.compare(&r, rules)?.items.into_iter().map(|i| i.path).collect() };
+            self.save(&r)?;
+        }
+        Ok(r)
+    }
+
+    /// The setup ended. What it left is how the copy started, so none of it is a change of the agent.
+    fn end_setup(&self, mut r: Record, rules: &[policy::Rule], then: Setup) -> io::Result<()> {
+        let (source, path) = (r.source().to_path_buf(), PathBuf::from(&r.place.path));
+        let closed = Closed::new(rules);
+        let mut base = self.base(&r.place.id)?;
+        let mine = Root::open(&path)?;
+        let (mut now, skipped) = look(&mine, &base, &|p| closed.reading(&shown(&path, p)) || closed.reading(&shown(&source, p)))?;
+        let others = match &r.setup {
+            Setup::Running { others } => others.clone(),
+            _ => BTreeSet::new(),
+        };
+        let paths: BTreeSet<String> = base.keys().chain(now.keys()).filter(|p| !others.contains(*p)).cloned().collect();
+        for p in paths {
+            let was = base.get(&p).map_or(State::Absent, |k| k.state.clone());
+            let is = now.remove(&p);
+            if is.as_ref().map_or(State::Absent, |k| k.state.clone()) == was || is.is_none() && !covered(&p, &skipped) {
+                continue;
+            }
+            let source = base.get(&p).and_then(|k| k.source.clone()).or(Some(was));
+            let is = is.unwrap_or(Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None });
+            base.insert(p, Known { source, ..is });
+        }
+        // A folder of the project that looks like one of a tool now can still get work of the agent.
+        r.skipped.extend(skipped.into_iter().filter(|(p, why)| why != BY_TOOLS || !had_files(&base, p)));
+        r.commits.extend(git::commits(&mine));
+        // As when the copy was made.
+        std::thread::sleep(Duration::from_millis(20));
+        self.save_base(&r.place.id, &base)?;
+        r.setup = then;
+        self.save(&r)
+    }
+
     /// Bring changes back into the source. `may` has the last word about each file.
     fn apply(&self, r: &Record, rules: &[policy::Rule], want: &Wanted, may: &dyn Fn(&Path) -> bool) -> io::Result<Applied> {
-        let now = self.compare(r, rules)?;
+        // Both write down what the copy started with.
+        let _held = match r.setup {
+            Setup::Over => None,
+            _ => Some(self.hold_setup(&r.place.id)?.ok_or_else(|| say("its setup commands still run; bring the work back when they are over"))?),
+        };
+        let now = self.compared(r, rules)?;
         let source = r.source().to_path_buf();
         let (mine, theirs) = (Root::open(Path::new(&r.place.path))?, Root::open(&source)?);
         let mut items = want.pick(now.items, &source)?;
@@ -702,7 +809,7 @@ impl Copies {
             if i.conflict.is_none() {
                 match self.bring(r, &i, &mine, &theirs) {
                     Ok(kept) => {
-                        let gone = Known { state: State::Absent, sig: (0, 0, 0), before: None };
+                        let gone = Known { state: State::Absent, sig: (0, 0, 0), before: None, source: None };
                         let k = now.now.get(&i.path).cloned().unwrap_or(gone);
                         settled.push((i.path.clone(), Some(Known { before: Some(i.theirs.clone()), ..k })));
                         out.replaced = out.replaced.or(kept);
@@ -806,9 +913,9 @@ fn copy_all(from: &Root, to: &Root, files: &[(String, Meta)], disk: &Path) -> io
             Kind::Link => from.link(p).and_then(|t| t.ok_or_else(|| say("the link's target is not text"))).and_then(|t| {
                 to.put_link(p, &t)?;
                 let sig = to.meta(p)?.ok_or_else(|| say("it is gone"))?.sig;
-                Ok(One::Is(Known { state: State::Link { to: t }, sig, before: None }, true))
+                Ok(One::Is(Known { state: State::Link { to: t }, sig, before: None, source: None }, true))
             }),
-            _ => to.copy_from(p, from, p, None).map(|c| One::Is(Known { state: State::File { hash: c.hash, mode: c.meta.mode, size: c.meta.size }, sig: c.meta.sig, before: None }, c.shares)),
+            _ => to.copy_from(p, from, p, None).map(|c| One::Is(Known { state: State::File { hash: c.hash, mode: c.meta.mode, size: c.meta.size }, sig: c.meta.sig, before: None, source: None }, c.shares)),
         };
         match done {
             Err(e) if full(&e) => Err(e),
@@ -905,6 +1012,9 @@ fn record_of(m: &SessionMeta, place: &InCopy) -> Record {
         deny: m.params.deny.clone(),
         skipped: Skipped::new(),
         commits: BTreeSet::new(),
+        setup: Setup::Due,
+        broken: vec![],
+        outside: vec![],
     }
 }
 
@@ -1123,6 +1233,90 @@ fn changes(items: &[Item], roots: Option<(&Root, &Root)>, mask: &crate::masking:
 pub(crate) fn short(mut l: Vec<LeftOut>) -> Vec<LeftOut> {
     l.truncate(MAX_LISTED);
     l
+}
+
+// ------------------------------------------------------------------ setup
+
+/// A copy whose setup this session may run now.
+pub(crate) struct Unprepared {
+    rt: Arc<Runtime>,
+    r: Record,
+    rules: Vec<policy::Rule>,
+    /// Files that are in it, but for what was left out.
+    pub files: Vec<String>,
+    /// A folder beside the copy for what a setup loads. It goes with the copy and not before: Yarn, for
+    /// one, leaves the packages there and only writes down where they are.
+    pub cache: PathBuf,
+    _held: File,
+}
+
+/// What a session finds in its copy.
+pub(crate) enum Ready {
+    /// The setup is over. What of it did not work, and where text in that may come from.
+    Over(Vec<SetupResult>, Vec<OutsideSource>),
+    /// This session has to run it.
+    Now(Box<Unprepared>),
+    /// Another session runs it.
+    Busy,
+}
+
+/// How far the setup of a copy is (CPS-5).
+pub(crate) async fn ready(rt: &Arc<Runtime>, place: &InCopy) -> Result<Ready, String> {
+    let (rt, id) = (rt.clone(), place.id.clone());
+    aside(move || {
+        let c = &rt.copies;
+        let gone = || say("nothing is known about the copy any more");
+        let over = |r: Record| (r.setup == Setup::Over).then_some(Ready::Over(r.broken, r.outside));
+        if let Some(o) = over(c.record(&id)?.ok_or_else(gone)?) {
+            return Ok(o);
+        }
+        let Some(held) = c.hold_setup(&id)? else { return Ok(Ready::Busy) };
+        // Whoever held it may have finished it.
+        let r = c.record(&id)?.ok_or_else(gone)?;
+        if let Some(o) = over(r.clone()) {
+            return Ok(o);
+        }
+        let rules = rules_of(&rt, &r)?;
+        let files = c.base(&id)?.into_keys().collect();
+        let cache = Path::new(&r.place.path).with_file_name(".setup-cache");
+        Ok::<_, io::Error>(Ready::Now(Box::new(Unprepared { rt: rt.clone(), r, rules, files, cache, _held: held })))
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+impl Unprepared {
+    /// Before the first command runs.
+    pub async fn begin(mut self: Box<Self>) -> Result<Box<Self>, String> {
+        aside(move || {
+            self.r = self.rt.copies.begin_setup(self.r.clone(), &self.rules)?;
+            private_dir(&self.cache)?;
+            Ok::<_, io::Error>(self)
+        })
+        .await?
+        .map_err(|e| e.to_string())
+    }
+
+    /// Nothing has to run here.
+    pub async fn nothing(mut self: Box<Self>) -> Result<(), String> {
+        self.r.setup = Setup::Over;
+        aside(move || self.rt.copies.save(&self.r)).await?.map_err(|e| e.to_string())
+    }
+
+    /// The commands ended. With `again`, they were cut short and run before the next turn.
+    pub async fn end(mut self: Box<Self>, broken: Vec<SetupResult>, outside: Vec<OutsideSource>, again: bool) -> Result<(), String> {
+        (self.r.broken, self.r.outside) = if again { Default::default() } else { (broken, outside) };
+        aside(move || {
+            let c = &self.rt.copies;
+            let then = if again { Setup::Due } else { Setup::Over };
+            c.end_setup(self.r.clone(), &self.rules, then.clone()).inspect_err(|_| {
+                // Its files show as changes then, but it does not run over the agent's work.
+                let _ = c.save(&Record { setup: then, ..self.r.clone() });
+            })
+        })
+        .await?
+        .map_err(|e| e.to_string())
+    }
 }
 
 // ------------------------------------------------------------------ for clients

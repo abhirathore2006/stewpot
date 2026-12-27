@@ -296,7 +296,7 @@ fn this_turn(events: &[Event]) -> &[Event] {
 }
 
 /// Files that decide what a check does, wherever they are in the project.
-const DEFINES: &[&str] = &[
+pub(crate) const DEFINES: &[&str] = &[
     "Cargo.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml", "deny.toml", "package.json", "tsconfig*.json", "jsconfig.json",
     ".eslintrc*", "eslint.config.*", ".eslintignore", ".prettierrc*", "prettier.config.*", ".prettierignore", "biome.json*", "jest.config.*", "vitest.config.*", "vite.config.*",
     "playwright.config.*", "babel.config.*", "pyproject.toml", "setup.cfg", "tox.ini", "noxfile.py", "pytest.ini", "conftest.py", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", ".flake8",
@@ -325,37 +325,41 @@ fn definitions(checks: &[Check], changed: &Changed) -> Vec<String> {
 // ------------------------------------------------------------------ running
 
 /// Where checks run, and what holds them.
-struct Place<'a> {
-    rt: &'a Runtime,
-    env: PlanEnv,
-    policy: policy::Policy,
-    profile: SandboxProfile,
-    mask: Arc<Masker>,
+pub(crate) struct Place<'a> {
+    pub rt: &'a Runtime,
+    pub env: PlanEnv,
+    pub policy: policy::Policy,
+    pub profile: SandboxProfile,
+    pub mask: Arc<Masker>,
     /// Why the network is closed although the session has hosts.
-    closed: Option<String>,
+    pub closed: Option<String>,
     /// Why nothing may run here.
-    refused: Option<String>,
+    pub refused: Option<String>,
+    /// Variables besides the usual ones.
+    pub vars: BTreeMap<String, String>,
+    /// Folders that a command may name to write there, besides those of every command.
+    pub opened: Vec<std::path::PathBuf>,
 }
 
 /// What a check left behind besides its result.
-struct Ran {
-    result: CheckResult,
-    action: Option<policy::Action>,
-    reached: Option<Reached>,
-    network: NetworkAccess,
+pub(crate) struct Ran {
+    pub result: CheckResult,
+    pub action: Option<policy::Action>,
+    pub reached: Option<Reached>,
+    pub network: NetworkAccess,
     /// What it printed, as it came. Only to find out which files it shows.
-    raw: String,
+    pub raw: String,
 }
 
 /// How much time there is, asked when a check starts.
-type Left<'a> = dyn Fn() -> Option<Duration> + Sync + 'a;
+pub(crate) type Left<'a> = dyn Fn() -> Option<Duration> + Sync + 'a;
 
-fn shell() -> ToolSpec {
+pub(crate) fn shell() -> ToolSpec {
     ShellTool.spec()
 }
 
 impl Place<'_> {
-    async fn run(&self, c: &Check, left: &Left<'_>, cancel: &CancellationToken) -> Ran {
+    pub(crate) async fn run(&self, c: &Check, left: &Left<'_>, cancel: &CancellationToken) -> Ran {
         let begun = Instant::now();
         let spec = shell();
         let mut profile = self.profile.clone();
@@ -378,8 +382,10 @@ impl Place<'_> {
             }
         };
         let action = to_action("check", &spec.name, &plan, &spec.capabilities);
+        let mut may = policy_capabilities(&spec.capabilities, &self.env);
+        may.fs_write.extend(self.opened.iter().map(|p| policy::PathPattern::Under(crate::paths::to_policy_path(p))));
         // Who wrote the configuration allowed the command, but nobody allows what is denied.
-        if let Decision::Rejected(r) = policy::decide(&self.policy, &policy_capabilities(&spec.capabilities, &self.env), &action, &[]) {
+        if let Decision::Rejected(r) = policy::decide(&self.policy, &may, &action, &[]) {
             ran.result.note = Some(r.reason);
             return ran;
         }
@@ -419,7 +425,9 @@ impl Place<'_> {
             shown: None,
         };
         let (program, args) = if cfg!(windows) { ("cmd", ["/C", &c.def.run]) } else { ("/bin/sh", ["-c", &c.def.run]) };
-        let command = CommandSpec { program: program.into(), args: args.map(String::from).into(), cwd: self.env.workspace.clone(), env: Default::default(), stdin: None };
+        let mut vars = if self.vars.is_empty() { BTreeMap::new() } else { crate::sandbox::allowlisted_env(&[]) };
+        vars.extend(self.vars.clone());
+        let command = CommandSpec { program: program.into(), args: args.map(String::from).into(), cwd: self.env.workspace.clone(), env: vars, stdin: None };
         let out = ctx.run(command).await;
         drop(ctx);
         let (raw, all) = tail.await.unwrap_or_default();
@@ -505,11 +513,11 @@ fn place<'a>(rt: &'a Runtime, s: &Session) -> Place<'a> {
         }
     }
     let policy = lock(&s.live).policy.clone();
-    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused }
+    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![] }
 }
 
 /// How much of the turn's time is left.
-fn left(s: &Session) -> Option<Duration> {
+pub(crate) fn left(s: &Session) -> Option<Duration> {
     let live = lock(&s.live);
     live.time.map(|(begun, all)| all.saturating_sub(begun.elapsed().saturating_sub(live.waited)))
 }
@@ -851,7 +859,7 @@ impl crate::Engine {
         deny.iter().for_each(|r| pol.add_deny(r.clone()));
         let profile = crate::session::profile(&cfg, &env, &deny, None, &shell());
         let mask = Arc::new(Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
-        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None };
+        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![] };
         let ran = place.run_all(&wanted, &|| None, cancel).await;
         Ok(ran.into_iter().map(|r| {
             r.reached.iter().for_each(|x| x.release());

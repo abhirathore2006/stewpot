@@ -364,7 +364,7 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "compaction_model", "review_all", "fallback_models", "hooks", "agents", "external_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "compaction_model", "review_all", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
         "storage.postgres", "storage.s3", "notices.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
@@ -727,4 +727,26 @@ fn a_locked_check_cannot_be_replaced_or_turned_off() {
             assert_eq!(said.contains("ours failed"), holds, "{admin} {user}: {said}");
         }
     }
+}
+
+/// One of the administrator that is locked runs in every copy, whatever the user's file and the flags say (CPS-2).
+#[test]
+fn a_locked_setup_cannot_be_replaced_or_turned_off() {
+    let ours = "[setup.ours]\nrun = \"echo of the administrator; exit 3\"\n";
+    for (admin, holds) in [("[admin]\nlocked = [\"setup.ours\"]", true), ("[admin]\nlocked = [\"setup\"]", true), ("", false)] {
+        let c = Computer::new(&format!("{ours}{admin}"));
+        std::fs::write(c.at("script.json"), json!({"steps": [{"text": "done"}]}).to_string()).unwrap();
+        for user in ["[setup.ours]\nrun = \"true\"\n", "[setup.ours]\nenabled = false\n", "[flags]\nsetup = false\n"] {
+            c.user(user);
+            let (_, said) = c.say(&["run", "--own-copy", "--approve-all", "go"]);
+            assert_eq!(said.contains("ours failed") && said.contains("of the administrator"), holds, "{admin} {user}: {said}");
+        }
+    }
+    // Who decides alone what the sandbox allows also decides it for these.
+    let c = Computer::new("[admin]\nlocked = [\"sandbox.allow\"]");
+    c.user("[setup.mine]\nrun = \"true\"\nsandbox = { network = [\"x.test\"] }\n");
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "done"}]}).to_string()).unwrap();
+    let (_, said) = c.say(&["run", "--own-copy", "--approve-all", "--json", "go"]);
+    let loaded = said.lines().find(|l| l.contains("config.loaded")).unwrap();
+    assert!(loaded.contains("sandbox:mine"), "{loaded}");
 }

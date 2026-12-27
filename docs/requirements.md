@@ -80,7 +80,7 @@ Every event carries: session ID, sequence number, timestamp, type, the turn and 
 - Model: model.delta, model.message, usage.updated
 - Tools: tool.requested, tool.started, tool.output, tool.finished, file.changed
 - Policy: policy.decided, approval.requested, approval.resolved, mode.changed
-- Extensions: hook.ran, skill.loaded, checks.started, checks.finished
+- Extensions: hook.ran, skill.loaded, checks.started, checks.finished, setup.started, setup.finished
 - Context: context.compacted, checkpoint.created
 - Background: task.updated, message.received, subagent.started, subagent.finished
 - UI: ui.block (a typed payload such as A2UI or MCP Apps content)
@@ -593,6 +593,18 @@ What a project has to find its own mistakes: format, types, lint, tests.
 |CHK-6 |A command MUST list the checks of a folder and suggest some from what the project has, without running or adding any. Another MUST run them. |
 |CHK-7 |What fails MUST go back to the agent as data, for a limited number of rounds without progress. One that failed before the agent's changes MUST NOT be blamed on it when that is known. |
 |CHK-8 |When files that decide what the checks do changed in the session, the result MUST name them. |
+
+## Setup of copies
+What a new copy of a project (SUB-5) needs before an agent can work in it, such as installed packages.
+|ID |Requirement |
+|CPS-1 |The administrator, the user and a trusted project MUST be able to name commands that prepare a new copy, with a time limit, variables and the files that say whether a project needs them. |
+|CPS-2 |A command of a project MUST need the same trust as its hooks, and MUST NOT replace one of the user or the administrator. What the administrator locked MUST run. |
+|CPS-3 |They MUST run in the sandbox, with deny rules, masking and limits, and write only in the copy and where the user or the administrator said. The network MUST be closed unless one of them named hosts, and closed after text from outside unless they said otherwise beforehand. |
+|CPS-4 |They MUST be over before the agent starts. How each ended MUST be an event with name, command, outcome, time and output, and MUST be shown. A failure MUST reach the agent as data, and whoever started it. |
+|CPS-5 |They MUST run once in each copy, also when several sessions start in it at the same time. Interrupted ones MUST end with all they started, and run again before the next turn. |
+|CPS-6 |What they change MUST NOT count as a change of the agent: not in the difference, not when work is brought back, and not for checks. Changes from before them MUST still count. |
+|CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
+|CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 
 ## Network control
 The sandbox closes the network to commands (SBX-3, SBX-5). This is about one policy for every way out.
