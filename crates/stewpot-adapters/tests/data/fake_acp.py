@@ -122,7 +122,8 @@ def do(step):
     elif what == "think":
         update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": arg}})
     elif what == "update":
-        update(arg)
+        # `~~` holds apart what would be hidden on the way here.
+        update(json.loads(json.dumps(arg).replace("~~", "")))
     elif what == "ask":
         method, params = arg
         say(json.dumps(ask(method, params)))
@@ -149,6 +150,9 @@ def do(step):
         say(attempt(lambda: write(*arg)))
     elif what == "read":
         say(attempt(lambda: read(arg)))
+    elif what == "sh":
+        r = subprocess.run(["/bin/sh", "-c", arg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        say("[%d] %s" % (r.returncode, r.stdout))
     elif what == "connect":
         say(attempt(lambda: connect(arg)))
     elif what == "proxied":
@@ -221,8 +225,15 @@ while True:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Authentication required"}})
         else:
             mode = HOW if HOW and HOW != "switches" else "external-sandbox"
-            reply(m, {"sessionId": SESSION, "modes": {"currentModeId": mode, "availableModes": [{"id": mode, "name": "Mode"}]}})
+            offers = [mode]
+            if HOW.startswith("claude"):
+                mode, offers = "auto", ["default", "plan", "auto"]
+            reply(m, {"sessionId": SESSION, "modes": {"currentModeId": mode, "availableModes": [{"id": o, "name": o} for o in offers]}})
             if HOW == "switches":
                 update({"sessionUpdate": "current_mode_update", "currentModeId": "full-access"})
+    elif m.get("method") == "session/set_mode":
+        if HOW == "claude-insists":
+            update({"sessionUpdate": "current_mode_update", "currentModeId": "auto"})
+        reply(m, {})
     elif m.get("method") == "session/prompt":
         prompt(m)

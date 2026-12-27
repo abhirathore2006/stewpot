@@ -688,8 +688,11 @@ impl Client {
                 }
             }
             EventKind::ToolRequested { tool, input, .. } => {
-                let what = ["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default();
-                line(t.dim(&format!("→ {tool} {}", fit(&clean(what), 160))));
+                let what = match tool.as_str() {
+                    "outside.reported" | "outside.permission" => outside_call(input),
+                    _ => clean(["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default()),
+                };
+                line(t.dim(&format!("→ {tool} {}", fit(&what, 160))));
             }
             EventKind::ToolFinished { tool, outcome, output, .. } => {
                 let first = fit(clean(output).lines().next().unwrap_or(""), 160);
@@ -826,6 +829,18 @@ pub fn managed(t: &stewpot_protocol::ManagedTelemetry) -> String {
 /// A host that a command asked for and did not get.
 pub fn not_reached(host: &str, rule: &str) -> String {
     format!("A command could not reach {}: closed by {}.", crate::tui::clean(host), crate::tui::clean(rule))
+}
+
+/// What an outside agent says that it did or wants to do: the command, or its own words and the files
+/// that are not in them.
+pub fn outside_call(input: &Value) -> String {
+    if let Some(c) = [&input["command"], &input["input"]["command"]].iter().find_map(|c| c.as_str()) {
+        return clean(c);
+    }
+    let title = input["title"].as_str().unwrap_or_default();
+    let name = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+    let files = input["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !title.contains(&name(p)));
+    clean(&std::iter::once(title).chain(files).collect::<Vec<_>>().join(" "))
 }
 
 /// That text from outside came into the context, and what it changes.

@@ -73,6 +73,11 @@ impl InCopy {
     pub fn for_clients(&self) -> CopyRef {
         CopyRef { copy_id: self.id.clone(), path: self.path.clone() }
     }
+
+    /// The folders with Git objects that the repository of the copy reads from.
+    pub(crate) fn lent(&self) -> Vec<PathBuf> {
+        self.of.iter().filter_map(|f| git::lent(Path::new(f))).collect()
+    }
 }
 
 /// A file as it was when the copy was made, or when it was last brought back.

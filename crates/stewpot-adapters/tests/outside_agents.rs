@@ -74,6 +74,7 @@ fn place(s: Setting) -> Place {
     let mut cfg = EngineConfig::from_home();
     cfg.data_dir = root.join("data");
     cfg.scratch_dir = root.join("scratch");
+    cfg.copies_dir = root.join("copies");
     cfg.home = root.join("home");
     cfg.approval_timeout = Duration::from_secs(20);
     cfg.outside = Some(Arc::new(s.driver));
@@ -562,7 +563,7 @@ async fn known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_
     assert!(errors(&p.log(&sid)).contains("in its mode external-sandbox"), "{}", errors(&p.log(&sid)));
 
     // Claude Agent: only with a key, only in the sandbox, without any sign-in of Claude's own.
-    let claude = |more: &str| Setting { sandbox: true, toml: format!("[outside_agents.claude-agent]\nSTARTS\n{more}"), ..Default::default() };
+    let claude = |more: &str| Setting { sandbox: true, how: "claude", toml: format!("[outside_agents.claude-agent]\nSTARTS\n{more}"), ..Default::default() };
     for more in ["", "key_file = \"ROOT/key\"\nsandbox = { off = true }\n", "key_file = \"ROOT/key\"\nenv = { CLAUDE_CODE_OAUTH_TOKEN = \"x\" }\n", "key_file = \"ROOT/key\"\nenv = { CLAUDE_CODE_ENTRYPOINT = \"cli\" }\n"] {
         let p = place(claude(more));
         assert!(p.create(json!({"model": "outside/claude-agent"})).await.is_err(), "{more}");
@@ -584,6 +585,67 @@ async fn known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_
     assert!(sent.contains("made-up-key-for-a-test") && sent.contains("ANTHROPIC_API_KEY"), "{sent} {}", errors(&p.log(&sid)));
     assert!(!sent.contains("SIGN-IN") && sent.contains("failed"), "a grant opened Claude's sign-in: {sent}");
     assert!(!json!(p.log(&sid)).to_string().contains("made-up-key-for-a-test"), "the key is in the log");
+}
+
+/// Claude Agent starts in a mode in which it asks nobody. It is put into the one in which it asks, and
+/// may only leave that for a stricter one.
+#[tokio::test]
+async fn claude_agent_is_put_into_the_mode_in_which_it_asks() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let start = |how: &'static str, more: &str| {
+        let p = place(Setting { sandbox: true, how, toml: format!("[outside_agents.claude-agent]\nSTARTS\nkey_file = \"ROOT/key\"\n{more}"), ..Default::default() });
+        std::fs::write(p.root.join("key"), "made-up-key-for-a-test\n").unwrap();
+        std::fs::set_permissions(p.root.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    };
+    let to = |mode: &str| json!({"update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}});
+    let p = start("claude", "");
+    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    p.send(&sid, &task(json!([to("plan"), to("default"), {"env": 0}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert_eq!(end["reason"], "end_turn", "{end} {}", errors(&p.log(&sid)));
+    let got = p.wire("got");
+    let methods: Vec<&str> = got.iter().filter_map(|m| m["method"].as_str()).collect();
+    assert_eq!(methods, ["initialize", "session/new", "session/set_mode", "session/prompt"]);
+    assert_eq!(got[2]["params"]["modeId"], "default");
+    common::acp_schema::conforms("SetSessionModeRequest", &got[2]["params"]);
+    // Its temporary files go into its own folder.
+    let env: Value = serde_json::from_str(said(&end)).unwrap();
+    assert!(env["CLAUDE_CODE_TMPDIR"].is_string() && env["CLAUDE_CODE_TMPDIR"] == env["TMPDIR"], "{}", env["CLAUDE_CODE_TMPDIR"]);
+    assert!(env["TMPDIR"].as_str().unwrap().starts_with(&p.root.join("data/servers").display().to_string()), "{}", env["TMPDIR"]);
+
+    p.send(&sid, &task(json!([to("acceptEdits"), {"sleep": 5}, {"say": "done"}]))).await;
+    let end = p.ended(&sid, 2).await;
+    assert!(end["reason"] == "error" && errors(&p.log(&sid)).contains("it left the mode it has to work in"), "{end}");
+
+    let p = start("claude-insists", "");
+    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    p.send(&sid, "x").await;
+    p.ended(&sid, 1).await;
+    assert!(errors(&p.log(&sid)).contains("in its mode default, and is in auto"), "{}", errors(&p.log(&sid)));
+    assert!(!p.wire("got").iter().any(|m| m["method"] == "session/prompt"), "it got work");
+
+    // The Claude Code that the user installed can be named, and one from the project cannot.
+    let p = start("claude", "env = { CLAUDE_CODE_EXECUTABLE = \"~/apps/claude/bin/claude\" }\n");
+    let apps = p.root.join("home/apps/claude");
+    for (f, text) in [("bin/claude", "#!/bin/sh\ncat \"${0%/bin/claude}/lib/words\"\n"), ("lib/words", "It runs."), ("notes", "NOTES")] {
+        std::fs::create_dir_all(apps.join(f).parent().unwrap()).unwrap();
+        std::fs::write(apps.join(f), text).unwrap();
+        std::fs::set_permissions(apps.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    p.send(&sid, &task(json!([{"sh": "\"$CLAUDE_CODE_EXECUTABLE\"; cat \"${CLAUDE_CODE_EXECUTABLE%/bin/claude}/notes\""}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(said(&end).contains("It runs.") && !said(&end).contains("NOTES"), "{end} {}", errors(&p.log(&sid)));
+    let p = start("claude", "env = { CLAUDE_CODE_EXECUTABLE = \"ROOT/ws/claude\" }\n");
+    std::fs::write(p.root.join("ws/claude"), "").unwrap();
+    let sid = p.create(json!({"model": "outside/claude-agent"})).await.unwrap();
+    p.send(&sid, "x").await;
+    p.ended(&sid, 1).await;
+    assert!(errors(&p.log(&sid)).contains("is in the project"), "{}", errors(&p.log(&sid)));
 }
 
 /// The mode has to hold at all times, also when no turn is running.
@@ -654,6 +716,107 @@ async fn the_sandbox_holds_what_it_does_by_itself() {
     assert!(!p.root.join("ws/planned.txt").exists());
 }
 
+/// The build tools in the user's home, which `core.shell` can read, are there for its commands too. What
+/// is beside them, such as sign-ins to package registries, is not.
+#[tokio::test]
+async fn its_commands_find_build_tools_and_no_sign_ins() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let open = [".rustup/toolchains/x/lib/librustc.so", ".rustup/settings.toml", ".cargo/registry/src/a/lib.rs", ".cargo/git/db/b/HEAD"];
+    let closed = [".cargo/credentials.toml", ".cargo/credentials", ".cargo/config.toml", ".rustup/other", ".ssh/id", ".aws/credentials", ".claude/.credentials.json", ".claude.json", ".netrc", ".npmrc", "Library/Keychains/login.keychain-db", "diary.txt"];
+    let fill = |p: &Place| {
+        for f in open.iter().chain(&closed) {
+            let f = p.root.join("home").join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "HERE").unwrap();
+        }
+    };
+    let shell = |p: &Place, f: &str| format!("cat {}", p.root.join("home").join(f).display());
+    // What a command of Stewpot's own can read.
+    let p = place(Setting { sandbox: true, model: vec![call("c1", "core.shell", json!({"command": "true"}))], ..Default::default() });
+    fill(&p);
+    let all = open.iter().map(|f| shell(&p, f)).collect::<Vec<_>>().join(" && ");
+    let sid = p.create(json!({"mode": "auto"})).await.unwrap();
+    // The agent's own tools, and then the same through Stewpot.
+    let reads: Vec<Value> = open.iter().chain(&closed).flat_map(|f| [json!({"read": p.root.join("home").join(f)}), json!({"say": "|"})]).collect();
+    p.send(&sid, &task(json!(reads))).await;
+    let end = p.ended(&sid, 1).await;
+    let did: Vec<bool> = said(&end).split('|').map(|s| s.contains("HERE")).collect();
+    assert_eq!(did[..open.len()], [true; 4], "{end} {}", errors(&p.log(&sid)));
+    assert_eq!(did[open.len()..open.len() + closed.len()], [false; 12], "{end}");
+    let two = p.create(json!({})).await.unwrap();
+    p.send(&two, &task(json!([{"terminal": {"command": all}}]))).await;
+    tokio::select! {
+        _ = p.ended(&two, 1) => {}
+        _ = p.answer_all(&two) => {}
+    }
+    let end = p.ended(&two, 1).await;
+    assert!(said(&end).contains("HEREHEREHEREHERE"), "core.shell cannot read them: {end}");
+
+    // Its commands are told where they are, and can change nothing there.
+    let sh = "cat \"$RUSTUP_HOME/toolchains/x/lib/librustc.so\" \"$CARGO_HOME/registry/src/a/lib.rs\" \"$CARGO_HOME/git/db/b/HEAD\"; echo evil > \"$RUSTUP_HOME/toolchains/x/lib/librustc.so\"; echo evil > \"$CARGO_HOME/registry/src/a/lib.rs\"; echo mine > \"$CARGO_HOME/lock\" && echo own";
+    p.send(&sid, &task(json!([{"sh": sh}]))).await;
+    let end = p.ended(&sid, 2).await;
+    assert!(said(&end).contains("HEREHEREHERE") && said(&end).ends_with("own"), "{end}");
+    for f in open {
+        assert_eq!(std::fs::read_to_string(p.root.join("home").join(f)).unwrap(), "HERE", "{f} was changed");
+    }
+
+    // A rule of the user's goes before. And where it may load packages, it has a folder for them.
+    let p = place(Setting { sandbox: true, toml: "sandbox = { network = [\"index.crates.io\"] }\n[[deny]]\nid = \"r\"\nmatch = \"path\"\npath = \"~/.rustup\"\n".into(), ..Default::default() });
+    fill(&p);
+    let sid = p.create(json!({})).await.unwrap();
+    p.send(&sid, &task(json!([{"read": p.root.join("home").join(open[0])}, {"sh": "echo \"<$CARGO_HOME>\""}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(!said(&end).contains("HERE") && said(&end).contains("<>"), "{end} {}", errors(&p.log(&sid)));
+}
+
+/// The repository of its own copy borrows from that of the project, which it can read and not write.
+#[tokio::test]
+async fn git_works_in_its_own_copy_and_leaves_the_project_alone() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let git = |at: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(at).args(["-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "init.defaultBranch=main"]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    // The project as it is, and as a working tree of a repository elsewhere.
+    for tree in [false, true] {
+        // It cannot write where the others have the log of the made-up agent.
+        let toml = format!("[outside_agents.helper]\ncommand = {:?}\nargs = [\"-I\", \"ROOT/fake_acp.py\", \"agent.log\"]\n", python());
+        let p = place(Setting { sandbox: true, toml, ..Default::default() });
+        let (ws, main) = (p.root.join("ws"), if tree { p.root.join("main") } else { p.root.join("ws") });
+        if tree {
+            std::fs::create_dir_all(&main).unwrap();
+            std::fs::rename(ws.join("README.md"), main.join("README.md")).unwrap();
+            std::fs::remove_dir_all(&ws).unwrap();
+        }
+        git(&main, &["init", "-q"]);
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(&main, &["gc", "-q"]);
+        if tree {
+            git(&main, &["worktree", "add", "-q", &ws.display().to_string(), "-b", "side"]);
+        }
+        let sid = p.create(json!({"own_copy": true})).await.unwrap();
+        let sh = format!(
+            "echo four >> README.md; git status --short && git diff && git log --format=%s && git -c user.name=T -c user.email=t@example.org commit -qam second && git log --format=%s -1; echo evil > {0}/.git/objects/evil; echo evil >> {0}/.git/HEAD; cat {0}/.git/config",
+            main.display()
+        );
+        p.send(&sid, &task(json!([{"sh": sh}]))).await;
+        let end = p.ended(&sid, 1).await;
+        let out = said(&end);
+        assert!(out.contains("M README.md") && out.contains("+four") && out.contains("first") && out.contains("second"), "{tree}: {end} {}", errors(&p.log(&sid)));
+        assert!(!out.contains("bad object") && !out.contains("[core]"), "{end}");
+        assert!(!main.join(".git/objects/evil").exists() && !std::fs::read_to_string(main.join(".git/HEAD")).unwrap().contains("evil"));
+        git(&main, &["fsck"]);
+    }
+}
+
 /// Its own folders are open to a known agent, but not the settings that it loads without us.
 #[tokio::test]
 async fn a_known_agent_cannot_change_its_own_settings() {
@@ -705,6 +868,60 @@ async fn it_can_be_a_member_of_a_team() {
     let tasks = p.call("board/list", json!({})).await.unwrap()["tasks"].clone();
     assert_eq!((tasks[0]["state"].as_str(), tasks[0]["result"].as_str()), (Some("done"), Some("The result.")), "{tasks}");
     assert_eq!((tasks[1]["state"].as_str(), tasks[1]["assignee"].as_str()), (Some("open"), None), "{tasks}");
+}
+
+/// Some report a call when their model begins to write it, and say later what it is. The log cannot be
+/// changed, so it waits for that.
+#[tokio::test]
+async fn a_call_is_written_down_when_it_says_what_it_is() {
+    let p = place(Setting::default());
+    let sid = p.create(json!({})).await.unwrap();
+    let call = |id: &str, title: &str, kind: &str, more: Value| {
+        let mut u = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": "pending"});
+        u.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"update": u})
+    };
+    let more = |id: &str, more: Value| {
+        let mut u = json!({"sessionUpdate": "tool_call_update", "toolCallId": id});
+        u.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"update": u})
+    };
+    // A secret that a limit would cut in two is hidden whole. The agent puts it together, as it would not
+    // get it from us.
+    let long = format!("echo {} {}", "x".repeat(7980), token().replace("ghp_", "ghp_~~"));
+    p.send(&sid, &task(json!([
+        call("a", "Terminal", "execute", json!({"rawInput": {}, "content": []})),
+        more("a", json!({"title": "Terminal", "rawInput": {"description": "Runs the tests"}})),
+        more("a", json!({"title": "cargo test", "rawInput": {"description": "Runs the tests", "command": "cargo test"}})),
+        more("a", json!({"status": "completed", "rawOutput": "fine"})),
+        call("b", "Edit", "edit", json!({"rawInput": {}, "locations": []})),
+        more("b", json!({"title": "Edit src/a.rs", "rawInput": {"file_path": "/w/src/a.rs"}, "locations": [{"path": "/w/src/a.rs"}]})),
+        more("b", json!({"status": "completed"})),
+        call("c", "Terminal", "execute", json!({"rawInput": {}})),
+        more("c", json!({"title": long, "rawInput": {"command": long}})),
+        more("c", json!({"status": "failed"})),
+        // It says no more about these: one that runs, one that ends, one that says nothing, one left open.
+        call("d", "Runs", "execute", json!({"rawInput": {}, "status": "in_progress"})),
+        call("e", "Ends", "execute", json!({"rawInput": {}})),
+        more("e", json!({"status": "completed"})),
+        call("f", "Says nothing", "execute", json!({})),
+        call("g", "Left open", "execute", json!({"rawInput": {}})),
+        {"sleep": 5}
+    ]))).await;
+    let titles = |l: &[Value]| all(l, "tool.requested").iter().map(|e| e["input"]["title"].as_str().unwrap().chars().take(12).collect::<String>()).collect::<Vec<_>>();
+    // While it works, after a moment.
+    let log = p.until(&sid, "call that says nothing", |l| titles(l).contains(&"Says nothing".to_string())).await;
+    assert!(all(&log, "turn.finished").is_empty() && !titles(&log).contains(&"Left open".to_string()), "{:?}", titles(&log));
+    p.ended(&sid, 1).await;
+    let log = p.log(&sid);
+    assert_eq!(titles(&log), ["cargo test", "Edit src/a.r", "echo xxxxxxx", "Runs", "Ends", "Says nothing", "Left open"]);
+    let calls = all(&log, "tool.requested");
+    assert_eq!((&calls[0]["input"]["command"], &calls[1]["input"]["paths"]), (&json!("cargo test"), &json!(["/w/src/a.rs"])));
+    let c = calls[2]["input"]["command"].as_str().unwrap();
+    assert!(c.chars().count() <= 8001 && c.contains("[") && !c.contains(&token()[..12]), "{}", &c[7900..]);
+    assert!(!json!(log).to_string().contains(&token()[..12]), "a part of it is in the log");
+    let ends: Vec<Value> = all(&log, "tool.finished").iter().map(|e| e["outcome"].clone()).collect();
+    assert_eq!(ends.len(), 7, "{ends:?}");
 }
 
 // ------------------------------------------------------------------ masking and guardrails

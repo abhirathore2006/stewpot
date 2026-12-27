@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use stewpot_core::limits::{end_all, ended, watch_server};
 use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
-use stewpot_core::outside_agents::{quoted, OutsideAsk, OutsideCan, OutsideDriver, OutsideEnd, OutsideHost, OutsideRan, OutsideReport, OutsideStart, OutsideTalk};
+use stewpot_core::outside_agents::{quoted, OutsideAsk, OutsideCan, OutsideDriver, OutsideEnd, OutsideHost, OutsideMode, OutsideRan, OutsideReport, OutsideStart, OutsideTalk};
 use stewpot_protocol::Usage;
 use stewpot_server::{FrameReader, Inbound, LineReader};
 use tokio::io::AsyncWriteExt;
@@ -120,7 +120,9 @@ struct Peer {
     pending: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
     next: AtomicU64,
     session: OnceLock<String>,
-    mode: Option<String>,
+    mode: Option<OutsideMode>,
+    /// The mode it is in, as last heard, and whether that has to be the right one by now.
+    mode_now: Mutex<(Option<String>, bool)>,
     turn: Mutex<Option<Turn>>,
     /// Cost of the whole conversation, as last reported.
     cost: Mutex<f64>,
@@ -215,6 +217,9 @@ impl Peer {
                 // The answer that opens the session. Known at once, as the next line may be about it.
                 if let Some(s) = v["result"][field::SESSION_ID].as_str().filter(|s| !s.is_empty() && s.len() <= 1024) {
                     let _ = self.session.set(s.into());
+                    if let Some(m) = v["result"]["modes"][field::CURRENT_MODE_ID].as_str() {
+                        *lock(&self.mode_now) = (Some(m.into()), self.mode.as_ref().is_some_and(|w| w.want == m));
+                    }
                 }
                 let _ = tx.send(match v.get("error").filter(|e| !e.is_null()) {
                     Some(e) => {
@@ -237,7 +242,9 @@ impl Peer {
         if kind == update::CURRENT_MODE_UPDATE {
             // Also between turns, as the next one would run in that mode.
             let now = u[field::CURRENT_MODE_ID].as_str().unwrap_or_default();
-            if self.mode.as_deref().is_some_and(|m| m != now) {
+            let mut is = lock(&self.mode_now);
+            is.0 = Some(now.into());
+            if is.1 && self.mode.as_ref().is_some_and(|m| !m.holds(now)) {
                 self.end(format!("it left the mode it has to work in, for {}", cut(now, 100)));
             }
             return;
@@ -280,13 +287,33 @@ impl Peer {
                     Some(status::FAILED) => Some(false),
                     _ => None,
                 };
-                t.host.report(OutsideReport { id: id.into(), title: Some(c.title).filter(|s| !s.is_empty()), kind: Some(c.kind).filter(|s| !s.is_empty()), paths: c.paths, done, output: c.output });
+                let begun = u["status"] == status::IN_PROGRESS;
+                t.host.report(OutsideReport { id: id.into(), title: Some(c.title).filter(|s| !s.is_empty()), kind: Some(c.kind).filter(|s| !s.is_empty()), paths: c.paths, input: c.input, begun, done, output: c.output });
             }
             "token_usage" => {
                 t.measured = true;
                 t.host.used(usage(&u["usage"]));
             }
             _ => {}
+        }
+    }
+
+    /// See to it that it works in the mode it has to, given how it answered `session/new`. From then on
+    /// it is ended when it leaves that.
+    async fn settle_mode(&self, opened: &Value, within: Duration) -> Result<(), String> {
+        let Some(m) = &self.mode else { return Ok(()) };
+        let offers = opened["modes"]["availableModes"].as_array().is_some_and(|a| a.iter().any(|x| x["id"] == m.want.as_str()));
+        if !lock(&self.mode_now).1 && offers {
+            // It says so if it goes into another one than it is told to.
+            lock(&self.mode_now).0 = None;
+            self.call(method::SESSION_SET_MODE, json!({field::SESSION_ID: self.session.get(), "modeId": m.want}), within).await?;
+            lock(&self.mode_now).0.get_or_insert_with(|| m.want.clone());
+        }
+        let mut is = lock(&self.mode_now);
+        is.1 = true;
+        match is.0.as_deref() {
+            Some(now) if m.holds(now) => Ok(()),
+            now => Err(format!("it has to work in its mode {}, and is in {}. A newer version of it may help", m.want, cut(now.unwrap_or("none"), 100))),
         }
     }
 
@@ -701,6 +728,7 @@ impl OutsideDriver for AcpDriver {
             next: AtomicU64::new(1),
             session: OnceLock::new(),
             mode,
+            mode_now: Mutex::default(),
             turn: Mutex::new(None),
             cost: Mutex::new(0.0),
             messages: AtomicU64::new(0),
@@ -789,13 +817,7 @@ impl OutsideDriver for AcpDriver {
             if !peer.ours(&r) {
                 return Err("it opened a session without an ID".into());
             }
-            if let Some(want) = &peer.mode {
-                let is = r["modes"][field::CURRENT_MODE_ID].as_str().unwrap_or("none");
-                if is != want {
-                    return Err(format!("it has to work in its mode {want}, and is in {}. A newer version of it may help", cut(is, 100)));
-                }
-            }
-            Ok(())
+            peer.settle_mode(&r, self.opening).await
         };
         if let Err(why) = begun.await {
             talk.close().await;

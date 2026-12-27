@@ -146,6 +146,32 @@ pub(super) fn make(project: &Root, to: &Root, closed: &dyn Fn(&Path) -> bool) ->
     Ok(true)
 }
 
+/// The folder with the objects of the repository of `project`, for a program that may read little else.
+///
+/// Whoever could write to the project may have written where its Git data is. So that counts only when it
+/// is in the project, or when the repository it is a working tree of says so too.
+pub(super) fn lent(project: &Path) -> Option<PathBuf> {
+    let project = std::fs::canonicalize(project).ok()?;
+    let root = Root::open(&project).ok()?;
+    let common = match root.meta(".git").ok()??.kind {
+        Kind::Dir => project.join(".git"),
+        Kind::File => {
+            let own = std::fs::canonicalize(named(&project, text(&root, ".git", SMALL)?.strip_prefix("gitdir: ")?)).ok()?;
+            let g = Root::open(&own).ok()?;
+            let back = std::fs::canonicalize(named(&own, &text(&g, "gitdir", SMALL)?)).ok()?;
+            let common = std::fs::canonicalize(named(&own, &text(&g, "commondir", SMALL)?)).ok()?;
+            if back != project.join(".git") || !own.starts_with(common.join("worktrees")) {
+                return None;
+            }
+            common
+        }
+        _ => return None,
+    };
+    let objects = common.join("objects");
+    // No link on the way.
+    std::fs::canonicalize(&objects).ok().filter(|o| *o == objects && o.is_dir())
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -179,6 +205,38 @@ pub(super) fn commits(root: &Root) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What somebody wrote into the project opens nothing elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_projects_own_objects_are_lent() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(dir.path()).unwrap();
+        let make = |d: &str| std::fs::create_dir_all(at.join(d)).unwrap();
+        let put = |f: &str, t: String| std::fs::write(at.join(f), t).unwrap();
+        for d in ["p/.git/objects", "secret/objects", "main/.git/objects", "main/.git/worktrees/w", "w", "linked/.git", "evil/fake"] {
+            make(d);
+        }
+        assert_eq!(lent(&at.join("p")), Some(at.join("p/.git/objects")));
+        // Borrowed further: Git may go there, and it is not opened for that.
+        make("p/.git/objects/info");
+        put("p/.git/objects/info/alternates", at.join("secret").display().to_string());
+        assert_eq!(lent(&at.join("p")), Some(at.join("p/.git/objects")));
+        std::os::unix::fs::symlink(at.join("secret"), at.join("linked/.git/objects")).unwrap();
+        assert_eq!(lent(&at.join("linked")), None);
+        // A working tree that its repository knows.
+        put("w/.git", format!("gitdir: {}\n", at.join("main/.git/worktrees/w").display()));
+        put("main/.git/worktrees/w/commondir", "../..\n".into());
+        assert_eq!(lent(&at.join("w")), None, "its repository does not name it");
+        put("main/.git/worktrees/w/gitdir", format!("{}\n", at.join("w/.git").display()));
+        assert_eq!(lent(&at.join("w")), Some(at.join("main/.git/objects")));
+        // One that only says so itself.
+        put("evil/.git", "gitdir: fake\n".into());
+        put("evil/fake/gitdir", "../.git\n".into());
+        put("evil/fake/commondir", at.join("secret").display().to_string());
+        assert_eq!(lent(&at.join("evil")), None);
+        assert_eq!(lent(&at.join("secret")), None);
+    }
 
     #[test]
     fn only_plain_settings_come_along() {
