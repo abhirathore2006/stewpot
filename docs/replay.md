@@ -14,7 +14,7 @@ stewpot replay <id> --preview                     # only says what it may cost
 The recorded session and your project stay as they are. The replay is a session of its own, in an own copy of the project. One
 replay is one try: the same model can do something else the next time. To know which of two is better, [measure](evaluation.md).
 
-In the web app and the desktop app, open the session and choose **Options**, then **Run it again**. You see what the first run took and where the
+In the web app and the desktop app, open the session and choose **Details**, then **Run it again**. You see what the first run took and where the
 new one stops before anything is sent. At the end of the new session both runs stand next to each other.
 
 ## What runs again, and what comes from the record

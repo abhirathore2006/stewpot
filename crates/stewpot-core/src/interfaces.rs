@@ -74,22 +74,16 @@ pub trait TelemetrySink: Send + Sync {
     fn managed(&self) -> Option<stewpot_protocol::ManagedTelemetry> {
         None
     }
+    /// Where it goes, so that people can be told. Without what may hold a key.
+    fn target(&self) -> Option<stewpot_protocol::TelemetryTarget> {
+        None
+    }
     /// Send what is waiting, before the process ends. Must give up soon when nobody takes it.
     async fn flush(&self) {}
 }
 
 /// What a model call was for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallPurpose {
-    /// The next step of a turn.
-    Turn,
-    /// Summarising the conversation.
-    Compaction,
-    /// Judging a tool call in auto mode.
-    Review,
-    /// A question of a guardrail.
-    Guardrail,
-}
+pub use stewpot_protocol::ModelCallPurpose as CallPurpose;
 
 /// A finished model call, including its retries.
 #[derive(Clone, Debug)]

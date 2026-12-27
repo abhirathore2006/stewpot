@@ -2334,6 +2334,17 @@
               "$ref": "#/$defs/Usage",
               "description": "This call."
             },
+            "model_call": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ModelCallInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The one model call this is about. Absent for what a subagent or an external agent used, and\nin logs written before it was kept."
+            },
             "total": {
               "$ref": "#/$defs/Usage",
               "description": "Session total."
@@ -5736,6 +5747,66 @@
       ],
       "type": "object"
     },
+    "ModelCallInfo": {
+      "description": "Which model was asked, when, and what for.",
+      "properties": {
+        "duration_ms": {
+          "description": "How long it took, with its retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "Model that was asked last.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "Provider that was asked last.",
+          "type": "string"
+        },
+        "purpose": {
+          "$ref": "#/$defs/ModelCallPurpose",
+          "description": "Why it was made."
+        },
+        "started": {
+          "description": "When it started, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "provider",
+        "model",
+        "started",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "ModelCallPurpose": {
+      "description": "What a model call was for.",
+      "oneOf": [
+        {
+          "const": "turn",
+          "description": "The next step of a turn.",
+          "type": "string"
+        },
+        {
+          "const": "compaction",
+          "description": "Summarising the conversation.",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "Judging a tool call in auto mode.",
+          "type": "string"
+        },
+        {
+          "const": "guardrail",
+          "description": "A question of a guardrail.",
+          "type": "string"
+        }
+      ]
+    },
     "ModelInfo": {
       "description": "A model that can be chosen.",
       "properties": {
@@ -7294,6 +7365,40 @@
       ],
       "type": "object"
     },
+    "SchedulePreviewParams": {
+      "description": "`schedule/preview` parameters: a time as a schedule has it.",
+      "properties": {
+        "time_zone": {
+          "description": "Time zone, as in a schedule.",
+          "type": "string"
+        },
+        "when": {
+          "description": "`once:`, `every:` or `cron:`, as in a schedule.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "time_zone"
+      ],
+      "type": "object"
+    },
+    "SchedulePreviewResult": {
+      "description": "`schedule/preview` result.",
+      "properties": {
+        "next": {
+          "description": "The next times, RFC 3339, if it was saved now. At most five; none when it would never run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "next"
+      ],
+      "type": "object"
+    },
     "ScheduleRef": {
       "description": "Parameters naming one schedule.",
       "properties": {
@@ -7854,6 +7959,13 @@
     "SessionInfo": {
       "description": "A session's description, as returned by session methods.",
       "properties": {
+        "active_at": {
+          "description": "When its last turn started or ended, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "agent": {
           "description": "Agent this session belongs to, if any.",
           "type": [
@@ -7926,6 +8038,13 @@
         "state": {
           "$ref": "#/$defs/SessionState",
           "description": "Current state."
+        },
+        "title": {
+          "description": "The first line of the first thing it was asked, cut short. A model or somebody else can have written it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "untrusted": {
           "description": "Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).",
@@ -9067,6 +9186,53 @@
         "activity",
         "detail",
         "subagents"
+      ],
+      "type": "object"
+    },
+    "TelemetryGetResult": {
+      "description": "`telemetry/get` result: where telemetry of this Stewpot goes. Only names of hosts: the rest of an\naddress and the headers can hold a key.",
+      "properties": {
+        "to": {
+          "description": "Each receiver. None: nothing is sent.",
+          "items": {
+            "$ref": "#/$defs/TelemetryTarget"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
+    "TelemetryTarget": {
+      "description": "One receiver of telemetry.",
+      "properties": {
+        "content": {
+          "description": "Prompts, answers, and what tools read and write are sent as well.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Host, with its port if it has one of its own.",
+          "type": "string"
+        },
+        "managed": {
+          "description": "The administrator set it, so the user cannot turn it off.",
+          "type": "boolean"
+        },
+        "signals": {
+          "description": "What is sent: `traces`, `metrics`, `logs`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "managed",
+        "content",
+        "signals"
       ],
       "type": "object"
     },
@@ -10476,6 +10642,16 @@
       },
       "scope": "manage_schedules"
     },
+    "schedule/preview": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SchedulePreviewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SchedulePreviewResult"
+      },
+      "scope": "read_events"
+    },
     "schedule/resume": {
       "keyed": true,
       "params": {
@@ -10705,6 +10881,16 @@
         "$ref": "#/$defs/TaskListResult"
       },
       "scope": "read_events"
+    },
+    "telemetry/get": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/TelemetryGetResult"
+      },
+      "scope": "manage_config"
     },
     "timer/cancel": {
       "keyed": true,

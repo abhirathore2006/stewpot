@@ -37,6 +37,7 @@ PAGES = [
     ]),
     ("From anywhere", [
         ("web-app.md", "The web app", "# The web app"),
+        ("web.md", "The web app in detail", "docs/web.md"),
         ("desktop.md", "The desktop app", "docs/desktop.md"),
         ("remote.md", "From another computer", "# From another computer"),
         ("deploy.md", "On a server", "docs/deploy.md"),

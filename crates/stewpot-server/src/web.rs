@@ -16,7 +16,7 @@ use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::settings::{Change, Refused};
 use stewpot_core::{ClientCtx, CommitParams, Engine};
-use stewpot_protocol::{ErrorCode, NotificationType, Scope};
+use stewpot_protocol::{ErrorCode, NotificationType, RpcError, Scope, SessionId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -38,6 +38,32 @@ const MAX_CONNECTIONS: usize = 128;
 
 const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+/// The scripts of the app, in the order the page loads them. Only for who is signed in.
+const SCRIPTS: &[(&str, &[u8])] = &[
+    ("/logic.js", include_bytes!("../web/logic.js")),
+    ("/base.js", include_bytes!("../web/base.js")),
+    ("/link.js", include_bytes!("../web/link.js")),
+    ("/code.js", include_bytes!("../web/code.js")),
+    ("/attach.js", include_bytes!("../web/attach.js")),
+    ("/tickets.js", include_bytes!("../web/tickets.js")),
+    ("/log.js", include_bytes!("../web/log.js")),
+    ("/dictation.js", include_bytes!("../web/dictation.js")),
+    ("/composer.js", include_bytes!("../web/composer.js")),
+    ("/trace.js", include_bytes!("../web/trace.js")),
+    ("/panel.js", include_bytes!("../web/panel.js")),
+    ("/session.js", include_bytes!("../web/session.js")),
+    ("/pages.js", include_bytes!("../web/pages.js")),
+    ("/agents.js", include_bytes!("../web/agents.js")),
+    ("/schedules.js", include_bytes!("../web/schedules.js")),
+    ("/settings.js", include_bytes!("../web/settings.js")),
+    ("/notifications.js", include_bytes!("../web/notifications.js")),
+    ("/app.js", include_bytes!("../web/app.js")),
+];
+/// What a page may ask the browser for: nothing. The app's own page may use the microphone, for
+/// dictation, and the browser asks the person first.
+const NOTHING: &str = "camera=(), microphone=(), geolocation=()";
+const DICTATION: &str = "camera=(), microphone=(self), geolocation=()";
 
 /// Settings of the web app's address.
 #[derive(Clone, Default)]
@@ -240,16 +266,17 @@ struct Reply {
     status: &'static str,
     media_type: &'static str,
     cookie: Option<String>,
+    permissions: &'static str,
     body: Vec<u8>,
 }
 
 impl Reply {
     fn file(media_type: &'static str, body: &'static [u8]) -> Reply {
-        Reply { status: "200 OK", media_type, cookie: None, body: body.into() }
+        Reply { status: "200 OK", media_type, cookie: None, permissions: NOTHING, body: body.into() }
     }
 
     fn json(status: &'static str, body: Value) -> Reply {
-        Reply { status, media_type: "application/json", cookie: None, body: body.to_string().into() }
+        Reply { status, media_type: "application/json", cookie: None, permissions: NOTHING, body: body.to_string().into() }
     }
 
     fn error(status: &'static str, message: &str) -> Reply {
@@ -263,6 +290,28 @@ impl Reply {
         tracing::error!(error = %e, "sign-in state unavailable");
         Reply::error("500 Internal Server Error", "the sign-in records cannot be read")
     }
+}
+
+fn client_of(info: TokenInfo) -> ClientCtx {
+    ClientCtx {
+        client_id: info.id,
+        owner: info.owner,
+        scopes: info.scopes,
+        sessions: info.sessions,
+        agent: info.agent,
+        capabilities: Default::default(),
+        outbound: tokio::sync::mpsc::unbounded_channel().0,
+    }
+}
+
+fn refused(e: &RpcError) -> Reply {
+    let status = match e.data.code {
+        ErrorCode::Forbidden => "403 Forbidden",
+        ErrorCode::NotFound => "404 Not Found",
+        ErrorCode::InvalidParams => "400 Bad Request",
+        _ => "409 Conflict",
+    };
+    Reply::error(status, &e.message)
 }
 
 impl App {
@@ -300,12 +349,16 @@ impl App {
     fn reply(&self, r: &Request, body: &[u8]) -> Reply {
         match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/") => match self.device(r) {
-                Ok(_) => Reply::file(HTML, include_bytes!("../web/app.html")),
+                Ok(_) => Reply { permissions: DICTATION, ..Reply::file(HTML, include_bytes!("../web/app.html")) },
                 Err(e) if e.is_credential_error() => Reply::file(HTML, include_bytes!("../web/signin.html")),
                 Err(e) => Reply::failed(&e),
             },
-            ("GET", "/style.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/style.css")),
-            ("GET", "/code.css") => Reply::file("text/css; charset=utf-8", include_bytes!("../web/code.css")),
+            // Before the sign-in too, so that nobody is dazzled by a page in other colours.
+            ("GET", "/theme.css") => Reply::file(CSS, include_bytes!("../web/theme.css")),
+            ("GET", "/theme.js") => Reply::file(JS, include_bytes!("../web/theme.js")),
+            ("GET", "/style.css") => Reply::file(CSS, include_bytes!("../web/style.css")),
+            ("GET", "/app.css") => Reply::file(CSS, include_bytes!("../web/app.css")),
+            ("GET", "/code.css") => Reply::file(CSS, include_bytes!("../web/code.css")),
             ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
             ("GET", "/mark.svg") => Reply::file("image/svg+xml", include_bytes!("../web/mark.svg")),
             // Without anything of the user's: browsers ask for the manifest without the cookie.
@@ -314,17 +367,10 @@ impl App {
             ("GET", "/icon-180.png") => Reply::file("image/png", include_bytes!("../web/icon-180.png")),
             ("GET", "/icon-192.png") => Reply::file("image/png", include_bytes!("../web/icon-192.png")),
             ("GET", "/icon-512.png") => Reply::file("image/png", include_bytes!("../web/icon-512.png")),
-            ("GET", "/app.js") => match self.device(r) {
-                Ok(_) => Reply::file(JS, include_bytes!("../web/app.js")),
-                Err(e) => Reply::failed(&e),
-            },
-            ("GET", "/code.js") => match self.device(r) {
-                Ok(_) => Reply::file(JS, include_bytes!("../web/code.js")),
-                Err(e) => Reply::failed(&e),
-            },
-            ("GET", "/attach.js") => match self.device(r) {
-                Ok(_) => Reply::file(JS, include_bytes!("../web/attach.js")),
-                Err(e) => Reply::failed(&e),
+            ("GET", p) if SCRIPTS.iter().any(|(name, _)| *name == p) => match (self.device(r), SCRIPTS.iter().find(|(name, _)| *name == p)) {
+                (Ok(_), Some((_, body))) => Reply::file(JS, body),
+                (Err(e), _) => Reply::failed(&e),
+                (_, None) => Reply::error("404 Not Found", "not found"),
             },
             ("GET", "/auth/devices") => match self.device(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {
                 Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
@@ -349,7 +395,7 @@ impl App {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview" | "/session/trace") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -385,6 +431,9 @@ impl App {
         if r.path.starts_with("/session/commit") {
             return self.commit(info, r.path == "/session/commit", body);
         }
+        if r.path == "/session/trace" {
+            return self.trace(info, text("session_id"));
+        }
         if r.path.starts_with("/auth/push") {
             return self.push(&me, r.path == "/auth/push", body);
         }
@@ -416,34 +465,26 @@ impl App {
         }
     }
 
+    /// The traces of a session, for the person to keep. Only read, and without content.
+    fn trace(&self, info: TokenInfo, session: &str) -> Reply {
+        match self.engine.events_with_subagents(&client_of(info), &SessionId(session.into())) {
+            Ok(events) => Reply::json("200 OK", crate::otlp::trace(&events)),
+            Err(e) => refused(&e),
+        }
+    }
+
     /// Show or make a commit (REV-6). Only here, so that it takes a browser that a person signed in, on
     /// a page of this app. Such a browser may allow any command already, so it needs no further code.
     fn commit(&self, info: TokenInfo, make: bool, body: &Value) -> Reply {
         let Ok(p) = serde_json::from_value::<CommitParams>(body.clone()) else { return Reply::error("400 Bad Request", "name a session and its files") };
-        let client = ClientCtx {
-            client_id: info.id,
-            owner: info.owner,
-            scopes: info.scopes,
-            sessions: info.sessions,
-            agent: info.agent,
-            capabilities: Default::default(),
-            outbound: tokio::sync::mpsc::unbounded_channel().0,
-        };
+        let client = client_of(info);
         let done = match make {
             true => self.engine.commit(&client, &p).map(|d| json!(d)),
             false => self.engine.commit_preview(&client, &p).map(|d| json!(d)),
         };
         match done {
             Ok(d) => Reply::json("200 OK", d),
-            Err(e) => {
-                let status = match e.data.code {
-                    ErrorCode::Forbidden => "403 Forbidden",
-                    ErrorCode::NotFound => "404 Not Found",
-                    ErrorCode::InvalidParams => "400 Bad Request",
-                    _ => "409 Conflict",
-                };
-                Reply::error(status, &e.message)
-            }
+            Err(e) => refused(&e),
         }
     }
 
@@ -609,11 +650,12 @@ async fn send<S: AsyncWrite + Unpin>(app: &App, stream: &mut S, r: Reply) -> std
         "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{cookie}content-security-policy: {}\r\n\
          x-content-type-options: nosniff\r\nx-frame-options: DENY\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\
          cross-origin-opener-policy: same-origin\r\ncross-origin-resource-policy: same-origin\r\n\
-         permissions-policy: camera=(), microphone=(), geolocation=()\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+         permissions-policy: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
         r.status,
         r.media_type,
         r.body.len(),
         app.policy(),
+        r.permissions,
     );
     let write = async {
         stream.write_all(head.as_bytes()).await?;

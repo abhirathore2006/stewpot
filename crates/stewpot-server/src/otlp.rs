@@ -426,13 +426,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Otlp {
-    /// Start sending. Content loses the secrets the broker knows, those in `hidden` and the
-    /// collector's own headers. Needs a Tokio runtime; ends when the last handle is dropped.
-    pub fn start(to: OtlpSettings, secrets: Arc<dyn SecretsBroker>, mut hidden: Vec<String>) -> Arc<Self> {
-        for v in to.headers.values() {
-            hidden.push(v.clone());
-            hidden.extend(v.split_whitespace().last().map(String::from));
-        }
+    fn new(to: OtlpSettings, secrets: Arc<dyn SecretsBroker>, hidden: Vec<String>) -> Self {
         let mut about = known(json!({
             "service.name": "stewpot",
             "service.version": env!("CARGO_PKG_VERSION"),
@@ -440,7 +434,17 @@ impl Otlp {
         }));
         about.extend(to.labels.iter().map(|(k, v)| (k.clone(), json!(v))));
         let resource = json!({"attributes": attributes(&about)});
-        let me = Arc::new(Otlp { to, secrets, hidden, state: Mutex::default(), wake: Notify::new(), sending: Default::default(), resource, since: nanos(SystemTime::now()) });
+        Otlp { to, secrets, hidden, state: Mutex::default(), wake: Notify::new(), sending: Default::default(), resource, since: nanos(SystemTime::now()) }
+    }
+
+    /// Start sending. Content loses the secrets the broker knows, those in `hidden` and the
+    /// collector's own headers. Needs a Tokio runtime; ends when the last handle is dropped.
+    pub fn start(to: OtlpSettings, secrets: Arc<dyn SecretsBroker>, mut hidden: Vec<String>) -> Arc<Self> {
+        for v in to.headers.values() {
+            hidden.push(v.clone());
+            hidden.extend(v.split_whitespace().last().map(String::from));
+        }
+        let me = Arc::new(Self::new(to, secrets, hidden));
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
             let mut metrics_at = tokio::time::Instant::now() + METRICS_EVERY;
@@ -679,6 +683,28 @@ impl Otlp {
     fn content(&self, v: impl FnOnce() -> Value) -> Option<Value> {
         self.to.include_content.then(|| clean(v(), &[self.secrets.known_values(), self.hidden.clone()].concat()))
     }
+}
+
+/// The traces of stored events as one OTLP request in JSON, for a person to keep or to open in another
+/// program. Nothing is sent. It holds what is sent without `include_content`: no prompts, answers or
+/// what tools read and write.
+pub fn trace(events: &[Event]) -> Value {
+    let to = OtlpSettings { endpoint: String::new(), allow_internal: false, include_content: false, headers: BTreeMap::new(), labels: BTreeMap::new(), signals: vec![Signal::Traces], encoding: Encoding::Json, managed: false };
+    // Nobody has to be asked for secrets, because nothing that could hold one is in it.
+    let o = Otlp::new(to, Arc::new(stewpot_core::secrets::EnvSecrets::new()), vec![]);
+    let mut spans = vec![];
+    for e in events {
+        if let EventKind::UsageUpdated { call, model_call: Some(c), .. } = &e.kind {
+            let Ok(started) = OffsetDateTime::parse(&c.started, &Rfc3339) else { continue };
+            o.model_call(&ModelCall {
+                session_id: &e.session_id, turn_id: e.turn_id.as_deref(), purpose: c.purpose, provider: &c.provider, model: &c.model,
+                started: started.into(), took: Duration::from_millis(c.duration_ms), first_chunk: None, usage: Some(*call), stop_reason: None, answered_by: None, error: None,
+            });
+        }
+        o.record(e);
+        spans.append(&mut lock(&o.state).waiting);
+    }
+    json!({"resourceSpans": [{"resource": o.resource, "scopeSpans": [{"scope": {"name": "stewpot", "version": env!("CARGO_PKG_VERSION")}, "spans": spans}]}]})
 }
 
 fn clean(v: Value, secrets: &[String]) -> Value {
@@ -963,6 +989,10 @@ impl TelemetrySink for Otlp {
         self.to.managed.then(|| stewpot_protocol::ManagedTelemetry { host: self.to.host(), content: self.to.include_content })
     }
 
+    fn target(&self) -> Option<stewpot_protocol::TelemetryTarget> {
+        Some(stewpot_protocol::TelemetryTarget { host: self.to.host(), managed: self.to.managed, content: self.to.include_content, signals: self.to.signals.iter().map(|s| s.name().into()).collect() })
+    }
+
     async fn flush(&self) {
         let all = async {
             let audit = self.send_waiting(Signal::Logs).await;
@@ -1029,6 +1059,43 @@ mod tests {
 
     fn policy(decision: &str, source: &str) -> Value {
         json!({"type": "policy.decided", "tool": "mcp.x.look", "decision": decision, "source": source, "reason": "SECRET-REASON", "mode": "auto", "effect": "read_only", "dangerous": false})
+    }
+
+    /// What people save is made from the stored log: with the model calls, and without a word of what was said.
+    #[test]
+    fn a_stored_session_becomes_a_trace_without_content() {
+        let (c, sub) = (Some("c1"), "sub");
+        let used = json!({"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0});
+        let events = [
+            event("s", "t", None, 0, json!({"type": "turn.started", "text": "SECRET-PROMPT"})),
+            event("s", "t", None, 50, json!({"type": "usage.updated", "call": used, "total": used, "model_call": {"purpose": "turn", "provider": "anthropic", "model": "m", "started": "2026-12-26T10:00:00.010Z", "duration_ms": 40}})),
+            event("s", "t", c, 60, json!({"type": "tool.requested", "tool": "core.agent", "input": {"task": "SECRET-TASK"}})),
+            event("s", "t", c, 61, json!({"type": "tool.started", "tool": "core.agent"})),
+            event("s", "t", c, 62, json!({"type": "subagent.started", "subagent": sub, "name": "n", "task": "SECRET-TASK"})),
+            event(sub, "u", None, 63, json!({"type": "turn.started", "text": "SECRET-TASK"})),
+            // An older log does not say when the model was asked, so there is no span with a made-up time.
+            event(sub, "u", None, 70, json!({"type": "usage.updated", "call": used, "total": used})),
+            event(sub, "u", None, 80, json!({"type": "turn.finished", "reason": "end_turn"})),
+            event("s", "t", c, 90, json!({"type": "tool.finished", "tool": "core.agent", "outcome": "ok", "output": "SECRET-ANSWER", "duration_ms": 29})),
+            event("s", "t", None, 99, json!({"type": "turn.finished", "reason": "end_turn"})),
+        ];
+        let t = trace(&events);
+        let spans = t["resourceSpans"][0]["scopeSpans"][0]["spans"].as_array().unwrap();
+        let named = |n: &str| spans.iter().filter(|s| s["name"].as_str().unwrap().starts_with(n)).collect::<Vec<_>>();
+        let (turns, tool, chat) = (named("invoke_agent"), named("execute_tool"), named("chat"));
+        assert_eq!((turns.len(), tool.len(), chat.len()), (2, 1, 1), "{t}");
+        assert_eq!(chat[0]["startTimeUnixNano"], json!("1798279200010000000"), "as the log says");
+        let below = turns.iter().find(|s| s["parentSpanId"] == tool[0]["spanId"]).expect("the subagent is below its call");
+        assert_eq!(below["traceId"], tool[0]["traceId"]);
+        assert!(!t.to_string().contains("SECRET"), "{t}");
+    }
+
+    /// People see which computer gets telemetry. The rest of the address and the headers can be a key.
+    #[test]
+    fn where_it_goes_is_told_without_a_key() {
+        let to = OtlpSettings { endpoint: "https://user:hunter2@collector.example.com:4318/key/abc?token=xyz".into(), allow_internal: false, include_content: true, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: vec![Signal::Traces, Signal::Logs], encoding: Encoding::Json, managed: true };
+        let t = Otlp::new(to, Arc::new(EnvSecrets::new()), vec![]).target().unwrap();
+        assert_eq!(json!(t), json!({"host": "collector.example.com:4318", "managed": true, "content": true, "signals": ["traces", "logs"]}));
     }
 
     /// A turn with a model call, a reviewed tool call and a subagent under it.

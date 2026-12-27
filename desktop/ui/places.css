@@ -1,25 +1,46 @@
-/* The colours of the web app. */
-:root { color-scheme: light dark; --ground: #e8edef; --surface: #f7f9fa; --text: #17161a; --quiet: #50606a; --line: #c6d0d5; --ember: #ff6b2c; --bad: #a81e2d; --code: #dde5e9;
-  --round: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif; }
-@media (prefers-color-scheme: dark) { :root { --ground: #1b2f39; --surface: #233b47; --text: #edf2f4; --quiet: #a9bcc5; --line: #3c5562; --bad: #ff9c9c; --code: #162831; } }
+/* The look of the web app, with its colours from theme.css: a copy of crates/stewpot-server/web/theme.css. */
+:root { --round: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif; }
+html { font-size: 93.75%; }
+html[data-text=small] { font-size: 87.5%; }
+html[data-text=large] { font-size: 106.25%; }
+html[data-text=largest] { font-size: 118.75%; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--ground); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
-main { padding: 1.5rem; }
-h1 { font: 800 1.5rem/1.2 var(--round); margin: 0 0 .75rem; }
+header { display: flex; align-items: center; gap: .875rem; background: var(--rim); color: var(--on-rim); padding: 1.125rem 1.5rem; }
+main { padding: 1.25rem 1.5rem 1.5rem; }
+h1, h2 { font-family: var(--round); line-height: 1.25; margin: 0; }
+h1 { font-size: 1.45rem; font-weight: 800; }
+h2 { font-size: 1.1rem; font-weight: 700; }
 p { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.pot { width: 2.25rem; height: 2.25rem; fill: var(--resting); }
+.pot .ink { fill: none; stroke: var(--rim); stroke-width: 6.5; stroke-linecap: round; stroke-linejoin: round; }
+/* The one hot colour is for when something cooks. */
+.working .pot { fill: var(--ember); }
+.working .pot .ink { stroke: var(--on-ember); }
+.working .pot .lid { animation: simmer 1.4s ease-in-out infinite; transform-origin: 90px 36px; }
+@keyframes simmer { 0%, 100% { transform: rotate(3deg) translateY(-3px); } 50% { transform: rotate(8deg) translateY(-9px); } }
+#status:empty { display: none; }
+#status { border: 1px solid var(--border); border-radius: 10px; padding: .625rem .875rem; background: var(--surface); }
+#status.problem { border-color: var(--failed); color: var(--failed); }
 ul { list-style: none; margin: 0 0 1.5rem; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
-li { display: flex; gap: .75rem; align-items: center; padding: .75rem 1rem; }
+li { display: flex; gap: .5rem; align-items: center; padding: .75rem 1rem; }
 li + li { border-top: 1px solid var(--line); }
 li div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 strong, small { display: block; }
-label { font-weight: 700; }
+strong { font-weight: 600; }
+label { font-weight: 600; display: block; margin-bottom: .25rem; }
 small, .quiet { color: var(--quiet); font-size: .875rem; }
-code { background: var(--code); border-radius: 4px; padding: .05em .3em; }
-.row { display: flex; gap: .5rem; }
-input { flex: 1; min-width: 0; font: inherit; padding: .5rem .75rem; border: 1.5px solid var(--quiet); border-radius: 8px; background: var(--surface); color: var(--text); }
-button { font: 600 .9375rem/1.2 var(--round); min-height: 2.5rem; padding: .4rem .9rem; border-radius: 8px; border: 1.5px solid var(--quiet); background: transparent; color: var(--text); }
-button:hover { border-color: var(--text); }
-button.main { background: var(--ember); border-color: var(--ember); color: #17161a; }
+code { font: .92em ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace; background: var(--code); border-radius: 4px; padding: .05em .3em; }
+form { border-top: 1px solid var(--line); padding-top: 1.25rem; }
+form h2 { margin-bottom: .25rem; }
+.row { display: flex; gap: .5rem; flex-wrap: wrap; }
+input { flex: 1 1 14rem; min-width: 0; font: inherit; min-height: 2.25rem; padding: .375rem .625rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+input::placeholder { color: var(--quiet); opacity: 1; }
+button { font: 600 .9375rem/1.2 var(--round); min-height: 2.25rem; padding: .375rem .875rem; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text); }
+button:hover { background: var(--hover); }
+button.main { background: var(--strong); border-color: var(--strong); color: var(--on-strong); }
+button.main:hover { background: var(--strong-hover); border-color: var(--strong-hover); }
 button:disabled { opacity: .55; }
-:focus-visible { outline: 3px solid var(--ember); outline-offset: 2px; }
-#problem { color: var(--bad); margin: .5rem 0 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#problem { color: var(--failed); margin: .5rem 0 0; }
+@media (prefers-reduced-motion: reduce) { .working .pot .lid { animation: none; transform: rotate(6deg) translateY(-6px); } }

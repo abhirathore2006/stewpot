@@ -279,7 +279,7 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     let mut s = std::net::TcpStream::connect(&addr).unwrap();
     s.write_all(format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
     std::io::Read::read_to_string(&mut s, &mut raw).unwrap();
-    assert!(raw.contains("content-security-policy: sandbox allow-scripts;") && raw.contains("nosniff") && !raw.contains("<h1>"), "{raw}");
+    assert!(raw.contains("content-security-policy: sandbox allow-scripts;") && raw.contains("nosniff") && raw.contains("microphone=()") && !raw.contains("<h1>"), "{raw}");
     assert_eq!(http(&addr, &format!("POST {path} HTTP/1.1\r\n\r\n")).0, 405);
     run(&["get", &id]);
     assert_eq!(std::fs::read_to_string(f.ws().join("p.html")).unwrap(), "<h1>hi</h1>");

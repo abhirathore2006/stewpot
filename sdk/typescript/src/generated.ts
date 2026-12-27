@@ -948,6 +948,11 @@ export interface EventUsageUpdated extends EventBase {
    * reviewer or a subagent used, or for providers that do not report cache use.
    */
   cache_broken?: boolean;
+  /**
+   * The one model call this is about. Absent for what a subagent or an external agent used, and
+   * in logs written before it was kept.
+   */
+  model_call?: ModelCallInfo | null;
 }
 
 /** The model asked for a tool call. */
@@ -2225,6 +2230,27 @@ export interface ModeSetParams {
   mode: Mode;
 }
 
+/** Which model was asked, when, and what for. */
+export interface ModelCallInfo {
+  /** Why it was made. */
+  purpose: ModelCallPurpose;
+  /** Provider that was asked last. */
+  provider: string;
+  /** Model that was asked last. */
+  model: string;
+  /** When it started, RFC 3339. */
+  started: string;
+  /** How long it took, with its retries. */
+  duration_ms: number;
+}
+
+/** What a model call was for. */
+export type ModelCallPurpose =
+  | "turn" // The next step of a turn.
+  | "compaction" // Summarising the conversation.
+  | "review" // Judging a tool call in auto mode.
+  | "guardrail"; // A question of a guardrail.
+
 /** A model that can be chosen. */
 export interface ModelInfo {
   /** As `provider/model`, for `session/set_model`. */
@@ -2794,6 +2820,20 @@ export interface ScheduleListResult {
   schedules: ScheduleInfo[];
 }
 
+/** `schedule/preview` parameters: a time as a schedule has it. */
+export interface SchedulePreviewParams {
+  /** `once:`, `every:` or `cron:`, as in a schedule. */
+  when: string;
+  /** Time zone, as in a schedule. */
+  time_zone: string;
+}
+
+/** `schedule/preview` result. */
+export interface SchedulePreviewResult {
+  /** The next times, RFC 3339, if it was saved now. At most five; none when it would never run. */
+  next: string[];
+}
+
 /** Parameters naming one schedule. */
 export interface ScheduleRef {
   /** Name. */
@@ -3041,6 +3081,8 @@ export interface SessionInfo {
   created_at: string;
   /** Sequence number of the latest durable event. */
   last_seq: number;
+  /** When its last turn started or ended, RFC 3339. */
+  active_at?: string | null;
   /** Agent this session belongs to, if any. */
   agent?: string | null;
   /** The own copy of the workspace it works in, if it has one. */
@@ -3051,6 +3093,8 @@ export interface SessionInfo {
   name?: string | null;
   /** Parent session, for forks and subagents (SID-6). */
   parent?: ParentRef | null;
+  /** The first line of the first thing it was asked, cut short. A model or somebody else can have written it. */
+  title?: string | null;
   /** Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5). */
   untrusted?: UntrustedSource[];
 }
@@ -3467,6 +3511,27 @@ export interface TeamSubagent {
   waiting_for?: string | null;
 }
 
+/**
+ * `telemetry/get` result: where telemetry of this Stewpot goes. Only names of hosts: the rest of an
+ * address and the headers can hold a key.
+ */
+export interface TelemetryGetResult {
+  /** Each receiver. None: nothing is sent. */
+  to: TelemetryTarget[];
+}
+
+/** One receiver of telemetry. */
+export interface TelemetryTarget {
+  /** Host, with its port if it has one of its own. */
+  host: string;
+  /** The administrator set it, so the user cannot turn it off. */
+  managed: boolean;
+  /** Prompts, answers, and what tools read and write are sent as well. */
+  content: boolean;
+  /** What is sent: `traces`, `metrics`, `logs`. */
+  signals: string[];
+}
+
 /** `timer/cancel` parameters. */
 export interface TimerCancelParams {
   /** Session. */
@@ -3807,6 +3872,7 @@ export interface Methods {
   "schedule/delete": { params: ScheduleRef & IdempotencyKey; result: Empty };
   "schedule/list": { params: Empty; result: ScheduleListResult };
   "schedule/pause": { params: ScheduleRef & IdempotencyKey; result: ScheduleInfo };
+  "schedule/preview": { params: SchedulePreviewParams; result: SchedulePreviewResult };
   "schedule/resume": { params: ScheduleRef & IdempotencyKey; result: ScheduleInfo };
   "schedule/run": { params: ScheduleRef & IdempotencyKey; result: SessionInfo };
   "schedule/update": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
@@ -3830,6 +3896,7 @@ export interface Methods {
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
+  "telemetry/get": { params: Empty; result: TelemetryGetResult };
   "timer/cancel": { params: TimerCancelParams & IdempotencyKey; result: Empty };
   "timer/list": { params: SessionRef; result: TimerListResult };
   "tool/list": { params: SessionRef; result: ToolListResult };
@@ -3905,6 +3972,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "schedule/delete": "manage_schedules",
   "schedule/list": "read_events",
   "schedule/pause": "manage_schedules",
+  "schedule/preview": "read_events",
   "schedule/resume": "manage_schedules",
   "schedule/run": "manage_schedules",
   "schedule/update": "manage_schedules",
@@ -3928,6 +3996,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",
+  "telemetry/get": "manage_config",
   "timer/cancel": "manage_schedules",
   "timer/list": "read_events",
   "tool/list": "read_events",

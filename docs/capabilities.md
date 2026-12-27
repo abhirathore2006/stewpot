@@ -33,6 +33,7 @@ code and its tests on 27 December 2026.
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
+| [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -48,7 +49,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 463** | **328** | **15** | **87** | **33** |
+| **All 473** | **337** | **16** | **87** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -599,6 +600,23 @@ What each asks for: [requirements.md](requirements.md#files-of-a-session).
 | FIL-2 | Built | `files::nothing_leads_out` `files::rules_and_masking_hold` `files::a_copy_shows_its_own_files`. The tests do not run on Windows |
 | FIL-3 | Built | `files::others_get_no_files` |
 
+## The web app
+
+What each asks for: [requirements.md](requirements.md#the-web-app). How it is used: [web.md](web.md).
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| WEB-1 | Built | `web-logic::a turn is what was asked, the steps and the answer`, `web-logic::sessions that wait come first, then projects, with subagents below their session`, `web::the_browser_may_call_all_that_the_app_calls`. The pages themselves were tried by hand and by script, not in CI |
+| WEB-2 | Built | `web-logic::spans have the times of the log, and no made-up ones`, `engine::a_session_says_what_it_is_about_and_when_the_model_was_asked`, `engine::an_older_log_without_model_calls_is_read`. How long a guardrail took is not in the log |
+| WEB-3 | Built | `web::a_page_of_the_app_saves_the_trace_of_a_session`, `otlp::a_stored_session_becomes_a_trace_without_content` |
+| WEB-4 | Built | `web::no_script_of_the_app_makes_markup_from_text`, `web-code::text of a model becomes text, and what cannot be seen gets a mark` |
+| WEB-5 | Built, not tested | Buttons are hidden without the scope. The service refuses the call in any case: `authz::token_matrix` |
+| WEB-6 | Built | `web-logic::what is said becomes text in the box, after a yes, and is never sent`, `web::only_the_apps_own_page_may_use_the_microphone`. Never tried with a real microphone |
+| WEB-7 | Built | `web-theme::two states never look the same, for who sees fewer colours too`, `web-theme::nothing rests on colour in monochrome`, `tui-words::themes_are_chosen`, `look::what_means_something_else_looks_different` |
+| WEB-8 | Built | `web-theme::text and marks can be read in every theme and mode`, `web-theme::every colour is a token of theme.css`, `look::all_text_can_be_read`, `tui-words::signs_say_what_colours_say` |
+| WEB-9 | Built | `web-theme::the choice is there before the page is, and follows the system when it is left to it` |
+| WEB-10 | Built | `web-theme::the pages of the desktop app have the same colours`, `desktop-app::the_menu_and_the_look_use_names_that_the_page_knows`, `desktop-app::the_look_is_one_of_the_names_or_nothing`, `desktop-app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `desktop-smoke::a hostile page in the place of a Stewpot gets nothing`. The menu of the app is on macOS only |
+
 ## Language servers
 
 What each asks for: [requirements.md](requirements.md#language-servers). How it works: [language-servers.md](language-servers.md).
@@ -931,6 +949,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web | [crates/stewpot-server/tests/web.rs](../crates/stewpot-server/tests/web.rs) |
 | web-code | [crates/stewpot-server/tests/code.test.mjs](../crates/stewpot-server/tests/code.test.mjs) |
 | web-files | [crates/stewpot-server/tests/attach.test.mjs](../crates/stewpot-server/tests/attach.test.mjs) |
+| web-logic | [crates/stewpot-server/tests/logic.test.mjs](../crates/stewpot-server/tests/logic.test.mjs) |
+| web-theme | [crates/stewpot-server/tests/theme.test.mjs](../crates/stewpot-server/tests/theme.test.mjs) |
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
 | protobuf | [crates/stewpot-server/src/protobuf.rs](../crates/stewpot-server/src/protobuf.rs) |
@@ -969,6 +989,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | py-reconnect | [sdk/python/tests/test_reconnect.py](../sdk/python/tests/test_reconnect.py) |
 | py-session | [sdk/python/tests/test_session.py](../sdk/python/tests/test_session.py) |
 | py-spawn | [sdk/python/tests/test_spawn.py](../sdk/python/tests/test_spawn.py) |
+| look | [crates/stewpot-cli/src/look.rs](../crates/stewpot-cli/src/look.rs) |
+| desktop-app | [desktop/src/app.rs](../desktop/src/app.rs) |
 | desktop-watch | [desktop/src/watch.rs](../desktop/src/watch.rs) |
 | desktop-smoke | [desktop/smoke.py](../desktop/smoke.py) |
 | container | [scripts/container-test.sh](../scripts/container-test.sh) |

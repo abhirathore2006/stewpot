@@ -291,6 +291,32 @@ impl Engine {
         crate::review::commit(&self.inner, client, p)
     }
 
+    /// The events of a session and of the subagents below it, in the order they happened. For whoever
+    /// may read them.
+    pub fn events_with_subagents(&self, client: &ClientCtx, id: &stewpot_protocol::SessionId) -> Result<Vec<stewpot_protocol::Event>, RpcError> {
+        let client = self.bound(client);
+        if !client.has(stewpot_protocol::Scope::ReadEvents) {
+            return Err(RpcError::forbidden("reading events needs the read_events scope"));
+        }
+        crate::dispatch::check_visible(&self.inner, &client, id)?;
+        let all = self.inner.all_meta();
+        let mut ids = vec![id.clone()];
+        let mut at = 0;
+        while let Some(of) = ids.get(at).cloned() {
+            at += 1;
+            let below = all.iter().filter(|m| m.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent && p.session_id == of));
+            let below: Vec<_> = below.map(|m| m.session_id.clone()).filter(|s| !ids.contains(s)).collect();
+            ids.extend(below);
+        }
+        let mut out = vec![];
+        for id in &ids {
+            out.extend(self.inner.events(id).map_err(|e| RpcError::internal(e.to_string()))?);
+        }
+        // Stable, so the events of one session stay in their order.
+        out.sort_by(|a, b| a.ts.cmp(&b.ts));
+        Ok(out)
+    }
+
     /// The client with the sessions of the agent it is bound to: the agent's own, and those of the
     /// subagents below it. Every request goes through here.
     pub fn bound<'a>(&self, client: &'a ClientCtx) -> std::borrow::Cow<'a, ClientCtx> {

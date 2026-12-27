@@ -415,6 +415,13 @@ async fn side_ways_are_masked_too() {
     let e = h.turn(&id, "go", steps).await;
     let out = outputs(&e);
     assert!(out[0].contains("It is [REDACTED github-token]"), "{out:?}");
+    // What the trace of a session is made of: its own events and those of its subagents.
+    let of: SessionId = serde_json::from_value(id.clone()).unwrap();
+    let all = h.engine.events_with_subagents(&h.client, &of).unwrap();
+    assert!(all.iter().any(|e| e.session_id == of) && all.iter().any(|e| e.session_id != of) && all.windows(2).all(|w| w[0].ts <= w[1].ts));
+    assert!(!serde_json::to_string(&all).unwrap().contains(&t));
+    let blind = ClientCtx { scopes: vec![Scope::SendTurns], ..h.client.clone() };
+    assert!(h.engine.events_with_subagents(&blind, &of).is_err());
     assert!(out.iter().any(|o| o.starts_with("Not saved: ")), "the artifact: {out:?}");
     // The files kept for a rewind are as they were, or it could not put them back.
     for f in walk(&h.dir.path().join("data")).into_iter().filter(|f| !f.starts_with(h.dir.path().join("data/snapshots"))) {
@@ -422,6 +429,16 @@ async fn side_ways_are_masked_too() {
         assert!(!text.contains(&t), "{}", f.display());
     }
     assert!(!h.sent().contains(&t));
+}
+
+/// The title in the list of sessions is made of the first message, and is masked like it.
+#[tokio::test]
+async fn the_title_of_a_session_is_masked() {
+    let mut h = harness(ALL);
+    let (id, t) = (h.open(json!({})).await.unwrap(), token());
+    h.turn(&id, &format!("Use {t} for {MAIL}"), vec![]).await;
+    let list = h.call("session/list", json!({})).await.unwrap().to_string();
+    assert!(list.contains("Use [REDACTED github-token]") && !list.contains(&t) && !list.contains(MAIL), "{list}");
 }
 
 fn walk(p: &std::path::Path) -> Vec<PathBuf> {

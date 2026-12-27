@@ -22,6 +22,10 @@ async function draw() {
   if (now === shown) return;
   shown = now;
   $('status').textContent = d.status;
+  // The app ends what it is still doing with three dots.
+  const busy = d.status.endsWith('…');
+  document.body.className = busy ? 'working' : '';
+  $('status').className = d.status && !busy ? 'problem' : '';
   $('places').replaceChildren(...d.places.map((p) => {
     const li = document.createElement('li'), about = document.createElement('div');
     const name = document.createElement('strong'), url = document.createElement('small');

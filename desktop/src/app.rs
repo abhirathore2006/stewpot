@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use stewpot_auth::TokenIssuer;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use url::Url;
 
 use crate::local::{self, Service};
-use crate::places::{self, Go, Place, Saved};
+use crate::places::{self, Go, Look, Place, Saved};
 use crate::watch::{self, Link, Tell};
 
 pub const POT: &str = "pot";
@@ -269,10 +269,66 @@ fn note(what: &str, text: &str) {
     }
 }
 
+// ------------------------------------------------------------------ how it looks
+
+/// Asks a page of the web app which colours were chosen. Any other page can at most name one of them.
+const WHICH_LOOK: &str = "typeof Theme === 'object' ? ['theme', 'vision', 'text'].map((k) => Theme.get(k)) : null";
+
+/// For the title bar, and what a page takes for the system's choice. `None`: as the system has it.
+fn bar(look: &Look) -> Option<tauri::Theme> {
+    match look.theme.split('-').next() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+/// Gives the choice to the app's own page, whose storage is not that of a Stewpot. Made of fixed names only.
+fn give_look(look: &Look) -> String {
+    let set = |k: &str, v: &str| format!("localStorage.setItem('look.{k}', '\"{v}\"');");
+    set("theme", look.theme) + &set("vision", look.vision) + &set("text", look.text)
+}
+
+fn dress<R: Runtime>(app: &AppHandle<R>, look: &Look) {
+    for (label, w) in app.webview_windows() {
+        let _ = w.set_theme(bar(look));
+        if label == PLACES {
+            let _ = w.eval(format!("{}Theme.apply();", give_look(look)));
+        }
+    }
+}
+
+/// Follow what was chosen in the settings of the web app.
+fn follow_look<R: Runtime>(app: &AppHandle<R>) {
+    let Some(w) = app.get_webview_window(POT) else { return };
+    let app = app.clone();
+    if for_test().is_some() {
+        let _ = w.eval_with_callback("typeof (window.SpeechRecognition || window.webkitSpeechRecognition)", |said| note("speech", &said));
+    }
+    let _ = w.eval_with_callback(WHICH_LOOK, move |said| {
+        note("look", &said);
+        looks(&app, &said);
+    });
+}
+
+fn looks<R: Runtime>(app: &AppHandle<R>, said: &str) {
+    let Ok(look) = serde_json::from_str::<Look>(said) else { return };
+    let state = app.state::<State>();
+    if lock(&state.saved).look == look {
+        return;
+    }
+    let _ = state.change(|s| s.look = look.clone());
+    on_main(app, move |app| dress(app, &look));
+}
+
 pub fn places_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    let look = lock(&app.state::<State>().saved).look.clone();
     WebviewWindowBuilder::new(app, PLACES, WebviewUrl::App("places.html".into()))
+        // Before the page is drawn, so that it never flashes in other colours.
+        .initialization_script(give_look(&look))
+        .theme(bar(&look))
         .title("Choose a Stewpot")
-        .inner_size(560.0, 520.0)
+        .inner_size(560.0, 600.0)
         .visible(false)
         .incognito(true)
         .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"))
@@ -283,14 +339,17 @@ pub fn places_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWin
 pub fn pot_window<R: Runtime>(app: &AppHandle<R>, url: Url) -> tauri::Result<WebviewWindow<R>> {
     let (nav, new, load, down) = (app.clone(), app.clone(), app.clone(), app.clone());
     let system = if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else { "X11; Linux x86_64" };
+    let look = bar(&lock(&app.state::<State>().saved).look);
     WebviewWindowBuilder::new(app, POT, WebviewUrl::External(url))
         .title("Stewpot")
+        .theme(look)
         .inner_size(1100.0, 760.0)
         .min_inner_size(360.0, 400.0)
         .visible(false)
         .incognito(for_test().is_some() && cfg!(target_os = "macos") && std::env::var_os("CI").is_none())
         .user_agent(&format!("Mozilla/5.0 ({system}) AppleWebKit/605.1.15 (KHTML, like Gecko) StewpotDesktop/{}", env!("CARGO_PKG_VERSION")))
         .disable_drag_drop_handler()
+        .on_permission_request(|_, kind| permits(&kind))
         .on_navigation(move |u| goes(&nav, u))
         .on_new_window(move |u, _| {
             // A window of its own would be one more to watch over.
@@ -321,6 +380,14 @@ pub fn pot_window<R: Runtime>(app: &AppHandle<R>, url: Url) -> tauri::Result<Web
             _ => true,
         })
         .build()
+}
+
+/// What a page may ask the system for: the microphone, for dictation, and then the person is asked. Nothing else.
+fn permits(kind: &PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Microphone => PermissionResponse::Default,
+        _ => PermissionResponse::Deny,
+    }
 }
 
 /// A name in `dir` that is not taken, and does not hide.
@@ -452,6 +519,7 @@ pub async fn watch<R: Runtime>(app: AppHandle<R>) {
                             }
                         };
                         count(&app, open);
+                        follow_look(&app);
                         let looking = app.get_webview_window(POT).is_some_and(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false));
                         let on = lock(&state.saved).notify;
                         // Someone who looks at the window sees it there.
@@ -555,6 +623,12 @@ fn clicked<R: Runtime>(app: &AppHandle<R>, turn: u64, page: &str) {
 
 const CHOOSE: &str = "Choose a Stewpot…";
 
+/// What the menu asks of the web app, by the names that its `DO` knows. A page can only listen to it.
+fn in_page(id: &str) -> Option<String> {
+    let what = ["settings", "new", "search", "find", "previous", "next", "side", "panel", "keys"].into_iter().find(|w| id.strip_prefix("page-") == Some(w))?;
+    Some(format!("document.dispatchEvent(new CustomEvent('stewpot-menu', {{ detail: '{what}' }}))"))
+}
+
 /// The menu of the app: without one, a Mac has no way to copy and paste.
 pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, text: &str, key: Option<&str>| MenuItem::with_id(app, id, text, true, key);
@@ -573,9 +647,39 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
-    let own = Submenu::with_items(app, "Stewpot", true, &[&item("choose", CHOOSE, None)?, &line, &item("quit", "Quit Stewpot", Some("CmdOrCtrl+Q"))?])?;
-    let view = Submenu::with_items(app, "View", true, &[&item("reload", "Reload", Some("CmdOrCtrl+R"))?, &item("close", "Close window", Some("CmdOrCtrl+W"))?])?;
-    Menu::with_items(app, &[&own, &edit, &view])
+    let own = Submenu::with_items(
+        app,
+        "Stewpot",
+        true,
+        &[&item("page-settings", "Settings…", Some("CmdOrCtrl+,"))?, &item("choose", CHOOSE, None)?, &line, &item("quit", "Quit Stewpot", Some("CmdOrCtrl+Q"))?],
+    )?;
+    let session = Submenu::with_items(
+        app,
+        "Session",
+        true,
+        &[
+            &item("page-new", "New session", Some("CmdOrCtrl+N"))?,
+            &item("page-search", "Search sessions", Some("CmdOrCtrl+Shift+F"))?,
+            &item("page-find", "Find everything…", Some("CmdOrCtrl+K"))?,
+            &line,
+            &item("page-previous", "Previous session", Some("Alt+Up"))?,
+            &item("page-next", "Next session", Some("Alt+Down"))?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &item("page-side", "Show or hide the sessions", Some("CmdOrCtrl+B"))?,
+            &item("page-panel", "Show or hide the panel", Some("CmdOrCtrl+J"))?,
+            &item("page-keys", "Keys", None)?,
+            &line,
+            &item("reload", "Reload", Some("CmdOrCtrl+R"))?,
+            &item("close", "Close window", Some("CmdOrCtrl+W"))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&own, &edit, &session, &view])
 }
 
 pub fn tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -585,7 +689,7 @@ pub fn tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let check = CheckMenuItem::with_id(app, "notify", "Show notifications", true, notify, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&item("open", "Open")?, &item("pause", "Pause all agents")?, &line, &check, &item("choose", CHOOSE)?, &line, &item("quit", "Quit Stewpot")?],
+        &[&item("open", "Open")?, &item("page-new", "New session")?, &item("pause", "Pause all agents")?, &line, &check, &item("choose", CHOOSE)?, &line, &item("quit", "Quit Stewpot")?],
     )?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     tauri::tray::TrayIconBuilder::with_id("main").icon_templated(icon).tooltip("Stewpot").menu(&menu).build(app)?;
@@ -614,7 +718,12 @@ pub fn chose<R: Runtime>(app: &AppHandle<R>, id: &str) {
             }
         }
         "quit" => app.exit(0),
-        _ => {}
+        _ => {
+            if let (Some(js), Some(w)) = (in_page(id), app.get_webview_window(POT)) {
+                show(app, POT);
+                let _ = w.eval(js);
+            }
+        }
     }
 }
 
@@ -698,6 +807,50 @@ mod tests {
         });
         assert!(!still_there(&state, &taken));
         assert!(still_there(&state, "https://pot.example.com"), "the certificate says who that is");
+    }
+
+    /// The colours of the web app are for the app's own page and the title bars too, and nothing else that a
+    /// page says gets anywhere.
+    #[test]
+    fn the_look_is_one_of_the_names_or_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let app = app(t.path());
+        let now = || lock(&app.state::<State>().saved).look.clone();
+        looks(app.handle(), r#"["dark-high-contrast","red-green","large"]"#);
+        assert_eq!((now().theme, now().vision, now().text), ("dark-high-contrast", "red-green", "large"));
+        assert_eq!(Saved::load(&t.path().join("app")).look, now(), "kept for the next start");
+        assert_eq!(bar(&now()), Some(tauri::Theme::Dark));
+        for bad in ["null", "7", "{}", r#"["dark"]"#, "not json"] {
+            looks(app.handle(), bad);
+            assert_eq!(now().theme, "dark-high-contrast", "{bad}");
+        }
+        looks(app.handle(), r#"["\"');alert(1)//","<b>","x"]"#);
+        assert_eq!(now(), Look::default());
+        assert_eq!(bar(&now()), None);
+        assert_eq!(give_look(&now()), r#"localStorage.setItem('look.theme', '"auto"');localStorage.setItem('look.vision', '"default"');localStorage.setItem('look.text', '"usual"');"#);
+    }
+
+    #[test]
+    fn a_page_gets_no_camera_or_place_and_never_the_microphone_unasked() {
+        assert!(matches!(permits(&PermissionKind::Microphone), PermissionResponse::Default));
+        for k in [PermissionKind::Camera, PermissionKind::Geolocation, PermissionKind::DisplayCapture, PermissionKind::Other] {
+            assert!(matches!(permits(&k), PermissionResponse::Deny));
+        }
+    }
+
+    /// The names here, in the page's script and in the web app are the same ones.
+    #[test]
+    fn the_menu_and_the_look_use_names_that_the_page_knows() {
+        let (theme, app) = (include_str!("../ui/theme.js"), include_str!("../../crates/stewpot-server/web/app.js"));
+        for n in places::THEMES.iter().chain(&places::VISIONS).chain(&places::TEXTS) {
+            assert!(theme.contains(&format!("'{n}'")), "{n}");
+        }
+        let known = app.split("const DO = {").nth(1).unwrap().split("\n};").next().unwrap();
+        for id in ["settings", "new", "search", "find", "previous", "next", "side", "panel", "keys"] {
+            assert!(in_page(&format!("page-{id}")).unwrap().ends_with(&format!("{{ detail: '{id}' }}))")));
+            assert!(known.contains(&format!("{id}: ")) || known.contains(&format!("{id},")), "{id}");
+        }
+        assert!(in_page("page-quit").is_none() && in_page("new").is_none() && in_page("page-new'").is_none());
     }
 
     #[test]

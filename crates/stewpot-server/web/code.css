@@ -1,18 +1,4 @@
-/* Code, and changes to files. Drawn by code.js. */
-:root {
-  --add: #cfe6d6; --add-word: #b5dcc1;
-  --del: #f0d8da; --del-word: #ebc1c4;
-  --t-comment: #43515a; --t-text: #1f5a36; --t-word: #7a2a6b; --t-number: #8a3205; --t-name: #1c4f7c; --t-call: #3d3f9e;
-  --odd: #8a2f06; --on-odd: #fff4ec;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --add: #173c32; --add-word: #1c4d3f;
-    --del: #452a33; --del-word: #6b3440;
-    --t-comment: #b9cad2; --t-text: #93dcae; --t-word: #e9b0e0; --t-number: #ffb48f; --t-name: #9fd0f5; --t-call: #c3c6ff;
-    --odd: #ff9a6b; --on-odd: #2a1204;
-  }
-}
+/* Code, and changes to files. Drawn by code.js, with the colours of theme.css. */
 .code { background: var(--code); border-radius: 6px; min-width: 0; }
 .code .bar { display: flex; flex-wrap: wrap; gap: .125rem .875rem; align-items: center; padding: .125rem .75rem; border-bottom: 1px solid var(--line); font-size: .875rem; }
 .code .bar > :first-child { margin-right: auto; min-width: 0; color: var(--quiet); }
@@ -21,8 +7,8 @@
 .code .bar button[aria-pressed=true]::before { content: '\2713\00a0'; }
 .code > p { padding: .375rem .75rem; }
 .counts { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
-.plus { color: var(--herb); }
-.minus { color: var(--bad); }
+.plus { color: var(--added); }
+.minus { color: var(--removed); }
 
 .lines { font: .8125rem/1.5 var(--mono); max-height: 60vh; overflow: auto; padding: .375rem 0; overscroll-behavior-y: auto; border-radius: 0 0 6px 6px; }
 /* What is out of sight takes no work. */
@@ -39,15 +25,17 @@
 .lines .c span, .lines .c mark { unicode-bidi: isolate; }
 .lines .n { text-align: right; padding-right: .5ch; color: var(--quiet); user-select: none; -webkit-user-select: none; }
 .lines .n::before { content: attr(data-n); }
-.lines button.n { font: inherit; background: none; border: 0; border-radius: 3px; min-height: 0; min-width: 0; padding: 0 .5ch 0 0; display: block; width: 100%; cursor: pointer; }
+.lines button.n { align-self: start; font: inherit; background: none; border: 0; border-radius: 3px; min-height: 0; min-width: 0; padding: 0 .5ch 0 0; display: block; width: 100%; cursor: pointer; }
 .lines button.n:hover { background: var(--line); color: inherit; }
 .lines .said-here { font: .875rem/1.4 system-ui, sans-serif; padding: .5rem .75rem; margin: .25rem .75rem; border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lines .s { text-align: center; font-weight: 700; user-select: none; -webkit-user-select: none; }
-.lines .add { background: var(--add); }
-.lines .del { background: var(--del); }
+.lines .add { background: var(--added-line); }
+.lines .add .s { color: var(--added); }
+.lines .del .s { color: var(--removed); }
+.lines .del { background: var(--removed-line); }
 .lines mark { color: inherit; border-radius: 2px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .25em; }
-.lines .add mark { background: var(--add-word); }
-.lines .del mark { background: var(--del-word); }
+.lines .add mark { background: var(--added-word); }
+.lines .del mark { background: var(--removed-word); }
 .lines .gap { font: .8125rem/1.4 system-ui, sans-serif; color: var(--quiet); padding: .25rem .75rem; border-block: 1px dashed var(--line); overflow-wrap: anywhere; }
 .lines .gap + .gap { border-top: 0; }
 .lines .rest { padding: .5rem .75rem; font-family: system-ui, sans-serif; color: var(--quiet); }
@@ -67,18 +55,12 @@
 .t-n { color: var(--t-number); }
 .t-t { color: var(--t-name); }
 .t-f { color: var(--t-call); }
-.t-plus { color: var(--herb); }
-.t-minus { color: var(--bad); }
+.t-plus { color: var(--added); }
+.t-minus { color: var(--removed); }
 
-.log .step { min-width: 0; }
-.log .step > .stack { margin-top: .5rem; }
-.ticket > .stack, .step > .stack, .change-of { min-width: 0; }
-/* Two sides need room. Only what has them takes more than the usual width. */
-.two-sides .log { max-width: none; grid-template-columns: minmax(0, 46rem) minmax(0, 1fr); }
-.two-sides .log > .step[open], .two-sides .log > .change-ticket { grid-column: 1 / -1; }
-.two-sides .tickets { max-width: none; }
-.two-sides .tickets > :not(.change-ticket) { max-width: 46rem; }
-.two-sides .write { max-width: none; }
-.two-sides .write form { max-width: 46rem; }
+.ticket > .stack, .inside > .stack, .change-of { min-width: 0; }
+.lines.flow { max-height: none; overflow: visible; border-radius: 0; }
+/* Two sides need room, and the button for them comes with it. */
+.change-of { container-type: inline-size; }
 .both-sides { display: none; }
-@media (min-width: 64rem) { .both-sides { display: inline-flex; } }
+@container (min-width: 720px) { .both-sides { display: inline-flex; } }

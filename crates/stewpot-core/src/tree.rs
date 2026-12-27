@@ -27,6 +27,8 @@ pub(crate) struct Meta {
     pub sig: (u64, i64, i64),
 }
 
+/// What is in a folder: a name, unless it is not text, and what it is.
+
 /// The names of a relative path, unless it could lead out.
 fn parts(rel: &str) -> io::Result<Vec<&str>> {
     let v: Vec<&str> = rel.split('/').collect();

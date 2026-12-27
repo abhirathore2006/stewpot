@@ -25,7 +25,7 @@ const el = (tag, props, ...children) => {
 const all = (n, tag) => [n, ...(n.childNodes || []).flatMap((c) => all(c, tag))].filter((x) => x.tag === tag);
 
 const world = {
-  el, button: (label, work) => el('button', { label, on: { click: work } }), toast: (t) => toasts.push(t), clean: String,
+  el, button: (label, work) => el('button', { label, on: { click: work } }), iconButton: (icon, label, work) => el('button', { label, on: { click: work } }), toast: (t) => toasts.push(t), clean: String,
   size: (n) => `${n} bytes`, plural: (n, one) => `${n} ${one}s`,
   call: async (method, params) => { asked.push([method, params]); return answer(params); },
   window: { addEventListener: (e, f) => { page[e] = f; } },
@@ -139,4 +139,17 @@ test("a sent file is drawn as a picture or saved, never opened", async () => {
   assert.ok(saved.every((a) => urls.get(a.href).type === 'application/octet-stream'));
   Attach.forget();
   assert.ok(!urls.has(imgs[0].src));
+});
+
+test("files wait with the words of a draft, and the box hears of them", async () => {
+  const t = Attach.kept('new'), heard = [];
+  t.changed = () => heard.push(t.count);
+  const done = t.add([file('a.png', PNG)]);
+  assert.equal(t.count, 1, "one that is still read counts, so that Send does not mean Stop");
+  await done;
+  assert.equal(heard.at(-1), 1);
+  assert.equal(Attach.kept('new').count, 1);
+  assert.equal(Attach.kept('other').count, 0);
+  t.clear();
+  assert.equal(heard.at(-1), 0);
 });

@@ -299,6 +299,12 @@ pub struct SessionInfo {
     /// The program that does the work of this session, when that is not a model but another agent (ADP-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<ExternalAgentRef>,
+    /// The first line of the first thing it was asked, cut short. A model or somebody else can have written it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// When its last turn started or ended, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<String>,
 }
 
 /// Which external agent works in a session, and what holds it.

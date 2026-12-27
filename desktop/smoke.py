@@ -166,6 +166,10 @@ def main(tmp):
         time.sleep(1)
         shot("requests")
 
+    say("the app asks the page how it looks")
+    assert json.loads(wait("the look", lambda: note("look"))) == ["auto", "default", "usual"], note("look")
+    print("speech recognition in the web view:", note("speech"))
+
     say("a second start only shows the first one")
     second = start([APP], env)
     assert second.wait(20) == 0 and app.poll() is None
@@ -214,6 +218,7 @@ def main(tmp):
     assert list(folder.glob("*window-state*")), "the size of the window was not kept"
     places.write_text(json.dumps({"chosen": url, "places": [{"name": "hostile", "url": url}], "notify": False}))
     kept = places.read_text()
+    (notes / "look").unlink()
     app = start([APP], env)
     r = wait("the report", lambda: said.get("/report"), 60)
     print(json.dumps(r, indent=1))
@@ -223,6 +228,8 @@ def main(tmp):
         assert len(tried) > 16 and tried["open"] in ("null", "undefined"), tried
     wait("the page to stay", lambda: "/still-here" in said)
     assert note("browser") == "https://example.com/out", note("browser")
+    # Only a page that the window is signed in to is asked how it looks.
+    assert not note("look"), note("look")
     assert places.read_text() == kept
     end(app)
 

@@ -227,15 +227,22 @@ pub fn describe(d: &Decision, mode: Mode) -> (DecisionKind, DecisionSource, Opti
     }
 }
 
-/// When a model call started, for telemetry.
+/// When a model call started, for telemetry and the log.
 pub(crate) struct CallClock {
     started: std::time::SystemTime,
-    at: Instant,
+    pub(crate) at: Instant,
 }
 
 impl CallClock {
     pub(crate) fn start() -> Self {
         CallClock { started: std::time::SystemTime::now(), at: Instant::now() }
+    }
+
+    /// What the log keeps of the call. `took` is measured by the caller, because what follows an answer takes time too.
+    pub(crate) fn info(&self, purpose: CallPurpose, (provider, model): (&str, &str), took: Duration) -> stewpot_protocol::ModelCallInfo {
+        stewpot_protocol::ModelCallInfo {
+            purpose, provider: provider.into(), model: model.into(), started: crate::timers::fmt_time(self.started.into()), duration_ms: took.as_millis() as u64,
+        }
     }
 
     pub(crate) fn tell<'a>(&self, s: &'a Session, meta: &'a EventMeta, fill: impl FnOnce(ModelCall<'a>) -> ModelCall<'a>) {
@@ -656,7 +663,7 @@ pub async fn run_turn(
             EventKind::ModelMessage { message: resp.message.clone(), stop_reason: resp.stop_reason, model: resp.model.clone() },
             tmeta.clone().with_provenance(Provenance::System),
         );
-        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken }, tmeta.clone());
+        s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken, model_call: Some(clock.info(CallPurpose::Turn, chain.asked(), took)) }, tmeta.clone());
         let _ = s.log.sync();
         let own = ("post_model", json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), None);
         hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
@@ -934,7 +941,12 @@ async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta
 /// Returns the text of the project that its words are about.
 #[allow(clippy::too_many_arguments)]
 fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool, attachments: Vec<stewpot_protocol::Attachment>) -> Option<String> {
-    let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key, attachments }, meta.clone().with_provenance(from)).is_some();
+    let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key, attachments }, meta.clone().with_provenance(from));
+    if let Some(stewpot_protocol::Event { kind: EventKind::TurnStarted { text, .. }, .. }) = &logged {
+        // As the log has it, so without what masking hides.
+        lock(&s.meta).began(text);
+    }
+    let logged = logged.is_some();
     let mut data = None;
     if queued && logged {
         let taken = std::cell::Cell::new(false);
@@ -1054,6 +1066,7 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
         m.unfinished &= reason == "shutdown";
         m.answerable = false;
         m.crashes = 0;
+        m.active_at = Some(crate::ids::now());
     }
     s.save_notes();
     lock(&s.live).state = SessionState::Idle;
@@ -1170,7 +1183,8 @@ async fn compact(
     let (tx, _rx) = mpsc::unbounded_channel();
     let clock = CallClock::start();
     let resp = chain.complete(&req, &tx, cancel).await;
-    clock.report(s, meta, CallPurpose::Compaction, chain.asked(), clock.at.elapsed(), None, &resp, cancel.is_cancelled());
+    let took = clock.at.elapsed();
+    clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
     crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
@@ -1180,7 +1194,7 @@ async fn compact(
         live.usage.add(&resp.usage);
         live.usage
     };
-    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, meta.clone());
+    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Compaction, chain.asked(), took)) }, meta.clone());
     let mut summary = resp.message.text();
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
@@ -1502,8 +1516,10 @@ async fn handle_call(
                             };
                             // The reviewer's tokens count toward the session's budgets like any other call.
                             if let Some(call) = review.usage {
+                                let mut model_call = None;
                                 if let Some((p, model)) = rt.cfg.providers.resolve(&req.model) {
                                     clock.tell(s, &meta, |c| ModelCall { purpose: CallPurpose::Review, provider: p.id(), model: &model, usage: Some(call), ..c });
+                                    model_call = Some(clock.info(CallPurpose::Review, (p.id(), &model), clock.at.elapsed()));
                                 }
                                 let total = {
                                     let mut live = lock(&s.live);
@@ -1512,7 +1528,7 @@ async fn handle_call(
                                 };
                                 let session = lock(&s.meta).clone();
                                 crate::agents::charge(rt, &session, &call, crate::agents::unpriced(&call));
-                                s.emit(EventKind::UsageUpdated { call, total, cache_broken: false }, meta.clone());
+                                s.emit(EventKind::UsageUpdated { call, total, cache_broken: false, model_call }, meta.clone());
                             }
                             review.verdict
                         }

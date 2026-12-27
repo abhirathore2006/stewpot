@@ -72,17 +72,20 @@ const Attach = (() => {
     return { name, type: drawn, blob, data: await base64(blob), note };
   }
 
+  /** Files that wait with the words of a draft, also when its box is drawn anew. */
+  const trays = new Map();
+  const kept = (key) => { if (!trays.has(key)) trays.set(key, tray()); return trays.get(key); };
+
   /** What takes files that are dropped anywhere on the page. */
   let taker = null;
   const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 
   /** A place for the files of one message, with a button to choose them. */
   function tray() {
-    let files = [], adding = Promise.resolve();
+    let files = [], adding = Promise.resolve(), reading = 0;
     const list = el('ul', { class: 'files', 'aria-label': 'Files for this message', hidden: true });
     const input = el('input', { type: 'file', accept: TYPES, multiple: true, hidden: true, 'aria-label': 'Choose pictures or PDFs' });
-    const add = button('Attach', () => input.click(), 'clip');
-    add.title = 'Add pictures or PDFs. You can also paste or drop them.';
+    const add = iconButton('add', 'Add pictures or PDFs. You can also paste or drop them.', () => input.click());
     const node = el('div', { class: 'tray' }, list);
 
     function draw() {
@@ -91,6 +94,7 @@ const Attach = (() => {
         el('span', { class: 'small wrap' }, f.name),
         el('button', { type: 'button', 'aria-label': `Remove ${clean(f.name)}`, on: { click: () => remove(f) } }, '\u00d7'))));
       list.hidden = !files.length;
+      me.changed();
     }
     function remove(f) {
       if (f.url) URL.revokeObjectURL(f.url);
@@ -108,12 +112,17 @@ const Attach = (() => {
     }
     const me = {
       node, input, button: add,
+      /** For who shows whether there is something to send. */
+      changed() {},
+      get count() { return files.length + reading; },
       /** One after the other, so that they keep their order. */
       add(chosen) {
         const all = [...chosen];
+        reading += all.length;
         adding = adding.then(async () => {
           const said = [];
-          for (const f of all) { try { said.push(await one(f)); } catch (e) { said.push(e.message); } }
+          for (const f of all) { try { said.push(await one(f)); } catch (e) { said.push(e.message); } reading--; }
+          me.changed();
           if (said.some(Boolean)) toast(said.filter(Boolean).join(' '));
         });
         return adding;
@@ -190,5 +199,5 @@ const Attach = (() => {
   /** Another screen is shown now. */
   function forget() { urls.forEach(URL.revokeObjectURL); urls = []; wait.clear(); seen.disconnect(); taker = null; }
 
-  return { tray, shown, forget, inside: { typeOf, read } };
+  return { kept, tray, shown, forget, inside: { typeOf, read } };
 })();

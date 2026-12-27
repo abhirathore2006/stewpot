@@ -207,10 +207,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             let live = lock(&s.live);
+            let given: Vec<String> = lock(&s.meta).params.allow.iter().map(|r| format!("{} (Session)", r.id)).collect();
             ok(PolicyGetResult {
                 mode: live.policy.mode().into_protocol(),
                 deny: live.deny_rules.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).collect(),
-                allow: s.cfg.allow.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).collect(),
+                // With those that were given when the session was made.
+                allow: s.cfg.allow.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).chain(given).collect(),
                 sandbox: rt.cfg.sandbox.name().to_string(),
                 after_untrusted: s.cfg.after_untrusted,
             })
@@ -239,6 +241,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let rt = rt.clone();
             ok(tokio::task::spawn_blocking(move || crate::settings::list(&rt, r)).await.map_err(|e| RpcError::internal(e.to_string()))?)
         }
+        "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
         "task/list" => {
             let r: SessionRef = params(p)?;
@@ -303,6 +307,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         m if m.starts_with("schedule/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "schedule/create" | "schedule/update" => ok(crate::extras::schedule_put(rt, client, params(p)?, method == "schedule/create")?),
         "schedule/list" => ok(crate::extras::schedule_list(rt, client)),
+        "schedule/preview" => ok(crate::schedule::preview(&params(p)?)?),
         "schedule/delete" => {
             let r: ScheduleRef = params(p)?;
             crate::extras::schedule_delete(rt, client, &r.name)?;
@@ -588,6 +593,8 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         replay: None,
         untrusted: vec![],
         external_agent: None,
+        title: None,
+        active_at: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -801,6 +808,8 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         replay: Some(replay::ReplayOf { session: of.session_id.clone(), upto, tools: p.tools, current_prompt: p.current_prompt, same_mode: p.mode.is_none() }),
         untrusted: vec![],
         external_agent: None,
+        title: None,
+        active_at: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));

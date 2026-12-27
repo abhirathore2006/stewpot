@@ -28,6 +28,32 @@ struct Web {
     origin: String,
 }
 
+/// The scripts of the app, in the order in which the page loads them.
+const SCRIPTS: [(&str, &str); 18] = [
+    ("/logic.js", include_str!("../web/logic.js")),
+    ("/base.js", include_str!("../web/base.js")),
+    ("/link.js", include_str!("../web/link.js")),
+    ("/code.js", include_str!("../web/code.js")),
+    ("/attach.js", include_str!("../web/attach.js")),
+    ("/tickets.js", include_str!("../web/tickets.js")),
+    ("/log.js", include_str!("../web/log.js")),
+    ("/dictation.js", include_str!("../web/dictation.js")),
+    ("/composer.js", include_str!("../web/composer.js")),
+    ("/trace.js", include_str!("../web/trace.js")),
+    ("/panel.js", include_str!("../web/panel.js")),
+    ("/session.js", include_str!("../web/session.js")),
+    ("/pages.js", include_str!("../web/pages.js")),
+    ("/agents.js", include_str!("../web/agents.js")),
+    ("/schedules.js", include_str!("../web/schedules.js")),
+    ("/settings.js", include_str!("../web/settings.js")),
+    ("/notifications.js", include_str!("../web/notifications.js")),
+    ("/app.js", include_str!("../web/app.js")),
+];
+
+fn app() -> String {
+    SCRIPTS.iter().map(|(_, text)| *text).collect()
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn start(url: Option<&str>) -> Web {
@@ -127,7 +153,8 @@ async fn someone_who_is_not_signed_in_gets_the_sign_in_page_and_nothing_else() {
         assert!(body.contains("signin.js") && !body.contains("app.js"), "{body}");
         assert!(head.contains("script-src 'self'; style-src 'self';") && !head.contains("unsafe"), "{head}");
         assert!(head.contains("frame-ancestors 'none'") && head.contains("nosniff"), "{head}");
-        for path in ["/app.js", "/code.js", "/attach.js", "/auth/devices"] {
+        assert!(head.contains("microphone=()"), "{head}");
+        for path in SCRIPTS.iter().map(|(path, _)| *path).chain(["/auth/devices"]) {
             assert_eq!(w.get(path, cookie).await.0, 401, "{path}");
         }
         for path in ["/auth/revoke", "/auth/sign-out"] {
@@ -150,7 +177,16 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(w.post("/auth/sign-in", "", json!({"code": 7})).await.0, 401);
     let (cookie, _) = w.sign_in("Laptop").await;
     assert!(w.get("/", &cookie).await.2.contains("app.js"));
-    for (path, kind) in [("/app.js", "text/javascript"), ("/code.js", "text/javascript"), ("/attach.js", "text/javascript"), ("/code.css", "text/css")] {
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
+    let other = files.filter(|f| f.ends_with(".js") && !["signin.js", "worker.js", "theme.js"].contains(&f.as_str()) && !SCRIPTS.iter().any(|(p, _)| p[1..] == **f)).collect::<Vec<_>>();
+    assert!(other.is_empty(), "nobody loads these: {other:?}");
+    let page = w.get("/", &cookie).await.2;
+    let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|l| l.split('"').next()).collect();
+    assert_eq!(loaded[0], "/theme.js");
+    assert_eq!(loaded[1..], SCRIPTS.map(|(path, _)| path), "one that uses another comes after it");
+    // Not deferred, and there before anything is drawn.
+    assert!(page.contains("<script src=\"/theme.js\"></script>") && include_str!("../web/signin.html").contains("<script src=\"/theme.js\"></script>"));
+    for (path, kind) in SCRIPTS.iter().map(|(path, _)| (*path, "text/javascript")).chain([("/theme.css", "text/css"), ("/style.css", "text/css"), ("/app.css", "text/css"), ("/code.css", "text/css")]) {
         let (status, head, _) = w.get(path, &cookie).await;
         assert!(status == 200 && head.contains(kind) && w.get("/", &cookie).await.2.contains(path), "{path}: {head}");
     }
@@ -281,7 +317,7 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
 
     // What the app itself asks for.
-    let app = include_str!("../web/app.js");
+    let app = app();
     let sources = "config_sources: [{ kind: 'user' }, { kind: 'project' }]";
     let creates: Vec<&str> = app.lines().filter(|l| l.contains("'session/create'")).collect();
     assert!(!creates.is_empty() && creates.iter().all(|l| l.contains(sources)), "{creates:?}");
@@ -314,6 +350,68 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     assert!(!list.contains("mcp_servers") && !list.contains("allow"), "{r} {list}");
 }
 
+/// Dictation needs the microphone, and only the page with the message box gets to ask for it.
+#[tokio::test]
+async fn only_the_apps_own_page_may_use_the_microphone() {
+    let w = start(None).await;
+    let (cookie, _) = w.sign_in("laptop").await;
+    let head = w.get("/", &cookie).await.1;
+    assert!(head.contains("permissions-policy: ") && head.contains("microphone=(self)") && head.contains("camera=()") && head.contains("geolocation=()"), "{head}");
+    // What it may load and run stays as strict as without it.
+    assert!(head.contains("script-src 'self'; style-src 'self';") && head.contains("require-trusted-types-for 'script'") && !head.contains("unsafe"), "{head}");
+    for (path, cookie) in [("/", ""), ("/signin.js", ""), ("/app.js", &*cookie), ("/style.css", ""), ("/worker.js", ""), ("/auth/devices", &*cookie), ("/nothing", &*cookie)] {
+        let head = w.get(path, cookie).await.1;
+        assert!(head.contains("microphone=()"), "{path}: {head}");
+    }
+}
+
+/// Text of models and tools goes in as text, and nothing in a page is a style or a script of its own.
+#[test]
+fn no_script_of_the_app_makes_markup_from_text() {
+    for (path, text) in SCRIPTS {
+        for bad in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setAttribute('style'", "DOMParser", "createContextualFragment", "srcdoc"] {
+            assert!(!text.contains(bad), "{path} has {bad}");
+        }
+    }
+    for page in [include_str!("../web/app.html"), include_str!("../web/signin.html")] {
+        assert!(!page.contains("<style") && !page.contains("style=") && !page.contains("onclick") && !page.contains("//") && page.matches("<script").count() == page.matches("<script src=\"/").count());
+    }
+}
+
+/// The settings page gives lines to copy for what is changed in the file only. The service has to take each.
+#[test]
+fn the_lines_for_the_file_are_right() {
+    let text = include_str!("../web/settings.js").replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split("line: `").skip(1).map(|l| l.split('`').next().unwrap()).collect();
+    assert!(lines.len() > 20, "{}", lines.len());
+    for l in lines {
+        assert!(!l.contains("${"), "{l}");
+        if let Err(e) = stewpot_core::config::parse_config(l, "example") {
+            panic!("{l}\n{e}");
+        }
+    }
+}
+
+/// The trace of a session is for who may read it, and only on a page of the app.
+#[tokio::test]
+async fn a_page_of_the_app_saves_the_trace_of_a_session() {
+    let w = start(None).await;
+    let ws = w._dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (cookie, _) = w.sign_in("laptop").await;
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", common::init_params()).await;
+    let r = call(&mut s, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual"})).await;
+    let p = json!({"session_id": r["result"]["session_id"]});
+    assert_eq!(w.post_from("Origin: https://evil.example\r\n", "/session/trace", &cookie, p.clone()).await.0, 403);
+    assert_eq!(w.post_from("", "/session/trace", &cookie, p.clone()).await.0, 403);
+    assert_eq!(w.post("/session/trace", "", p.clone()).await.0, 401);
+    assert_eq!(w.post("/session/trace", &cookie, json!({"session_id": "no-such-session"})).await.0, 404);
+    let (status, _, body) = w.post("/session/trace", &cookie, p).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert!(status == 200 && body["resourceSpans"][0]["scopeSpans"][0]["spans"].is_array(), "{status} {body}");
+}
+
 /// Every method the app calls is there, and a signed-in browser may call it.
 #[tokio::test]
 async fn the_browser_may_call_all_that_the_app_calls() {
@@ -322,11 +420,12 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
     let hello = call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
     let methods: Vec<&str> = hello["result"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    let app = concat!(include_str!("../web/app.js"), include_str!("../web/code.js"), include_str!("../web/attach.js"));
+    let app = app();
     // Names between quotes with one slash are methods. Paths of pages begin with one.
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
-    for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget", "attachment/read"] {
+    for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget",
+        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "task/list", "session/fork", "attachment/read"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder and media types.

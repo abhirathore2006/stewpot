@@ -13,6 +13,45 @@ pub struct Place {
     pub url: String,
 }
 
+/// The names of the choices in `ui/theme.js`. The first of each counts when nothing was chosen.
+pub const THEMES: [&str; 5] = ["auto", "light", "dark", "light-high-contrast", "dark-high-contrast"];
+pub const VISIONS: [&str; 4] = ["default", "red-green", "blue-yellow", "monochrome"];
+pub const TEXTS: [&str; 4] = ["usual", "small", "large", "largest"];
+
+/// How the web app looks. The page says it, so it only counts when it is one of the names.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "[String; 3]")]
+pub struct Look {
+    pub theme: &'static str,
+    pub vision: &'static str,
+    pub text: &'static str,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { theme: THEMES[0], vision: VISIONS[0], text: TEXTS[0] }
+    }
+}
+
+impl From<[String; 3]> for Look {
+    fn from([theme, vision, text]: [String; 3]) -> Self {
+        let one = |all: &[&'static str], said: &str| all.iter().copied().find(|n| *n == said).unwrap_or(all[0]);
+        Look { theme: one(&THEMES, &theme), vision: one(&VISIONS, &vision), text: one(&TEXTS, &text) }
+    }
+}
+
+impl<'de> Deserialize<'de> for Look {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        <[String; 3]>::deserialize(d).map(Look::from)
+    }
+}
+
+impl From<Look> for [String; 3] {
+    fn from(l: Look) -> Self {
+        [l.theme.into(), l.vision.into(), l.text.into()]
+    }
+}
+
 /// What the app remembers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,11 +60,13 @@ pub struct Saved {
     pub chosen: Option<String>,
     pub places: Vec<Place>,
     pub notify: bool,
+    /// The colours chosen in the web app, for the app's own page and its title bars.
+    pub look: Look,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Saved { chosen: None, places: vec![], notify: true }
+        Saved { chosen: None, places: vec![], notify: true, look: Look::default() }
     }
 }
 
@@ -176,7 +217,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         assert_eq!(Saved::load(t.path()), Saved::default());
         let place = |url: &str| Place { name: "x".into(), url: url.into() };
-        let s = Saved { chosen: Some("https://a.example".into()), places: vec![place("https://a.example"), place("http://a.example"), place("https://a.example/#code=0123456789abcdef")], notify: false };
+        let s = Saved { chosen: Some("https://a.example".into()), places: vec![place("https://a.example"), place("http://a.example"), place("https://a.example/#code=0123456789abcdef")], notify: false, look: Look::from(["dark", "monochrome", "large"].map(String::from)) };
         s.save(t.path()).unwrap();
         assert_eq!(Saved::load(t.path()), Saved { places: vec![place("https://a.example")], ..s });
         Saved { chosen: Some("file:///etc/passwd".into()), ..Default::default() }.save(t.path()).unwrap();

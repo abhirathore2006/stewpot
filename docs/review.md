@@ -10,7 +10,7 @@ stewpot review send last                         # all comments, as one message
 stewpot review commit last src/parser.rs         # shows the commit, then asks
 ```
 
-In the web app and the desktop app, open a session and choose **Review**. Open a file, and click the number of a line to comment on it,
+In the web app and the desktop app, open a session and choose **Changes**. Open a file, and click the number of a line to comment on it,
 or use **Comment** above its lines.
 
 ## What is shown

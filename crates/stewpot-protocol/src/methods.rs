@@ -1600,6 +1600,43 @@ pub struct ScheduleRef {
     pub name: String,
 }
 
+/// `schedule/preview` parameters: a time as a schedule has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulePreviewParams {
+    /// `once:`, `every:` or `cron:`, as in a schedule.
+    pub when: String,
+    /// Time zone, as in a schedule.
+    pub time_zone: String,
+}
+
+/// `schedule/preview` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulePreviewResult {
+    /// The next times, RFC 3339, if it was saved now. At most five; none when it would never run.
+    pub next: Vec<String>,
+}
+
+/// `telemetry/get` result: where telemetry of this Stewpot goes. Only names of hosts: the rest of an
+/// address and the headers can hold a key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TelemetryGetResult {
+    /// Each receiver. None: nothing is sent.
+    pub to: Vec<TelemetryTarget>,
+}
+
+/// One receiver of telemetry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TelemetryTarget {
+    /// Host, with its port if it has one of its own.
+    pub host: String,
+    /// The administrator set it, so the user cannot turn it off.
+    pub managed: bool,
+    /// Prompts, answers, and what tools read and write are sent as well.
+    pub content: bool,
+    /// What is sent: `traces`, `metrics`, `logs`.
+    pub signals: Vec<String>,
+}
+
 /// `schedule/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ScheduleListResult {
@@ -2477,6 +2514,7 @@ methods! {
     ConfigGet = "config/get", Some(Scope::ManageConfig), SessionRef => ConfigGetResult;
     ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
     SettingsList = "settings/list", Some(Scope::ManageConfig), SettingsListParams => SettingsListResult;
+    TelemetryGet = "telemetry/get", Some(Scope::ManageConfig), Empty => TelemetryGetResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;
     TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;
@@ -2497,6 +2535,7 @@ methods! {
     SchedulePause = "schedule/pause", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
     ScheduleResume = "schedule/resume", Some(Scope::ManageSchedules), ScheduleRef => ScheduleInfo;
     ScheduleRunNow = "schedule/run", Some(Scope::ManageSchedules), ScheduleRef => SessionInfo;
+    SchedulePreview = "schedule/preview", Some(Scope::ReadEvents), SchedulePreviewParams => SchedulePreviewResult;
     NotificationList = "notification/list", Some(Scope::ReadEvents), Empty => NotificationListResult;
     NotificationSet = "notification/set", Some(Scope::Administer), NotificationSetParams => NotificationSetResult;
     NotificationTest = "notification/test", Some(Scope::Administer), Empty => Empty;
