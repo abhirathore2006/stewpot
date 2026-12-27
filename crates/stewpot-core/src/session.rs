@@ -594,6 +594,7 @@ impl Session {
 
     /// Change mode, recording the change with its origin (PROTO-10, POL-18).
     pub fn set_mode(&self, to: Mode, origin: Origin, client: Option<String>) -> Result<(), RpcError> {
+        self.cfg.admin.check_mode(to).map_err(RpcError::forbidden)?;
         let from = {
             let mut live = lock(&self.live);
             let from = live.policy.mode();
@@ -689,6 +690,9 @@ pub async fn open_session(
     if let Some(why) = rt.cfg.refuse_without_sandbox.as_ref().filter(|_| !rt.cfg.sandbox.is_enforcing()) {
         return Err(RpcError::conflict(why.clone()));
     }
+    let admin = rt.admin().map_err(RpcError::conflict)?;
+    let asked = matches!(kind, OpenKind::Create) && meta.parent.is_none();
+    admin.hold_session(&mut meta, asked).map_err(RpcError::forbidden)?;
     let log = EventLog::open(rt.store.clone(), meta.session_id.clone()).map_err(|e| match e {
         LogError::Locked => RpcError::conflict("the session is open in another process"),
         other => RpcError::internal(other.to_string()),
@@ -715,8 +719,11 @@ pub async fn open_session(
     // Configuration, trust and rules are those of the project, also for a session in a copy of it.
     let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone() };
 
-    let loader = Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &at_project };
+    let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
+    if let Some(why) = &cfg.broken {
+        return Err(RpcError::conflict(format!("your settings cannot be used, so no session starts without them: {why}")));
+    }
     if meta.replay.is_some() {
         crate::replay::contain(&mut cfg);
     }

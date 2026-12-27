@@ -1,0 +1,860 @@
+//! The administrator's file: `/etc/stewpot/config.toml`, or `stewpot\config.toml` in the ProgramData
+//! folder on Windows (CFG-4 to CFG-6).
+//!
+//! It has the settings of a user's file. Each is a default that users may change, unless `[admin]`
+//! says otherwise:
+//!
+//! ```toml
+//! model = "anthropic/claude-sonnet-5-6"
+//! mode = "auto"
+//!
+//! [admin]
+//! locked = ["model"]    # this value for everybody; without a value, the built-in one
+//! limited = ["mode"]    # users may be stricter, and never looser
+//! ```
+//!
+//! Some settings only ever forbid something, such as deny rules. Those hold for everybody without
+//! being named.
+//!
+//! The file counts only when nobody but the administrator can change it: the file, every folder
+//! above it and every link on the way belong to root and cannot be written by others. A file that is
+//! there but is not protected, cannot be read or has a mistake in it is an error, and no session
+//! starts. It is never taken for "no limits".
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use stewpot_protocol::Mode;
+
+use crate::config::{parse_config, ConfigFile, LoadedConfig};
+use crate::session::SessionMeta;
+
+/// Which settings of the administrator's file users may not change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminToml {
+    /// These have the value of this file for everybody, or the built-in one if it has none.
+    #[serde(default)]
+    pub locked: Vec<String>,
+    /// These can only be made stricter than in this file.
+    #[serde(default)]
+    pub limited: Vec<String>,
+}
+
+/// What an administrator can do with a setting besides giving a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Lock it.
+    Plain,
+    /// Lock it, or let users only be stricter.
+    Ordered,
+    /// The administrator's value always holds, and others can only add to it or be stricter.
+    Always,
+}
+
+/// Every setting, with what can be done with it. A name also stands for all that is below it.
+pub const SETTINGS: &[(&str, Kind)] = &[
+    ("model", Kind::Plain),
+    ("reviewer_model", Kind::Plain),
+    ("reviewer_guidance", Kind::Plain),
+    ("compaction_model", Kind::Plain),
+    ("fallback_models", Kind::Plain),
+    ("mode", Kind::Ordered),
+    ("budgets", Kind::Ordered),
+    ("review_all", Kind::Always),
+    ("after_untrusted", Kind::Always),
+    ("own_copy", Kind::Always),
+    ("deny", Kind::Always),
+    ("limits", Kind::Always),
+    ("allow", Kind::Plain),
+    ("flags", Kind::Plain),
+    ("hooks", Kind::Plain),
+    ("mcp_servers", Kind::Plain),
+    ("agents", Kind::Plain),
+    ("tools", Kind::Plain),
+    ("skills.disabled", Kind::Always),
+    ("plugins.disabled", Kind::Always),
+    ("sandbox.network", Kind::Plain),
+    ("sandbox.write", Kind::Plain),
+    ("sandbox.allow", Kind::Plain),
+    ("storage.sessions", Kind::Plain),
+    ("storage.scratch", Kind::Plain),
+    ("storage.memory", Kind::Plain),
+    ("storage.copies", Kind::Plain),
+    ("storage.scratch_retention_days", Kind::Plain),
+    ("storage.scratch_max", Kind::Ordered),
+    ("storage.scratch_max_files", Kind::Ordered),
+    ("storage.scratch_total_max", Kind::Ordered),
+    ("storage.state", Kind::Plain),
+    ("storage.large", Kind::Plain),
+    ("storage.postgres", Kind::Plain),
+    ("storage.s3", Kind::Plain),
+];
+
+/// Whether `key` is `name` or below it.
+fn within(key: &str, name: &str) -> bool {
+    key.strip_prefix(name).is_some_and(|r| r.is_empty() || r.starts_with('.'))
+}
+
+/// Take `key` out of a table. Names can have dots in them, as those of flags do.
+fn take(t: &mut toml::Table, key: &str) -> bool {
+    if t.remove(key).is_some() {
+        return true;
+    }
+    key.match_indices('.').any(|(i, _)| t.get_mut(&key[..i]).and_then(toml::Value::as_table_mut).is_some_and(|below| take(below, &key[i + 1..])))
+}
+
+/// What the administrator decided. The default is a computer without such a file.
+#[derive(Clone, Debug, Default)]
+pub struct Admin {
+    /// The file, if there is one.
+    pub path: Option<PathBuf>,
+    /// Its settings.
+    pub cfg: ConfigFile,
+}
+
+impl Admin {
+    /// Read the settings of such a file from its text. Nothing about its place is checked, so this
+    /// alone is only for trying one out.
+    pub fn from_text(text: &str, path: &Path) -> Result<Admin, String> {
+        let at = path.display();
+        let cfg = parse_config(text, &at.to_string())?;
+        let known = |key: &str| {
+            let below = |name: &str| within(key, name) && (key == name || ["flags", "mcp_servers", "agents", "tools", "budgets", "limits", "storage.postgres", "storage.s3"].contains(&name));
+            SETTINGS.iter().find(|(n, _)| below(n) || within(n, key))
+        };
+        let a = cfg.admin.clone().unwrap_or_default();
+        // A name with a mistake in it would leave open what was meant to be closed.
+        for key in a.locked.iter().chain(&a.limited) {
+            if known(key).is_none() {
+                return Err(format!("{at}: [admin] names {key:?}, which is not a setting"));
+            }
+        }
+        if cfg.model.is_none() && a.locked.iter().any(|l| l == "model") {
+            return Err(format!("{at}: [admin] locks the model, but the file does not set one"));
+        }
+        for key in &a.limited {
+            if SETTINGS.iter().any(|(n, kind)| (within(n, key) || within(key, n)) && *kind == Kind::Plain) {
+                return Err(format!("{at}: [admin] limited names {key:?}, which has no stricter and looser values; it can be locked"));
+            }
+        }
+        Ok(Admin { path: Some(path.into()), cfg })
+    }
+
+    /// Whether nobody may change this setting.
+    pub fn locked(&self, key: &str) -> bool {
+        self.cfg.admin.as_ref().is_some_and(|a| a.locked.iter().any(|l| within(key, l)))
+            || key.strip_prefix("flags.").is_some_and(|f| self.cfg.locked_flags.iter().any(|l| l == f))
+    }
+
+    /// Whether this setting can only be made stricter.
+    pub fn limited(&self, key: &str) -> bool {
+        self.cfg.admin.as_ref().is_some_and(|a| a.limited.iter().any(|l| within(key, l)))
+            || SETTINGS.iter().any(|(n, kind)| within(key, n) && *kind == Kind::Always)
+    }
+
+    /// A user's or a project's file, without what the administrator does not leave to them. Each
+    /// setting that was left out or changed comes with the reason.
+    pub fn hold_file(&self, text: &str, origin: &str) -> Result<(ConfigFile, Vec<(String, String)>), String> {
+        let mut cfg = parse_config(text, origin)?;
+        let mut out = vec![];
+        if cfg.admin.take().is_some() {
+            out.push(("admin".to_string(), "only the administrator's file can lock settings".to_string()));
+        }
+        let Some(a) = &self.cfg.admin else { return Ok((cfg, out)) };
+        let mut table: toml::Table = toml::from_str(text).map_err(|_| format!("{origin}: not TOML"))?;
+        table.remove("admin");
+        let before = out.len();
+        for key in &a.locked {
+            if take(&mut table, key) {
+                out.push((key.clone(), "locked by the administrator".into()));
+            }
+        }
+        if out.len() > before {
+            cfg = parse_config(&table.to_string(), origin)?;
+        }
+        if let (true, Some(least), Some(m)) = (self.limited("mode"), self.cfg.mode, cfg.mode) {
+            if m.strictness() < least.strictness() {
+                cfg.mode = Some(least);
+                out.push(("mode".into(), "the administrator set a stricter one".into()));
+            }
+        }
+        if let Some(b) = &mut cfg.budgets {
+            let was = b.clone();
+            self.lower(b);
+            if *b != was {
+                out.push(("budgets".into(), "the administrator set lower ones".into()));
+            }
+        }
+        let (s, most) = (&mut cfg.storage, &self.cfg.storage);
+        for (key, mine, most) in [
+            ("storage.scratch_max", &mut s.scratch_max, most.scratch_max),
+            ("storage.scratch_max_files", &mut s.scratch_max_files, most.scratch_max_files),
+            ("storage.scratch_total_max", &mut s.scratch_total_max, most.scratch_total_max),
+        ] {
+            if let (true, Some(m), Some(most)) = (self.limited(key), *mine, most) {
+                if m > most {
+                    *mine = Some(most);
+                    out.push((key.into(), "the administrator set a lower one".into()));
+                }
+            }
+        }
+        Ok((cfg, out))
+    }
+
+    /// Lower the budgets that the administrator limited.
+    fn lower(&self, b: &mut stewpot_protocol::Budgets) {
+        let Some(mut most) = self.cfg.budgets.clone() else { return };
+        most.max_tokens = most.max_tokens.filter(|_| self.limited("budgets.max_tokens"));
+        most.max_cost_usd = most.max_cost_usd.filter(|_| self.limited("budgets.max_cost_usd"));
+        most.max_wall_secs = most.max_wall_secs.filter(|_| self.limited("budgets.max_wall_secs"));
+        most.max_steps_per_turn = most.max_steps_per_turn.filter(|_| self.limited("budgets.max_steps_per_turn"));
+        most.max_turns = most.max_turns.filter(|_| self.limited("budgets.max_turns"));
+        b.tighten(&most);
+    }
+
+    /// Hooks, servers and rules can also come from plugins, imports and projects. Where the
+    /// administrator locked them, only the administrator's stay.
+    pub(crate) fn hold_loaded(&self, out: &mut LoadedConfig) {
+        let mut gone = vec![];
+        let own = |origin: &str| origin == "system";
+        if self.locked("hooks") {
+            out.hooks.retain(|h| own(&h.extra.origin) || { gone.push(("hook", h.name.clone(), h.extra.origin.clone())); false });
+        }
+        if self.locked("mcp_servers") {
+            let mine = &self.cfg.mcp_servers;
+            out.mcp_servers.retain(|s| mine.contains_key(&s.spec.name) && s.from == crate::confine::Whose::User || { gone.push(("mcp_server", s.spec.name.clone(), "other".into())); false });
+        }
+        if self.locked("allow") {
+            out.allow.retain(|r| r.layer == stewpot_policy::Layer::System || { gone.push(("allow_rule", r.id.clone(), "other".into())); false });
+        }
+        out.skipped.extend(gone.into_iter().map(|(kind, name, origin)| crate::config::item(kind, &name, &origin, Some("locked by the administrator".into()))));
+    }
+
+    /// Whether a session may change to this mode.
+    pub fn check_mode(&self, m: Mode) -> Result<(), String> {
+        let set = self.cfg.mode.unwrap_or(Mode::Manual);
+        if self.locked("mode") && m != set {
+            return Err(format!("the administrator of this computer locked the mode to {}", name(set)));
+        }
+        if self.cfg.mode.is_some() && self.limited("mode") && m.strictness() < set.strictness() {
+            return Err(format!("the administrator of this computer allows no mode looser than {}", name(set)));
+        }
+        Ok(())
+    }
+
+    /// Whether a session may use this model for its own work.
+    pub fn check_model(&self, model: &str) -> Result<(), String> {
+        match &self.cfg.model {
+            Some(m) if self.locked("model") && m != model => Err(format!("the administrator of this computer locked the model to {m}")),
+            _ => Ok(()),
+        }
+    }
+
+    /// Hold a session to what the administrator decided. What a client asked for itself is refused
+    /// with the reason; a session that continues or that another one started is brought in line.
+    pub(crate) fn hold_session(&self, m: &mut SessionMeta, asked: bool) -> Result<(), String> {
+        let no = |what: &str| format!("the administrator of this computer locked {what}");
+        if let Err(e) = self.check_mode(m.mode) {
+            if asked && m.params.mode.is_some() {
+                return Err(e);
+            }
+            m.mode = self.cfg.mode.unwrap_or(Mode::Manual);
+        }
+        if self.locked("model") {
+            if asked && m.params.model.is_some() {
+                self.check_model(&m.model)?;
+            }
+            if let Some(model) = &self.cfg.model {
+                m.model.clone_from(model);
+            }
+        }
+        if self.locked("reviewer_model") && m.params.reviewer_model != self.cfg.reviewer_model {
+            if asked && m.params.reviewer_model.is_some() {
+                return Err(no("the reviewer's model"));
+            }
+            m.params.reviewer_model = None;
+        }
+        if self.locked("reviewer_guidance") {
+            if asked && m.params.reviewer_guidance.is_some() {
+                return Err(no("the reviewer's guidance"));
+            }
+            m.params.reviewer_guidance = None;
+        }
+        if self.locked("allow") && !m.params.allow.is_empty() {
+            if asked {
+                return Err(no("the allow rules"));
+            }
+            m.params.allow.clear();
+        }
+        if self.locked("mcp_servers") && !m.params.mcp_servers.is_empty() {
+            if asked {
+                return Err(no("the MCP servers"));
+            }
+            m.params.mcp_servers.clear();
+        }
+        // Lower budgets are no reason to refuse: what is asked for is only an upper bound.
+        let b = &mut m.params.budgets;
+        self.lower(b);
+        if let (true, Some(set)) = (self.cfg.admin.as_ref().is_some_and(|a| a.locked.iter().any(|l| within("budgets", l))), &self.cfg.budgets) {
+            *b = set.clone();
+        } else if let Some(set) = &self.cfg.budgets {
+            b.max_tokens = if self.locked("budgets.max_tokens") { set.max_tokens } else { b.max_tokens };
+            b.max_cost_usd = if self.locked("budgets.max_cost_usd") { set.max_cost_usd } else { b.max_cost_usd };
+            b.max_wall_secs = if self.locked("budgets.max_wall_secs") { set.max_wall_secs } else { b.max_wall_secs };
+            b.max_steps_per_turn = if self.locked("budgets.max_steps_per_turn") { set.max_steps_per_turn } else { b.max_steps_per_turn };
+            b.max_turns = if self.locked("budgets.max_turns") { set.max_turns } else { b.max_turns };
+        }
+        Ok(())
+    }
+}
+
+fn name(m: Mode) -> String {
+    format!("{m:?}").to_lowercase()
+}
+
+/// Where the administrator's file is, and who must own it.
+///
+/// There is one such place on a system. No option, variable, data folder or setting names another:
+/// the only other way to make one of these is left out of every build but those of the tests.
+#[derive(Clone, Debug)]
+pub struct Place {
+    file: PathBuf,
+    /// The administrator's user ID.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    owner: u32,
+    /// What is above this is not looked at. `/`, except in tests.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    top: PathBuf,
+}
+
+#[cfg(all(feature = "test-seam", not(debug_assertions)))]
+compile_error!("the feature test-seam lets a variable name the administrator's file, so it must not be in a release");
+
+impl Default for Place {
+    fn default() -> Self {
+        // Only programs built for tests look at the variable; the line above keeps it out of releases.
+        #[cfg(feature = "test-seam")]
+        if let Some(p) = std::env::var_os("STEWPOT_TEST_ADMIN_FILE").map(PathBuf::from) {
+            return Place::for_tests(&p, p.parent().and_then(Path::parent).unwrap_or(&p));
+        }
+        Place::system()
+    }
+}
+
+impl Place {
+    /// The one place on this system.
+    pub fn system() -> Place {
+        #[cfg(unix)]
+        let file = PathBuf::from("/etc/stewpot/config.toml");
+        #[cfg(windows)]
+        let file = windows::program_data().join("stewpot").join("config.toml");
+        #[cfg(not(any(unix, windows)))]
+        let file = PathBuf::new();
+        Place { file, owner: 0, top: PathBuf::from("/") }
+    }
+
+    /// A place below `top` that belongs to whoever runs the tests.
+    #[cfg(any(test, feature = "test-seam"))]
+    pub fn for_tests(file: &Path, top: &Path) -> Place {
+        #[cfg(unix)]
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let owner = unsafe { libc::geteuid() };
+        #[cfg(not(unix))]
+        let owner = 0;
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+        let top_real = real(top);
+        let file = file.strip_prefix(top).map_or_else(|_| file.into(), |rest| top_real.join(rest));
+        Place { file, owner, top: top_real }
+    }
+
+    /// The file, whether it is there or not.
+    pub fn path(&self) -> &Path {
+        &self.file
+    }
+
+    /// Read it. An error means that no session may start.
+    pub fn read(&self) -> Result<Admin, String> {
+        let no = |why: String| format!("The administrator's settings cannot be used, so Stewpot does not start any session: {why}. `stewpot config check` looks at the file again.");
+        let Some(real) = self.protected().map_err(no)? else { return Ok(Admin::default()) };
+        let text = std::fs::read_to_string(&real).map_err(|e| no(format!("{} cannot be read: {e}", self.file.display())))?;
+        Admin::from_text(&text, &self.file).map_err(no)
+    }
+
+    /// The real place of the file, once it is certain that only the administrator can change it.
+    /// `None`: there is no such file.
+    #[cfg(unix)]
+    pub fn protected(&self) -> Result<Option<PathBuf>, String> {
+        use std::collections::VecDeque;
+        use std::ffi::OsString;
+        use std::os::unix::fs::MetadataExt;
+        let shown = self.file.display();
+        // From the top down, each step only once the folder it is in is known to be safe: then
+        // nobody else can put something different there while this is looking.
+        let parts = |p: &Path| p.components().filter(|c| !matches!(c, std::path::Component::RootDir | std::path::Component::CurDir)).map(|c| c.as_os_str().to_owned()).collect::<Vec<OsString>>();
+        let mut todo: VecDeque<OsString> = parts(&self.file).into();
+        let (mut at, mut links) = (PathBuf::from("/"), 0);
+        let mut problem: Option<String> = None;
+        let look = |p: &Path, m: &std::fs::Metadata| -> Option<String> {
+            if !p.starts_with(&self.top) || p == self.top && self.top != Path::new("/") {
+                return None;
+            }
+            let p_shown = p.display();
+            if m.uid() != self.owner {
+                return Some(format!("{p_shown} belongs to user {}, not to the administrator (user {})", m.uid(), self.owner));
+            }
+            if !m.is_symlink() && m.mode() & 0o022 != 0 {
+                return Some(format!("{p_shown} can be written by others (its mode is {:o}; remove that with: chmod go-w)", m.mode() & 0o7777));
+            }
+            acl_problem(p)
+        };
+        if let Ok(m) = std::fs::symlink_metadata("/") {
+            problem = look(Path::new("/"), &m);
+        }
+        while let Some(part) = todo.pop_front() {
+            if part == ".." {
+                at.pop();
+                continue;
+            }
+            let next = at.join(&part);
+            let m = match std::fs::symlink_metadata(&next) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let folder = self.file.parent().unwrap_or(&self.file);
+                    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+                    if link(&self.file) || link(folder) && !folder.exists() {
+                        return Err(format!("{shown} is a link that leads nowhere"));
+                    }
+                    // Without its folder nobody set this up. With it, an unsafe folder means that
+                    // the file may have been taken away.
+                    return match problem {
+                        Some(p) if folder.exists() => Err(format!("{shown} is not there, and somebody else could have removed it: {p}")),
+                        _ => Ok(None),
+                    };
+                }
+                Err(e) => return Err(format!("{} cannot be looked at: {e}", next.display())),
+            };
+            problem = problem.or_else(|| look(&next, &m));
+            if m.is_symlink() {
+                links += 1;
+                if links > 40 {
+                    return Err(format!("{shown} leads through too many links"));
+                }
+                let to = std::fs::read_link(&next).map_err(|e| format!("{}: {e}", next.display()))?;
+                if to.is_absolute() {
+                    at = PathBuf::from("/");
+                }
+                for p in parts(&to).into_iter().rev() {
+                    todo.push_front(p);
+                }
+                continue;
+            }
+            if todo.is_empty() {
+                if !m.is_file() {
+                    return Err(format!("{shown} is not a file"));
+                }
+            } else if !m.is_dir() {
+                return Err(format!("{} is not a folder", next.display()));
+            }
+            at = next;
+        }
+        match problem {
+            Some(p) => Err(p),
+            None => Ok(Some(at)),
+        }
+    }
+
+    /// The same on Windows, by owner and access list.
+    #[cfg(windows)]
+    pub fn protected(&self) -> Result<Option<PathBuf>, String> {
+        windows::protected(&self.file)
+    }
+
+    /// Nothing is known about who may write here, so a file cannot be trusted.
+    #[cfg(not(any(unix, windows)))]
+    pub fn protected(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
+}
+
+/// A Mac has access lists besides the mode, which can let somebody else write.
+#[cfg(target_os = "macos")]
+fn acl_problem(p: &Path) -> Option<String> {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_to_text(acl: *mut c_void, len: *mut isize) -> *mut c_char;
+        fn acl_free(of: *mut c_void) -> c_int;
+    }
+    /// `ACL_TYPE_EXTENDED` of `sys/acl.h`.
+    const EXTENDED: c_int = 0x100;
+    let path = CString::new(p.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` is a C string that lives through the call. What the functions return is null or
+    // stays valid until `acl_free`, which is called once for each.
+    let text = unsafe {
+        let acl = acl_get_link_np(path.as_ptr(), EXTENDED);
+        if acl.is_null() {
+            // There is none.
+            return None;
+        }
+        let t = acl_to_text(acl, std::ptr::null_mut());
+        let text = (!t.is_null()).then(|| CStr::from_ptr(t).to_string_lossy().into_owned());
+        if !t.is_null() {
+            acl_free(t.cast());
+        }
+        acl_free(acl);
+        text
+    };
+    acl_opens(text.as_deref()?).then(|| format!("{} has an access list that lets others change it (see ls -le; remove it with: chmod -N)", p.display()))
+}
+
+/// Whether the text of an access list lets somebody change the thing it is on.
+#[cfg(target_os = "macos")]
+fn acl_opens(text: &str) -> bool {
+    // `group:ABCD-…:everyone:12:allow,file_inherit:write,append`
+    const CHANGE: [&str; 9] = ["write", "append", "delete", "delete_child", "writeattr", "writeextattr", "writesecurity", "chown", "add_file"];
+    text.lines().filter(|l| !l.starts_with('#')).any(|l| {
+        let mut parts = l.rsplit(':');
+        let (rights, how) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        how.split(',').any(|h| h == "allow") && rights.split(',').any(|r| CHANGE.contains(&r.trim()))
+    })
+}
+
+/// Elsewhere the mode says it: with a POSIX access list, the group's part is the most that the list
+/// gives to anybody but the owner.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn acl_problem(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+    use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID};
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+
+    /// The system, the administrators, and the installer of Windows itself.
+    const ADMINS: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
+    /// Whoever made a thing, for access that is only passed on to new ones.
+    const CREATOR: &str = "S-1-3-0";
+    const INHERIT_ONLY: u8 = 8;
+    const REPARSE_POINT: u32 = 0x400;
+    /// Writing, in the forms an access list has it: data, more data, attributes of both kinds,
+    /// removing, the list itself, the owner, and all of these at once.
+    const CHANGE_FILE: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+    /// ProgramData itself lets everybody make files and folders in it, which changes nothing that is
+    /// already there.
+    const REPLACE_BELOW: u32 = 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000;
+
+    /// Asked of Windows, not of the environment, which a user can change.
+    pub fn program_data() -> PathBuf {
+        let mut p = null_mut();
+        // SAFETY: the function writes a pointer to a string that ends in 0, which is copied and then freed once.
+        unsafe {
+            let ok = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, null_mut(), &mut p) >= 0 && !p.is_null();
+            let path = if ok { PathBuf::from(text(p)) } else { PathBuf::from(r"C:\ProgramData") };
+            CoTaskMemFree(p.cast());
+            path
+        }
+    }
+
+    /// SAFETY: `p` must point to a string that ends in 0.
+    unsafe fn text(p: *const u16) -> OsString {
+        let len = (0..).take_while(|i| *p.add(*i) != 0).count();
+        OsString::from_wide(std::slice::from_raw_parts(p, len))
+    }
+
+    /// SAFETY: `sid` must be a valid one.
+    unsafe fn sid(sid: PSID) -> String {
+        let mut p = null_mut();
+        if ConvertSidToStringSidW(sid, &mut p) == 0 || p.is_null() {
+            return String::new();
+        }
+        let s = text(p).to_string_lossy().into_owned();
+        LocalFree(p.cast());
+        s
+    }
+
+    fn problem(p: &Path, rights: u32) -> Result<(), String> {
+        let shown = p.display();
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        let (mut owner, mut list, mut all) = (null_mut(), null_mut::<ACL>(), null_mut());
+        // SAFETY: `wide` ends in 0. `owner` and `list` point into `all`, which is freed at the end.
+        // Entries are read within the count the list itself gives.
+        unsafe {
+            let e = GetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut list, null_mut(), &mut all);
+            if e != ERROR_SUCCESS {
+                return Err(format!("the access list of {shown} cannot be read (error {e})"));
+            }
+            let check = || {
+                if !ADMINS.contains(&sid(owner).as_str()) {
+                    return Err(format!("{shown} does not belong to the administrators"));
+                }
+                if list.is_null() {
+                    return Err(format!("{shown} has no access list, so everybody can change it"));
+                }
+                let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+                if GetAclInformation(list, (&raw mut info).cast(), size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
+                    return Err(format!("the access list of {shown} cannot be read"));
+                }
+                for i in 0..info.AceCount {
+                    let mut ace = null_mut();
+                    if GetAce(list, i, &mut ace) == 0 {
+                        return Err(format!("the access list of {shown} cannot be read"));
+                    }
+                    let head = *ace.cast::<ACE_HEADER>();
+                    match head.AceType {
+                        // One that forbids opens nothing.
+                        _ if head.AceFlags & INHERIT_ONLY != 0 => continue,
+                        1 => continue,
+                        0 => {
+                            let a = ace.cast::<ACCESS_ALLOWED_ACE>();
+                            let who = sid((&raw const (*a).SidStart).cast_mut().cast());
+                            if (*a).Mask & rights != 0 && !ADMINS.contains(&who.as_str()) && who != CREATOR {
+                                return Err(format!("{shown} can be changed by others ({who})"));
+                            }
+                        }
+                        _ => return Err(format!("{shown} has an access list with entries that are not understood")),
+                    }
+                }
+                Ok(())
+            };
+            let r = check();
+            LocalFree(all.cast());
+            r
+        }
+    }
+
+    pub fn protected(file: &Path) -> Result<Option<PathBuf>, String> {
+        let folder = file.parent().unwrap_or(file);
+        // Without its folder nobody set this up. An unsafe one means that the file may have been
+        // taken away.
+        match std::fs::symlink_metadata(folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{} cannot be looked at: {e}", folder.display())),
+            Ok(_) => {}
+        }
+        for p in folder.ancestors() {
+            let m = std::fs::symlink_metadata(p).map_err(|e| format!("{} cannot be looked at: {e}", p.display()))?;
+            if m.file_attributes() & REPARSE_POINT != 0 {
+                return Err(format!("{} is a link, which is not followed here", p.display()));
+            }
+            problem(p, if p == folder { CHANGE_FILE } else { REPLACE_BELOW })?;
+        }
+        match std::fs::symlink_metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{} cannot be looked at: {e}", file.display())),
+            Ok(m) if m.file_attributes() & REPARSE_POINT != 0 || !m.is_file() => return Err(format!("{} is not a file", file.display())),
+            Ok(_) => {}
+        }
+        problem(file, CHANGE_FILE)?;
+        Ok(Some(file.into()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// The folder of the tests belongs to whoever runs them, or lets them write.
+        #[test]
+        fn a_folder_anybody_may_write_to_is_not_protected() {
+            assert!(super::program_data().is_dir());
+            let t = tempfile::tempdir().unwrap();
+            let folder = t.path().join("stewpot");
+            assert_eq!(super::protected(&folder.join("config.toml")), Ok(None));
+            std::fs::create_dir(&folder).unwrap();
+            // Everyone may write.
+            let ok = std::process::Command::new("icacls").arg(&folder).args(["/grant", "*S-1-1-0:(OI)(CI)F"]).output().unwrap();
+            assert!(ok.status.success());
+            std::fs::write(folder.join("config.toml"), "").unwrap();
+            assert!(super::protected(&folder.join("config.toml")).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn admin(text: &str) -> Admin {
+        Admin::from_text(text, Path::new("system.toml")).unwrap()
+    }
+
+    /// What users wrote is left out where it is locked, and brought in line where it is limited.
+    #[test]
+    fn a_setting_is_a_default_or_locked_or_limited() {
+        let user = "model = \"u/m\"\nmode = \"auto\"\n[budgets]\nmax_tokens = 900\nmax_turns = 5\n[storage]\nscratch = \"/u\"\nscratch_max = \"off\"\n[flags]\n\"tools.search\" = false\n[[allow]]\nid = \"a\"\nmatch = \"tool\"\ntool = \"*\"\n";
+        let set = "model = \"a/m\"\nmode = \"manual\"\n[budgets]\nmax_tokens = 100\nmax_turns = 9\n[storage]\nscratch = \"/a\"\nscratch_max = \"1 GB\"\n";
+        // Without a word about it, all of it is a default.
+        let (c, held) = admin(set).hold_file(user, "user").unwrap();
+        assert_eq!((&c, held.len()), (&parse_config(user, "user").unwrap(), 0));
+
+        let a = admin(&format!("{set}[admin]\nlocked = [\"model\", \"allow\", \"flags.tools.search\", \"storage.scratch\"]\nlimited = [\"mode\", \"budgets\", \"storage.scratch_max\"]\n"));
+        let (c, held) = a.hold_file(user, "user").unwrap();
+        assert_eq!((c.model, c.allow.len(), c.flags.len(), c.storage.scratch), (None, 0, 0, None));
+        let b = c.budgets.unwrap();
+        assert_eq!((c.mode, b.max_tokens, b.max_turns, c.storage.scratch_max), (Some(Mode::Manual), Some(100), Some(5), Some(1 << 30)));
+        for key in ["model", "allow", "flags.tools.search", "storage.scratch", "mode", "budgets", "storage.scratch_max"] {
+            assert!(held.iter().any(|(k, _)| k == key), "{key} in {held:?}");
+        }
+        // Stricter is fine.
+        assert_eq!(a.hold_file("mode = \"plan\"", "user").unwrap().0.mode, Some(Mode::Plan));
+        // All of a group at once.
+        let (c, _) = admin("[admin]\nlocked = [\"storage\"]").hold_file(user, "user").unwrap();
+        assert_eq!(c.storage, Default::default());
+        // A user or project cannot lock anything, and an old file still locks flags.
+        let (c, held) = admin("").hold_file("[admin]\nlocked = [\"model\"]", "user").unwrap();
+        assert!(c.admin.is_none() && held.len() == 1);
+        assert!(admin("locked_flags = [\"tools.search\"]").locked("flags.tools.search"));
+    }
+
+    #[test]
+    fn a_mistake_in_what_is_locked_is_an_error() {
+        for bad in ["locked = [\"modle\"]", "locked = [\"storage.scratsh\"]", "limited = [\"allow\"]", "limited = [\"storage\"]", "locked = [\"model\"]", "lock = [\"mode\"]", "locked = [\"\"]"] {
+            assert!(Admin::from_text(&format!("[admin]\n{bad}"), Path::new("f")).is_err(), "{bad}");
+        }
+        for good in ["locked = [\"mode\", \"flags.tools.search\", \"mcp_servers.x\"]", "limited = [\"budgets.max_tokens\", \"deny\"]"] {
+            admin(&format!("[admin]\n{good}"));
+        }
+        // The names here are the names there.
+        for (key, _) in SETTINGS {
+            let value = |v: &str| key.split('.').rev().fold(v.to_string(), |v, k| format!("{{ {k} = {v} }}"));
+            let known = [value("0"), value("{}"), value("[]"), value("true"), value("\"x\"")].iter().any(|v| {
+                let text = v.trim_start_matches("{ ").trim_end_matches(" }");
+                let text = if v.ends_with("{} }") { v[2..v.len() - 2].to_string() } else { text.to_string() };
+                match parse_config(&text, "t") { Ok(_) => true, Err(e) => !e.contains("unknown field") }
+            });
+            assert!(known, "{key}");
+        }
+    }
+
+    #[cfg(unix)]
+    mod protection {
+        use super::*;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        struct Computer(tempfile::TempDir);
+
+        impl Computer {
+            fn new() -> Self {
+                let c = Computer(tempfile::tempdir().unwrap());
+                std::fs::create_dir_all(c.at("etc/stewpot")).unwrap();
+                std::fs::write(c.at("etc/stewpot/config.toml"), "mode = \"plan\"\n").unwrap();
+                for p in ["etc", "etc/stewpot"] {
+                    c.mode(p, 0o755);
+                }
+                c.mode("etc/stewpot/config.toml", 0o644);
+                c
+            }
+            fn at(&self, p: &str) -> PathBuf {
+                self.0.path().join(p)
+            }
+            fn mode(&self, p: &str, m: u32) {
+                std::fs::set_permissions(self.at(p), std::fs::Permissions::from_mode(m)).unwrap();
+            }
+            fn place(&self) -> Place {
+                Place::for_tests(&self.at("etc/stewpot/config.toml"), self.0.path())
+            }
+            fn refused(&self, why: &str) {
+                let e = self.place().read().unwrap_err();
+                assert!(e.contains(why) && e.contains("does not start any session"), "{why}: {e}");
+            }
+        }
+
+        #[test]
+        fn only_a_file_that_nobody_else_can_change_counts() {
+            let c = Computer::new();
+            assert_eq!(c.place().read().unwrap().cfg.mode, Some(Mode::Plan));
+            for (p, m) in [("etc/stewpot/config.toml", 0o664), ("etc/stewpot/config.toml", 0o646), ("etc/stewpot", 0o775), ("etc", 0o757)] {
+                let was = std::fs::metadata(c.at(p)).unwrap().permissions();
+                c.mode(p, m);
+                c.refused("can be written by others");
+                std::fs::set_permissions(c.at(p), was).unwrap();
+            }
+            c.place().read().unwrap();
+            // It belongs to somebody else than the administrator.
+            let other = Place { owner: c.place().owner + 1, ..c.place() };
+            assert!(other.read().unwrap_err().contains("not to the administrator"));
+        }
+
+        #[test]
+        fn a_file_that_cannot_be_used_is_no_missing_file() {
+            let c = Computer::new();
+            std::fs::write(c.at("etc/stewpot/config.toml"), "mode = \"plan").unwrap();
+            c.refused("line 1");
+            std::fs::write(c.at("etc/stewpot/config.toml"), "mood = \"plan\"").unwrap();
+            c.refused("mood");
+            // Root can read everything.
+            if c.place().owner != 0 {
+                c.mode("etc/stewpot/config.toml", 0o000);
+                c.refused("cannot be read");
+                c.mode("etc/stewpot", 0o600);
+                c.refused("cannot be looked at");
+                c.mode("etc/stewpot", 0o755);
+            }
+            std::fs::remove_file(c.at("etc/stewpot/config.toml")).unwrap();
+            assert!(c.place().read().unwrap().path.is_none(), "there is none");
+            c.mode("etc/stewpot", 0o777);
+            c.refused("somebody else could have removed it");
+            c.mode("etc/stewpot", 0o755);
+            std::fs::create_dir(c.at("etc/stewpot/config.toml")).unwrap();
+            c.refused("is not a file");
+            std::fs::remove_dir(c.at("etc/stewpot/config.toml")).unwrap();
+            std::fs::remove_dir(c.at("etc/stewpot")).unwrap();
+            c.mode("etc", 0o777);
+            assert!(c.place().read().unwrap().path.is_none(), "nobody set this up");
+        }
+
+        #[test]
+        fn links_are_followed_only_through_protected_places() {
+            let c = Computer::new();
+            let file = c.at("etc/stewpot/config.toml");
+            std::fs::create_dir_all(c.at("managed/v1")).unwrap();
+            std::fs::rename(&file, c.at("managed/v1/s.toml")).unwrap();
+            c.mode("managed", 0o755);
+            c.mode("managed/v1", 0o755);
+            symlink("v1", c.at("managed/now")).unwrap();
+            symlink("../../managed/now/s.toml", &file).unwrap();
+            assert_eq!(c.place().read().unwrap().cfg.mode, Some(Mode::Plan));
+            // The folder of the target counts, and the one that has the link in the middle.
+            for p in ["managed/v1", "managed"] {
+                c.mode(p, 0o777);
+                c.refused("can be written by others");
+                c.mode(p, 0o755);
+            }
+            std::fs::remove_file(c.at("managed/v1/s.toml")).unwrap();
+            c.refused("leads nowhere");
+            std::fs::remove_file(&file).unwrap();
+            symlink("config.toml", &file).unwrap();
+            c.refused("too many links");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::remove_dir(c.at("etc/stewpot")).unwrap();
+            symlink("gone", c.at("etc/stewpot")).unwrap();
+            c.refused("leads nowhere");
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn an_access_list_that_lets_others_write_is_seen() {
+            let c = Computer::new();
+            let chmod = |acl: &str, p: &str| assert!(std::process::Command::new("/bin/chmod").arg("+a").arg(acl).arg(c.at(p)).status().unwrap().success());
+            chmod("everyone allow read", "etc/stewpot/config.toml");
+            chmod("everyone deny delete", "etc");
+            c.place().read().unwrap();
+            chmod("everyone allow add_file", "etc/stewpot");
+            c.refused("access list");
+        }
+
+        #[test]
+        fn there_is_one_place() {
+            assert_eq!(Place::default().path(), Path::new("/etc/stewpot/config.toml"));
+        }
+    }
+}

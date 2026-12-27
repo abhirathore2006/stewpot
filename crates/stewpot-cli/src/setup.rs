@@ -19,8 +19,8 @@ pub fn storage_config(common: &Common) -> Result<(EngineConfig, stewpot_core::co
         cfg.data_dir = std::path::absolute(d)?;
     }
     cfg.backends = Some(Arc::new(stewpot_storage::Remote));
-    let system = cfg!(unix).then(|| std::path::Path::new("/etc/stewpot/config.toml"));
-    let storage = stewpot_core::config::StorageToml::load(&cfg.data_dir, system).map_err(anyhow::Error::msg)?;
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    let storage = stewpot_core::config::StorageToml::load(&cfg.data_dir, &admin).map_err(anyhow::Error::msg)?;
     Ok((cfg, storage))
 }
 
@@ -28,6 +28,12 @@ pub fn storage_config(common: &Common) -> Result<(EngineConfig, stewpot_core::co
 pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     let (mut cfg, storage) = storage_config(common)?;
     storage.apply(&mut cfg).map_err(anyhow::Error::msg)?;
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    for (given, key, option) in [(&common.scratch_dir, "storage.scratch", "--scratch-dir"), (&common.copies_dir, "storage.copies", "--copies-dir")] {
+        if given.is_some() && admin.locked(key) {
+            bail!("the administrator of this computer locked {key}, so {option} cannot be used");
+        }
+    }
     if let Some(d) = &common.scratch_dir {
         cfg.scratch_dir = std::path::absolute(d)?;
     }

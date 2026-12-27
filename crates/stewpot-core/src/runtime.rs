@@ -134,13 +134,9 @@ impl Runtime {
         }
     }
 
-    /// The system config file, if any.
-    pub fn system_config_path(&self) -> Option<PathBuf> {
-        if cfg!(unix) {
-            Some(PathBuf::from("/etc/stewpot/config.toml"))
-        } else {
-            std::env::var_os("PROGRAMDATA").map(|p| PathBuf::from(p).join("stewpot").join("config.toml"))
-        }
+    /// What the administrator decided, as the file is now. An error means that no session may start.
+    pub fn admin(&self) -> Result<crate::admin::Admin, String> {
+        self.cfg.admin.read()
     }
 
     /// A live session.

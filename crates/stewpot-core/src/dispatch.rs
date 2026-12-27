@@ -56,6 +56,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 return Err(RpcError::invalid_params(format!("no provider for model {}", r.model)));
             }
             let s = live_session(rt, client, &r.session_id).await?;
+            s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
             let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
             if old != r.model {
                 let what = format!("model: {old} to {}", r.model);
@@ -487,7 +488,8 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     // What the client left out comes from the config files it asked to load.
     if !p.config_sources.is_empty() {
         let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
-        let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, system_path: rt.system_config_path(), env: &env };
+        let admin = rt.admin().map_err(RpcError::conflict)?;
+        let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
         let cfg = loader.load(&p.config_sources);
         // A client that may not loosen the mode does not get a looser one from config either.
         p.mode = p.mode.or(cfg.mode.filter(|m| m.strictness() >= Mode::Manual.strictness() || client.has(Scope::ChangeMode)));
