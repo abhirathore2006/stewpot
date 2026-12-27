@@ -213,9 +213,18 @@ impl From<reqwest::Error> for Failed {
 
 /// Send a request with a client from [`follow`].
 pub async fn send(req: reqwest::RequestBuilder) -> Result<reqwest::Response, Failed> {
+    ask(req, named).await
+}
+
+/// The same for a client that was made to use no proxy, so that each address is seen here.
+pub async fn send_directly(req: reqwest::RequestBuilder) -> Result<reqwest::Response, Failed> {
+    ask(req, |url| reach::network().name(bare_host(url)).map(|_| ())).await
+}
+
+async fn ask(req: reqwest::RequestBuilder, may: impl FnOnce(&Url) -> Result<(), Refusal>) -> Result<reqwest::Response, Failed> {
     let (client, req) = req.build_split();
     let req = req?;
-    named(req.url()).map_err(|r| Failed::Refused(noted(r)))?;
+    may(req.url()).map_err(|r| Failed::Refused(noted(r)))?;
     Ok(client.execute(req).await?)
 }
 

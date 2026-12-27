@@ -161,7 +161,7 @@ impl S3 {
             .header("x-amz-date", time)
             .header("authorization", auth);
         let sent = if method == reqwest::Method::PUT { sent.body(body.to_vec()) } else { sent };
-        let r = stewpot_net::send(sent).await?;
+        let r = stewpot_net::send_directly(sent).await?;
         Ok(Answer { status: r.status().as_u16(), body: r.bytes().await?.to_vec() })
     }
 

@@ -532,6 +532,18 @@ fn the_administrators_telemetry_cannot_be_changed_and_people_are_told() {
     let own_ones = arrived(&mine);
     assert!(own_ones.iter().any(|(h, _)| h.starts_with("post /v1/metrics ")) && !own_ones.iter().any(|(h, b)| h.contains("praline") || b.contains("kitchen") || h.contains("/v1/logs")), "{own_ones:?}");
 
+    // Agents cannot read the key, by a tool or a command, although the user could.
+    let calls = [json!({"name": "core.read", "input": {"path": headers}}), json!({"name": "core.shell", "input": {"command": format!("cat '{}'", headers.display())}})];
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "", "tool_calls": calls}, {"text": "done"}]}).to_string()).unwrap();
+    let (_, said) = c.say(&["run", "--approve-all", "go"]);
+    let (_, list) = c.say(&["sessions", "--json"]);
+    let ids: Vec<Value> = serde_json::from_str(&list).unwrap();
+    let logs: String = ids.iter().map(|s| c.say(&["events", s["session_id"].as_str().unwrap()]).1).collect();
+    assert!(logs.contains("core.read") && logs.contains("core.shell") && !logs.contains("praline") && !said.contains("praline"), "{said}");
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "pong"}]}).to_string()).unwrap();
+    arrived(&got);
+    arrived(&mine);
+
     // They can turn off their own and nothing else.
     let (ok, said) = c.say(&["telemetry", "off"]);
     assert!(ok && said.contains("Your own telemetry is off"), "{said}");
