@@ -276,6 +276,14 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::notices::test(rt, &client.owner).await?;
             ok(Empty {})
         }
+        "notice/watching" => {
+            let session = params::<NoticeWatchingParams>(p)?.session_id;
+            if let Some(id) = &session {
+                check_visible(rt, client, id)?;
+            }
+            crate::notices::watching(rt, &client.client_id, session);
+            ok(Empty {})
+        }
         "agent/create" => ok(crate::agents::create(rt, client, params(p)?).await?),
         "agent/list" => ok(crate::agents::list(rt, client)),
         "agent/get" => ok(crate::agents::get(rt, client, &params::<AgentRef>(p)?.name)?),

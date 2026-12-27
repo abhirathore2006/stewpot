@@ -192,6 +192,7 @@ impl Runtime {
 
     /// Drop a client's subscriptions.
     pub fn drop_client(&self, client_id: &str) {
+        crate::notices::watching(self, client_id, None);
         if let Some(subs) = lock(&self.subs).remove(client_id) {
             for (_, t) in subs {
                 t.abort();

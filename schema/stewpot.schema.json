@@ -4184,10 +4184,25 @@
     "NoticeListResult": {
       "description": "`notice/list` result.",
       "properties": {
+        "kinds": {
+          "default": [],
+          "description": "Kinds the web app shows and the webhook gets.",
+          "items": {
+            "$ref": "#/$defs/NoticeType"
+          },
+          "type": "array"
+        },
         "notices": {
           "description": "The latest notices, newest first.",
           "items": {
             "$ref": "#/$defs/Notice"
+          },
+          "type": "array"
+        },
+        "push": {
+          "description": "Browsers that get notices while the web app is closed.",
+          "items": {
+            "$ref": "#/$defs/PushDevice"
           },
           "type": "array"
         },
@@ -4216,6 +4231,23 @@
     "NoticeSetParams": {
       "description": "`notice/set` parameters. What is absent stays as it is.",
       "properties": {
+        "kinds": {
+          "description": "Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.",
+          "items": {
+            "$ref": "#/$defs/NoticeType"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "push_off": {
+          "description": "Stop Web Push to the devices with these IDs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "web": {
           "description": "Show notices in the web app.",
           "type": [
@@ -4245,6 +4277,14 @@
     "NoticeSetResult": {
       "description": "`notice/set` result.",
       "properties": {
+        "kinds": {
+          "default": [],
+          "description": "Kinds the web app shows and the webhook gets.",
+          "items": {
+            "$ref": "#/$defs/NoticeType"
+          },
+          "type": "array"
+        },
         "secret": {
           "description": "The new signing secret (`whsec_…`), shown only now.",
           "type": [
@@ -4274,7 +4314,7 @@
       "type": "object"
     },
     "NoticeType": {
-      "description": "What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others\nare Stewpot's own.",
+      "description": "What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude\nCode's names; the others are Stewpot's own.",
       "oneOf": [
         {
           "const": "permission_prompt",
@@ -4297,11 +4337,33 @@
           "type": "string"
         },
         {
+          "const": "agent_completed",
+          "description": "Work the user asked for is over, done or not, and it took a while.",
+          "type": "string"
+        },
+        {
           "const": "test",
           "description": "Sent by `notice/test`.",
           "type": "string"
         }
       ]
+    },
+    "NoticeWatchingParams": {
+      "description": "`notice/watching` parameters: what the user has before them now.",
+      "properties": {
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session on the screen. Absent: none any more."
+        }
+      },
+      "type": "object"
     },
     "Origin": {
       "description": "Who asked for a change.",
@@ -4540,6 +4602,54 @@
           "type": "string"
         }
       ]
+    },
+    "PushDevice": {
+      "description": "A browser that gets notices while the web app is closed.",
+      "properties": {
+        "id": {
+          "description": "ID of the signed-in device.",
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Kinds of notices it gets.",
+          "items": {
+            "$ref": "#/$defs/NoticeType"
+          },
+          "type": "array"
+        },
+        "label": {
+          "description": "The name its user gave it.",
+          "type": "string"
+        },
+        "names": {
+          "description": "Its messages name agents and schedules.",
+          "type": "boolean"
+        },
+        "problem": {
+          "description": "Why the latest notice did not get there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "Host of the push service that passes the messages on. The rest of the address is a secret.",
+          "type": "string"
+        },
+        "since": {
+          "description": "Since when, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "service",
+        "kinds",
+        "names",
+        "since"
+      ],
+      "type": "object"
     },
     "QuestionAction": {
       "description": "How the user answers a question.",
@@ -7071,6 +7181,16 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "administer"
+    },
+    "notice/watching": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/NoticeWatchingParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "read_events"
     },
     "policy/explain": {
       "keyed": false,

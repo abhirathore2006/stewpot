@@ -33,4 +33,7 @@ regexes = [
   '''sk-abcdef123\b''',
   '''whsec_C2FVsBQIhrscChlQIMV\+b5sSYspob7oD''',
   '''whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw''',
+  # The browser's public key and secret in RFC 8291.
+  '''BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4''',
+  '''BTBZMqHH6r4Tts7J_aSIgg''',
 ]

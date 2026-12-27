@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use clap::{Subcommand, ValueEnum};
 use serde_json::{json, Value};
-use stewpot_protocol::{DeliveryState, NoticeListResult, NoticeSetResult, Scope, WebhookInfo};
+use stewpot_protocol::{DeliveryState, NoticeListResult, NoticeSetResult, NoticeType, Scope, WebhookInfo};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -31,10 +31,65 @@ pub enum NoticeCmd {
         #[arg(value_enum)]
         state: Switch,
     },
-    /// Turn all notices off, and forget the address.
+    /// Choose what the web app and the address get. Each browser that gets notices while the web app is
+    /// closed has its own choice, made in that browser.
+    Kind {
+        /// What it is about.
+        #[arg(value_enum)]
+        kind: Kind,
+        /// On or off.
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// List the browsers that get notices while the web app is closed (Web Push). To add one, open
+    /// Notices in the web app there.
+    Browsers,
+    /// Send no more notices to a browser while the web app is closed. It stays signed in.
+    Forget {
+        /// ID, from `stewpot notices browsers`.
+        #[arg(required_unless_present = "all")]
+        id: Option<String>,
+        /// Forget every browser.
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+    },
+    /// Turn all notices off, and forget the address and the browsers.
     Off,
-    /// Send a test notice to the address now.
+    /// Send a test notice to the address and the browsers now.
     Test,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Kind {
+    /// An agent needs your permission.
+    Permission,
+    /// An agent asks you something.
+    Question,
+    /// A scheduled run failed.
+    FailedRun,
+    /// A budget or limit stopped an agent.
+    Limit,
+    /// Work you asked for is over, after more than a minute. Off unless you turn it on.
+    Finished,
+}
+
+impl Kind {
+    fn of(self) -> NoticeType {
+        match self {
+            Kind::Permission => NoticeType::PermissionPrompt,
+            Kind::Question => NoticeType::AgentNeedsInput,
+            Kind::FailedRun => NoticeType::ScheduledRunFailed,
+            Kind::Limit => NoticeType::BudgetExceeded,
+            Kind::Finished => NoticeType::AgentCompleted,
+        }
+    }
+}
+
+/// The kinds, by the names this command takes.
+fn names(kinds: &[NoticeType]) -> String {
+    let all = Kind::value_variants().iter().filter(|k| kinds.contains(&k.of()));
+    let names: Vec<String> = all.filter_map(|k| Some(k.to_possible_value()?.get_name().to_string())).collect();
+    if names.is_empty() { "nothing".into() } else { names.join(", ") }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -67,11 +122,23 @@ pub async fn main(common: &Common, cmd: NoticeCmd) -> Result<()> {
         async move { engine.handle(&ctx, method, params).await.map_err(|e| anyhow!(clean(&e.message))) }
     };
     let set = |params: Value| async { Ok::<NoticeSetResult, anyhow::Error>(serde_json::from_value(call("notice/set", params).await?)?) };
+    let browsers = || async {
+        let l: NoticeListResult = serde_json::from_value(call("notice/list", json!({})).await?)?;
+        Ok::<Vec<String>, anyhow::Error>(l.push.into_iter().map(|d| d.id).collect())
+    };
     match cmd {
         NoticeCmd::Show { json: true } => println!("{}", serde_json::to_string_pretty(&call("notice/list", json!({})).await?)?),
         NoticeCmd::Show { json: false } => {
             let l: NoticeListResult = serde_json::from_value(call("notice/list", json!({})).await?)?;
             println!("{}", place(l.web, l.webhook.as_ref()));
+            if l.web || l.webhook.is_some() {
+                println!("They are about: {}.", names(&l.kinds));
+            }
+            match l.push.len() {
+                0 => {}
+                1 => println!("One browser gets notices while the web app is closed; see: stewpot notices browsers"),
+                n => println!("{n} browsers get notices while the web app is closed; see: stewpot notices browsers"),
+            }
             for n in l.notices.iter().take(20) {
                 let how = match &n.delivery {
                     None => String::new(),
@@ -108,13 +175,46 @@ pub async fn main(common: &Common, cmd: NoticeCmd) -> Result<()> {
             let r = set(json!({"web": state == Switch::On})).await?;
             println!("{}", place(r.web, r.webhook.as_ref()));
         }
+        NoticeCmd::Kind { kind, state } => {
+            let mut kinds = serde_json::from_value::<NoticeListResult>(call("notice/list", json!({})).await?)?.kinds;
+            kinds.retain(|k| *k != kind.of());
+            if state == Switch::On {
+                kinds.push(kind.of());
+            }
+            let r = set(json!({"kinds": kinds})).await?;
+            println!("{}\nThey are about: {}.", place(r.web, r.webhook.as_ref()), names(&r.kinds));
+        }
+        NoticeCmd::Browsers => {
+            let l: NoticeListResult = serde_json::from_value(call("notice/list", json!({})).await?)?;
+            if l.push.is_empty() {
+                println!("no browser gets notices while the web app is closed");
+            }
+            for d in l.push {
+                println!("{}  {}  through {}, since {}\n    about: {}{}", clean(&d.id), clean(&d.label), clean(&d.service), clean(&d.since), names(&d.kinds), if d.names { "; with names" } else { "" });
+                if let Some(p) = d.problem {
+                    println!("    the latest did not get there: {}", clean(&p));
+                }
+            }
+        }
+        NoticeCmd::Forget { id, .. } => {
+            let ids: Vec<String> = match id {
+                Some(id) => vec![id],
+                None => browsers().await?,
+            };
+            if !ids.is_empty() {
+                set(json!({"push_off": ids})).await?;
+            }
+            for id in ids {
+                println!("forgot {}", clean(&id));
+            }
+        }
         NoticeCmd::Off => {
-            let r = set(json!({"web": false, "webhook_off": true})).await?;
+            let r = set(json!({"web": false, "webhook_off": true, "push_off": browsers().await?})).await?;
             println!("{}", place(r.web, r.webhook.as_ref()));
         }
         NoticeCmd::Test => {
             call("notice/test", json!({})).await?;
-            println!("The receiver took the test notice.");
+            println!("The test notice was taken.");
         }
     }
     Ok(())

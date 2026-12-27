@@ -519,7 +519,30 @@ fn notices_go_where_the_user_says_and_nowhere_else() {
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&kept).unwrap().permissions()) & 0o777, 0o600);
     assert!(std::fs::read_to_string(&kept).unwrap().contains("whsec_"));
     assert!(run(&["app", "on"]).1.contains("the web app while it is open"));
+    // Finished work only for those who want to hear of it.
+    assert!(run(&["show"]).1.contains("They are about: permission, question, failed-run, limit."));
+    assert!(run(&["kind", "finished", "on"]).1.contains("They are about: permission, question, failed-run, limit, finished."));
+    assert!(run(&["kind", "limit", "off"]).1.contains("They are about: permission, question, failed-run, finished."));
+    assert!(run(&["browsers"]).1.contains("no browser gets notices"));
+    let auth = stewpot_auth::TokenIssuer::open(&f.dir.path().join("data")).unwrap();
+    let phone = |i: u32| {
+        let owner = stewpot_auth::current_user();
+        let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone").unwrap().1.id;
+        let kinds = vec![stewpot_protocol::NoticeType::AgentCompleted];
+        auth.set_push(stewpot_auth::PushSubscription { device: id.clone(), endpoint: format!("https://push.example.net/hush{i}"), p256dh: String::new(), auth: String::new(), kinds, names: false, since: 0 }).unwrap();
+        id
+    };
+    let (one, two, three) = (phone(1), phone(2), phone(3));
+    let said = run(&["browsers"]).1;
+    assert!(said.contains(&one) && said.contains("My phone  through push.example.net") && said.contains("about: finished") && !said.contains("hush"), "{said}");
+    assert!(run(&["show"]).1.contains("3 browsers get notices while the web app is closed"));
+    assert!(!run(&["forget", "tok_nobody"]).0);
+    assert!(run(&["forget", &one]).0);
+    let said = run(&["browsers"]).1;
+    assert!(!said.contains(&one) && said.contains(&two) && said.contains(&three), "{said}");
     assert!(run(&["off"]).1.contains("Notices are off."));
+    assert!(run(&["browsers"]).1.contains("no browser gets notices"));
+    assert_eq!(auth.devices().unwrap().len(), 3, "they stay signed in");
     assert!(!std::fs::read_to_string(&kept).unwrap().contains("whsec_"), "the address and the secret are forgotten");
     let o = f.cmd().args(["--remote", "home", "notices", "show"]).output().unwrap();
     assert!(!o.status.success());

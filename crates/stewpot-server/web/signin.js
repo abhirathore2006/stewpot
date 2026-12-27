@@ -56,6 +56,14 @@ $('form').addEventListener('submit', async (e) => {
   }
 });
 
+// An app on a phone's home screen has no address bar, and may not share the browser's sign-in.
+$('link').addEventListener('input', () => {
+  const found = /#(code=[\w-]{20,100})$/.exec($('link').value.trim());
+  if (!found) return;
+  $('link').value = '';
+  location.hash = found[1];
+});
+
 // Pasting a link into a tab that is already here does not load the page again.
 window.addEventListener('hashchange', start);
 start();

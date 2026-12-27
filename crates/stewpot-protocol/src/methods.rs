@@ -1146,8 +1146,8 @@ pub struct ScheduleListResult {
 
 // ------------------------------------------------------------------ notices
 
-/// What a notice is about. `permission_prompt` and `agent_needs_input` are Claude Code's names; the others
-/// are Stewpot's own.
+/// What a notice is about. `permission_prompt`, `agent_needs_input` and `agent_completed` are Claude
+/// Code's names; the others are Stewpot's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeType {
@@ -1159,11 +1159,22 @@ pub enum NoticeType {
     ScheduledRunFailed,
     /// A budget or daily limit stopped an agent.
     BudgetExceeded,
+    /// Work the user asked for is over, done or not, and it took a while.
+    AgentCompleted,
     /// Sent by `notice/test`.
     Test,
 }
 
 impl NoticeType {
+    /// Every kind the user can choose.
+    pub const CHOICES: [NoticeType; 5] =
+        [NoticeType::PermissionPrompt, NoticeType::AgentNeedsInput, NoticeType::ScheduledRunFailed, NoticeType::BudgetExceeded, NoticeType::AgentCompleted];
+
+    /// The kinds sent unless the user chose others: all but finished work.
+    pub fn usual() -> Vec<NoticeType> {
+        Self::CHOICES.into_iter().filter(|k| *k != NoticeType::AgentCompleted).collect()
+    }
+
     /// Name in the protocol and in hooks.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1171,6 +1182,7 @@ impl NoticeType {
             NoticeType::AgentNeedsInput => "agent_needs_input",
             NoticeType::ScheduledRunFailed => "scheduled_run_failed",
             NoticeType::BudgetExceeded => "budget_exceeded",
+            NoticeType::AgentCompleted => "agent_completed",
             NoticeType::Test => "test",
         }
     }
@@ -1182,6 +1194,7 @@ impl NoticeType {
             NoticeType::AgentNeedsInput => "notification.agent_needs_input",
             NoticeType::ScheduledRunFailed => "notification.scheduled_run_failed",
             NoticeType::BudgetExceeded => "notification.budget_exceeded",
+            NoticeType::AgentCompleted => "notification.agent_completed",
             NoticeType::Test => "notification.test",
         }
     }
@@ -1244,11 +1257,45 @@ pub struct WebhookInfo {
     pub disabled: bool,
 }
 
+/// A browser that gets notices while the web app is closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PushDevice {
+    /// ID of the signed-in device.
+    pub id: String,
+    /// The name its user gave it.
+    pub label: String,
+    /// Host of the push service that passes the messages on. The rest of the address is a secret.
+    pub service: String,
+    /// Kinds of notices it gets.
+    pub kinds: Vec<NoticeType>,
+    /// Its messages name agents and schedules.
+    pub names: bool,
+    /// Since when, RFC 3339.
+    pub since: String,
+    /// Why the latest notice did not get there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `notice/watching` parameters: what the user has before them now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeWatchingParams {
+    /// The session on the screen. Absent: none any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+}
+
 /// `notice/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NoticeListResult {
     /// The web app shows notices.
     pub web: bool,
+    /// Kinds the web app shows and the webhook gets.
+    #[serde(default)]
+    pub kinds: Vec<NoticeType>,
+    /// Browsers that get notices while the web app is closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub push: Vec<PushDevice>,
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
@@ -1278,6 +1325,12 @@ pub struct NoticeSetParams {
     /// Forget the address.
     #[serde(default)]
     pub webhook_off: bool,
+    /// Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<NoticeType>>,
+    /// Stop Web Push to the devices with these IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub push_off: Vec<String>,
 }
 
 /// `notice/set` result.
@@ -1285,6 +1338,9 @@ pub struct NoticeSetParams {
 pub struct NoticeSetResult {
     /// The web app shows notices.
     pub web: bool,
+    /// Kinds the web app shows and the webhook gets.
+    #[serde(default)]
+    pub kinds: Vec<NoticeType>,
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
@@ -1852,6 +1908,7 @@ methods! {
     NoticeList = "notice/list", Some(Scope::ReadEvents), Empty => NoticeListResult;
     NoticeSet = "notice/set", Some(Scope::Administer), NoticeSetParams => NoticeSetResult;
     NoticeTest = "notice/test", Some(Scope::Administer), Empty => Empty;
+    NoticeWatching = "notice/watching", Some(Scope::ReadEvents), NoticeWatchingParams => Empty;
     AgentCreate = "agent/create", Some(Scope::ManageConfig), AgentSpec => AgentInfo;
     AgentList = "agent/list", Some(Scope::ReadEvents), Empty => AgentListResult;
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;

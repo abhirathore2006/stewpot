@@ -190,6 +190,7 @@ impl TokenIssuer {
         }
         self.revoke(id)?;
         self.change_devices(|all| all.retain(|d| d.id != id))?;
+        self.remove_push(id, None)?;
         Ok(true)
     }
 }

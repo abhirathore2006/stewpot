@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSender};
+use stewpot_core::interfaces::{PushMessage, PushSender, Webhook, WebhookError, WebhookFormat, WebhookSender};
 use stewpot_core::questions::{form_fields, Answer, Question};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
 use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
@@ -2191,7 +2191,11 @@ async fn notices_of(h: &H) -> NoticeListResult {
 
 /// Start a turn that asks for an approval, and return the session and the request.
 async fn ask_something(h: &mut H, id: &str) -> String {
-    h.call("turn/send", json!({"session_id": id, "text": "write the secret plan"})).await.unwrap();
+    ask_something_with(h, id, "write the secret plan").await
+}
+
+async fn ask_something_with(h: &mut H, id: &str, text: &str) -> String {
+    h.call("turn/send", json!({"session_id": id, "text": text})).await.unwrap();
     let ev = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
     let Some(EventKind::ApprovalRequested { request_id, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
     request_id
@@ -2344,6 +2348,206 @@ async fn only_the_user_says_where_notices_go() {
     assert_eq!(h.call("notice/set", json!({"web": true})).await.unwrap_err().kind(), ErrorCode::Conflict);
     assert!(notices_of(&h).await.webhook.is_none());
     assert_eq!(h.call("notice/test", json!({})).await.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
+/// Two browsers that want different things, and what each got.
+#[derive(Default)]
+struct Browsers {
+    devices: Mutex<Vec<(String, PushDevice)>>,
+    got: Mutex<Vec<(String, PushMessage)>>,
+    answers: Mutex<VecDeque<WebhookError>>,
+}
+
+impl Browsers {
+    fn add(&self, owner: &str, id: &str, kinds: &[NoticeType], names: bool) {
+        let d = PushDevice { id: id.into(), label: id.into(), service: "push.example".into(), kinds: kinds.to_vec(), names, since: String::new(), problem: None };
+        self.devices.lock().unwrap().push((owner.into(), d));
+    }
+    fn got(&self) -> Vec<(String, String)> {
+        self.got.lock().unwrap().iter().map(|(d, m)| (d.clone(), m.text.clone())).collect()
+    }
+}
+
+#[async_trait]
+impl PushSender for Browsers {
+    fn devices(&self, owner: &str) -> Vec<PushDevice> {
+        self.devices.lock().unwrap().iter().filter(|(o, _)| o == owner).map(|(_, d)| d.clone()).collect()
+    }
+    async fn send(&self, owner: &str, device: &str, m: &PushMessage) -> Result<(), WebhookError> {
+        self.got.lock().unwrap().push((device.into(), m.clone()));
+        let answer = self.answers.lock().unwrap().pop_front().map_or(Ok(()), Err);
+        if matches!(answer, Err(WebhookError::Gone)) {
+            self.remove(owner, device).unwrap();
+        }
+        answer
+    }
+    fn remove(&self, owner: &str, device: &str) -> Result<bool, String> {
+        let mut all = self.devices.lock().unwrap();
+        let before = all.len();
+        all.retain(|(o, d)| o != owner || d.id != device);
+        Ok(all.len() < before)
+    }
+}
+
+const FINISHED: &str = "agent_completed";
+/// Longer than finished work is collected for in these tests.
+const TOLD: Duration = Duration::from_millis(3000);
+
+#[tokio::test]
+async fn finished_work_is_told_to_whoever_chose_it_and_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| Message::assistant_text("the secret plan is done"));
+    let to = Arc::new(Receiver::default());
+    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
+    cfg.notice_worth = Duration::ZERO;
+    let mut h = with_engine(dir.path(), model, cfg);
+    h.engine.set_web_url("http://127.0.0.1:1/");
+    let id = h.agent("builder", json!({}), Value::Null).await.unwrap();
+    h.call("notice/set", json!({"web": true, "webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
+    // Nobody chose it.
+    h.turn(&id, "build").await;
+    tokio::time::sleep(TOLD).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.notices.len(), to.count(), l.kinds), (0, 0, NoticeType::usual()));
+
+    assert_eq!(h.call("notice/set", json!({"kinds": ["test"]})).await.unwrap_err().kind(), ErrorCode::InvalidParams);
+    let set = h.call("notice/set", json!({"kinds": [FINISHED, "permission_prompt"]})).await.unwrap();
+    assert_eq!((&set["kinds"], &set["web"]), (&json!(["permission_prompt", FINISHED]), &json!(true)));
+    h.turn(&id, "build").await;
+    let got = to.wait_for(1).await;
+    let body: Value = serde_json::from_str(&got[0].body).unwrap();
+    let at = body["timestamp"].clone();
+    assert_eq!(body, json!({"type": "notification.agent_completed", "timestamp": at, "data": {
+        "notification_type": FINISHED, "message": "builder finished", "agent": "builder", "url": format!("http://127.0.0.1:1/#/session/{id}")}}));
+
+    // The next message is new work, told once too.
+    h.turn(&id, "again").await;
+    to.wait_for(2).await;
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(to.count(), 2);
+}
+
+#[tokio::test]
+async fn finished_work_that_is_no_news_makes_no_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|r| match last_text(r) {
+        t if t.contains("wait") => call("w", "core__edit", edit()),
+        t if t.contains("delegate") => call("d", "core__agent", json!({"task": "count"})),
+        _ => Message::assistant_text("done"),
+    });
+    let to = Arc::new(Receiver::default());
+    let on = json!({"webhook": {"url": "https://hooks.example/a"}, "kinds": [FINISHED]});
+    // Too short to have gone away for.
+    let mut h = with_engine(dir.path(), model.clone(), notice_cfg(dir.path(), model.clone(), &to));
+    h.call("notice/set", on).await.unwrap();
+    let id = h.create(json!({"mode": "manual"})).await;
+    h.turn(&id, "hi").await;
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(to.count(), 0, "a short turn");
+    h.engine.shutdown().await;
+    drop(h);
+
+    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
+    cfg.notice_worth = Duration::ZERO;
+    let mut h = with_engine(dir.path(), model, cfg);
+    // On the screen, until it no longer is.
+    h.call("notice/watching", json!({"session_id": "nobody's"})).await.unwrap_err();
+    let id = h.create(json!({"mode": "manual"})).await;
+    h.call("notice/watching", json!({"session_id": id})).await.unwrap();
+    h.turn(&id, "hi").await;
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(to.count(), 0, "the user looks at it");
+    h.call("notice/watching", json!({})).await.unwrap();
+    // Stopped by the user.
+    ask_something_with(&mut h, &id, "wait for me").await;
+    h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(to.count(), 0, "the user stopped it");
+    // A run of a schedule that went well.
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
+    h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(to.count(), 0, "nobody asked for it just now");
+    // A subagent is part of the work, which is told once.
+    let id = h.create(json!({})).await;
+    h.turn(&id, "delegate it").await;
+    tokio::time::sleep(TOLD).await;
+    let bodies: Vec<Value> = to.wait_for(1).await.iter().map(|w| serde_json::from_str(&w.body).unwrap()).collect();
+    assert_eq!(bodies[0]["data"]["message"], "A session finished");
+    assert_eq!(notices_of(&h).await.notices[0].session_id, Some(SessionId(id)));
+}
+
+#[tokio::test]
+async fn many_that_finish_together_are_one_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    // One goes in circles until it is stopped.
+    let model = Model::routed(|r| if r.messages.iter().any(|m| m.content.iter().any(|b| block_text(b).contains("circles"))) { call("r", "core__nothing", json!({})) } else { Message::assistant_text("done") });
+    let to = Arc::new(Receiver::default());
+    let mut cfg = notice_cfg(dir.path(), model.clone(), &to);
+    cfg.notice_worth = Duration::ZERO;
+    let h = with_engine(dir.path(), model, cfg);
+    h.call("notice/set", json!({"webhook": {"url": "https://hooks.example/a"}, "kinds": [FINISHED]})).await.unwrap();
+    for text in ["one", "two", "go in circles"] {
+        let id = h.create(json!({})).await;
+        h.call("turn/send", json!({"session_id": id, "text": text})).await.unwrap();
+    }
+    tokio::time::sleep(TOLD).await;
+    let body: Value = serde_json::from_str(&to.wait_for(1).await[0].body).unwrap();
+    assert_eq!(body["data"]["message"], "2 of 3 sessions finished, 1 stopped before");
+    assert!(body["data"].get("agent").is_none());
+}
+
+#[tokio::test]
+async fn a_browser_gets_what_it_chose_and_no_names_unless_it_wants_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|r| if answering_tool(r) { Message::assistant_text("ok") } else { call("c", "core__edit", edit()) });
+    let browsers = Arc::new(Browsers::default());
+    browsers.add("tester", "phone", &[NoticeType::PermissionPrompt], false);
+    browsers.add("tester", "laptop", &[NoticeType::PermissionPrompt, NoticeType::AgentCompleted], true);
+    browsers.add("someone", "theirs", &NoticeType::CHOICES, true);
+    let mut cfg = notice_cfg(dir.path(), model.clone(), &Arc::new(Receiver::default()));
+    cfg.push = Some(browsers.clone());
+    cfg.notice_worth = Duration::ZERO;
+    let mut h = with_engine(dir.path(), model, cfg);
+    let id = h.agent("builder", json!({"mode": "manual"}), Value::Null).await.unwrap();
+    // The browser asked, so nothing else has to be turned on.
+    let request = ask_something(&mut h, &id).await;
+    tokio::time::sleep(TOLD).await;
+    let mut got = browsers.got();
+    got.sort();
+    assert_eq!(got, [("laptop".into(), "builder needs your permission".to_string()), ("phone".into(), "A session needs your permission".into())]);
+    {
+        let all = browsers.got.lock().unwrap();
+        assert!(all.iter().all(|(_, m)| m.urgent && m.page == format!("#/session/{id}")));
+        assert_eq!(all[0].1.id, all[1].1.id);
+    }
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    tokio::time::sleep(TOLD).await;
+    assert_eq!(browsers.got()[2..], [("laptop".to_string(), "builder finished".to_string())]);
+
+    // An answer the push service gives: gone for good, and trouble that is tried again.
+    browsers.answers.lock().unwrap().push_back(WebhookError::Failed { reason: "its push service answered 503".into(), retry_after: None });
+    browsers.answers.lock().unwrap().push_back(WebhookError::Gone);
+    let request = ask_something(&mut h, &id).await;
+    tokio::time::sleep(TOLD).await;
+    let l = notices_of(&h).await;
+    assert_eq!((l.push.len(), l.push[0].problem.as_deref(), browsers.got().len()), (1, Some("its push service answered 503"), 5), "{l:?}");
+    assert!(l.notices[0].delivery.is_none(), "no webhook is set");
+    // Answered before the next try, so nobody is needed any more.
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "reject"})).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(browsers.got()[5..].iter().all(|(_, text)| !text.contains("permission")), "{:?}", browsers.got());
+
+    // The user can end it from elsewhere, for their own browsers only.
+    let left = l.push[0].id.clone();
+    assert_eq!(h.call("notice/set", json!({"push_off": ["theirs"]})).await.unwrap_err().kind(), ErrorCode::NotFound);
+    h.call("notice/test", json!({})).await.unwrap();
+    assert_eq!(browsers.got().last().unwrap(), &(left.clone(), "This is a test notice from Stewpot".into()));
+    h.call("notice/set", json!({"push_off": [left]})).await.unwrap();
+    assert!(notices_of(&h).await.push.is_empty());
+    assert_eq!(browsers.devices.lock().unwrap().len(), 1);
 }
 
 /// The input is what Claude Code gives its hook of the same name.

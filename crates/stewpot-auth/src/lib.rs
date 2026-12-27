@@ -10,6 +10,7 @@
 //! - [`set_model_key`] keeps a key for a model provider.
 //! - [`Credential`] is one that agents' commands may use without having it.
 //! - [`McpSignIn`] is the user's sign-in to one MCP server.
+//! - [`PushSubscription`] is a browser that gets notices while the web app is closed.
 //! - [`set_remote`] keeps this computer's sign-ins to Stewpot on other computers.
 //! - [`RateLimiter`] and [`TokenBucket`] enforce per-client rate limits (CSEC-10).
 //!
@@ -26,6 +27,7 @@ mod headers;
 mod keys;
 mod mcp;
 pub mod presets;
+mod push;
 mod ratelimit;
 mod remotes;
 mod token;
@@ -36,6 +38,7 @@ pub use error::AuthError;
 pub use headers::{check_host, check_host_with, check_origin};
 pub use keys::{model_key, set_model_key, ModelKey};
 pub use mcp::{forget_mcp_sign_in, lock_mcp_sign_in, mcp_sign_in, mcp_sign_ins, save_mcp_sign_in, McpClientId, McpSignIn, McpTokens};
+pub use push::PushSubscription;
 pub use ratelimit::{RateLimiter, TokenBucket};
 pub use remotes::{remotes, set_remote, RemoteLogin};
 pub use token::{

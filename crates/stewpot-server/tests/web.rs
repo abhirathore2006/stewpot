@@ -9,7 +9,10 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use stewpot_auth::{Scope, TokenIssuer};
-use stewpot_server::{ServeError, WebConfig, WebServer};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use stewpot_core::interfaces::PushSender;
+use stewpot_server::{ServeError, WebConfig, WebPush, WebServer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -28,11 +31,15 @@ struct Web {
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn start(url: Option<&str>) -> Web {
+    start_with(url, |_| None).await
+}
+
+async fn start_with(url: Option<&str>, push: impl Fn(&std::path::Path) -> Option<Arc<WebPush>>) -> Web {
     let dir = tempfile::tempdir().unwrap();
     let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
     let mut models = stewpot_core::provider::ProviderRegistry::new();
     models.add(Arc::new(common::Idle));
-    let cfg = WebConfig { url: url.map(String::from), ..Default::default() };
+    let cfg = WebConfig { url: url.map(String::from), push: push(&dir.path().join("data")), ..Default::default() };
     let any = "127.0.0.1:0".parse().unwrap();
     let server = WebServer::bind(common::engine_with(dir.path(), models), issuer.clone(), any, cfg).await.unwrap();
     let addr = server.local_addr();
@@ -46,8 +53,10 @@ impl Web {
     async fn raw(&self, request: String) -> (u16, String, String) {
         let mut s = TcpStream::connect(self.addr).await.unwrap();
         s.write_all(request.as_bytes()).await.unwrap();
-        let mut text = String::new();
-        tokio::time::timeout(Duration::from_secs(20), s.read_to_string(&mut text)).await.unwrap().unwrap();
+        let mut bytes = vec![];
+        tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        // Icons are no text.
+        let text = String::from_utf8_lossy(&bytes);
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         (head.split(' ').nth(1).unwrap().parse().unwrap(), head.to_string(), body.to_string())
     }
@@ -150,7 +159,7 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(scopes, json!(["read_events", "send_turns", "answer_approvals", "change_mode", "manage_config", "manage_schedules"]), "only the scopes the app needs");
     assert_eq!(call(&mut ws, "schedule/list", json!({})).await["result"]["schedules"], json!([]));
     // The app shows notices, but where they go is set on the computer itself.
-    assert_eq!(call(&mut ws, "notice/list", json!({})).await["result"], json!({"web": false, "notices": []}));
+    assert_eq!(call(&mut ws, "notice/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded"], "notices": []}));
     let set = call(&mut ws, "notice/set", json!({"webhook": {"url": "https://example.com/"}})).await;
     assert_eq!(common::err_code(&set).as_deref(), Some("forbidden"), "{set}");
 }
@@ -300,4 +309,224 @@ async fn a_session_started_in_the_browser_follows_the_users_settings_and_brings_
     let r = call(&mut s, "schedule/create", spec).await;
     let list = call(&mut s, "schedule/list", json!({})).await.to_string();
     assert!(!list.contains("mcp_servers") && !list.contains("allow"), "{r} {list}");
+}
+
+// ------------------------------------------------------------------ Web Push
+
+/// Head and body of each request.
+type Requests = Vec<(String, Vec<u8>)>;
+
+/// A push service on this computer: keeps what it gets, and answers as told, then with 201.
+struct PushService {
+    addr: SocketAddr,
+    got: Arc<std::sync::Mutex<Requests>>,
+    answers: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+impl PushService {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s = PushService { addr: listener.local_addr().unwrap(), got: Default::default(), answers: Default::default() };
+        let (got, answers) = (s.got.clone(), s.answers.clone());
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let mut all = vec![];
+                let mut chunk = [0; 4096];
+                let (head, body) = loop {
+                    let n = c.read(&mut chunk).await.unwrap();
+                    all.extend_from_slice(&chunk[..n]);
+                    let Some(end) = all.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let head = String::from_utf8(all[..end].to_vec()).unwrap().to_lowercase();
+                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                    if all.len() >= end + 4 + len {
+                        break (String::from_utf8(all[..end].to_vec()).unwrap(), all[end + 4..].to_vec());
+                    }
+                };
+                got.lock().unwrap().push((head, body));
+                let status = answers.lock().unwrap().pop_front().unwrap_or("201 Created\r\n".into());
+                let _ = c.write_all(format!("HTTP/1.1 {status}content-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        s
+    }
+    fn answer(&self, status: &str) {
+        self.answers.lock().unwrap().push_back(status.into());
+    }
+    fn count(&self) -> usize {
+        self.got.lock().unwrap().len()
+    }
+}
+
+/// A browser's side of RFC 8291, written from the RFC and not from the code it tests.
+struct Browser {
+    key: ring::agreement::EphemeralPrivateKey,
+    public: Vec<u8>,
+    secret: [u8; 16],
+}
+
+impl Browser {
+    fn new() -> Self {
+        let rng = ring::rand::SystemRandom::new();
+        let key = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::ECDH_P256, &rng).unwrap();
+        let public = key.compute_public_key().unwrap().as_ref().to_vec();
+        Browser { key, public, secret: *b"sixteen bytes ok" }
+    }
+
+    fn subscription(&self, endpoint: &str) -> Value {
+        json!({"endpoint": endpoint, "p256dh": URL_SAFE_NO_PAD.encode(&self.public), "auth": URL_SAFE_NO_PAD.encode(self.secret), "kinds": ["permission_prompt", "agent_completed"], "names": false})
+    }
+
+    fn read(self, body: &[u8]) -> Value {
+        use ring::{aead, agreement, hkdf};
+        struct Len(usize);
+        impl hkdf::KeyType for Len {
+            fn len(&self) -> usize {
+                self.0
+            }
+        }
+        let derive = |salt: &[u8], ikm: &[u8], info: &[u8], n: usize| {
+            let mut out = vec![0; n];
+            hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(ikm).expand(&[info], Len(n)).unwrap().fill(&mut out).unwrap();
+            out
+        };
+        assert_eq!((&body[16..20], body[20]), (&4096u32.to_be_bytes()[..], 65));
+        let (salt, theirs, mut record) = (body[..16].to_vec(), body[21..86].to_vec(), body[86..].to_vec());
+        let info = [b"WebPush: info\0", &self.public[..], &theirs[..]].concat();
+        let ikm = agreement::agree_ephemeral(self.key, &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &theirs), |shared| derive(&self.secret, shared, &info, 32)).unwrap();
+        let key = derive(&salt, &ikm, b"Content-Encoding: aes128gcm\0", 16);
+        let nonce = derive(&salt, &ikm, b"Content-Encoding: nonce\0", 12);
+        let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &key).unwrap());
+        let text = key.open_in_place(aead::Nonce::try_assume_unique_for_key(&nonce).unwrap(), aead::Aad::empty(), &mut record).unwrap();
+        let end = text.iter().rposition(|b| *b != 0).unwrap();
+        assert_eq!(text[end], 2, "the last record ends with 2 and then nothing");
+        serde_json::from_slice(&text[..end]).unwrap()
+    }
+}
+
+async fn start_push() -> Web {
+    start_with(None, |data| Some(Arc::new(WebPush::with_local_service(data)))).await
+}
+
+#[tokio::test]
+async fn a_browser_gets_encrypted_notices_until_it_is_signed_out() {
+    let (w, service) = (start_push().await, PushService::start().await);
+    let (cookie, id) = w.sign_in("Phone").await;
+    let state = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let before = state(&w.get("/auth/push", &cookie).await.2);
+    assert_eq!((&before["on"], &before["names"]), (&json!(false), &json!(false)));
+    assert!(!before["kinds"].to_string().contains("agent_completed"));
+    let key = URL_SAFE_NO_PAD.decode(before["key"].as_str().unwrap()).unwrap();
+    assert_eq!((key.len(), key[0]), (65, 4));
+
+    let browser = Browser::new();
+    let url = format!("http://{}/hush", service.addr);
+    let sub = browser.subscription(&url);
+    let (status, _, body) = w.post("/auth/push", &cookie, sub.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    let (head, body) = service.got.lock().unwrap()[0].clone();
+    assert!(head.starts_with("POST /hush HTTP/1.1\r\n"), "{head}");
+    for h in ["ttl: 43200", "urgency: normal", "content-encoding: aes128gcm", &format!(", k={}", before["key"].as_str().unwrap())] {
+        assert!(head.contains(h), "{h} in {head}");
+    }
+    // Who sent it is the project, and nothing about the user or this computer.
+    let token = head.split("vapid t=").nth(1).unwrap().split('.').nth(1).unwrap();
+    let claims = state(std::str::from_utf8(&URL_SAFE_NO_PAD.decode(token).unwrap()).unwrap());
+    assert_eq!((&claims["aud"], &claims["sub"]), (&json!(format!("http://{}", service.addr)), &json!("https://github.com/abhirathore2006/stewpot")));
+    assert!(!String::from_utf8_lossy(&body).contains("Notices"));
+    assert_eq!(browser.read(&body)["text"], "Notices reach this device");
+
+    // Another choice for the same browser needs no new message.
+    let mut other = sub.clone();
+    other["names"] = json!(true);
+    other["kinds"] = json!(["agent_completed"]);
+    assert_eq!(w.post("/auth/push", &cookie, other).await.0, 200);
+    assert_eq!(service.count(), 1);
+    let now = state(&w.get("/auth/push", &cookie).await.2);
+    assert_eq!((&now["on"], &now["kinds"], &now["names"]), (&json!(true), &json!(["agent_completed"]), &json!(true)));
+
+    // What the service sends with. It lists the browser without its address.
+    let sender = WebPush::with_local_service(&w._dir.path().join("data"));
+    let listed = sender.devices("me");
+    assert_eq!((listed.len(), &listed[0].id, listed[0].service.as_str()), (1, &id, "127.0.0.1"));
+    assert!(!serde_json::to_string(&listed).unwrap().contains("hush") && sender.devices("someone").is_empty());
+    let m = stewpot_core::interfaces::PushMessage { id: "msg_1".into(), text: "x".into(), page: "#/".into(), urgent: true };
+    assert!(sender.send("someone", &id, &m).await.is_err());
+    assert_eq!(service.count(), 1, "nobody else can write to it");
+    sender.send("me", &id, &m).await.unwrap();
+    assert!(service.got.lock().unwrap()[1].0.contains("urgency: high"));
+
+    // Signed out from elsewhere: at once, without anything the browser would have to do.
+    let (laptop, _) = w.sign_in("Laptop").await;
+    assert_eq!(w.post("/auth/revoke", &laptop, json!({"id": id})).await.0, 200);
+    assert!(sender.send("me", &id, &m).await.is_err());
+    assert_eq!(service.count(), 2);
+    assert!(!std::fs::read_to_string(w._dir.path().join("data/auth/push.json")).unwrap().contains("hush"));
+}
+
+#[tokio::test]
+async fn a_push_service_is_believed_about_what_is_gone_and_followed_nowhere() {
+    let (w, service) = (start_push().await, PushService::start().await);
+    let (cookie, id) = w.sign_in("Phone").await;
+    let url = format!("http://{}/hush", service.addr);
+    let elsewhere = PushService::start().await;
+    // The first message has to get through.
+    for answer in ["403 Forbidden\r\n".to_string(), "410 Gone\r\n".into(), format!("307 Temporary Redirect\r\nlocation: http://{}/\r\n", elsewhere.addr)] {
+        service.answer(&answer);
+        let (status, _, body) = w.post("/auth/push", &cookie, Browser::new().subscription(&url)).await;
+        assert!(status == 400 && !body.contains("hush"), "{answer}: {body}");
+    }
+    let sender = WebPush::with_local_service(&w._dir.path().join("data"));
+    assert!(sender.devices("me").is_empty() && elsewhere.count() == 0);
+
+    let m = stewpot_core::interfaces::PushMessage { id: "msg_1".into(), text: "x".into(), page: "#/".into(), urgent: false };
+    for gone in ["404 Not Found\r\n", "410 Gone\r\n"] {
+        assert_eq!(w.post("/auth/push", &cookie, Browser::new().subscription(&url)).await.0, 200);
+        service.answer("429 Too Many Requests\r\nretry-after: 7\r\n");
+        let e = sender.send("me", &id, &m).await.unwrap_err();
+        assert!(matches!(e, stewpot_core::interfaces::WebhookError::Failed { retry_after: Some(d), .. } if d.as_secs() == 7));
+        assert_eq!(sender.devices("me").len(), 1);
+        service.answer(gone);
+        sender.send("me", &id, &m).await.unwrap_err();
+        assert!(sender.devices("me").is_empty(), "{gone}");
+    }
+    // A key that is none, and a kind that is none.
+    for (k, v) in [("p256dh", json!("AAAA")), ("auth", json!("AAAA")), ("kinds", json!(["test"])), ("kinds", json!([])), ("kinds", json!(["x"])), ("endpoint", json!("file:///etc/passwd"))] {
+        let mut sub = Browser::new().subscription(&url);
+        sub[k] = v;
+        assert_eq!(w.post("/auth/push", &cookie, sub).await.0, 400, "{k}");
+    }
+}
+
+#[tokio::test]
+async fn web_push_is_for_signed_in_pages_of_this_app_and_public_addresses() {
+    let w = start_with(None, |data| Some(Arc::new(WebPush::new(data)))).await;
+    let (cookie, _) = w.sign_in("Phone").await;
+    let sub = Browser::new().subscription("https://127.0.0.1/hush");
+    assert_eq!(w.get("/auth/push", "").await.0, 401);
+    for path in ["/auth/push", "/auth/push/off"] {
+        assert_eq!(w.post(path, "", sub.clone()).await.0, 401, "{path}");
+        assert_eq!(w.post_from("Origin: https://evil.example\r\n", path, &cookie, sub.clone()).await.0, 403, "{path}");
+        assert_eq!(w.post_from("", path, &cookie, sub.clone()).await.0, 403, "{path}");
+    }
+    for url in ["https://127.0.0.1/hush", "https://localhost/hush", "https://169.254.169.254/hush", "https://10.0.0.1/hush", "http://push.example.net/hush"] {
+        let (status, _, body) = w.post("/auth/push", &cookie, Browser::new().subscription(url)).await;
+        assert!(status == 400 && body.contains("nothing is sent to"), "{url}: {body}");
+    }
+    assert_eq!(w.post("/auth/push/off", &cookie, json!({})).await.0, 200);
+
+    // What a phone needs to put the app on its home screen, before anyone signs in. The worker is
+    // the only script address the page may name by itself, and it answers no request.
+    let (_, head, manifest) = w.get("/manifest.webmanifest", "").await;
+    assert!(head.contains("application/manifest+json") && head.contains("manifest-src 'self'; worker-src 'self'") && head.contains("trusted-types stewpot-worker"), "{head}");
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!((&manifest["display"], &manifest["start_url"]), (&json!("standalone"), &json!("/")));
+    for icon in manifest["icons"].as_array().unwrap() {
+        let (status, head, _) = w.get(icon["src"].as_str().unwrap(), "").await;
+        assert!(status == 200 && head.contains("image/png"), "{icon}");
+    }
+    let (status, head, worker) = w.get("/worker.js", "").await;
+    assert!(status == 200 && head.contains("text/javascript"));
+    for never in ["fetch", "actions", "approval", "/ws"] {
+        assert!(!worker.contains(never), "{never}");
+    }
 }

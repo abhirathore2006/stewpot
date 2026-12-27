@@ -56,8 +56,7 @@ medium up to a week, large more.
 | --- | --- | --- | --- |
 | 1 | **Nothing to install:** no releases, signed builds, published image or packages, and no service of the system (CLD-17, CSEC-16, SDK-12, AON-1) | Everyone builds from source and keeps it running by hand | Medium |
 | 2 | **No tightening once untrusted text was read** (SEC-5) | In auto mode, a web page or an issue can steer a command that also has network access | Medium |
-| 3 | **No notice of finished work, and none on a phone with the app closed** (CLD-12) | The point of an agent that works while you are away | Medium |
-| 4 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
+| 3 | **No replay with changes and no evaluation of tasks** (TEL-7, TEL-8, CLD-56) | Nobody can tell whether a new model or prompt is better before switching | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 20), Stewpot as an A2A client (ADP-5), denied hosts and patterns
 in the sandbox (POL-5), and size limits on scratchpads (SCR-9).
@@ -74,6 +73,7 @@ differently.
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
 | Incoming webhooks | The examples GitHub and Standard Webhooks publish | GitHub itself |
 | Notices | A receiver written for the tests | ntfy, Slack or another service |
+| Web Push | The examples of the RFCs, a push service written for the tests, and Chrome with messages from its developer tools | Google's, Apple's, Mozilla's or Microsoft's push service, and any phone |
 | Stored credentials (CLD-7) | A server on the same computer | GitHub or another real service |
 | Postgres and object storage | Real Postgres 14 and 18, and one S3-compatible server, in CI | AWS S3, Cloudflare R2, hosted Postgres |
 | OpenTelemetry | A receiver written for the tests | A real collector |
@@ -548,7 +548,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 | CLD-10 | Built | `longrun::schedule_crud_and_run_now`, `tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`, `remote::schedules_and_requests_of_the_other_computer` |
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
 | CLD-9 | Partial | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. Requests of subagents and scripts do not survive a restart |
-| CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notices_go_where_the_user_says_and_nowhere_else`. Nothing for finished work, except in the desktop app, and no Web Push |
+| CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notices_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notice`. Web Push: `web::a_browser_gets_encrypted_notices_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
 | CLD-14 | Partial | `longrun::a_daily_budget_covers_workers_and_restarts`, `longrun::pausing_everything_stops_running_work_and_outlives_a_restart`. No common budget for a team |
 | CLD-4 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at` |
 
