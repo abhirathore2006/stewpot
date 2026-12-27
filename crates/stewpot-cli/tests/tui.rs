@@ -11,8 +11,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// A test that fails leaves none behind.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct Term {
-    child: Child,
+    child: Program,
     keys: File,
     screen: Arc<Mutex<vt100::Parser>>,
     dir: tempfile::TempDir,
@@ -48,7 +58,7 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
             Ok(())
         });
     }
-    let child = cmd.spawn().unwrap();
+    let child = Program(cmd.spawn().unwrap());
     drop(cmd);
     let keys = File::from(main);
     let mut from = keys.try_clone().unwrap();
@@ -84,13 +94,13 @@ impl Term {
     fn exit(&mut self) -> i32 {
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
-            if let Some(s) = self.child.try_wait().unwrap() {
+            if let Some(s) = self.child.0.try_wait().unwrap() {
                 std::thread::sleep(Duration::from_millis(100));
                 return s.code().unwrap_or(-1);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
+        let _ = self.child.0.kill();
         panic!("still running:\n{}", self.text());
     }
 }

@@ -1432,6 +1432,27 @@ fn folders_follow_the_convention_when_asked() {
     assert_eq!(std::fs::metadata(at("state/stewpot")).unwrap().permissions().mode() & 0o777, 0o700);
     assert!(!at("state/stewpot").join("config.toml").exists());
 
+    // A backup takes the settings with it, to one folder or back to two.
+    let file = at("ws").with_file_name("b.tar").display().to_string();
+    let (ok, said) = run(true, &["backup", &file]);
+    assert!(ok, "{said}");
+    let one = at("ws").with_file_name("one");
+    let (ok, said) = run(false, &["--data-dir", one.to_str().unwrap(), "restore", &file]);
+    assert!(ok && one.join("config.toml").exists(), "{said}");
+    std::fs::remove_dir_all(at("state")).unwrap();
+    std::fs::remove_dir_all(at("conf/stewpot")).unwrap();
+    let (ok, said) = run(true, &["restore", &file]);
+    assert!(ok && at("conf/stewpot").join("config.toml").exists() && !at("state/stewpot").join("config.toml").exists(), "{said}");
+    assert_eq!(std::fs::metadata(at("conf/stewpot")).unwrap().permissions().mode() & 0o777, 0o700);
+
+    // A setting that a command writes goes there too, into a folder made for it.
+    std::fs::remove_dir_all(at("conf")).unwrap();
+    let to = at("ws").with_file_name("log").display().to_string();
+    let (ok, said) = run(true, &["storage", "move", "--state", "files", "--folder", &to]);
+    let conf = at("ws").with_file_name("conf").join("stewpot");
+    assert!(ok && std::fs::read_to_string(conf.join("config.toml")).unwrap().contains(&to), "{said}");
+    assert_eq!(std::fs::metadata(&conf).unwrap().permissions().mode() & 0o777, 0o700);
+
     // Two places with settings: nobody guesses which deny rules count.
     std::fs::create_dir(at("home").join(".stewpot")).unwrap();
     let (ok, said) = run(true, &["sessions"]);

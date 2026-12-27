@@ -276,20 +276,23 @@ async fn a_side_question_counts_for_budgets() {
 #[tokio::test]
 async fn a_side_question_goes_through_the_same_checks() {
     let mail = "ann.miller@corp-mail.org";
-    let rules = "[masking.kinds]\nemail = \"hide\"\ncard = \"refuse\"\n[[guardrails.rule]]\nname = \"crow\"\nat = [\"request\"]\nwords = [\"crow\"]\nthen = \"refuse\"\n[[guardrails.rule]]\nname = \"owl\"\nat = [\"answer\"]\nwords = [\"owl\"]\nthen = \"refuse\"\n[[hooks]]\nname = \"no\"\nevent = \"user_prompt\"\ncommand = \"case \\\"$(cat)\\\" in *magpie*) echo no birds; exit 2;; esac\"\n";
+    let rules = "[masking.kinds]\nemail = \"hide\"\nphone = { action = \"hide\", where = [\"model\"] }\ncard = \"refuse\"\n[[guardrails.rule]]\nname = \"crow\"\nat = [\"request\"]\nwords = [\"crow\"]\nthen = \"refuse\"\n[[guardrails.rule]]\nname = \"owl\"\nat = [\"answer\"]\nwords = [\"owl\"]\nthen = \"refuse\"\n[[hooks]]\nname = \"no\"\nevent = \"user_prompt\"\ncommand = \"case \\\"$(cat)\\\" in *magpie*) echo no birds; exit 2;; esac\"\n";
     let h = harness(rules);
     let id = h.open(json!({})).await;
     h.answers(&format!("It is {mail}."));
     let said = h.ask(&id, &format!("Is it {mail}?")).await.unwrap();
     assert!(!said.contains(mail) && said.starts_with("It is ["), "{said}");
     assert!(!h.asked().contains(mail), "{}", h.asked());
+    // What only the model must not see stays in the log.
+    h.ask(&id, "Is it +1 202 555 0143?").await.unwrap();
+    assert!(!h.asked().contains("0143") && json!(h.log(&id, "side_question.answered").await).to_string().contains("0143"), "{}", h.asked());
     let asked = || h.model.asked.lock().unwrap().len();
     let e = h.ask(&id, "Is it 4111 1111 1111 1111?").await.unwrap_err();
-    assert!(e.message.contains("masking rule") && asked() == 1, "{e:?}");
+    assert!(e.message.contains("masking rule") && asked() == 2, "{e:?}");
     let e = h.ask(&id, "Is it a crow?").await.unwrap_err();
-    assert!(e.message.contains("guardrail crow") && asked() == 1, "{e:?}");
+    assert!(e.message.contains("guardrail crow") && asked() == 2, "{e:?}");
     let e = h.ask(&id, "Is it a magpie?").await.unwrap_err();
-    assert!(e.message.contains("hook no") && asked() == 1, "{e:?}");
+    assert!(e.message.contains("hook no") && asked() == 2, "{e:?}");
     h.answers("It is an owl.");
     let e = h.ask(&id, "What is it?").await.unwrap_err();
     assert!(e.message.contains("guardrail owl"), "{e:?}");

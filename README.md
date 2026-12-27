@@ -39,9 +39,10 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot guardrails [show\|sets\|try\|use\|drop]` | Checks of requests, calls, results and answers that refuse, ask, hide or report. See [docs/guardrails.md](docs/guardrails.md). |
 | `stewpot checks [run]` | The project's own checks, such as its tests, which run before an agent is done. Lists and suggests them, or runs them now. Also lists and suggests what [prepares a copy](docs/copies.md#setup-install-what-a-copy-lacks). See [docs/checks.md](docs/checks.md). |
 | `stewpot lsp [test]` | Language servers, which tell an agent about new errors after each change and answer its questions about the code. Lists, suggests and tries them. See [docs/language-servers.md](docs/language-servers.md). |
+| `stewpot btw last "why this library?"` | Ask a session something on the side. Its agent does not see it. |
 | `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
-| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load. |
+| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). |
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
@@ -425,8 +426,21 @@ work as usual.
   spelled out, and keys pressed just before the question appears are ignored.
 - Subagents run side by side, each with a line saying what it is doing. Their questions come to you too.
 - You can type while it works: enter adds your message to the current turn, esc stops it.
-- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous, and `/model provider/name` changes the model. `/` lists the
-  commands, among them `/sessions` to switch sessions and `/output` for a step's full output.
+- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous. `/` lists the commands, and `/help` all of them with
+  the keys:
+
+| | |
+| --- | --- |
+| `/model` | Choose from the models of your providers; type to narrow the list down. `/model provider/name` changes it at once |
+| `/btw why this library?` | Ask something on the side, also while the agent works. The session's model answers from what the session knows, without tools, and the agent sees neither the question nor the answer. It counts for the session's budget and is in its log |
+| `/review`, `/comment a.rs:12 text` | [What the session changed](docs/review.md), file by file, and comments on lines, which go to the agent as one message |
+| `/rewind` | Go back to before a change, with [files and conversation](docs/rewind.md) |
+| `/copies` | [Own copies](docs/copies.md) of the project: see what differs, bring it back, or delete one |
+| `/fork`, `/fork copy` | Go on in a new session that knows all until here; with `copy`, in an own copy of the project |
+| `/usage` | Tokens and cost, by model and purpose, and how full the context is |
+| `/sessions`, `/output` | Switch sessions; see all output of the last step |
+
+What changes files is shown first, and asks. No comes first there. Long conversations are summed up by themselves, so there is no command for it.
 
 Colours follow a light or dark background and `NO_COLOR`. `/theme` has light, dark and high contrast, and `/vision` has colours
 for red-green and blue-yellow colour blindness and for none at all; `stewpot theme` shows and sets both. `--plain` prints simple lines, which is
@@ -444,6 +458,8 @@ scratchpad.
 | Scratchpads | `~/.local/share/stewpot/scratch` | `scratch` |
 | Memory | `~/.stewpot/memory` | `memory` |
 | [Own copies](docs/copies.md) of projects | `~/.local/share/stewpot/copies` | `copies` |
+
+If you use the XDG folders, [Stewpot can too](docs/settings.md#where-the-folders-are).
 
 ```toml
 [storage]

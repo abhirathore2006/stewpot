@@ -20,9 +20,9 @@ on X only as search results.
 | 8 | Several attempts at one task, by different models or agents, side by side with their changes and checks | [Orca's recipe](https://orca.dev/docs/recipes/parallel-agents), done by hand there | Each can have a copy. No comparison |
 | 9 | Pictures and PDFs in a request, by paste or drop | [199 votes](https://github.com/openai/codex/issues/1797) for PDFs | [Built](attachments.md), in the terminal, the web and desktop app, on the command line and in the SDKs. Not built: a picture from the clipboard on Windows |
 | 10 | What was used: by day, project, agent and model, with what fills the context | [698](https://github.com/anthropics/claude-code/issues/16157) and [477 votes](https://github.com/anthropics/claude-code/issues/38335) about limits that ran out for no visible reason | Per session and agent. No overview. Requests, results and failures are on separate screens; they belong in one list |
-| 11 | Commands in the terminal for all that the program can do: change the model, go back, copies, use | [236 votes](https://github.com/openai/codex/issues/11626) for going back in the terminal | `/mode`, `/model`, `/sessions`, `/status`, `/tasks`, `/team`, `/output`; the rest are commands of their own |
-| 12 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | Instructions from the project's top folder; folders can be set one by one |
-| 13 | A side question that does not become part of the work | Wished for on X | None |
+| 11 | Commands in the terminal for all that the program can do: change the model, go back, copies, use | [236 votes](https://github.com/openai/codex/issues/11626) for going back in the terminal | [Built](../README.md#the-terminal-interface): `/model` with a list, `/rewind`, `/copies`, `/review` with comments, `/usage`, `/fork`. No `/compact`: the engine sums up by itself only |
+| 12 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | [Built](settings.md#instructions-of-a-project), and [the folders](settings.md#where-the-folders-are) |
+| 13 | A side question that does not become part of the work | Wished for on X | Built: `/btw` in the terminal and the web app, `stewpot btw`, and `session/ask` for clients |
 | 14 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | None |
 
 ## What Stewpot has to keep
@@ -31,7 +31,7 @@ on X only as search results.
 | --- | --- |
 | Going back, files and conversation, also what a command changed ([518](https://github.com/openai/codex/issues/9203)) | [Built](rewind.md) |
 | No personal data in requests ([821](https://github.com/anthropics/claude-code/issues/107757)) | Page requests say `Stewpot`, and nothing about the user |
-| `AGENTS.md` ([553](https://github.com/anthropics/claude-code/issues/31005)) | Read in trusted folders |
+| `AGENTS.md` ([553](https://github.com/anthropics/claude-code/issues/31005)) | Read in trusted folders, also those of subfolders when the agent comes there |
 | Rules that understand commands joined with `&&` ([210](https://github.com/anthropics/claude-code/issues/28240)) | Each part is judged |
 | "Allow once" as the first choice ([31](https://github.com/anomalyco/opencode/issues/72109)) | It is |
 | A model that checks commands in auto mode ([74](https://github.com/anomalyco/opencode/issues/37564)) | Built |

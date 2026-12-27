@@ -105,7 +105,8 @@ The words can travel, so the mark does too:
 - **Messages, the task list, artifacts and past sessions:** whoever reads something from a marked session is marked.
 - **Files:** what a marked session changes in a project goes on a list. A session that opens such a file, runs a command that
   names it, gives it to a tool of an MCP server or of the connected program, or sees it in a search is marked. So is a new
-  session whose prompt is made from one: `AGENTS.md`, `.stewpot/config.toml` or a skill of the project. Work in an
+  session whose prompt is made from one: `AGENTS.md`, `.stewpot/config.toml` or a skill of the project. The `AGENTS.md` of a subfolder
+  that is on the list is not given to an agent as instructions at all. Work in an
   [own copy](copies.md) keeps this when you bring it back.
 - **Schedules:** a schedule that a marked session proposes keeps the mark. The question says so before you approve it, and
   `stewpot schedules` and the web app show it. Each run is marked before it reads its instructions, and is at least as strict as
