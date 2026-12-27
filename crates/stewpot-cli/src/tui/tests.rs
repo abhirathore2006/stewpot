@@ -5,7 +5,7 @@ use stewpot_protocol::{decode_event, Event, Mode};
 
 use super::form::Reply;
 use super::screen::Screen;
-use super::text::{flat, plain, Line, Theme};
+use super::text::{colored, flat, plain, span, Color, Line, Style, Theme};
 use super::view::{Action, App, Info, Key};
 
 fn app() -> App {
@@ -71,7 +71,7 @@ fn a_step_shows_what_ran_who_allowed_it_and_the_result() {
     let out: String = (1..=9).map(|i| format!("line {i}\n")).collect();
     feed(&mut a, "c1", json!({"type": "tool.finished", "tool": "core.shell", "outcome": "error", "output": out + "[exit 2]", "duration_ms": 1500}));
     let shown = done(&mut a);
-    assert!(shown.contains("● Run make test") && shown.contains("you said yes  1.5s"), "{shown}");
+    assert!(shown.contains("! Run make test") && shown.contains("you said yes  1.5s"), "{shown}");
     assert!(shown.contains("… 5 more lines (ctrl+o)\n  │ line 6") && shown.contains("[exit 2]"), "{shown}");
     a.key(Key::Ctrl('o'), Instant::now());
     assert!(done(&mut a).contains("line 1\n"));
@@ -248,7 +248,7 @@ fn redraws_in_place() {
     let line = |s: &str| -> Line { vec![plain(s)] };
     let mut term = vt100::Parser::new(12, 20, 100);
     let mut buf = vec![];
-    let theme = Theme { color: false, truecolor: false, light: false };
+    let theme = crate::look::Look::default().theme(false);
     let mut s = Screen::new(&mut buf, theme);
     s.draw(&[line("one")], vec![line("live 1"), line("live 2"), line("box")], (1, 3), true, 20).unwrap();
     s.draw(&[line("two"), line("three")], vec![line("live 3"), line("box")], (1, 2), true, 20).unwrap();
@@ -339,4 +339,35 @@ fn a_page_opens_only_when_asked_and_its_address_is_shown_whole() {
     a.event(&question(json!({"question": long, "request_id": "q3"})), true);
     let printed = done(&mut a);
     assert!(printed.contains("point 0\n") && printed.contains("point 49") && live(&a).contains("shown in full above"), "{printed}");
+}
+
+/// A look is typed or picked, and what is wrong is said.
+#[test]
+fn themes_are_chosen() {
+    use crate::look::{ColorVision, Look, ThemeName};
+    let mut a = app();
+    type_in(&mut a, "/theme dark");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::SetLook(Look { theme: ThemeName::Dark, ..Look::default() })));
+    a.look.theme = ThemeName::Light;
+    type_in(&mut a, "/vision");
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    a.key(Key::Down, Instant::now());
+    let later = Instant::now() + Duration::from_secs(1);
+    assert_eq!(a.key(Key::Enter, later), Some(Action::SetLook(Look { theme: ThemeName::Light, color_vision: ColorVision::RedGreen })), "the theme stays");
+    type_in(&mut a, "/theme pink");
+    assert_eq!(a.key(Key::Enter, later), None);
+    assert!(done(&mut a).contains("There are auto, light, dark"));
+}
+
+/// No meaning rests on a colour alone.
+#[test]
+fn signs_say_what_colours_say() {
+    use crate::look::{ColorVision, Look};
+    let look = |v| Look { color_vision: v, ..Look::default() }.theme(false);
+    let bad = [colored("x", Color::Red)];
+    assert!(look(ColorVision::Monochrome).paint(&bad).contains("[1;"), "what went wrong is bold");
+    // Text on a coloured background has a colour that fits it.
+    let added = [span("x", Style { bg: Some(Color::AddBg), ..Style::default() })];
+    let s = Theme { color: true, truecolor: true, ..look(ColorVision::Default) }.paint(&added);
+    assert_eq!(s, "\x1b[38;2;242;242;242;48;2;22;56;31mx\x1b[0m");
 }

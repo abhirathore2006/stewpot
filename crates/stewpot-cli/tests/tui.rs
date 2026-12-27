@@ -35,7 +35,7 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
     };
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_stewpot"));
     cmd.arg("--data-dir").arg(p.join("data")).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
-    cmd.args(args).current_dir(p.join("ws")).env("TERM", "xterm-256color").env_remove("NO_COLOR");
+    cmd.args(args).current_dir(p.join("ws")).env("TERM", "xterm-256color").env_remove("NO_COLOR").env_remove("COLORTERM").env_remove("STEWPOT_THEME").env_remove("STEWPOT_COLOR_VISION");
     cmd.stdin(side.try_clone().unwrap()).stdout(side.try_clone().unwrap()).stderr(side);
     if p.join("home").is_dir() {
         cmd.env("HOME", p.join("home")).env("GIT_CONFIG_NOSYSTEM", "1");
@@ -630,4 +630,25 @@ fn a_commit_shows_every_line_and_looks_at_the_message() {
     t.press("y\r");
     assert_eq!(t.exit(), 0, "{}", t.text());
     assert_eq!((git(&["log", "--format=%an %s"]).as_str(), git(&["show", "HEAD:a.py"]).as_str()), ("Ada Add a.py\n", hides));
+}
+
+/// A theme holds from the moment it is chosen, and the next time.
+#[test]
+fn a_theme_is_kept() {
+    let mut t = start(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "exit 3"}}]}, {"text": "hello"}]}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("/theme light-high-contrast\r");
+    t.wait("cargo test");
+    t.press("/vision red-green\r");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    assert_eq!(std::fs::read_to_string(t.dir.path().join("data/terminal.json")).unwrap(), "{\n  \"theme\": \"light-high-contrast\",\n  \"color_vision\": \"red-green\"\n}\n");
+    let mut t = start_in(t.dir, json!({"steps": []}), &["theme"]);
+    assert_eq!(t.exit(), 0);
+    assert!(t.text().contains("Theme light-high-contrast, color vision red-green"), "{}", t.text());
+    // The added line of the sample is on blue: light, high contrast, red-green.
+    let s = t.screen.lock().unwrap();
+    let row = (0..40).find(|r| s.screen().contents_between(*r, 0, *r, 60).contains("+ let total")).unwrap();
+    assert_eq!(s.screen().cell(row, 6).unwrap().bgcolor(), vt100::Color::Idx(189));
 }

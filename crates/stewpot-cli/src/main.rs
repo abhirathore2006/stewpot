@@ -14,6 +14,7 @@ mod install;
 mod mcp;
 mod memory;
 mod checks;
+mod look;
 mod lsp;
 mod guardrails;
 mod masking;
@@ -390,6 +391,17 @@ enum Cmd {
     Web {
         #[command(subcommand)]
         cmd: web::WebCmd,
+    },
+    /// Choose the colors of the terminal: light, dark, high contrast, and for color blindness.
+    ///
+    /// Without anything to change, it shows what is chosen. Under `NO_COLOR` there are none.
+    Theme {
+        /// Theme
+        #[arg(value_enum)]
+        theme: Option<look::ThemeName>,
+        /// What the colors have to work for
+        #[arg(long, value_enum)]
+        color_vision: Option<look::ColorVision>,
     },
     /// Check the installation: sandbox, providers, config.
     Doctor,
@@ -919,6 +931,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Replay(a) => replay::replay(&common, a).await,
         Cmd::Eval { cmd } => eval::main(&common, cmd).await,
+        Cmd::Theme { theme, color_vision } => {
+            look::main(&common, theme, color_vision)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Doctor => doctor(&common),
         Cmd::ReviewerTest { reviewer_model, cases, guidance, parallel, json } => {
             reviewer_test(&common, reviewer_model, cases, guidance, parallel, json).await

@@ -22,6 +22,12 @@ impl<W: Write> Screen<W> {
         Screen { out, theme, drawn: vec![], cursor: 0, last: None }
     }
 
+    /// Use other colours from now on. What was printed for good stays as it is.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.last = None;
+    }
+
     /// Print `done` for good, then draw `live` with the cursor at (row, column) in it, if it is shown.
     pub fn draw(&mut self, done: &[Line], live: Vec<Line>, cursor: (usize, usize), show: bool, cols: usize) -> io::Result<()> {
         let frame = (live, cursor, show, cols);

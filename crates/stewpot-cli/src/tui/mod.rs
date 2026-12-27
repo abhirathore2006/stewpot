@@ -21,7 +21,6 @@ use crate::run::{open_turn, Follow};
 use crate::setup::Backend;
 use screen::Screen;
 pub use text::{clean, fit, reveal};
-use text::Theme;
 use form::Reply;
 use view::{Action, App, Info, Key};
 
@@ -36,6 +35,8 @@ pub struct Start {
     pub approve_all: bool,
     pub output_schema: Option<Value>,
     pub resumed: bool,
+    /// Where the look of the terminal is kept.
+    pub data_dir: std::path::PathBuf,
 }
 
 /// Puts the terminal back as it was, whatever happens.
@@ -110,9 +111,11 @@ fn is_light(answer: &str) -> bool {
     c.len() == 3 && 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 0.5
 }
 
-fn theme() -> Theme {
-    let var = |n: &str| std::env::var(n).unwrap_or_default();
-    Theme { color: var("NO_COLOR").is_empty(), truecolor: matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"), light: light_background() }
+/// Whether the terminal has a light background. Asks it, so only for a command that runs in one.
+pub fn is_light_terminal() -> bool {
+    use std::io::IsTerminal;
+    let here = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    here && Raw::on().is_ok_and(|_raw| light_background())
 }
 
 fn key(k: KeyEvent) -> Option<Key> {
@@ -166,6 +169,7 @@ struct Ui {
     /// A message that may or may not have arrived, with its key: sent again, it does not run twice.
     unsure: Option<(String, String)>,
     output_schema: Option<Value>,
+    data_dir: std::path::PathBuf,
     exit: Option<ExitCode>,
 }
 
@@ -257,6 +261,11 @@ impl Ui {
                     self.app.note(&if crate::open_browser(&url) { format!("Opened {url}") } else { format!("Open this page in your browser: {url}") });
                 }
                 sent
+            }
+            Action::SetLook(l) => {
+                self.app.look = l;
+                crate::look::sample().into_iter().for_each(|s| self.app.say(s));
+                l.save(&self.data_dir).map(drop)
             }
             Action::Resume(other) => self.switch(&other).await,
             Action::Command(c) => self.command(c).await,
@@ -430,17 +439,21 @@ impl Ui {
 
 /// Run the interface until the user leaves, or the single turn is over.
 pub async fn run(start: Start) -> Result<ExitCode> {
-    let Start { backend, mut rx, session, prompt, once, approve_all, output_schema, resumed } = start;
+    let Start { backend, mut rx, session, prompt, once, approve_all, output_schema, resumed, data_dir } = start;
     let raw = Raw::on()?;
-    let mut screen = Screen::new(std::io::stdout(), theme());
+    let light = light_background();
+    let look = crate::look::Look::load(&data_dir);
+    let mut painted = look;
+    let mut screen = Screen::new(std::io::stdout(), look.theme(light));
     let mut app = App::new(info(&session, &backend), session.mode);
     app.chat = !once;
+    app.look = look;
     app.approve_all = approve_all;
     let folder = text::clean(session.workspace.rsplit('/').next().unwrap_or_default());
     screen.send(&format!("\x1b]0;stewpot: {folder}\x07\r\n"))?;
 
     let mut wait = backend.first_events();
-    let mut ui = Ui { backend, app, turn: None, unsure: None, output_schema, exit: None };
+    let mut ui = Ui { backend, app, turn: None, unsure: None, output_schema, data_dir, exit: None };
     if resumed {
         ui.history(&session).await?;
     } else {
@@ -481,6 +494,10 @@ pub async fn run(start: Start) -> Result<ExitCode> {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         // One column stays free, so no line wraps by itself.
         let (w, h) = ((cols as usize).saturating_sub(1).clamp(20, 160), (rows as usize).saturating_sub(1).max(6));
+        if painted != ui.app.look {
+            painted = ui.app.look;
+            screen.set_theme(painted.theme(light));
+        }
         let done = ui.app.done(w, h);
         if let Some(code) = ui.exit {
             screen.draw(&done, vec![vec![]], (0, 0), true, cols as usize)?;
