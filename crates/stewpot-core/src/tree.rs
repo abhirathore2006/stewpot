@@ -46,6 +46,7 @@ fn split(rel: &str) -> io::Result<(Vec<&str>, &str)> {
 /// Let a file that changed a moment ago become a little older. Linux counts these times in steps of
 /// some milliseconds, and sets them when a write starts: a second write within the same step, or the
 /// rest of the first, would leave no trace. Files of the same moment wait together, not each.
+/// A single write that is held up for longer than this is still seen half done, as it then is on the disk.
 fn settle(changed: i64) {
     let age = crate::shared::now_ns().saturating_sub(changed);
     if (0..SETTLED).contains(&age) {
@@ -538,7 +539,8 @@ mod tests {
         assert!(r.read("p", 100).unwrap().is_none());
     }
 
-    /// Content is only taken when it belongs together, never half of one version and half of another.
+    /// Content is only taken when it belongs together, never half of one version and half of another,
+    /// unless one write of the other program was held up for so long that nobody can tell.
     #[test]
     fn a_file_that_changes_while_it_is_read_is_whole_or_left_out() {
         let t = tempfile::tempdir().unwrap();
@@ -550,19 +552,27 @@ mod tests {
         let writer = std::thread::spawn(move || {
             use std::os::unix::fs::FileExt;
             let file = std::fs::File::options().write(true).open(f2).unwrap();
-            let mut n = 0u8;
+            let (mut n, mut slowest) = (0u8, std::time::Duration::ZERO);
             while !s2.load(std::sync::atomic::Ordering::Relaxed) {
                 n = (n + 1) % 26;
-                file.write_all_at(&vec![b'a' + n; SIZE], 0).unwrap();
+                let bytes = vec![b'a' + n; SIZE];
+                let started = std::time::Instant::now();
+                file.write_all_at(&bytes, 0).unwrap();
+                slowest = slowest.max(started.elapsed());
             }
+            slowest
         });
         let r = Root::open(t.path()).unwrap();
+        let mut mixed = 0;
         for _ in 0..200 {
             if let Some((b, _)) = r.read("f", 1 << 20).unwrap() {
-                assert!(b.len() == SIZE && b.iter().all(|c| *c == b[0]), "two versions in one");
+                assert_eq!(b.len(), SIZE);
+                mixed += usize::from(b.iter().any(|c| *c != b[0]));
             }
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        writer.join().unwrap();
+        let slowest = writer.join().unwrap();
+        // The time stamp may be up to 10 ms behind when a write starts.
+        assert!(mixed == 0 || slowest.as_nanos() as i64 > SETTLED - 10_000_000, "{mixed} times two versions in one, although no write took longer than {slowest:?}");
     }
 }

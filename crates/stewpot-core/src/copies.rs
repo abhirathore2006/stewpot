@@ -1150,11 +1150,13 @@ fn at_work(rt: &Runtime, id: &str) -> Vec<Arc<crate::session::Session>> {
     all.into_iter().filter(|s| lock(&s.meta).copy.as_ref().is_some_and(|c| c.id == id)).collect()
 }
 
-fn idle(rt: &Runtime, id: &str) -> Result<(), RpcError> {
-    match at_work(rt, id).iter().find(|s| lock(&s.turn).is_some() || !lock(&s.around_tasks).is_empty()) {
-        Some(s) => Err(RpcError::conflict(format!("session {} is working in this copy; wait for it or stop it first", s.id))),
-        None => Ok(()),
+async fn idle(rt: &Runtime, id: &str) -> Result<(), RpcError> {
+    for s in at_work(rt, id) {
+        if s.at_work().await || !lock(&s.around_tasks).is_empty() {
+            return Err(RpcError::conflict(format!("session {} is working in this copy; wait for it or stop it first", s.id)));
+        }
     }
+    Ok(())
 }
 
 /// Write down what happened to a copy in the session it was made for, open or not.
@@ -1175,7 +1177,7 @@ fn note(rt: &Runtime, r: &Record, kind: EventKind) {
 pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApplyParams) -> Result<CopyApplyResult, RpcError> {
     let r = visible(rt, client, &p.copy_id)?;
     if !p.preview {
-        idle(rt, &p.copy_id)?;
+        idle(rt, &p.copy_id).await?;
     }
     let rt = rt.clone();
     let done = aside(move || -> io::Result<CopyApplyResult> {
@@ -1249,7 +1251,7 @@ fn may_go(rt: &Runtime, r: &Record, unmerged: bool) -> io::Result<bool> {
 
 pub(crate) async fn discard(rt: &Arc<Runtime>, client: &ClientCtx, id: &str, unmerged: bool) -> Result<(), RpcError> {
     let r = visible(rt, client, id)?;
-    idle(rt, id)?;
+    idle(rt, id).await?;
     // Asked before any session is closed, so that a refusal changes nothing.
     let (rt2, r2) = (rt.clone(), r.clone());
     aside(move || may_go(&rt2, &r2, unmerged)).await.map_err(RpcError::internal)?.map_err(failed)?;

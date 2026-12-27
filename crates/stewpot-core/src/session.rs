@@ -185,12 +185,30 @@ pub struct TurnHandle {
     pub next: Option<(String, String)>,
     /// The user stopped everything: nothing starts after this turn by itself.
     pub hold: bool,
+    /// Its end is being written down. Clients may know of it already.
+    pub over: bool,
 }
 
 impl TurnHandle {
     /// A turn that is about to run.
     pub fn new(turn_id: String, cancel: CancellationToken) -> Self {
-        TurnHandle { turn_id, cancel, next: None, hold: false }
+        TurnHandle { turn_id, cancel, next: None, hold: false, over: false }
+    }
+}
+
+impl Session {
+    /// Whether a turn runs. One whose end a client may have seen already does not count, so that the
+    /// client can go on at once: this waits for the little that is left of it.
+    pub(crate) async fn at_work(&self) -> bool {
+        for _ in 0..500 {
+            match &*lock(&self.turn) {
+                None => return false,
+                Some(t) if !t.over => return true,
+                Some(_) => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        true
     }
 }
 

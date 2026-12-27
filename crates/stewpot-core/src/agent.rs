@@ -833,6 +833,9 @@ async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
 fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>, go_on: bool) {
+    if let Some(t) = lock(&s.turn).as_mut() {
+        t.over = true;
+    }
     let logged = s.emit(EventKind::TurnFinished { reason: reason.into(), result, structured }, meta.clone()).is_some();
     {
         let mut m = lock(&s.meta);

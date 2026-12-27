@@ -644,7 +644,7 @@ async fn fork_from(
 
 async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindParams) -> Result<SessionRewindResult, RpcError> {
     let s = live_session(rt, client, &p.session_id).await?;
-    if lock(&s.turn).is_some() {
+    if s.at_work().await {
         return Err(RpcError::conflict("a turn is running"));
     }
     if !p.preview && !lock(&s.around_tasks).is_empty() {
@@ -738,9 +738,10 @@ async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -
         found.extend(all.iter().filter(below).map(|m| m.session_id.clone()).filter(|c| !found.contains(c)).collect::<Vec<_>>());
         at += 1;
     }
-    let working = || found.iter().any(|i| rt.live(i).is_some_and(|s| lock(&s.turn).is_some()));
-    if working() {
-        return Err(RpcError::conflict("the session is working; stop it first"));
+    for s in found.iter().filter_map(|i| rt.live(i)) {
+        if s.at_work().await {
+            return Err(RpcError::conflict("the session is working; stop it first"));
+        }
     }
     // Subagents first, so that an interrupted delete can be asked for again.
     for i in found.iter().rev() {
@@ -787,6 +788,8 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
     }
     let turn_id = new_id("turn");
     let cancel = tokio_util::sync::CancellationToken::new();
+    // Whether one still runs is looked at again below.
+    s.at_work().await;
     {
         let mut t = lock(&s.turn);
         // Looked up and stored under the turn lock, so of two equal requests only one starts a turn.
