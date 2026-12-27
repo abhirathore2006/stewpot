@@ -659,7 +659,7 @@ async fn fork_from(
             EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() },
         );
     }
-    crate::agent::recover(&s);
+    crate::agent::recover(&s, crate::agent::Cut::Fork);
     // An older log implies marks without holding them.
     let read: Vec<Event> = events.iter().filter(|e| e.seq <= upto).cloned().collect();
     crate::outside::marks_in(&read).into_iter().for_each(|m| s.mark(m.kind, &m.name));

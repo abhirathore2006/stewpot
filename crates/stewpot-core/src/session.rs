@@ -931,7 +931,7 @@ pub async fn open_session(
     eco.link.attach(&session);
     // Restore totals and recover calls interrupted by a crash (STB-2).
     if resumed {
-        crate::agent::recover(&session);
+        crate::agent::recover(&session, crate::agent::Cut::Restart);
         crate::checkpoint::recover(rt, &session).await;
     }
 
