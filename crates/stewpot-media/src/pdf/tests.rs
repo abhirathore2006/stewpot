@@ -271,3 +271,44 @@ fn a_long_string_ends_at_the_limit() {
     let p = drawn(&format!("BT /F1 9 Tf (few) Tj ({}) Tj ET", "A".repeat(MAX_TEXT / 40)), font, &[&map]);
     assert!(!p.complete && p.text.len() <= MAX_TEXT, "{}", p.text.len());
 }
+
+/// The rest of a very long list is not read. The codes would then look like other letters.
+#[test]
+fn a_long_list_of_names_is_said() {
+    let font = |n: usize| format!("<< /Type /Font /Subtype /Type1 /Encoding << /Differences [{} 65 /s /e /c] >> >>", "0 ".repeat(n));
+    let p = |n: usize| drawn("BT /F1 9 Tf (ABC) Tj ET", &font(n), &[]);
+    assert_eq!((p(10).text.as_str(), p(10).complete), ("sec", true));
+    assert!(!p(1000).complete);
+}
+
+/// A stream ends where its length says, for others. The words that end it can be in it, too.
+#[test]
+fn the_length_of_a_stream_counts() {
+    let text = "BT (shown) Tj ET\n% endstream\nBT (more) Tj ET";
+    let page = |length: &str| read(&pdf(&[ROOT, ONE, PAGE, &format!("<< /Length {length} >>\nstream\n{text}\nendstream"), PLAIN, "null", &text.len().to_string()])).unwrap();
+    for right in [&text.len().to_string(), "7 0 R"] {
+        assert_eq!((page(right).text.as_str(), page(right).complete), ("shown more", true), "{right}");
+    }
+    for wrong in ["8 0 R", "3", "99999", "-1", "6 0 R"] {
+        assert!(!page(wrong).complete, "{wrong}");
+    }
+}
+
+/// Tables that all lead back to a place with much of nothing after it.
+#[test]
+fn a_chain_of_tables_ends() {
+    let mut b = pdf(&[ROOT, ONE, PAGE, &stream("", "BT (x) Tj ET"), PLAIN]);
+    let blanks = b.len() + 1;
+    b.extend(vec![b' '; 2_000_000]);
+    let mut last = 0;
+    for i in 0..20_000 {
+        let here = b.len() + 1;
+        let next = if last > 0 { format!("/XRefStm {last}") } else { String::new() };
+        b.extend(format!("\nxref trailer << /Root 1 0 R {next} /Prev {} >>", blanks + i).as_bytes());
+        last = here;
+    }
+    b.extend(format!("\nstartxref {last}").as_bytes());
+    let began = std::time::Instant::now();
+    assert!(read(&b).unwrap_err().contains("too much work"));
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+}

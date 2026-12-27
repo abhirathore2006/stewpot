@@ -719,4 +719,13 @@ async fn masking_and_guardrails_hold_for_remote_agents() {
     assert_eq!(r.all("SendStreamingMessage")[2].text(), "[REDACTED email]");
     p.ended(&sid, 3).await;
     assert!(!format!("{:?}", r.got.lock().unwrap()).contains("corp-mail"));
+    // One that never heard anything still gets its role with the next message, and not what was refused.
+    let sid = p.create(json!({"system_prompt": "ONLY-REVIEW"})).await;
+    p.send(&sid, "Pay with 4111 1111 1111 1111.").await;
+    p.ended(&sid, 1).await;
+    assert_eq!(r.all("SendStreamingMessage").len(), 3);
+    p.send(&sid, "Look at the shop.").await;
+    p.ended(&sid, 2).await;
+    let text = r.all("SendStreamingMessage")[3].text().to_string();
+    assert!(text.starts_with("ONLY-REVIEW") && text.ends_with("Look at the shop.") && !text.contains("Pay with"), "{text}");
 }

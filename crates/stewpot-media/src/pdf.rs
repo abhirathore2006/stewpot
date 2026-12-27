@@ -475,10 +475,12 @@ impl Reader<'_> {
         let (mut todo, mut seen, mut known, mut root) = (vec![at as usize], HashSet::new(), HashSet::new(), None);
         // The newest table comes first, and what it says counts.
         while let Some(at) = todo.pop() {
-            let at = at + b.get(at..).map_or(0, |b| b.iter().take_while(|c| blank(**c)).count());
             if !seen.insert(at) {
                 continue;
             }
+            let blanks = b.get(at..).map_or(0, |b| b.iter().take_while(|c| blank(**c)).count());
+            take(&mut self.budget.work, blanks + 10)?;
+            let at = at + blanks;
             let mut listed: Vec<(u32, Option<Place>)> = vec![];
             let d = if let Some(t @ Obj::Stream(d, ..)) = tables.get(&at) {
                 let Some(data) = self.unpack(t)? else { return Ok(Some(false)) };
@@ -547,7 +549,7 @@ impl Reader<'_> {
         let at = at.min(b.len());
         if let Some(n) = d.get(&b"Length"[..]).and_then(Obj::num).filter(|n| *n >= 0.0) {
             let end = at.saturating_add(n as usize);
-            if end <= b.len() && b[end..].iter().take(4).position(|c| !blank(*c)).is_some_and(|i| b[end + i..].starts_with(b"endstream")) {
+            if self.ends(end) {
                 return Ok((at, end));
             }
         }
@@ -590,10 +592,32 @@ impl Reader<'_> {
         Ok(l)
     }
 
+    /// Where a stream ends for others, who go by the length that the file gives. That can be an object of
+    /// its own, which was not read yet when the stream was. If it cannot be right, they may see something else.
+    fn end(&mut self, d: &Dict, from: usize, to: usize) -> usize {
+        if !d.contains_key(&b"Length"[..]) {
+            return to;
+        }
+        let end = self.get(d, b"Length").and_then(|n| n.num()).filter(|n| *n >= 0.0).map(|n| from.saturating_add(n as usize));
+        match end.filter(|e| self.ends(*e)) {
+            Some(e) => e,
+            None => {
+                self.doubtful = true;
+                to
+            }
+        }
+    }
+
+    /// Whether the end of a stream is written at `at`, perhaps after the end of a line.
+    fn ends(&self, at: usize) -> bool {
+        self.b.get(at..).is_some_and(|b| b.iter().take(4).position(|c| !blank(*c)).is_some_and(|i| b[i..].starts_with(b"endstream")))
+    }
+
     /// The bytes of a stream, unpacked. `None` when it is packed in a way that text is not.
     fn unpack(&mut self, o: &Obj) -> Res<Option<Vec<u8>>> {
         let Obj::Stream(d, from, to) = o else { return Ok(None) };
-        let mut data = self.b[*from..*to].to_vec();
+        let to = self.end(d, *from, *to);
+        let mut data = self.b[*from..to].to_vec();
         take(&mut self.budget.unpacked, data.len())?;
         let how = self.list(d, b"DecodeParms")?;
         let filters = self.list(d, b"Filter")?;
@@ -877,6 +901,7 @@ impl Reader<'_> {
             }
             let mut c = 0u32;
             // A font has 256 codes. One without a number is read again each time.
+            w.missing |= changes.len() > 1000;
             for o in changes.iter().take(1000) {
                 match o {
                     Obj::Num(n) => c = *n as u32,
