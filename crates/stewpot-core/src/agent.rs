@@ -431,7 +431,9 @@ pub async fn run_turn(
         }
     };
 
-    begun(&s, &tmeta, (text, &original), output_schema.clone(), from.key, from.provenance, from.queued);
+    if let Some(data) = begun(&s, &tmeta, (text, &original), output_schema.clone(), from.key, from.provenance, from.queued) {
+        s.queue(data, Provenance::Tool, None);
+    }
     // Only the service continues turns: one that a person ran and stopped stays stopped.
     if rt.cfg.service {
         lock(&s.meta).unfinished = true;
@@ -910,12 +912,18 @@ async fn continue_waiting(rt: &Arc<Runtime>, s: &Arc<Session>, tmeta: &EventMeta
 }
 
 /// `original` is the text before a guardrail changed it, as it waits in the inbox.
-fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) {
+/// Returns the text of the project that its words are about.
+fn begun(s: &Session, meta: &EventMeta, (text, original): (String, &str), output_schema: Option<Value>, idempotency_key: Option<String>, from: Provenance, queued: bool) -> Option<String> {
     let logged = s.emit(EventKind::TurnStarted { text, output_schema, idempotency_key }, meta.clone().with_provenance(from)).is_some();
+    let mut data = None;
     if queued && logged {
         let taken = std::cell::Cell::new(false);
-        s.take_input(|i| i.from == Provenance::User && i.text == original && !taken.replace(true), |_| true);
+        s.take_input(|i| i.from == Provenance::User && i.text == original && !taken.replace(true), |i| {
+            data.clone_from(&i.data);
+            true
+        });
     }
+    data
 }
 
 /// At which moment guardrails look at something that comes in during a turn. The result of a
@@ -996,7 +1004,19 @@ async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
     let guarded = !s.cfg.guardrails.is_empty();
     // What came in since then waits for the next step.
     let ready = |i: &crate::session::Input| (!checked || i.vetted || i.from != Provenance::User) && (!guarded || i.guarded || moment_of(i.from).is_none());
-    s.take_input(ready, |i| s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
+    let mut about = vec![];
+    s.take_input(ready, |i| {
+        let logged = s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some();
+        about.extend(i.data.clone().filter(|_| logged));
+        logged
+    });
+    if about.is_empty() {
+        return;
+    }
+    // What the user's words are about comes right after them, and past the guardrails as well.
+    about.into_iter().for_each(|d| s.queue(d, Provenance::Tool, None));
+    guard_input(rt, s, meta, cancel).await;
+    s.take_input(ready, |i| i.data.is_none() && s.emit(EventKind::InputAdded { text: i.text.clone() }, EventMeta { client_id: i.client.clone().or(meta.client_id.clone()), ..meta.clone().with_provenance(i.from) }).is_some());
 }
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.

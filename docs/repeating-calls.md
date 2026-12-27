@@ -32,7 +32,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 |---|---|---|
 | `session/create` | Has its own, kept as long as the session. Other content is refused for 24 hours; later the old session comes back | Safe: the session is there or not |
 | `turn/send` | Has its own, kept in the session's log; other content as above | Safe |
-| `turn/steer`, `message/send` | Yes: it would be said twice | Unknown |
+| `turn/steer`, `message/send`, `review/comment`, `review/send` | Yes: it would be said twice | Unknown |
 | `session/fork`, `session/replay`, `schedule/run`, `board/add` | Yes: there would be two | Unknown |
 | `session/rewind`, `memory/undo` | Yes: it could go back twice | Unknown |
 | `copy/apply`, `copy/discard` | Yes: a repeat could bring back newer work, or fail although it worked | Done again. Files that came back already are found to be the same |
@@ -43,6 +43,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `untrusted/forget` | Yes: a late repeat could forget a file that was changed again since | Done again |
 | `artifact/publish` | Yes: a late repeat could publish what was taken offline since | Done again, with the same link |
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |
+| `review/uncomment` | No: the second finds it done | Safe |
 | `mode/set`, `session/set_model`, `agent/set_leader`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register` | No: they set something to a value | Safe |
 | `notice/set` | No, and it is not repeated: each call makes a new signing secret, which is not kept in a second place | Look with `stewpot notices show` |
 | `notice/test` | No, and it is not repeated: it would send a second test | — |

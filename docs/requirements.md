@@ -606,6 +606,21 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |CPS-7 |This MUST hold for every way a session gets a copy of its own: directly, as a fork, as a subagent and for external agents. A replay MUST NOT run any. |
 |CPS-8 |Stewpot MUST list them for a folder and suggest some from its lock files, without running or adding any. |
 
+## Review of changes
+
+|ID |Requirement |
+|--|--|
+|REV-1 |A person MUST be able to see everything a session changed in one place, by file, from before its first change until now, or for an own copy against the project. Subagents in the same folder and the session it was forked from count. |
+|REV-2 |Who else changed a file, and what cannot be shown, MUST be said with the reason. Stewpot MUST NOT guess. Deny rules and masking MUST hold there. |
+|REV-3 |Comments on lines and files MUST wait, also through a reload and a restart, until the person sends them, and reach the agent as one message. |
+|REV-4 |The comments are the user's words. File names and quoted lines are the project's: they MUST be read from the file by Stewpot, go to the agent as data, and mark the session when the file holds text from outside. |
+|REV-5 |When the file changed since, the person and the agent MUST be told so, and no other line MUST be named instead. |
+|REV-6 |A person MUST be able to commit picked files from there. The commit MUST hold exactly what was shown, compared with the last commit, or be refused. What else is staged MUST stay as it is. |
+|REV-7 |Only a person MUST be able to commit: at a terminal, or in a signed-in browser on a page of the app. No method of the protocol and no tool MUST lead there. What masking knows as a key MUST need a clear yes. |
+|REV-8 |A commit MUST NOT run anything that the repository names, such as hooks and filters, and Git MUST run in the sandbox without network. File names and messages MUST never be options, patterns or shell words. |
+|REV-9 |Before a commit, everything that is read from the repository MUST be checked against its ID. Only a file that is not there MUST count as empty: what cannot be read, is not understood or is unusual MUST be refused with the reason, before the branch or the index changes. Cut short at any step, no commit and nothing staged MUST be lost. |
+|REV-10 |The settings of Git that change what a commit holds MUST count, the user's as well, or the file be left out with the reason. That hooks do not run and the commit is not signed MUST be said before it is made, and where signing is set there MUST be none. Commands to push and open a pull request MUST only be shown, never run, and not for the default branch. |
+
 ## Language servers
 Programs that read a project as an editor does, and say what is wrong in it. They run code of the project.
 |ID |Requirement |

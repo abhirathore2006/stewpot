@@ -20,7 +20,7 @@ use stewpot_protocol::{Effect, EventKind, LeftOut, ParentKind, Provenance, Rewin
 
 use crate::eventlog::EventMeta;
 use crate::runtime::Runtime;
-use crate::session::{lock, record_key, Session};
+use crate::session::{lock, record_key, Session, SessionMeta};
 use crate::shared::{self, look, relative, shown, Held, Mark, Note, Picture, Running, Shared, State, MAX_NAMED};
 use crate::store::Store;
 use crate::tool::CallPlan;
@@ -816,16 +816,21 @@ fn rewind_now(rt: &Runtime, s: &Session, id: &str, overwrite: &[String], preview
 
 /// In the copy of a replay, put each file back to how it was before the recorded session changed it
 /// for the first time. Returns the files, and those for which that is not known.
-pub(crate) async fn start_again(rt: &Arc<Runtime>, s: &Arc<Session>, of: &crate::session::SessionMeta) -> Result<(Vec<String>, Vec<LeftOut>), String> {
+pub(crate) async fn start_again(rt: &Arc<Runtime>, s: &Arc<Session>, of: &SessionMeta) -> Result<(Vec<String>, Vec<LeftOut>), String> {
     let (rt, s, of) = (rt.clone(), s.clone(), of.clone());
     let done = aside(move || start_again_now(&rt, &s, &of)).await;
     done.unwrap_or_else(|| Err(io::Error::other("it was interrupted"))).map_err(|e| format!("the project could not be put back to how it was: {e}"))
 }
 
-fn start_again_now(rt: &Runtime, s: &Session, of: &crate::session::SessionMeta) -> io::Result<(Vec<String>, Vec<LeftOut>)> {
-    let folder = |m: &crate::session::SessionMeta| crate::paths::normalize(Path::new(m.copy.as_ref().map_or(&m.workspace, |c| &c.path)));
+/// The folder a session works in.
+pub(crate) fn folder(m: &SessionMeta) -> PathBuf {
+    crate::paths::normalize(Path::new(m.copy.as_ref().map_or(&m.workspace, |c| &c.path)))
+}
+
+/// A session, those it was forked from, and the subagents of all of them that shared its folder, each
+/// with the last event that counts.
+fn line(rt: &Runtime, of: &SessionMeta) -> io::Result<Vec<(SessionMeta, u64)>> {
     let all_meta = rt.all_meta();
-    // The session, those it was forked from, and the subagents of all of them that shared its folder.
     let mut line = vec![(of.clone(), u64::MAX)];
     while let Some(p) = line.last().and_then(|(m, _)| m.parent.clone()).filter(|p| p.kind == ParentKind::Fork && line.len() < 64) {
         let Some(m) = rt.meta(&p.session_id).filter(|m| m.owner == of.owner) else { break };
@@ -833,19 +838,165 @@ fn start_again_now(rt: &Runtime, s: &Session, of: &crate::session::SessionMeta) 
     }
     let mut i = 0;
     while i < line.len() {
-        let above = line[i].0.clone();
-        let below = |m: &&crate::session::SessionMeta| {
-            m.owner == of.owner && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == above.session_id) && folder(m) == folder(&above)
+        let (above, upto) = line[i].clone();
+        // Those that started after the fork are none of its business.
+        let later: std::collections::HashSet<SessionId> = match upto {
+            u64::MAX => Default::default(),
+            _ => rt.events(&above.session_id).map_err(io::Error::other)?.into_iter().filter(|e| e.seq > upto).filter_map(|e| match e.kind {
+                EventKind::SubagentStarted { child, .. } => Some(child),
+                _ => None,
+            }).collect(),
+        };
+        let below = |m: &&SessionMeta| {
+            m.owner == of.owner && !later.contains(&m.session_id) && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == above.session_id) && folder(m) == folder(&above)
         };
         line.extend(all_meta.iter().filter(below).map(|m| (m.clone(), u64::MAX)));
         i += 1;
     }
+    Ok(line)
+}
+
+/// The checkpoints of these sessions with their folders, oldest first.
+fn records(store: &dyn Store, line: &[(SessionMeta, u64)]) -> io::Result<Vec<(SessionId, PathBuf, Manifest)>> {
     let mut records: Vec<(SessionId, PathBuf, Manifest)> = vec![];
-    for (m, upto) in &line {
-        let own = Checkpoints::new(&*s.store, &m.session_id).all()?;
+    for (m, upto) in line {
+        let own = Checkpoints::new(store, &m.session_id).all()?;
         records.extend(own.into_iter().filter(|c| c.order().0 <= *upto).map(|c| (m.session_id.clone(), folder(m), c)));
     }
     records.sort_by_key(|(_, _, m)| (m.time, m.order().0));
+    Ok(records)
+}
+
+/// How a file was before a session changed it for the first time.
+pub(crate) struct Before {
+    pub state: State,
+    /// Of a file.
+    pub content: Option<Vec<u8>>,
+    /// Why what differs now may not be this session's alone.
+    pub note: Option<String>,
+}
+
+/// A file a session changed, by its checkpoints.
+pub(crate) struct Began {
+    from: (SessionId, String, Entry),
+    /// How changes of the session left it.
+    left: Vec<State>,
+    note: Option<String>,
+}
+
+impl Began {
+    /// What was there. `now` is what is there now. An error says why it cannot be shown.
+    pub fn before(&self, store: &dyn Store, now: &State) -> Result<Before, String> {
+        let (session, id, e) = &self.from;
+        let content = Checkpoints::new(store, session).content(id, e).map_err(|e| format!("its earlier content could not be read: {e}"))?;
+        let state = match (&e.before, e.existed, &content) {
+            (Some(b), _, _) => b.clone(),
+            (None, false, _) => State::Absent,
+            // An older checkpoint says nothing about the permissions.
+            (None, true, Some(c)) => {
+                let mode = if let State::File { mode, .. } = now { *mode } else { 0o644 };
+                State::File { hash: crate::ids::sha256_hex(c), mode, size: c.len() as u64 }
+            }
+            (None, true, None) => return Err("its earlier content is not kept any more".into()),
+        };
+        if let State::Uncovered { why, .. } = &state {
+            return Err(why.clone());
+        }
+        if state != *now && content.is_none() && matches!(state, State::File { .. }) {
+            return Err("its earlier content went, to make room for later ones".into());
+        }
+        let note = self.note.clone().or_else(|| match self.left.contains(now) {
+            true => None,
+            false if self.left.is_empty() => Some("it is not known how the session left it, so some of this may be someone else's".into()),
+            false => Some("someone else changed it after the session did, and that is in here too".into()),
+        });
+        Ok(Before { state, content, note })
+    }
+}
+
+/// Every file a session changed, by its path in the folder, and what nobody can tell about. The
+/// session it was forked from counts too, and subagents that worked in the same folder. Reads no file
+/// of the project.
+pub(crate) fn began(rt: &Runtime, of: &SessionMeta) -> io::Result<(BTreeMap<String, Began>, Vec<LeftOut>)> {
+    let line = line(rt, of)?;
+    let ws = folder(of);
+    let mut left_out: Vec<LeftOut> = vec![];
+    let mut blind: std::collections::BTreeSet<String> = Default::default();
+    let mut first: BTreeMap<String, Began> = BTreeMap::new();
+    for (session, _, m) in records(&*rt.store, &line)? {
+        for l in &m.not_kept {
+            match relative(&ws, Path::new(&l.path)) {
+                // How it was before this is known.
+                Some(rel) if first.contains_key(&rel) => {}
+                Some(rel) => {
+                    blind.insert(rel);
+                    left_out.push(l.clone());
+                }
+                None => left_out.push(l.clone()),
+            }
+        }
+        left_out.extend(m.skipped.iter().cloned());
+        for e in m.entries {
+            let Some(rel) = relative(&ws, Path::new(&e.path)) else {
+                left_out.push(LeftOut { path: e.path, why: "outside the project folder".into() });
+                continue;
+            };
+            if blind.contains(&rel) {
+                continue;
+            }
+            let (before, after, unsure) = (e.before.clone(), e.after.clone(), e.unsure.clone());
+            let b = first.entry(rel).or_insert_with(|| Began { from: (session.clone(), m.checkpoint_id.clone(), e), left: vec![], note: None });
+            // The records of a subagent and of the call that waited for it overlap, so it may start
+            // from any state that was there before.
+            if before.is_some() && before != b.from.2.before && !before.as_ref().is_some_and(|x| b.left.contains(x)) {
+                b.note.get_or_insert_with(|| "someone else changed it between two changes of the session, and that is in here too".into());
+            }
+            if let Some(why) = unsure {
+                b.note.get_or_insert(why);
+            }
+            b.left.extend(after);
+        }
+    }
+    // What the log says and no checkpoint does.
+    let mut lost = None;
+    for (m, upto) in &line {
+        let whole = shown(&folder(m), "");
+        for e in rt.events(&m.session_id).map_err(io::Error::other)?.iter().filter(|e| e.seq <= *upto) {
+            match &e.kind {
+                EventKind::SessionStarted { flags, .. } if !stewpot_protocol::flags::is_on(flags, "checkpoints") => {
+                    lost.get_or_insert_with(|| "checkpoints were turned off, so nobody knows what commands changed".to_string());
+                }
+                EventKind::CheckpointCreated { checkpoint_id, not_kept, .. } if checkpoint_id.is_empty() => {
+                    for l in not_kept {
+                        if l.path == whole {
+                            lost.get_or_insert_with(|| l.why.clone());
+                        } else {
+                            left_out.push(l.clone());
+                        }
+                    }
+                }
+                EventKind::FileChanged { change } => {
+                    let p = Path::new(&change.path);
+                    let rel = if p.is_absolute() { relative(&ws, p) } else { Some(change.path.trim_start_matches("./").to_string()) };
+                    if let Some(rel) = rel.filter(|r| !first.contains_key(r) && blind.insert(r.clone())) {
+                        left_out.push(LeftOut { path: shown(&ws, &rel), why: "it was changed, and no checkpoint has it from before".into() });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(why) = lost {
+        for b in first.values_mut() {
+            b.note.get_or_insert_with(|| "not every change of the session was recorded, so this may not begin at the first".into());
+        }
+        left_out.push(LeftOut { path: shown(&ws, ""), why });
+    }
+    Ok((first, left_out))
+}
+
+fn start_again_now(rt: &Runtime, s: &Session, of: &SessionMeta) -> io::Result<(Vec<String>, Vec<LeftOut>)> {
+    let records = records(&*s.store, &line(rt, of)?)?;
 
     let root = Root::open(&s.env.workspace)?;
     let shut = closed(s);

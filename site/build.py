@@ -56,6 +56,7 @@ PAGES = [
         ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
+        ("review.md", "Review of changes", "docs/review.md"),
         ("outside-text.md", "Text from outside", "docs/outside-text.md"),
         ("checks.md", "Project checks", "docs/checks.md"),
         ("language-servers.md", "Language servers", "docs/language-servers.md"),

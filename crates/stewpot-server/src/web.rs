@@ -2,7 +2,8 @@
 //!
 //! The files are part of the binary. Everything the app does goes through `/ws`, which runs
 //! the same connection loop, scopes and limits as [`crate::WsServer`]; the only other requests
-//! are the ones that handle the sign-in cookie. Every request is checked for its Host, and the
+//! are the ones that handle the sign-in cookie, change settings or make a commit, which no method of
+//! the protocol does. Every request is checked for its Host, and the
 //! WebSocket and every POST also for its Origin, because browsers send cookies along with
 //! requests made by other sites. Someone who is not signed in gets the sign-in page and no more.
 
@@ -14,8 +15,8 @@ use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::settings::{Change, Refused};
-use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::{NoticeType, Scope};
+use stewpot_core::{ClientCtx, CommitParams, Engine};
+use stewpot_protocol::{ErrorCode, NoticeType, Scope};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -29,6 +30,8 @@ use crate::ws::{serve_accepted, socket_limits, ServeError};
 const MAX_HEAD: usize = 16 * 1024;
 /// A list of hosts is the longest thing that is sent.
 const MAX_BODY: usize = 16 * 1024;
+/// A commit names its files, and its message can be long.
+const MAX_COMMIT: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CONNECTIONS: usize = 128;
@@ -342,7 +345,7 @@ impl App {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -371,10 +374,13 @@ impl App {
                 Err(e) => Reply::failed(&e),
             };
         }
-        let me = match self.device(r) {
-            Ok((_, d)) => d,
+        let (info, me) = match self.device(r) {
+            Ok(d) => d,
             Err(e) => return Reply::failed(&e),
         };
+        if r.path.starts_with("/session/commit") {
+            return self.commit(info, r.path == "/session/commit", body);
+        }
         if r.path.starts_with("/auth/push") {
             return self.push(&me, r.path == "/auth/push", body);
         }
@@ -403,6 +409,37 @@ impl App {
             }
             Ok(false) => Reply::error("404 Not Found", "that device is not signed in"),
             Err(e) => Reply::failed(&e),
+        }
+    }
+
+    /// Show or make a commit (REV-6). Only here, so that it takes a browser that a person signed in, on
+    /// a page of this app. Such a browser may allow any command already, so it needs no further code.
+    fn commit(&self, info: TokenInfo, make: bool, body: &Value) -> Reply {
+        let Ok(p) = serde_json::from_value::<CommitParams>(body.clone()) else { return Reply::error("400 Bad Request", "name a session and its files") };
+        let client = ClientCtx {
+            client_id: info.id,
+            owner: info.owner,
+            scopes: info.scopes,
+            sessions: info.sessions,
+            agent: info.agent,
+            capabilities: Default::default(),
+            outbound: tokio::sync::mpsc::unbounded_channel().0,
+        };
+        let done = match make {
+            true => self.engine.commit(&client, &p).map(|d| json!(d)),
+            false => self.engine.commit_preview(&client, &p).map(|d| json!(d)),
+        };
+        match done {
+            Ok(d) => Reply::json("200 OK", d),
+            Err(e) => {
+                let status = match e.data.code {
+                    ErrorCode::Forbidden => "403 Forbidden",
+                    ErrorCode::NotFound => "404 Not Found",
+                    ErrorCode::InvalidParams => "400 Bad Request",
+                    _ => "409 Conflict",
+                };
+                Reply::error(status, &e.message)
+            }
         }
     }
 
@@ -510,7 +547,8 @@ where
         return Ok(());
     }
     let length = r.header("content-length").map_or(Some(0), |l| l.parse::<usize>().ok());
-    let Some(length) = length.filter(|l| *l <= MAX_BODY) else {
+    let most = if r.path.starts_with("/session/commit") { MAX_COMMIT } else { MAX_BODY };
+    let Some(length) = length.filter(|l| *l <= most) else {
         return send(&app, &mut stream, Reply::error("413 Content Too Large", "too large")).await;
     };
     let body = async {

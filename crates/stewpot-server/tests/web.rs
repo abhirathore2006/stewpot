@@ -399,6 +399,65 @@ async fn work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser
     assert!(r["error"].is_null() && !path.exists(), "{r}");
 }
 
+/// What the review screen does: the changes, a comment with the state that was on the screen, and the
+/// comment again after a reload.
+#[tokio::test]
+async fn changes_are_reviewed_and_commented_on_from_the_browser() {
+    let w = start(None).await;
+    let ws = w._dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("a"), "one\n").unwrap();
+    let (cookie, _) = w.sign_in("laptop").await;
+    let hello = json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}});
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", hello.clone()).await;
+    let r = call(&mut s, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual", "own_copy": true, "config_sources": [{"kind": "user"}, {"kind": "project"}]})).await;
+    let id = r["result"]["session_id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    std::fs::write(std::path::Path::new(r["result"]["copy"]["path"].as_str().unwrap()).join("a"), "two\n").unwrap();
+
+    let r = call(&mut s, "review/get", json!({"session_id": id})).await;
+    let f = &r["result"]["files"][0];
+    assert!(f["path"] == "a" && f["diff"].as_str().unwrap().contains("\n-one\n+two\n"), "{r}");
+    let c = json!({"session_id": id, "path": "a", "side": "new", "line": 1, "state": f["state"], "text": "why two?", "idempotency_key": "web-1"});
+    let first = call(&mut s, "review/comment", c.clone()).await;
+    // Asked again because the answer was lost, it is still one comment.
+    assert_eq!(call(&mut s, "review/comment", c).await["result"], first["result"], "{first}");
+    drop(s);
+
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", hello).await;
+    let r = call(&mut s, "review/get", json!({"session_id": id})).await;
+    let waiting = r["result"]["comments"].as_array().unwrap();
+    assert!(waiting.len() == 1 && waiting[0]["quote"] == "two" && waiting[0]["text"] == "why two?", "{r}");
+}
+
+/// A commit takes a signed-in browser on a page of the app. The engine's own rules are tested with it.
+#[tokio::test]
+async fn only_a_page_of_the_app_reaches_a_commit() {
+    let w = start(None).await;
+    let ws = w._dir.path().join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (cookie, device) = w.sign_in("laptop").await;
+    let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
+    call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
+    let r = call(&mut s, "session/create", json!({"workspace": ws, "model": "idle/x", "mode": "manual", "own_copy": true})).await;
+    let p = json!({"session_id": r["result"]["session_id"], "files": ["a"], "message": "x", "state": "x"});
+    for path in ["/session/commit/preview", "/session/commit"] {
+        assert_eq!(w.post_from("Origin: https://evil.example\r\n", path, &cookie, p.clone()).await.0, 403, "{path}");
+        assert_eq!(w.post_from("", path, &cookie, p.clone()).await.0, 403, "{path}");
+        assert_eq!(w.post(path, "", p.clone()).await.0, 401, "{path}");
+        assert_eq!(w.post(path, &cookie, json!({"files": 1})).await.0, 400, "{path}");
+        // Here it gets to the engine, which says no for a reason of its own.
+        let (status, _, body) = w.post(path, &cookie, p.clone()).await;
+        assert!(status == 409 && (body.contains("own copy") || body.contains("Git repository")), "{status} {body}");
+    }
+    for m in ["review/commit", "session/commit", "review/push"] {
+        assert_eq!(call(&mut s, m, p.clone()).await["error"]["data"]["code"], "method_not_found", "{m}");
+    }
+    w.issuer.revoke_device(&device).unwrap();
+    assert_eq!(w.post("/session/commit", &cookie, p).await.0, 401);
+}
+
 // ------------------------------------------------------------------ Web Push
 
 /// Head and body of each request.

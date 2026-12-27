@@ -300,6 +300,11 @@ impl Runtime {
         let Ok(rd) = std::fs::read_dir(&self.cfg.scratch_dir) else { return };
         for e in rd.flatten() {
             let id = SessionId(e.file_name().to_string_lossy().into_owned());
+            // Left by a commit that was cut short. None takes that long.
+            if id.0.starts_with("commit_") && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 3600) {
+                let _ = std::fs::remove_dir_all(e.path());
+                continue;
+            }
             if !id.is_well_formed() {
                 continue;
             }

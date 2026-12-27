@@ -278,6 +278,19 @@ impl Engine {
         crate::settings::change(&self.inner, client, change)
     }
 
+    /// What a commit of some files of a session would hold (REV-6). Like [`Engine::commit`], this is no
+    /// method of the protocol. Blocks while it runs Git, on a thread where that is allowed.
+    pub fn commit_preview(&self, client: &ClientCtx, p: &crate::CommitParams) -> Result<crate::CommitPreview, RpcError> {
+        crate::review::preview(&self.inner, client, p)
+    }
+
+    /// Make the commit that a person looked at. Nothing that speaks the protocol gets here: not an
+    /// agent, a tool, a program with a token or an editor. The callers are the web app's address, for a
+    /// signed-in browser on its own page, and the command line, for somebody at a terminal. Blocks.
+    pub fn commit(&self, client: &ClientCtx, p: &crate::CommitParams) -> Result<crate::CommitDone, RpcError> {
+        crate::review::commit(&self.inner, client, p)
+    }
+
     /// The client with the sessions of the agent it is bound to: the agent's own, and those of the
     /// subagents below it. Every request goes through here.
     pub fn bound<'a>(&self, client: &'a ClientCtx) -> std::borrow::Cow<'a, ClientCtx> {

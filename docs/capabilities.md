@@ -30,6 +30,7 @@ code and its tests on 27 December 2026.
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
+| [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
@@ -45,7 +46,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 432** | **296** | **15** | **88** | **33** |
+| **All 442** | **306** | **15** | **88** | **33** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -542,6 +543,24 @@ What each asks for: [requirements.md](requirements.md#setup-of-copies). How it w
 | CPS-7 | Built | `setup::copies_of_subagents_are_prepared` `setup::forks_and_replays` `external-agents::its_copy_is_prepared_first` |
 | CPS-8 | Built | `cli::setups_are_listed_and_suggested` `setup-words::suggestions_come_from_lock_files` |
 
+## Review of changes
+
+What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md). It does
+not push or open pull requests.
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| REV-1 | Built | `review::all_changes_since_the_first_one` `review::a_fork_has_what_came_before_it_and_subagents_belong_to_it` `review::work_in_a_copy_is_compared_with_the_project` `cli::review_shows_takes_comments_and_sends_them` `web::changes_are_reviewed_and_commented_on_from_the_browser`. `web-code::a comment is on the line whose number was pressed, and is drawn below it`. The rest of the page has no test in a browser |
+| REV-2 | Built | `review::it_says_who_else_changed_a_file` `setup::what_the_setup_did_to_a_file_is_not_brought_back_unseen` `review::what_cannot_be_shown_is_named` `review::values_that_are_masked_are_hidden_in_a_review` `review::others_see_and_comment_on_nothing` |
+| REV-3 | Built | `review::comments_wait_and_go_as_one_message` `review::a_working_agent_gets_them_at_its_next_step` `web::changes_are_reviewed_and_commented_on_from_the_browser` |
+| REV-4 | Built | `review::comments_wait_and_go_as_one_message` `review-words::words_of_the_project_are_never_the_users` `review::refused_words_take_the_quotes_with_them` `review::a_quoted_file_from_outside_marks_the_session` |
+| REV-5 | Built | `review::a_changed_file_never_gives_a_wrong_line` `review-words::a_line_of_a_changed_file_is_not_given_as_its_line` |
+| REV-6 | Built | `commit::only_the_picked_files_and_nothing_else_moves` `commit::what_changed_since_it_was_shown_is_refused` `commit::first_commits_working_trees_and_copies`. Whole files only. The dialog of the web app has no test in a browser |
+| REV-7 | Built | `commit::only_a_person_for_all_sessions_can_commit` `web::only_a_page_of_the_app_reaches_a_commit` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit::a_key_needs_a_clear_yes` |
+| REV-8 | Built | `commit::nothing_that_the_repository_names_runs` `commit::names_are_never_options_or_patterns` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit-repo::a_branch_stays_in_its_folder`. Not on Windows, where there is no sandbox |
+| REV-9 | Built | `commit::an_object_that_is_not_what_its_id_says_is_refused` `commit::only_a_file_that_is_not_there_counts_as_empty` `commit::nothing_else_that_is_staged_is_lost` `commit::a_change_in_the_same_second_still_shows` `commit::states_of_a_repository_that_work` `commit::states_of_a_repository_that_are_refused` `commit::a_git_that_fails_leaves_all_as_it_was` `commit::killed_between_two_steps_nothing_is_lost` `commit::killed_after_a_step_nothing_is_lost` `commit-repo::a_lock_of_somebody_else_stays` `commit-objects::only_the_way_to_a_file_changes`. A full disk was tried by hand |
+| REV-10 | Built | `commit::the_users_own_git_settings_count` `commit::how_to_share_a_commit_is_shown_and_not_done` `commit-repo::commands_to_copy_are_words_and_nothing_more` `commit-repo::settings_that_are_not_understood_are_refused` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person`. The dialog of the web app has no test in a browser |
+
 ## Language servers
 
 What each asks for: [requirements.md](requirements.md#language-servers). How it works: [language-servers.md](language-servers.md).
@@ -797,6 +816,11 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |
 | repeat | [crates/stewpot-core/tests/repeat.rs](../crates/stewpot-core/tests/repeat.rs) |
 | copies | [crates/stewpot-core/tests/copies.rs](../crates/stewpot-core/tests/copies.rs) |
+| review | [crates/stewpot-core/tests/review.rs](../crates/stewpot-core/tests/review.rs) |
+| commit | [crates/stewpot-core/tests/commit.rs](../crates/stewpot-core/tests/commit.rs) |
+| commit-repo | [crates/stewpot-core/src/review/commit/repo.rs](../crates/stewpot-core/src/review/commit/repo.rs) |
+| commit-objects | [crates/stewpot-core/src/review/commit/objects.rs](../crates/stewpot-core/src/review/commit/objects.rs) |
+| review-words | [crates/stewpot-core/src/review.rs](../crates/stewpot-core/src/review.rs) |
 | outside | [crates/stewpot-core/tests/outside.rs](../crates/stewpot-core/tests/outside.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |
 | shell-differential | [crates/stewpot-core/tests/shell_differential.rs](../crates/stewpot-core/tests/shell_differential.rs) |

@@ -199,6 +199,6 @@ folder. One that you run outside the sandbox, or on another computer, can write 
 ## Limits
 
 - No merging inside a file, and a copy cannot be brought up to date with the project. Make a new one.
-- The terminal interface shows no differences yet; use `stewpot copies`, or the web app.
+- The terminal interface shows no differences yet; use `stewpot copies` or `stewpot review`, or the web app.
 - Links that lead out of the project with a relative path lead elsewhere from the copy.
 - Not tried on Windows.

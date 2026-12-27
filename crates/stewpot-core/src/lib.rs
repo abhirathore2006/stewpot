@@ -20,6 +20,7 @@ pub mod config;
 pub mod confine;
 pub mod context;
 mod copies;
+mod review;
 pub mod declarative;
 pub mod denied;
 pub mod detect;
@@ -84,5 +85,6 @@ mod timers;
 mod toolsearch;
 
 pub use engine::{ClientCtx, Engine, EngineConfig};
+pub use review::{CommitDone, CommitParams, CommitPreview};
 pub use stewpot_policy as policy;
 pub use stewpot_protocol as protocol;

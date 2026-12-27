@@ -3312,6 +3312,157 @@ class Response(_ResponseOptional):
     jsonrpc: str
 
 
+class _ReviewCommentOptional(TypedDict, total=False):
+    #: The line, from 1. Absent for a comment on the file as a whole.
+    line: Optional[int]
+
+    #: The file is no longer as it was when this was written, so the line may be another one.
+    outdated: bool
+
+    #: What the line said then.
+    quote: Optional[str]
+
+    #: Which text the line is in.
+    side: ReviewSide
+
+
+class ReviewComment(_ReviewCommentOptional):
+    """A comment that was not sent yet."""
+
+    #: Comment ID.
+    comment_id: str
+
+    #: The file, relative to the folder.
+    path: str
+
+    #: What the user wrote.
+    text: str
+
+
+class _ReviewCommentParamsOptional(TypedDict, total=False):
+    #: The comment to change. Its place stays, and only `text` counts.
+    comment_id: Optional[str]
+
+    #: The line, from 1. Without it, the comment is on the file as a whole.
+    line: Optional[int]
+
+    #: For a new one: the file, relative to the folder.
+    path: str
+
+    #: Which text the line is in.
+    side: ReviewSide
+
+    #: `state` of the file that the user saw. When it is another by now, the call fails with
+    #: `conflict`.
+    state: str
+
+
+class ReviewCommentParams(_ReviewCommentParamsOptional):
+    """`review/comment` parameters: add a comment, or change the words of one."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: What the user wrote.
+    text: str
+
+
+class _ReviewFileOptional(TypedDict, total=False):
+    #: Values are hidden in the diff.
+    hidden: bool
+
+    #: Why the difference may not be this session's alone, such as that somebody else changed the
+    #: file too.
+    note: Optional[str]
+
+
+class ReviewFile(_ReviewFileOptional):
+    """One file in a review."""
+
+    #: The file, relative to the folder.
+    path: str
+
+    #: What the session did: create, replace or remove it.
+    action: RewindAction
+
+    #: A unified diff, or what kind of change it is when there is no text to show.
+    diff: str
+
+    #: Names the file as it is shown here, before and after. Send it back with a comment.
+    state: str
+
+
+class _ReviewParamsOptional(TypedDict, total=False):
+    #: Only these files, relative to the folder. Empty means all.
+    files: List[str]
+
+
+class ReviewParams(_ReviewParamsOptional):
+    """`review/get` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+
+class _ReviewResultOptional(TypedDict, total=False):
+    #: Comments that were not sent yet, oldest first.
+    comments: List[ReviewComment]
+
+    #: The copy, when the session works in one. The difference is then from the project as it is
+    #: now. Otherwise it is from before the session's first change.
+    copy_id: Optional[str]
+
+    #: What cannot be shown, and why. The session may have changed it.
+    left_out: List[LeftOut]
+
+
+class ReviewResult(_ReviewResultOptional):
+    """`review/get` result: everything a session changed."""
+
+    #: The folder the files are in: the project, or the session's own copy of it.
+    folder: str
+
+    #: Files that differ, by name.
+    files: List[ReviewFile]
+
+
+class _ReviewSendParamsOptional(TypedDict, total=False):
+    #: Words of the user that go before the comments.
+    text: Optional[str]
+
+
+class ReviewSendParams(_ReviewSendParamsOptional):
+    """`review/send` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+
+class ReviewSendResult(TypedDict):
+    """`review/send` result."""
+
+    #: The comments that were sent. Those marked `outdated` went with a note that their line is
+    #: from before the file changed.
+    sent: List[ReviewComment]
+
+
+# Which text a line number is about.
+ReviewSide = Literal[
+    "old",  # The file before the change.
+    "new",  # The file after it.
+]
+
+
+class ReviewUncommentParams(TypedDict):
+    """`review/uncomment` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: Comment to remove.
+    comment_id: str
+
+
 # What a rewind does with a file.
 RewindAction = Literal[
     "create",  # Was deleted, and comes back.
@@ -4726,6 +4877,10 @@ METHODS: Dict[str, MethodSpec] = {
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
+    "review/comment": MethodSpec("ReviewCommentParams", "ReviewComment", "send_turns"),
+    "review/get": MethodSpec("ReviewParams", "ReviewResult", "read_events"),
+    "review/send": MethodSpec("ReviewSendParams", "ReviewSendResult", "send_turns"),
+    "review/uncomment": MethodSpec("ReviewUncommentParams", "Empty", "send_turns"),
     "schedule/create": MethodSpec("ScheduleSpec", "ScheduleInfo", "manage_schedules"),
     "schedule/delete": MethodSpec("ScheduleRef", "Empty", "manage_schedules"),
     "schedule/list": MethodSpec("Empty", "ScheduleListResult", "read_events"),
@@ -5016,6 +5171,26 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["question/respond"], params: QuestionRespondParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["review/comment"], params: ReviewCommentParams
+    ) -> ReviewComment: ...
+
+    @overload
+    async def request(
+        self, method: Literal["review/get"], params: ReviewParams
+    ) -> ReviewResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["review/send"], params: ReviewSendParams
+    ) -> ReviewSendResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["review/uncomment"], params: ReviewUncommentParams
     ) -> Empty: ...
 
     @overload

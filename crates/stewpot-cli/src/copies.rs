@@ -203,7 +203,7 @@ fn show(changes: &[CopyChange], left: &[LeftOut], would: bool) {
     left_out(left);
 }
 
-fn left_out(l: &[LeftOut]) {
+pub fn left_out(l: &[LeftOut]) {
     if !l.is_empty() {
         println!("Not covered:");
         l.iter().take(20).for_each(|l| println!("  {} ({})", clean(&l.path), clean(&l.why)));

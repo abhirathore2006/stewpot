@@ -363,6 +363,17 @@ const Code = (() => {
   }
 
   const num = (n) => { const s = make('span', 'n'); if (n !== undefined) s.dataset.n = n; return s; };
+  /** A number to press for a comment. Not a stop for the keyboard, there would be thousands: a button for the file is. */
+  function press(n, side, talk) {
+    if (n === undefined || !talk) return num(n);
+    const b = make('button', 'n');
+    b.type = 'button';
+    b.tabIndex = -1;
+    b.dataset.n = n;
+    b.setAttribute('aria-label', `Comment on line ${n}${side === 'old' ? ' of the earlier text' : ''}`);
+    b.addEventListener('click', () => talk.on(side, n));
+    return b;
+  }
   const SAID = { '+': ['+', 'added'], '-': ['\u2212', 'removed'], ' ': ['', ''] };
   const sign = (k) => {
     const s = make('span', 's', SAID[k][0]);
@@ -372,8 +383,9 @@ const Code = (() => {
   /** Lines end in different ways. Of one that stays that is no news. */
   const ending = (r) => (r.k === ' ' && r.t.endsWith('\r') ? r.t.slice(0, -1) : r.t);
 
-  /** Draws rows into a box: the first ones at once, the others when somebody gets there. */
-  function lines(rows, { lang, kind, label, two }) {
+  /** Draws rows into a box: the first ones at once, the others when somebody gets there. `talk` lets
+   *  people comment: `on(side, line)` when they press a number, `under(side, line)` for what is below a line. */
+  function lines(rows, { lang, kind, label, two, talk }) {
     const box = make('div', `lines ${kind}`);
     // Only what may need scrolling is a stop for the keyboard.
     if (rows.length > 12) box.tabIndex = 0;
@@ -404,7 +416,7 @@ const Code = (() => {
         return paint(cell, text, pieces, marks);
       };
       const half = (r, old) => (r
-        ? [num(old ? r.a : r.b), ...sign(r.k), code(r, make('span', 'c'), old)]
+        ? [press(old ? r.a : r.b, old ? 'old' : 'new', talk), ...sign(r.k), code(r, make('span', 'c'), old)]
         : [num(), make('span', 's'), make('span', 'c none')]);
 
       function row(r, i) {
@@ -433,14 +445,16 @@ const Code = (() => {
           d.append(x, y);
           return d;
         }
-        if (kind === 'diff') d.append(num(r.a), num(r.b), ...sign(r.k)); else d.append(num(r.a));
+        if (kind === 'diff') d.append(press(r.a, 'old', talk), press(r.b, 'new', talk), ...sign(r.k)); else d.append(num(r.a));
         d.append(code(r, make('span', 'c'), r.k === '-'));
         return d;
       }
 
+      const under = (r) => (!talk ? [] : [['old', r.a], ['new', r.b], ['new', side && r.k === '-' ? r.m?.b : undefined]].flatMap(([s, n]) => (n === undefined ? [] : talk.under(s, n))));
+
       function piece() {
         const part = make('div', 'piece'), to = Math.min(total, at + PIECE);
-        for (; at < to; at++) { const n = row(rows[at], at); if (n) part.append(n); }
+        for (; at < to; at++) { const n = row(rows[at], at); if (n) part.append(n, ...under(rows[at])); }
         foot.before(part);
         if (at >= total) { watch?.disconnect(); foot.remove(); return false; }
         foot.replaceChildren(`${(total - at).toLocaleString('en')} more ${total - at === 1 ? 'row' : 'rows'} below, not drawn yet. `, ...(all ? [] : [drawAll]));
@@ -514,7 +528,7 @@ const Code = (() => {
   }
 
   /** One file that changed or would change. `text` is a unified diff, or `rows` are given. */
-  function diff({ path, text, rows = parse(text), copy }) {
+  function diff({ path, text, rows = parse(text), copy, talk }) {
     const node = make('div', 'code change-of'), bar = make('div', 'bar');
     const changed = rows.some((r) => r.k === '+' || r.k === '-');
     const both = button('Side by side', () => {
@@ -529,7 +543,7 @@ const Code = (() => {
     name.title = clean(path);
     bar.append(name, ...(changed ? [counts(rows), both] : []), copyButton(() => copy ?? text ?? rows.map((r) => (r.k === 'fold' ? r.rows.map((f) => ` ${f.t}`).join('\n') : (r.k.length === 1 ? r.k : '') + (r.t ?? ''))).join('\n')));
     node.append(bar);
-    if (rows.length) node.append(lines(rows, { lang: langOf(path), kind: 'diff', label: `Changes in ${clean(path || 'a file')}`, two: true }));
+    if (rows.length) node.append(lines(rows, { lang: langOf(path), kind: 'diff', label: `Changes in ${clean(path || 'a file')}`, two: true, talk }));
     return node;
   }
 

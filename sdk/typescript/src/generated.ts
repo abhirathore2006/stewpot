@@ -2444,6 +2444,119 @@ export interface Response {
   result?: unknown;
 }
 
+/** A comment that was not sent yet. */
+export interface ReviewComment {
+  /** Comment ID. */
+  comment_id: string;
+  /** The file, relative to the folder. */
+  path: string;
+  /** What the user wrote. */
+  text: string;
+  /** The line, from 1. Absent for a comment on the file as a whole. */
+  line?: number | null;
+  /** The file is no longer as it was when this was written, so the line may be another one. */
+  outdated?: boolean;
+  /** What the line said then. */
+  quote?: string | null;
+  /** Which text the line is in. */
+  side?: ReviewSide;
+}
+
+/** `review/comment` parameters: add a comment, or change the words of one. */
+export interface ReviewCommentParams {
+  /** Session. */
+  session_id: SessionId;
+  /** What the user wrote. */
+  text: string;
+  /** The comment to change. Its place stays, and only `text` counts. */
+  comment_id?: string | null;
+  /** The line, from 1. Without it, the comment is on the file as a whole. */
+  line?: number | null;
+  /** For a new one: the file, relative to the folder. */
+  path?: string;
+  /** Which text the line is in. */
+  side?: ReviewSide;
+  /**
+   * `state` of the file that the user saw. When it is another by now, the call fails with
+   * `conflict`.
+   */
+  state?: string;
+}
+
+/** One file in a review. */
+export interface ReviewFile {
+  /** The file, relative to the folder. */
+  path: string;
+  /** What the session did: create, replace or remove it. */
+  action: RewindAction;
+  /** A unified diff, or what kind of change it is when there is no text to show. */
+  diff: string;
+  /** Names the file as it is shown here, before and after. Send it back with a comment. */
+  state: string;
+  /** Values are hidden in the diff. */
+  hidden?: boolean;
+  /**
+   * Why the difference may not be this session's alone, such as that somebody else changed the
+   * file too.
+   */
+  note?: string | null;
+}
+
+/** `review/get` parameters. */
+export interface ReviewParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Only these files, relative to the folder. Empty means all. */
+  files?: string[];
+}
+
+/** `review/get` result: everything a session changed. */
+export interface ReviewResult {
+  /** The folder the files are in: the project, or the session's own copy of it. */
+  folder: string;
+  /** Files that differ, by name. */
+  files: ReviewFile[];
+  /** Comments that were not sent yet, oldest first. */
+  comments?: ReviewComment[];
+  /**
+   * The copy, when the session works in one. The difference is then from the project as it is
+   * now. Otherwise it is from before the session's first change.
+   */
+  copy_id?: string | null;
+  /** What cannot be shown, and why. The session may have changed it. */
+  left_out?: LeftOut[];
+}
+
+/** `review/send` parameters. */
+export interface ReviewSendParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Words of the user that go before the comments. */
+  text?: string | null;
+}
+
+/** `review/send` result. */
+export interface ReviewSendResult {
+  /**
+   * The comments that were sent. Those marked `outdated` went with a note that their line is
+   * from before the file changed.
+   */
+  sent: ReviewComment[];
+}
+
+/** Which text a line number is about. */
+export type ReviewSide =
+  | "old" // The file before the change.
+  | "new"; // The file after it.
+
+/** `review/uncomment` parameters. */
+export interface ReviewUncommentParams {
+  /** Session. */
+  session_id: SessionId;
+  /** Comment to remove. */
+  comment_id: string;
+}
+
 /** What a rewind does with a file. */
 export type RewindAction =
   | "create" // Was deleted, and comes back.
@@ -3512,6 +3625,10 @@ export interface Methods {
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
+  "review/comment": { params: ReviewCommentParams & IdempotencyKey; result: ReviewComment };
+  "review/get": { params: ReviewParams; result: ReviewResult };
+  "review/send": { params: ReviewSendParams & IdempotencyKey; result: ReviewSendResult };
+  "review/uncomment": { params: ReviewUncommentParams; result: Empty };
   "schedule/create": { params: ScheduleSpec & IdempotencyKey; result: ScheduleInfo };
   "schedule/delete": { params: ScheduleRef & IdempotencyKey; result: Empty };
   "schedule/list": { params: Empty; result: ScheduleListResult };
@@ -3601,6 +3718,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",
+  "review/comment": "send_turns",
+  "review/get": "read_events",
+  "review/send": "send_turns",
+  "review/uncomment": "send_turns",
   "schedule/create": "manage_schedules",
   "schedule/delete": "manage_schedules",
   "schedule/list": "read_events",
