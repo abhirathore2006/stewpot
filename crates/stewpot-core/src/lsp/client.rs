@@ -225,7 +225,7 @@ pub(crate) struct Around {
     pub options: Value,
     pub settings: Value,
     /// Its own folder, when that goes with it.
-    pub temporary: Option<PathBuf>,
+    pub temporary: bool,
     /// It ends when nobody needed it for this long.
     pub idle: Duration,
     /// The sandbox it is in.
@@ -976,12 +976,8 @@ impl Client {
         lock(&self.pid).take();
         let _ = child.start_kill();
         let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(Result::ok);
-        if let Some(home) = self.around.temporary.clone() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(home);
-                held.map(InUse::over)
-            })
-            .await;
+        if self.around.temporary {
+            let _ = tokio::task::spawn_blocking(move || held.map(InUse::over)).await;
         } else {
             drop(held);
         }

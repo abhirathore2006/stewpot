@@ -393,7 +393,8 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
         let _ = rules.set_mode(policy::Mode::Manual, policy::Origin::User);
     }
     let opened = profile.write_roots.clone();
-    let place = Place { rt, env: s.env.clone(), policy: rules, profile, mask: s.mask.clone(), closed, refused, vars, opened };
+    // What it brings counts only when the agent reads it, so the session gets no mark from here.
+    let place = Place { rt, env: s.env.clone(), policy: rules, profile, mask: s.mask.clone(), closed, refused, vars, opened, session: None };
     let c = Check { name: n.name.clone(), def: CheckToml { run: n.def.run.clone(), files: vec![], timeout: Some(n.limit().as_secs()), when: Default::default(), parallel: false, before: false, enabled: true }, origin: n.origin.clone() };
     let ran = place.run(&c, &|| left(s), cancel).await;
     let mut r = ran.result.clone();

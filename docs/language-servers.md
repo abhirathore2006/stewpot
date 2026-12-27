@@ -104,8 +104,15 @@ A language server is not a reader that does nothing: it runs build scripts, macr
 
   `write` and `off = true` are there too, as for [MCP servers](mcp.md).
 - **After text from outside** came into the session, into another open session in the same folder, or into a file of the project, no
-  server there has network: one that runs with it is ended at once and starts again without. Another Stewpot process, such as
-  `stewpot run` beside the service, notices that only when it next uses its server. Without a sandbox none runs from then on.
+  server there has network: one that runs with it is ended at once and starts again without. A command counts as soon as it reaches a host, not when it
+  ends, and with open network (`"*"`) before it starts. A call of an MCP server counts before it is made. So where commands may use the
+  network, expect servers to lose theirs with the first `git pull` or download. `stewpot lsp test` follows the same rule, and says so.
+  `after_untrusted = "off"` in your configuration turns the rule off.
+- **Without a sandbox**, on Windows or with `off = true`, nobody sees where a server gets its words from. So the first thing that it
+  says marks the session, and from then on none runs there without a sandbox. To keep using one, you have to set `after_untrusted = "off"`.
+- **What this does not see:** what the [setup of a copy](copies.md), your hooks and programs that you run yourself fetch, and what an MCP
+  server writes before a session calls it. Another Stewpot process, such as `stewpot run` beside the service, notices text from outside
+  only when it next starts or uses its server.
 - **What it says can be text from outside.** Once a server reached a host, or any file of the project holds [such
   text](outside-text.md), its errors, descriptions and messages mark the session, because an error in one file can quote another and does not
   say so. Only places, for `definition` and `references`, count by the files that they name: Stewpot reads those lines itself.
@@ -124,7 +131,7 @@ administrator's count. `lsp = false` under `[flags]` turns the others off.
 
 | | |
 | --- | --- |
-| [Own copies](copies.md) | Each has its own server, whose folder goes when the session ends |
+| [Own copies](copies.md) | Each has its own server, whose folder goes when the session ends, and the subagents that work in the same copy |
 | Subagents | Each has its own, with its own limits, also in the same folder. They are not shared, because sessions differ in what they may read and in the text that is in them. A large project is so read more than once |
 | [External agents](external-agents.md) | None. They change files by themselves, and mostly have their own |
 | [Going back](rewind.md) | The server is told what the files are like now, before it is asked anything |

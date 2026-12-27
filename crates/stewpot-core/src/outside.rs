@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 use stewpot_policy as policy;
@@ -451,9 +452,33 @@ fn only_names(argv: &[String]) -> bool {
     }
 }
 
-/// Watch which hosts a call reaches, where the sandbox can tell.
-pub(crate) fn watch(spec: &ToolSpec, p: &SandboxProfile) -> Option<Reached> {
-    (runs(spec) && (p.credentials.is_some() || matches!(p.network, NetworkAccess::Hosts(_)) || p.network == NetworkAccess::Any && !p.open_network())).then(Reached::default)
+/// Watch which hosts a call reaches, where the sandbox can tell. `s` is marked as soon as it reaches
+/// one, or before it starts where nobody can tell: what it brings is on the disk long before it ends,
+/// and other programs read it there.
+pub(crate) fn watch(rt: &Runtime, s: Option<&Arc<Session>>, spec: &ToolSpec, action: &policy::Action, p: &SandboxProfile) -> Option<Reached> {
+    if !runs(spec) {
+        return None;
+    }
+    let seen = (p.credentials.is_some() || matches!(p.network, NetworkAccess::Hosts(_)) || p.network == NetworkAccess::Any && !p.open_network()).then(Reached::default);
+    if let Some(s) = s {
+        unseen(rt, s, action, &p.network);
+        if let Some(r) = &seen {
+            let s = Arc::downgrade(s);
+            r.tell(move |host| _ = s.upgrade().map(|s| s.mark(OutsideKind::Command, host)));
+        }
+    }
+    seen
+}
+
+/// Mark a session for a command when nothing sees where it goes. Programs that are known to stay on
+/// this computer do not count.
+fn unseen(rt: &Runtime, s: &Session, action: &policy::Action, network: &NetworkAccess) {
+    if *network == NetworkAccess::Any || !rt.cfg.sandbox.is_enforcing() {
+        if let Some(p) = action.commands().find(|c| !crate::tools::shell::is_local(c)) {
+            let name = p.first().map_or("a command", |p| p.rsplit('/').next().unwrap_or(p));
+            s.mark(OutsideKind::Command, &format!("{name}, which may have reached the network"));
+        }
+    }
 }
 
 /// The outside text that a call would bring into a session without any: a file on the list that it
@@ -488,8 +513,14 @@ pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input
     hit.and_then(|p| source(&p))
 }
 
-/// Before a call runs: what it takes with it is in the context from here on.
+/// Before a call runs: what it takes with it is in the context from here on. What an MCP server or a
+/// connected program brings can be in the folder before it answers.
 pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, input: &Value) {
+    match spec.kind {
+        ToolKind::Mcp => s.mark(OutsideKind::McpServer, action.mcp.as_ref().map_or(&spec.name, |m| &m.server)),
+        ToolKind::Client => s.mark(OutsideKind::ClientTool, &spec.name),
+        _ => {}
+    }
     if let Some(t) = taken(s, spec, action, input) {
         s.mark(t.kind, &t.name);
     }
@@ -509,10 +540,9 @@ fn strings(v: &Value, out: &mut String) {
 
 /// After a call ran, before its result or the files it changed are written down anywhere.
 pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::Action, reached: Option<&Reached>, network: &NetworkAccess, result: &Result<ToolResult, ToolError>) {
-    match spec.kind {
-        ToolKind::Mcp => return s.mark(OutsideKind::McpServer, action.mcp.as_ref().map_or(&spec.name, |m| &m.server)),
-        ToolKind::Client => return s.mark(OutsideKind::ClientTool, &spec.name),
-        _ => {}
+    // Those were marked before.
+    if matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) {
+        return;
     }
     // Sending words brings none back: what the agent answers is marked where it comes in.
     let own = spec.kind == ToolKind::Builtin && (spec.name.starts_with("core.") || spec.name == crate::external_agents::SEND);
@@ -530,40 +560,48 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
     }
 }
 
-/// Whether another open session with outside text works in the folder of this one, and may write it there.
-pub(crate) fn beside(rt: &Runtime, s: &Session) -> bool {
+/// Take a session among the open ones. Before that [`beside`] knows nothing of it, so a server that
+/// started meanwhile can have network.
+pub(crate) fn enter(rt: &Runtime, s: &Arc<Session>) {
+    lock(&rt.sessions).insert(s.id.clone(), s.clone());
+    if s.has_outside() {
+        crate::lsp::outside_in(std::slice::from_ref(&s.env.workspace));
+    }
+}
+
+/// Whether an open session with outside text works in one of these folders, and may write it there.
+pub(crate) fn beside(rt: &Runtime, here: &[String]) -> bool {
     let all: Vec<_> = lock(&rt.sessions).values().cloned().collect();
-    let here = roots(s);
     all.iter().any(|o| {
         let at = key(&o.env.workspace);
         o.has_outside() && here.iter().any(|r| under(&at, r) || under(r, &at))
     })
 }
 
-/// A file of the session's folder that holds outside text, for a program that reads the whole folder.
-pub(crate) fn in_project(s: &Session) -> Option<String> {
-    let files = Files::load(&*s.store);
-    if files.lost || files.cover(&s.env.workspace) {
-        return Some(s.env.workspace.display().to_string());
+/// A file of a folder that holds outside text, for a program that reads the whole folder. `roots`: that
+/// first, and what it is a copy of.
+pub(crate) fn in_project(store: &dyn Store, roots: &[String]) -> Option<String> {
+    let files = Files::load(store);
+    if files.lost || roots.first().is_some_and(|r| files.holds(r)) {
+        return roots.first().cloned();
     }
-    let roots = roots(s);
     files.all.iter().find(|(p, _)| roots.iter().any(|r| under(p, r))).map(|(_, name)| name.clone())
 }
 
 /// Words of a language server enter the context. It can have brought them from hosts, and it reads all
 /// of the project without saying which file its words are from. `known`: they name their files.
-pub(crate) fn from_server(rt: &Runtime, s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>, known: Option<&str>) {
+pub(crate) fn from_server(s: &Session, name: &str, network: &NetworkAccess, reached: Option<&Reached>, known: Option<&str>) {
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
         s.mark(OutsideKind::Command, &h);
     }
     // Nothing saw where it went.
-    if *network == NetworkAccess::Any && rt.cfg.sandbox.is_enforcing() {
+    if *network == NetworkAccess::Any {
         s.mark(OutsideKind::Command, &format!("the language server {name}, which may have reached the network"));
     }
     if !s.has_outside() {
         let file = match known {
             Some(text) => shown(s, &Files::load(&*s.store), text),
-            None => in_project(s),
+            None => in_project(&*s.store, &roots(s)),
         };
         if let Some(f) = file {
             s.mark(OutsideKind::File, &f);
@@ -579,13 +617,7 @@ pub(crate) fn after_command(rt: &Runtime, s: &Session, action: &policy::Action, 
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
         s.mark(OutsideKind::Command, &h);
     }
-    // Nothing saw where it went. Programs that are known to stay on this computer do not count.
-    if *network == NetworkAccess::Any || !rt.cfg.sandbox.is_enforcing() {
-        if let Some(p) = action.commands().find(|c| !crate::tools::shell::is_local(c)) {
-            let name = p.first().map_or("a command", |p| p.rsplit('/').next().unwrap_or(p));
-            s.mark(OutsideKind::Command, &format!("{name}, which may have reached the network"));
-        }
-    }
+    unseen(rt, s, action, network);
     if !s.has_outside() && !action.commands().all(|c| only_names(c)) {
         let files = Files::load(&*s.store);
         if let Some(p) = shown(s, &files, output) {

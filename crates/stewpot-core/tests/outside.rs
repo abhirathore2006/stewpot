@@ -431,6 +431,10 @@ async fn a_rule_can_say_that_it_counts_after_outside_text() {
     let s = h.open(json!({"after_untrusted": "off"})).await;
     h.fine(&s, &[&issue(), &post()]).await;
     assert!(h.is_marked(&s).await, "the log says it all the same");
+    // Before the call: what the server brings can be in the folder before it answers.
+    let e = h.events(&s).await;
+    let at = |f: fn(&EventKind) -> bool| e.iter().position(|e| f(&e.kind)).unwrap();
+    assert!(at(|k| matches!(k, EventKind::ContextUntrusted { .. })) < at(|k| matches!(k, EventKind::ToolStarted { .. })));
     let s = h.open(json!({"mode": "dangerous"})).await;
     h.fine(&s, &[&issue(), &post()]).await;
 }

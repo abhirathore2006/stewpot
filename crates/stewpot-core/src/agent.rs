@@ -1860,7 +1860,7 @@ async fn execute(
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
-    profile.reached = crate::outside::watch(spec, &profile);
+    profile.reached = crate::outside::watch(rt, Some(s), spec, &action, &profile);
     let (reached, network) = (profile.reached.clone(), profile.network.clone());
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {

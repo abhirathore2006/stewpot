@@ -206,7 +206,7 @@ async fn start_child(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, sh
     // Its task is written by a session that has read outside text, and so may be what that text wants.
     child.inherit(parent);
     child.save_meta();
-    lock(&rt.sessions).insert(child.id.clone(), child.clone());
+    crate::outside::enter(rt, &child);
     Ok(Child { session: child, name, copy: own })
 }
 

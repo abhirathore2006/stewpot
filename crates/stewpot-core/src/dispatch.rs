@@ -475,7 +475,7 @@ async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta,
     }
     m.closed = false;
     let s = open_session(rt, m, OpenKind::Resume { confirm_dangerous }, Some(client.client_id.clone())).await?;
-    lock(&rt.sessions).insert(s.id.clone(), s.clone());
+    crate::outside::enter(rt, &s);
     Ok(s)
 }
 
@@ -601,7 +601,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
     approved(rt, &meta.model)?;
     let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
     prepared.taken();
-    lock(&rt.sessions).insert(id, s.clone());
+    crate::outside::enter(rt, &s);
     Ok(s.info())
 }
 
@@ -717,7 +717,7 @@ async fn fork_from(
         crate::outside::add_files(&*rt.store, &parent.owner, &s.env.scratch, [s.env.scratch.clone()]);
     }
     let _ = s.log.sync();
-    lock(&rt.sessions).insert(id, s.clone());
+    crate::outside::enter(rt, &s);
     Ok(s.info())
 }
 
@@ -812,7 +812,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         if let Some(p) = prepared {
             p.taken();
         }
-        lock(&rt.sessions).insert(id, s.clone());
+        crate::outside::enter(rt, &s);
         s
     };
     let (put_back, left_out) = match p.tools {
