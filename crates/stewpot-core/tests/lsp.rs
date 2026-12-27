@@ -446,6 +446,14 @@ async fn deny_rules_hold() {
     let id = h.open(json!({})).await;
     h.turn(&id, vec![ask(json!({"operation": "diagnostics", "path": "a.toy"}))]).await;
     assert_eq!(h.starts(), 0);
+    // A file that may be written and not read is not shown to a server, which would tell what is in it.
+    let read = "[[deny]]\nid = \"secret\"\nmatch = \"read\"\npath = \"workspace/secret\"\n";
+    let mut h = harness(&format!("{}{read}", toy("toy", PUSH, "")));
+    std::fs::create_dir_all(h.at("ws/secret")).unwrap();
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![shell("echo BAD hidden > secret/b.toy"), write("a.toy", "BAD")]).await;
+    assert!(h.at("ws/secret/b.toy").exists() && told(&e).len() == 1 && told(&e)[0].contains("a.toy"), "{:?}", told(&e));
+    assert!(!h.log().iter().any(|m| m["method"] == "textDocument/didOpen" && m.to_string().contains("hidden")));
 }
 
 /// Places in files that are closed are not shown, and what is outside the project is not read. What is
@@ -531,6 +539,13 @@ async fn words_of_a_server_are_limited_and_masked() {
     assert!(all.len() < 400, "{all}");
     assert!(outputs(&e, "core.lsp")[0].len() < 4100);
     assert!(!h.sent().contains("sekret") && !e.iter().any(|e| e.to_string().contains("sekret")), "{all}");
+
+    // One that lies across the limit does not get through in part.
+    let across = format!("--says={} sekret-value-1234567 ", "y".repeat(288));
+    let mut h = harness(&toy("toy", &[&across], ""));
+    let id = h.open(json!({})).await;
+    let e = h.turn(&id, vec![write("a.toy", "BAD")]).await;
+    assert!(told(&e)[0].contains("yyy") && !h.sent().contains("sekret") && !e.iter().any(|e| e.to_string().contains("sekret")), "{:?}", told(&e));
 }
 
 /// Servers and what they started end with the session, with the engine, and when nobody needs them.
