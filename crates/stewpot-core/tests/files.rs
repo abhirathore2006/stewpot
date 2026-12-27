@@ -46,7 +46,7 @@ fn at(root: &Path) -> H {
     cfg.home = root.join("home");
     let mut reg = ProviderRegistry::new();
     reg.add(Arc::new(Lists("fake", Ok(vec![("m1", Some("One")), ("evil\u{202e}", None), ("m2", Some("a\nb"))]))));
-    reg.add(Arc::new(Lists("other", Err("refused"))));
+    reg.add(Arc::new(Lists("other", Err("refus\u{202e}ed\x1b"))));
     reg.set_default("fake", "m1");
     cfg.providers = reg;
     let engine = Engine::new(cfg).unwrap();
@@ -224,4 +224,49 @@ async fn models_are_listed() {
     assert_eq!(l.default.as_deref(), Some("fake/m1"));
     assert_eq!(l.models.iter().map(|m| (m.model.as_str(), m.name.as_deref())).collect::<Vec<_>>(), [("fake/m1", Some("One")), ("fake/m2", None)]);
     assert_eq!(l.unlisted, [UnlistedProvider { provider: "other".into(), why: "refused".into() }]);
+}
+
+/// The masking that a session asked for holds after it is closed too (FIL-2).
+#[tokio::test]
+async fn masking_of_the_session_holds_when_it_is_closed() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    h.write("customers", "ann@corp-mail.org, Bluebird\n");
+    let id = h.create(json!({"masking": {"kinds": {"email": {"action": "hide"}}}})).await;
+    for closed in [false, true] {
+        let f = h.read(&id, "customers").await.unwrap();
+        assert!(f.hidden && !f.content.unwrap().contains("ann@"), "closed: {closed}");
+        if !closed {
+            h.call("session/close", json!({"session_id": id})).await.unwrap();
+        }
+    }
+}
+
+/// A rule does not miss a folder that only has other capitals, where that is the same folder (FIL-2).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_rule_with_other_capitals_closes_too() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    h.write("private/plan.md", "x");
+    let id = h.create(json!({"deny": [{"id": "a", "match": "read", "path": "workspace/Private"}]})).await;
+    assert_eq!(h.list(&id, "").await.unwrap(), Vec::<String>::new());
+    assert!(h.read(&id, "private/plan.md").await.is_err());
+}
+
+/// A folder made huge on purpose costs little: it is not shown (FIL-1).
+#[tokio::test]
+async fn a_huge_folder_is_left_out() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    h.write("here", "x");
+    std::fs::create_dir_all(h.ws.join("many")).unwrap();
+    for i in 0..50_001 {
+        std::fs::File::create(h.ws.join(format!("many/f{i}"))).unwrap();
+    }
+    let id = h.create(json!({})).await;
+    assert!(h.list(&id, "many").await.unwrap_err().message.contains("more than 50000"));
+    assert!(h.read(&id, "many/f1").await.is_err());
+    let f: FileFindResult = serde_json::from_value(h.call("file/find", json!({"session_id": id, "query": "here"})).await.unwrap()).unwrap();
+    assert_eq!((f.paths, f.complete), (vec!["here".to_string()], false));
 }
