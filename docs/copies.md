@@ -99,6 +99,9 @@ and what is allowed there is allowed here instead. The agent can read the projec
 mode and no approval gets past it, and the sandbox enforces it for commands and hooks even if you opened a folder around the project.
 Without a sandbox, a program can go around it, as it can around any other rule.
 
+Stewpot runs nothing from a copy when it compares or brings back. If **you** run Git, a build or an editor in the folder of a copy, it
+uses what the agent left there, also in the copy's Git configuration. `stewpot copies diff` shows the changes without that.
+
 Configuration, trust, skills and hooks are those of the project, not of the copy: an agent that edits `.stewpot/config.toml` in its
 copy changes nothing for itself. A hook runs in the copy. An MCP server that the project brings is still started in the project
 folder; `${workspace}` in its settings means the copy. A server in the sandbox cannot write to the project, even if you gave it that

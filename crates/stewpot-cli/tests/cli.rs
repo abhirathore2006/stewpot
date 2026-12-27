@@ -748,7 +748,7 @@ fn own_copies_from_the_command_line() {
         assert_eq!((read("README.md").unwrap().as_str(), read("by-hook")), ("hello from the pot\n", None), "{err}");
         assert!(root.join("beside").exists() && root.join("hook-ran").exists() && !root.join("moved").exists(), "{err}");
     } else {
-        eprintln!("skipped a part: no sandbox here");
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
         std::fs::write(f.ws().join("README.md"), "hello from the pot\n").unwrap();
     }
     let id = err.split("stewpot copies diff ").nth(1).expect(&err).split_whitespace().next().unwrap().to_string();
