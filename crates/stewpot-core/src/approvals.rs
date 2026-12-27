@@ -141,7 +141,7 @@ pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRe
 /// Largest file that is compared for a preview, and largest difference that is sent.
 const MAX_COMPARED: usize = 8 << 20;
 /// How long the shortest difference is looked for. After that, a longer one is as right.
-const COMPARE: Duration = Duration::from_secs(2);
+const COMPARE: Duration = Duration::from_millis(500);
 
 /// A file that a call waits to write, as it is now.
 struct Found {
@@ -210,20 +210,28 @@ pub(crate) async fn preview(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalPr
             }
             None => return Err(RpcError::invalid_params("this tool does not say what it would write")),
         };
-        if let Some(why) = s.mask.refuses(MaskPlace::Stored, &was).or_else(|| s.mask.refuses(MaskPlace::Stored, &is)) {
+        let (a, b) = (lines(&was), lines(&is));
+        let bare = |l: &str| l.strip_suffix('\n').unwrap_or(l).to_string();
+        let (shown_a, shown_b) = (s.mask.seen_lines(&was), s.mask.seen_lines(&is));
+        out.hidden = shown_a.iter().zip(&a).chain(shown_b.iter().zip(&b)).any(|(shown, raw)| *shown != bare(raw));
+        // Looking is slow, and what is refused is also hidden.
+        if let Some(why) = out.hidden.then(|| s.mask.refuses(MaskPlace::Stored, &was).or_else(|| s.mask.refuses(MaskPlace::Stored, &is))).flatten() {
             return Err(RpcError::forbidden(format!("the change is not shown: {why}")));
         }
+        let names = (&*format!("a{}", out.path), &*format!("b{}", out.path));
+        let written = |show: &dyn Fn(&str) -> String| unified_as(names, (&a, &b), Some(COMPARE), |i| show(&shown_a[i]), |i| show(&shown_b[i]));
+        out.diff = written(&str::to_string);
+        // The rules for a text by itself find what they would find in any other text that is shown. Line
+        // by line then, so that every line stays one.
         let at = s.mask.at(MaskPlace::Stored);
-        let hidden = std::cell::Cell::new(false);
-        let (a, b) = (lines(&was), lines(&is));
-        let (shown_a, shown_b) = (s.mask.seen_lines(&was), s.mask.seen_lines(&is));
-        let show = |raw: &str, seen: &str| {
-            let shown = at.text(seen).replace('\n', " ");
-            hidden.set(hidden.get() || shown != raw.strip_suffix('\n').unwrap_or(raw));
-            shown
-        };
-        out.diff = unified_as((&format!("a{}", out.path), &format!("b{}", out.path)), (&a, &b), Some(COMPARE), |i| show(a[i], &shown_a[i]), |i| show(b[i], &shown_b[i]));
-        out.hidden = hidden.get();
+        if at.text(&out.diff) != out.diff {
+            out.hidden = true;
+            out.diff = written(&|l| at.text(l).replace('\n', " "));
+            if at.text(&out.diff) != out.diff {
+                return Err(RpcError::forbidden("the change is not shown: it holds a value that cannot be hidden line by line"));
+            }
+        }
+        out.hidden &= crate::masking::has_mark(&out.diff) || out.diff.contains(crate::secrets::HIDDEN);
         if out.diff.len() > 2 * MAX_COMPARED {
             return Err(RpcError::conflict("the change is too large to be shown"));
         }

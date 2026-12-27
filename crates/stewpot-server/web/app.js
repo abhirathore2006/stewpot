@@ -50,7 +50,7 @@ function rich(text) {
     return p;
   });
   const out = [];
-  let para = [], items = null, code = null;
+  let para = [], items = null, code = null, lang = '';
   const flush = () => {
     if (para.length) out.push(el('p', { class: 'text' }, para.flatMap((l, i) => (i ? ['\n', ...inline(l)] : inline(l)))));
     if (items) out.push(el('ul', null, items.map((i) => el('li', { class: 'wrap' }, inline(i)))));
@@ -58,18 +58,18 @@ function rich(text) {
   };
   for (const line of String(text ?? '').split('\n')) {
     if (code) {
-      if (/^\s*```/.test(line)) { out.push(el('pre', null, code.join('\n'))); code = null; } else code.push(line);
+      if (/^\s*```/.test(line)) { out.push(Code.block(code.join('\n'), { lang })); code = null; } else code.push(line);
       continue;
     }
     const bullet = line.match(/^\s*[-*] +(.*)/), heading = line.match(/^#{1,6} +(.*)/);
-    if (/^\s*```/.test(line)) { flush(); code = []; }
+    if (/^\s*```/.test(line)) { flush(); code = []; lang = line.match(/^\s*`+\s*([^\s`{]*)/)[1]; }
     else if (heading) { flush(); out.push(el('h3', null, inline(heading[1]))); }
     else if (bullet) { if (!items) { flush(); items = []; } items.push(bullet[1]); }
     else if (!line.trim()) flush();
     else { if (items) flush(); para.push(line); }
   }
   flush();
-  if (code) out.push(el('pre', null, code.join('\n')));
+  if (code) out.push(Code.block(code.join('\n'), { lang }));
   return out;
 }
 
@@ -279,25 +279,36 @@ const asker = (q) => {
 
 const who = (r) => el('a', { href: `#/session/${r.session_id}` }, r.agent || 'A session');
 
+/** Tickets of open requests. Kept, so that drawing the page again does not move what somebody reads. */
+const approvalNodes = new Map();
+
 function approvalTicket(a, done) {
+  const key = a.request_id, kept = approvalNodes.get(key);
+  const when = a.requested_at ? `Asked ${ago(a.requested_at)}` : '';
+  if (kept?.of === a.reason) { kept.done = done; kept.when.textContent = when; Code.keepPlace(kept.node); return kept.node; }
+  const mine = { of: a.reason, done, when: el('p', { class: 'small quiet' }, when) };
+  // A change of a file is shown as one. The answer names what was shown, and counts for nothing else.
+  const change = Code.approval(a);
   const answer = (decision, said) => async () => {
-    await call('approval/respond', { session_id: a.session_id, request_id: a.request_id, decision });
+    try { await call('approval/respond', { session_id: a.session_id, request_id: key, decision, seen: change?.seen() }); } catch (e) { await change?.again(); throw e; }
+    approvalNodes.delete(key);
     toast(said);
-    done();
+    mine.done();
   };
-  const key = a.request_id;
-  return el('article', { class: 'ticket' },
+  const allow = [button('Allow once', answer('allow_once', 'Allowed once'), 'main', `o${key}`), button('Allow for this session', answer('allow_session', 'Allowed for this session'), 'plain', `s${key}`)];
+  if (change) { for (const b of allow) b.disabled = true; change.ready.then(() => { for (const b of allow) b.disabled = false; }); }
+  mine.node = el('article', { class: change ? 'ticket change-ticket' : 'ticket' },
     el('h2', null, who(a), ` wants to use ${toolName(a.tool)}`),
     el('pre', null, a.summary),
     a.reason && el('p', null, el('strong', null, 'Why you are asked: '), a.reason),
     a.leader && el('p', { class: 'small quiet' }, `${a.leader}, its leader, was asked too. The first answer counts.`),
-    // A command is all in its summary. A file is not: show what would be written.
-    el('details', { class: 'small', 'data-key': `d${key}`, open: a.tool !== 'core.shell' }, el('summary', null, 'Everything it sends'), el('pre', null, JSON.stringify(a.input, null, 2))),
-    a.requested_at && el('p', { class: 'small quiet' }, `Asked ${ago(a.requested_at)}`),
-    el('div', { class: 'row' },
-      button('Allow once', answer('allow_once', 'Allowed once'), 'main', `o${key}`),
-      button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`),
-      button('Allow for this session', answer('allow_session', 'Allowed for this session'), 'plain', `s${key}`)));
+    // A command is all in its summary. Anything else is not.
+    change ? change.node : Code.sent(a.input, `d${key}`, a.tool !== 'core.shell'),
+    mine.when,
+    el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
+  approvalNodes.set(key, mine);
+  if (approvalNodes.size > 50) approvalNodes.delete(approvalNodes.keys().next().value);
+  return mine.node;
 }
 
 const NAMES_ODD = 'This name is written with unusual letters. It can look like another one.';
@@ -685,8 +696,9 @@ function sessionScreen(id) {
       const input = e.input && typeof e.input === 'object' ? e.input : {};
       const about = input.command || input.path || input.pattern || input.query || input.url || input.title || input.action || '';
       const result = el('span', { class: 'quiet' });
-      const node = el('details', { class: 'step' }, el('summary', null, el('strong', null, toolName(e.tool)), ' ', firstLine(about), ' ', result), el('pre', null, JSON.stringify(e.input, null, 2)));
-      steps.set(e.call_id, { node, result });
+      const step = Code.step(e), show = () => { if (node.open) step.draw(); };
+      const node = el('details', { class: 'step', on: { toggle: show } }, el('summary', null, el('strong', null, toolName(e.tool)), ' ', firstLine(about), ' ', step.total, result), step.node);
+      steps.set(e.call_id, { result, step, show });
       say(node);
     },
     'tool.finished': (e) => {
@@ -695,8 +707,10 @@ function sessionScreen(id) {
       const word = { ok: 'done', error: 'failed', timeout: 'took too long', rejected: 'not allowed', cancelled: 'stopped', unknown: 'interrupted', task: 'runs in the background' }[e.outcome] || e.outcome;
       s.result.textContent = clean(s.by ? `${word}, ${s.by}` : word);
       if (e.outcome === 'error' || e.outcome === 'rejected') s.result.className = 'bad';
-      if (e.output) s.node.append(el('pre', null, e.output.length > 20000 ? `${e.output.slice(0, 20000)}\n…` : e.output));
+      s.step.done(e.output, e.outcome === 'ok');
+      s.show();
     },
+    'file.changed': (e) => { const s = steps.get(e.call_id); s?.step.changed(e.change); s?.show(); },
     'policy.decided': (e) => {
       if (e.source === 'reviewer') note(`Reviewer ${{ approved: 'allowed it', rejected: 'blocked it', needs_user: 'asked you' }[e.decision] || e.decision}: ${e.reason}`, e.decision === 'rejected');
       else if (e.decision === 'rejected') note(`Blocked: ${e.reason}`, true);
@@ -705,6 +719,7 @@ function sessionScreen(id) {
     'question.requested': (e) => { pending.set(e.request_id, e); note(`${e.server ? asker(e)[1] : 'A tool'} asked you: ${e.question}`); },
     'approval.resolved': (e) => {
       pending.delete(e.request_id);
+      approvalNodes.delete(e.request_id);
       const by = e.timed_out ? 'Nobody answered in time' : e.decision === 'reject' ? `${e.by || 'You'} rejected it` : `${e.by || 'You'} allowed it${e.decision === 'allow_session' ? ' for this session' : ''}`;
       const s = steps.get(e.call_id);
       if (s && !e.reason && !e.timed_out) s.by = by.replace(/^(.*?) (allowed|rejected) it/, (_, name, did) => `${did} by ${name === 'You' ? 'you' : name}`); else note(e.reason ? `${by}: ${e.reason}` : by);
@@ -1020,9 +1035,6 @@ const copies = {
   ],
 };
 
-/** A unified diff, a node for each line. Which side a line is on stays readable without colours. */
-const diffNodes = (text) => text.split('\n').map((l) => (/^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l) ? el('span', { class: l[0] === '+' ? 'added' : 'gone' }, `${l}\n`) : `${l}\n`));
-
 const copy = (id) => {
   const chosen = new Map(); // file -> whether to bring it back, once somebody said
   let result = null, most = 200;
@@ -1105,11 +1117,11 @@ const copy = (id) => {
       count();
       const row = (x) => {
         const box = el('input', { type: 'checkbox', checked: picked(x), 'aria-label': `Bring back ${x.path}`, 'data-key': `b${x.path}`, on: { change: () => { chosen.set(x.path, box.checked); count(); } } });
-        const pre = el('pre', { class: 'diff', tabIndex: 0 });
+        const inside = el('div');
         // Drawn when somebody looks: there can be thousands.
-        const show = (e) => { if (e.currentTarget.open && !pre.childNodes.length) pre.append(...diffNodes(clean(x.diff || ''))); };
+        const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(Code.diff({ path: x.path, text: x.diff })); };
         return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
-          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), pre));
+          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), inside));
       };
       const held = d.changes.filter((x) => x.conflict).length;
       return [
@@ -1280,7 +1292,7 @@ const artifact = (id) => {
           [...a.versions].reverse().map((v) => el('option', { value: v.version, selected: v.version === version }, `${v.version}${v.version === latest ? ' (latest)' : ''}, ${size(v.size)}, ${v.agent ? `by ${v.agent}, ` : ''}${ago(v.created_at)}`)))),
         a.media_type.startsWith('image/') ? el('div', null, el('img', { src: url, alt: a.title }))
           : text ? [a.media_type === 'text/html' && el('p', { class: 'small quiet' }, 'This is the source of the page. Agents write these pages, so they only run on the published address, away from this app.'),
-            el('pre', null, new TextDecoder().decode(bytes.slice(0, 200000)))]
+            Code.block(new TextDecoder().decode(bytes), { lang: Code.langOf(a.name), name: a.name })]
             : el('p', null, `${a.name} (${a.media_type}, ${size(made.size)}) cannot be shown here. Download it to look at it.`));
     },
   };

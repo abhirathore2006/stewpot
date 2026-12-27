@@ -127,7 +127,7 @@ async fn someone_who_is_not_signed_in_gets_the_sign_in_page_and_nothing_else() {
         assert!(body.contains("signin.js") && !body.contains("app.js"), "{body}");
         assert!(head.contains("script-src 'self'; style-src 'self';") && !head.contains("unsafe"), "{head}");
         assert!(head.contains("frame-ancestors 'none'") && head.contains("nosniff"), "{head}");
-        for path in ["/app.js", "/auth/devices"] {
+        for path in ["/app.js", "/code.js", "/auth/devices"] {
             assert_eq!(w.get(path, cookie).await.0, 401, "{path}");
         }
         for path in ["/auth/revoke", "/auth/sign-out"] {
@@ -150,7 +150,10 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(w.post("/auth/sign-in", "", json!({"code": 7})).await.0, 401);
     let (cookie, _) = w.sign_in("Laptop").await;
     assert!(w.get("/", &cookie).await.2.contains("app.js"));
-    assert_eq!(w.get("/app.js", &cookie).await.0, 200);
+    for (path, kind) in [("/app.js", "text/javascript"), ("/code.js", "text/javascript"), ("/code.css", "text/css")] {
+        let (status, head, _) = w.get(path, &cookie).await;
+        assert!(status == 200 && head.contains(kind) && w.get("/", &cookie).await.2.contains(path), "{path}: {head}");
+    }
     let mut ws = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
     assert!(call(&mut ws, "agent/team", json!({})).await["error"].is_object(), "initialize comes first here too");
     assert!(call(&mut ws, "initialize", common::init_params()).await["result"].is_object());
@@ -319,11 +322,11 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let mut s = w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap();
     let hello = call(&mut s, "initialize", json!({"protocol_version": "0.1", "client": {"name": "web", "version": "1"}, "capabilities": {}})).await;
     let methods: Vec<&str> = hello["result"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    let app = include_str!("../web/app.js");
+    let app = concat!(include_str!("../web/app.js"), include_str!("../web/code.js"));
     // Names between quotes with one slash are methods. Paths of pages begin with one.
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
-    for m in ["copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget"] {
+    for m in ["approval/preview", "copy/list", "copy/diff", "copy/apply", "copy/discard", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder and media types.

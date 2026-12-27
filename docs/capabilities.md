@@ -175,7 +175,7 @@ What each asks for: [requirements.md](requirements.md#tool-system).
 | TOOL-1 | Built | `engine::manual_mode_asks_and_runs_on_approval`, `declarative::validation` |
 | TOOL-2 | Built | `engine::manual_mode_asks_and_runs_on_approval`, `engine::edits_checkpoint_and_rewind`, `engine::budgets_stop_the_turn`, `engine::an_interrupt_ends_a_running_command` |
 | TOOL-3 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
-| TOOL-4 | Built | `engine::edits_checkpoint_and_rewind` |
+| TOOL-4 | Built | `engine::edits_checkpoint_and_rewind`, `difference::every_added_line_starts_a_line_of_the_diff` |
 | TOOL-5 | Built | `invariants::capability_check_rejects_out_of_scope_calls`, `ecosystem::declarative_tools_run_argv_through_policy` |
 | TOOL-6 | Built | Command tools: `ecosystem::project_tools_cannot_widen_the_sandbox`. Local MCP servers: `confined::a_server_reaches_nothing_it_was_not_given`, `confined::what_a_project_or_plugin_names_itself_opens_nothing`, `confined::only_named_hosts_are_reached_and_a_refused_one_is_named`, `confined::what_was_refused_can_be_allowed_with_the_text_shown`. Hooks: `cli::hooks_run_in_the_sandbox_and_only_the_user_opens_it`. There are no WASM tools |
 | TOOL-7 | Built | `mcp-tools::annotations_only_tighten`, `mcp-client::wrapped_tools_map_annotations_by_trust` |
@@ -250,7 +250,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-5 | Built | `websocket::host_and_origin_checked_at_upgrade`, `web::other_sites_and_other_names_are_refused` |
 | CSEC-6 | Built | `authz::token_matrix` |
 | CSEC-7 | Built | `token::expiry_and_future_iat`, `connection::revocation_takes_effect_on_open_connections`, `connection::session_binding_and_owner_come_from_token`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `a2a::a_token_for_one_agent_works_with_that_agent_only` |
-| CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required` |
+| CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required`, `engine::a_change_is_not_made_to_a_file_that_changed_since_it_was_shown`, `engine::a_preview_opens_no_file` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
 | CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
 | CSEC-11 | Built | `masking-rules::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
@@ -656,7 +656,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#access-and-con
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. The pages themselves were only tried by hand, and some settings are missing |
+| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. A change is shown before it is allowed: `engine::an_edit_is_shown_as_it_will_be_written`, `masking::a_change_that_is_shown_before_it_is_made_keeps_values_hidden`, `web-code::who is asked sees what the service compared, and answers for that`, `web-code::text of a model becomes text, and what cannot be seen gets a mark`. The other pages were only tried by hand, and some settings are missing |
 | CLD-45 | Partial | `remote::a_lost_link_loses_and_repeats_nothing`, `tui::works_on_another_computer_through_a_restart`. No copying of files, plugins or backups |
 | CLD-46 | Partial | `cli::a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked`, `web::revoking_a_device_ends_its_open_connection_and_leaves_the_others`. No passkeys |
 | CLD-8 | Built | `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `ts-reconnect::a killed service asks again, and the turn goes on to its end`, `py-reconnect::test_a_killed_service_asks_again_and_the_turn_goes_on`. Not in the Rust SDK |
@@ -757,6 +757,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | shellparse | [crates/stewpot-core/src/shellparse.rs](../crates/stewpot-core/src/shellparse.rs) |
 | skills | [crates/stewpot-core/src/skills.rs](../crates/stewpot-core/src/skills.rs) |
 | allow-covers | [crates/stewpot-policy/tests/allow_covers.rs](../crates/stewpot-policy/tests/allow_covers.rs) |
+| difference | [crates/stewpot-core/src/difference.rs](../crates/stewpot-core/src/difference.rs) |
 | danger | [crates/stewpot-policy/src/danger.rs](../crates/stewpot-policy/src/danger.rs) |
 | invariants | [crates/stewpot-policy/tests/invariants.rs](../crates/stewpot-policy/tests/invariants.rs) |
 | pattern | [crates/stewpot-policy/src/pattern.rs](../crates/stewpot-policy/src/pattern.rs) |
@@ -789,6 +790,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | connection | [crates/stewpot-server/tests/connection.rs](../crates/stewpot-server/tests/connection.rs) |
 | incoming | [crates/stewpot-server/tests/incoming.rs](../crates/stewpot-server/tests/incoming.rs) |
 | web | [crates/stewpot-server/tests/web.rs](../crates/stewpot-server/tests/web.rs) |
+| web-code | [crates/stewpot-server/tests/code.test.mjs](../crates/stewpot-server/tests/code.test.mjs) |
 | websocket | [crates/stewpot-server/tests/websocket.rs](../crates/stewpot-server/tests/websocket.rs) |
 | otlp | [crates/stewpot-server/src/otlp.rs](../crates/stewpot-server/src/otlp.rs) |
 | protobuf | [crates/stewpot-server/src/protobuf.rs](../crates/stewpot-server/src/protobuf.rs) |
