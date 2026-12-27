@@ -67,6 +67,7 @@ PAGES = [
         ("status.md", "What is built", "# Status"),
         ("capabilities.md", "What is built, one by one", "docs/capabilities.md"),
         ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
+        ("developer-experience.md", "Developer experience", "docs/developer-experience.md"),
         ("requirements.md", "Requirements", "docs/requirements.md"),
         ("publishing.md", "Publishing a release", "docs/publishing.md"),
         ("development.md", "Development", "# Development"),
