@@ -21,6 +21,11 @@
 //! - `deny_paths` (POL-5): `(deny file-read* file-write* process-exec ...)` placed after every
 //!   allow, so the deny wins. The ancestors of a deny path cannot be renamed or deleted,
 //!   which would otherwise move the protected file out from under the rule.
+//! - Denied patterns (POL-5) become regular expressions, after everything else, so nothing opens
+//!   what they match. That covers files made later. Seatbelt compares paths without regard to
+//!   letter case and to how accents are written. The folders above each match that is there
+//!   now cannot be renamed, as above. When there is too much to look through, no folder that a
+//!   match may be in can be renamed or deleted.
 //! - Network: `None` denies all network; `Any` allows all; `Hosts` allows only outbound
 //!   connections to the loopback port of a [`HostFilterProxy`](crate::HostFilterProxy) and
 //!   sets `HTTP(S)_PROXY`/`ALL_PROXY` (both cases) in the command environment.
@@ -34,7 +39,8 @@ use std::sync::Arc;
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
 use crate::paths::{canonicalize_lossy, rule_forms};
-use crate::proxy::{HostFilterProxy, ProxyPool};
+use crate::proxy::ProxyPool;
+use crate::search::{find, Budget};
 
 /// Location of `sandbox-exec` on macOS.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -115,6 +121,55 @@ fn subpath(p: &Path) -> Result<String, SandboxError> {
 
 fn literal(p: &Path) -> Result<String, SandboxError> {
     Ok(format!("(literal {})", sbpl_string(path_str(p)?)?))
+}
+
+/// The regular expression for what a denied pattern matches, and for what lies in it.
+fn regex(glob: &str) -> Result<String, SandboxError> {
+    let mut out = String::from("^");
+    for c in glob.chars() {
+        match c {
+            // Also over a line break in a name.
+            '*' => out.push_str("(.|[^ -~])*"),
+            // Characters outside ASCII are several bytes, and `é` can be two characters.
+            '?' => out.push_str("(.|[^ -~])[^ -~]*"),
+            // Would end the text of the expression.
+            '"' => out.push('.'),
+            c if c.is_control() => return Err(SandboxError(format!("control character {c:?} in the denied pattern {glob:?}"))),
+            c if ".+()[]{}|^$\\".contains(c) => out.extend(['\\', c]),
+            c => out.push(c),
+        }
+    }
+    Ok(format!("(regex #\"{out}(/|$)\")"))
+}
+
+/// Rules for denied patterns. They are the last ones.
+fn closed_patterns(profile: &SandboxProfile, budget: Budget) -> Result<String, SandboxError> {
+    let mut p = String::new();
+    let fits: Vec<_> = profile.denied.paths.iter().filter(|c| c.glob.starts_with(['/', '*', '?'])).collect();
+    for c in &fits {
+        let what = if c.only_writing { "file-write*" } else { "file-read* file-write* process-exec" };
+        p.push_str(&format!("(deny {what} {})\n", regex(&c.glob)?));
+    }
+    if fits.is_empty() || profile.write_roots.is_empty() {
+        return Ok(p);
+    }
+    // Only what can be written can be renamed.
+    let found = find(&profile.denied, &profile.write_roots, &[], budget)?;
+    let mut above = std::collections::BTreeSet::new();
+    for m in found.matches.keys() {
+        above.extend(m.ancestors().skip(1).filter(|a| a.parent().is_some()).map(Path::to_path_buf));
+    }
+    if !above.is_empty() {
+        let rules: Vec<_> = above.iter().map(|a| literal(a)).collect::<Result<_, _>>()?;
+        p.push_str(&format!("(deny file-write-unlink\n  {})\n", rules.join("\n  ")));
+    }
+    if found.unfinished.is_some() {
+        for c in fits {
+            let below = subpath(&canonicalize_lossy(Path::new(c.below()))?)?;
+            p.push_str(&format!("(deny file-write-unlink (require-all (vnode-type DIRECTORY) {below}))\n"));
+        }
+    }
+    Ok(p)
 }
 
 fn mach_rule(services: &[&str]) -> String {
@@ -200,10 +255,11 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         NetworkAccess::Hosts(h) if !h.is_empty() => proxy_port,
         // The proxy lets through what a credential fits, also when no host is allowed.
         NetworkAccess::Hosts(_) | NetworkAccess::None if profile.credentials.is_some() || profile.refused.is_some() => proxy_port,
+        NetworkAccess::Any if !profile.open_network() => proxy_port,
         _ => None,
     };
     match (&profile.network, hosts_port) {
-        (NetworkAccess::Any, _) => {
+        (NetworkAccess::Any, _) if profile.open_network() => {
             p.push_str("(allow network*)\n(allow system-socket)\n");
             p.push_str(&mach_rule(TLS_MACH_SERVICES));
             p.push_str(&mach_rule(NET_MACH_SERVICES));
@@ -264,6 +320,7 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
             Some(true) => format!("(allow file-read* file-write* process-exec {to})\n"),
         });
     }
+    p.push_str(&closed_patterns(profile, Budget::default())?);
     Ok(p)
 }
 
@@ -321,16 +378,7 @@ impl Sandbox for SeatbeltSandbox {
         if !self.exec.is_file() {
             return Err(SandboxError(format!("{} not found; the seatbelt backend needs macOS", self.exec.display())));
         }
-        let proxy = match (&profile.credentials, &profile.network) {
-            (Some(c), network) => Some(HostFilterProxy::start_for(network, c, profile.reached.as_ref(), false)?),
-            (None, NetworkAccess::Hosts(h)) if profile.refused.is_some() || profile.reached.is_some() && !h.is_empty() => {
-                Some(HostFilterProxy::start_noting(h, profile, false)?)
-            }
-            (None, NetworkAccess::Hosts(h)) if h.is_empty() => None,
-            (None, NetworkAccess::Hosts(h)) => Some(self.proxies.get(h)?),
-            (None, NetworkAccess::None) => profile.refused.as_ref().map(|_| HostFilterProxy::start_noting(&[], profile, false)).transpose()?,
-            (None, NetworkAccess::Any) => None,
-        };
+        let proxy = self.proxies.for_command(profile, false)?;
         let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
         let mut env = cmd.env;
         if let Some(proxy) = &proxy {
@@ -370,6 +418,7 @@ mod tests {
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],
+            denied: Default::default(),
             network,
             limits: ResourceLimits::default(),
         }
@@ -424,6 +473,29 @@ mod tests {
         assert!(sbpl.contains("(subpath \"/nonexistent-ws/a/.env\")"));
         assert!(sbpl.contains("(literal \"/nonexistent-ws/a\")"));
         assert!(sbpl.contains("(literal \"/nonexistent-ws\")"));
+    }
+
+    #[test]
+    fn denied_patterns_come_last_and_cannot_break_out() {
+        use stewpot_core::denied::ClosedPattern;
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir(at.join("sub")).unwrap();
+        std::fs::write(at.join("sub/a.env"), "").unwrap();
+        let mut p = profile(NetworkAccess::None);
+        p.write_roots = vec![at.clone()];
+        p.exceptions = vec![(at.clone(), true)];
+        let glob = |g: &str| ClosedPattern { glob: format!("{}/{g}", at.display()), only_writing: false };
+        p.denied.paths = vec![glob("*.env"), glob("\") (allow network*) (*")];
+        let sbpl = build_profile(&p, &cmd("/bin/true"), None).unwrap();
+        assert!(sbpl.rfind("(deny file-read* file-write* process-exec (regex").unwrap() > sbpl.rfind("(allow file-read*").unwrap(), "{sbpl}");
+        assert!(sbpl.contains(&format!("(literal \"{}/sub\")", at.display())), "the folder above stays where it is: {sbpl}");
+        assert!(!sbpl.contains("\") (allow network*)") && !sbpl.contains("vnode-type"), "{sbpl}");
+        // Too much to look through: then no folder may be moved.
+        let some = closed_patterns(&p, Budget { entries: 0, ..Default::default() }).unwrap();
+        assert!(some.contains("(deny file-write-unlink (require-all (vnode-type DIRECTORY) (subpath"), "{some}");
+        p.denied.paths = vec![glob("a\nb*")];
+        assert!(build_profile(&p, &cmd("/bin/true"), None).is_err());
     }
 
     #[test]

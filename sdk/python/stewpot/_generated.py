@@ -2226,6 +2226,10 @@ class InitializeParams(_InitializeParamsOptional):
 
 
 class _InitializeResultOptional(TypedDict, total=False):
+    #: Model of sessions for which nobody names one, as `provider/model`. Absent when no model is set
+    #: up on the computer that runs this service, so that no session could answer.
+    default_model: Optional[str]
+
     #: Methods that take an `idempotency_key` next to their parameters. Sent again with the same
     #: key and parameters, such a call is not done twice, for 24 hours and through restarts.
     keyed_methods: List[str]
@@ -3315,7 +3319,12 @@ Scope = Literal[
 ]
 
 
-class ScratchListResult(TypedDict):
+class _ScratchListResultOptional(TypedDict, total=False):
+    #: What it holds, and the limits. Not from servers before this was added.
+    usage: Optional[ScratchUsage]
+
+
+class ScratchListResult(_ScratchListResultOptional):
     """`scratch/list` result."""
 
     #: Absolute path of the scratch root.
@@ -3340,6 +3349,30 @@ class ScratchReadResult(TypedDict):
 
     #: File content as UTF-8, lossily decoded.
     content: str
+
+
+class _ScratchUsageOptional(TypedDict, total=False):
+    #: The most bytes in one scratchpad.
+    max_bytes: Optional[int]
+
+    #: The most files in one scratchpad.
+    max_files: Optional[int]
+
+    #: The most bytes in all of them.
+    max_total_bytes: Optional[int]
+
+
+class ScratchUsage(_ScratchUsageOptional):
+    """What a scratchpad holds, and the most it may hold. A limit that is not there is off."""
+
+    #: Bytes on the disk.
+    bytes: int
+
+    #: Files, folders and links.
+    files: int
+
+    #: Bytes in the scratchpads of all sessions. Can be some minutes old.
+    total_bytes: int
 
 
 class ServerInfo(TypedDict):

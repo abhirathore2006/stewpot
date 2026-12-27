@@ -1498,6 +1498,7 @@ mod tests {
             let mut p = SandboxProfile {
                 read_roots: vec![],
                 write_roots: write.iter().map(PathBuf::from).collect(),
+                denied: Default::default(),
                 deny_paths: deny.iter().map(PathBuf::from).collect(),
                 network: crate::sandbox::NetworkAccess::None,
                 credentials: None,

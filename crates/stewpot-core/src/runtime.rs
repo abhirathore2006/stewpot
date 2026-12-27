@@ -45,6 +45,8 @@ pub struct Runtime {
     snapshots: PathBuf,
     /// Own copies of projects that sessions work in.
     pub(crate) copies: crate::copies::Copies,
+    /// What scratchpads hold, and their limits.
+    pub scratch: Arc<crate::scratch::Quota>,
     /// Calls with an idempotency key.
     pub(crate) calls: crate::repeat::Calls,
     /// This computer's key for stand-ins (MSK-4).
@@ -97,6 +99,7 @@ impl Runtime {
             shared: Default::default(),
             snapshots,
             copies: crate::copies::Copies::new(&cfg),
+            scratch: Arc::new(crate::scratch::Quota::new(&cfg.scratch_dir, cfg.scratch_limits)),
             cfg,
             store,
             stopping: CancellationToken::new(),

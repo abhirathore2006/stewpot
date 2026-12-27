@@ -68,8 +68,17 @@ pub fn harness_tools(flags: &[FlagState]) -> Vec<Arc<dyn Tool>> {
     crate::extras::harness_tools(flags)
 }
 
-/// After a crash: restore totals and mark interrupted calls as outcome unknown (STB-2, TASK-3).
-pub fn recover(s: &Session) {
+/// Why a log ends in the middle of something.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cut {
+    /// Stewpot stopped.
+    Restart,
+    /// The session starts from an earlier moment of another one, which nothing interrupted.
+    Fork,
+}
+
+/// Restore totals, and mark calls that the log does not finish as outcome unknown (STB-2, TASK-3).
+pub fn recover(s: &Session, cut: Cut) {
     let Ok(events) = s.log.read_from(1) else { return };
     crate::outside::restore(s, &events);
     *lock(&s.guard_usage) = crate::guardrails::used(&events);
@@ -135,8 +144,11 @@ pub fn recover(s: &Session) {
             EventKind::ToolFinished {
                 tool,
                 outcome: ToolOutcome::Unknown,
-                output: "The harness stopped before this call finished. It may or may not have run; check before repeating it."
-                    .into(),
+                output: match cut {
+                    Cut::Restart => "The harness stopped before this call finished. It may or may not have run; check before repeating it.",
+                    Cut::Fork => "This session starts from the moment before this call finished. Its effects may or may not be there; check before repeating it.",
+                }
+                .into(),
                 output_ref: None,
                 task_id: None,
                 duration_ms: 0,
@@ -146,14 +158,17 @@ pub fn recover(s: &Session) {
     }
     if let Some(t) = turn_open {
         s.emit(
-            EventKind::TurnFinished { reason: "error".into(), result: Some("The turn was interrupted by a restart.".into()), structured: None },
+            match cut {
+                Cut::Restart => EventKind::TurnFinished { reason: "error".into(), result: Some("The turn was interrupted by a restart.".into()), structured: None },
+                Cut::Fork => EventKind::TurnFinished { reason: "interrupted".into(), result: Some("This session goes on from here.".into()), structured: None },
+            },
             EventMeta::turn(&t),
         );
     }
     let lost: Vec<_> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal()).cloned().collect();
     for mut t in lost {
         t.state = TaskState::Lost;
-        t.summary = Some("lost across a restart".into());
+        t.summary = Some(if cut == Cut::Fork { "stayed with the session this one started from" } else { "lost across a restart" }.into());
         lock(&s.tasks).insert(t.task_id.clone(), t.clone());
         s.emit(EventKind::TaskUpdated { task: t }, EventMeta::default());
     }
@@ -1065,7 +1080,8 @@ async fn compact(
     if !changed.is_empty() {
         summary.push_str(&format!("\nFiles changed so far: {}\n", changed.join(", ")));
     }
-    if let Ok(notes) = std::fs::read_to_string(s.env.scratch.join(crate::scratch::NOTES_FILE)) {
+    if let Ok(notes) = crate::scratch::notes(&s.env.scratch) {
+        let notes = String::from_utf8_lossy(&notes);
         summary.push_str(&format!("\nScratchpad notes (scratch:notes.md):\n{notes}\n"));
     }
     let through_seq = events.last().map(|e| e.seq).unwrap_or(0);
@@ -1825,10 +1841,7 @@ fn truncate_output(s: &Session, text: &str, cap: usize, call_id: &str) -> (Strin
     if text.len() <= cap {
         return (text.to_string(), None);
     }
-    let dir = s.env.scratch.join(".outputs");
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("{call_id}.txt"));
-    let stored = std::fs::write(&file, text).is_ok();
+    let stored = s.pad.store(".outputs", &format!("{call_id}.txt"), text.as_bytes());
     let mut cut = cap.min(text.len());
     while !text.is_char_boundary(cut) {
         cut -= 1;

@@ -600,6 +600,19 @@ fn main() -> std::process::ExitCode {
     run.join().unwrap_or(std::process::ExitCode::from(101))
 }
 
+/// `stewpot … | head` closes the output early. `println!` panics then, which is nothing to tell people
+/// about: end as other programs do.
+fn stop_when_nobody_reads() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        let text = p.payload().downcast_ref::<String>().map_or("", String::as_str);
+        if text.starts_with("failed printing to stdout") && text.contains("os error") {
+            std::process::exit(141);
+        }
+        usual(p)
+    }));
+}
+
 fn start() -> std::process::ExitCode {
     let cli = Cli::try_parse().unwrap_or_else(|e| {
         // An update may have dropped an option that an installed service still has. Nobody sees
@@ -621,6 +634,9 @@ fn start() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if !matches!(&cmd, Cmd::Service(ServiceCommand { cmd: None, .. }) | Cmd::Serve(_) | Cmd::Acp { .. }) {
+        stop_when_nobody_reads();
+    }
     let full = match &cmd {
         Cmd::Run(a) => a.opts.full(),
         Cmd::Resume { opts, .. } => opts.full(),

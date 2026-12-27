@@ -4210,6 +4210,13 @@
           "description": "Client ID assigned to this connection.",
           "type": "string"
         },
+        "default_model": {
+          "description": "Model of sessions for which nobody names one, as `provider/model`. Absent when no model is set\nup on the computer that runs this service, so that no session could answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "flags": {
           "description": "Feature flags and their default values (FLG-8).",
           "items": {
@@ -6479,6 +6486,17 @@
         "root": {
           "description": "Absolute path of the scratch root.",
           "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScratchUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it holds, and the limits. Not from servers before this was added."
         }
       },
       "required": [
@@ -6515,6 +6533,62 @@
       },
       "required": [
         "content"
+      ],
+      "type": "object"
+    },
+    "ScratchUsage": {
+      "description": "What a scratchpad holds, and the most it may hold. A limit that is not there is off.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes on the disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "Files, folders and links.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "description": "The most bytes in one scratchpad.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_files": {
+          "description": "The most files in one scratchpad.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_total_bytes": {
+          "description": "The most bytes in all of them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_bytes": {
+          "description": "Bytes in the scratchpads of all sessions. Can be some minutes old.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "files",
+        "total_bytes"
       ],
       "type": "object"
     },

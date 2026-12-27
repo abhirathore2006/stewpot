@@ -89,9 +89,10 @@ const lasting = (at) => { const t = at ? ago(at) : ''; return t && t !== 'just n
 function cost(u) {
   if (!u) return '';
   if (u.cost_usd !== undefined && u.cost_usd !== null) return `$${u.cost_usd.toFixed(2)}`;
-  const n = u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
-  return `${n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : n} tokens`;
+  return tokens(allTokens(u));
 }
+const allTokens = (u) => u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
+const tokens = (n) => `${n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : n} tokens`;
 const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
 const folder = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
 const short = (path) => String(path).replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
@@ -145,6 +146,8 @@ const button = (label, work, cls, key) => el('button', { type: 'button', class: 
 
 // ------------------------------------------------------------------ connection
 let socket, ready, nextId = 1, retry = 0, scopes = [];
+/** The model of sessions that name none. Null when none is set up, undefined before anyone said. */
+let usualModel;
 const waiting = new Map();
 
 function connect() {
@@ -153,10 +156,13 @@ function connect() {
     socket = s;
     s.onopen = async () => {
       try {
-        ({ scopes } = await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } }));
+        const hello = await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } });
+        scopes = hello.scopes;
+        usualModel = hello.default_model || null;
       } catch { s.close(); return; }
       retry = 0;
       watching = null;
+      shown = '';
       $('offline').hidden = true;
       resolve();
       refresh();
@@ -197,6 +203,32 @@ async function post(path, body) {
   if (!r.ok) throw new Error(answer.error);
   return answer;
 }
+
+/** Loads what takes the computer some work when the screen opens, after a change made here, and else once in half a minute. */
+function seldom(load) {
+  let kept = null, at = 0, of = -1;
+  return (force) => {
+    if (force || of !== round || Date.now() - at > 30000) {
+      [at, of] = [Date.now(), round];
+      kept = load();
+      kept.catch(() => { at = 0; });
+    }
+    return kept;
+  };
+}
+/** For calls that must not happen twice when the connection goes in the middle of one. */
+const onceKey = () => `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+// ------------------------------------------------------------------ before the first session
+const noModel = () => usualModel === null && el('section', { class: 'setup' },
+  el('h2', null, 'Set up a model first'),
+  el('p', null, 'Agents cannot answer without one. In a terminal on the computer that runs Stewpot, run the line for what you have:'),
+  el('dl', null,
+    [['A key from Anthropic', 'stewpot login anthropic'], ['A key from OpenAI', 'stewpot login openai'], ['A ChatGPT plan', 'stewpot login chatgpt']]
+      .map(([what, line]) => el('div', null, el('dt', null, what), el('dd', null, el('pre', null, line))))),
+  el('p', null, 'Then restart Stewpot, so that it finds the model:'),
+  el('pre', null, 'stewpot service restart'),
+  el('p', { class: 'small quiet' }, 'If you started it another way, for example in a container, stop it and start it again there. This page goes on by itself.'));
 
 // ------------------------------------------------------------------ requests that wait for the owner
 const asked = new Map(); // session -> { seq, questions }
@@ -464,11 +496,12 @@ const team = {
       refresh();
     };
     if (!members.length) {
-      return [head('Team'), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'An agent has a name, a job and its own session. It keeps what it learns, and others can write to it.'), el('div', { class: 'row' }, button('New agent', newAgent, 'main')))];
+      return [head('Team'), noModel(), el('div', { class: 'empty' }, el('h2', null, 'No agents yet'), el('p', null, 'An agent has a name, a job and its own session. It keeps what it learns, and others can write to it.'), usualModel !== null && el('div', { class: 'row' }, button('New agent', newAgent, 'main')))];
     }
     const count = (a) => active.filter((m) => m.activity === a).length;
     return [
-      head('Team', active.length > 0 && button('Pause all', pauseAll), button('New agent', newAgent, 'main')),
+      head('Team', active.length > 0 && button('Pause all', pauseAll), usualModel !== null && button('New agent', newAgent, 'main')),
+      noModel(),
       el('p', { class: 'quiet' }, `${count('working')} working, ${count('waiting')} waiting, ${count('idle')} idle, ${members.length - active.length} paused or stopped`),
       el('br'),
       el('ul', { class: 'list' }, rows),
@@ -490,26 +523,32 @@ const sessions = {
   load: places,
   draw: ({ sessions: all, workspaces }) => {
     const start = async () => {
-      const list = el('datalist', { id: 'folders' }, workspaces.map((w) => el('option', { value: w })));
+      let made = null;
       const f = await ask({
         title: 'Start a session', action: 'Start session',
         fields: [
-          el('label', null, 'Folder on the computer that runs Stewpot', el('input', { name: 'workspace', required: true, value: workspaces[0] || '', list: 'folders' })), list,
+          folderField(workspaces),
           el('label', null, 'What should it do?', el('textarea', { name: 'text', rows: 4, required: true })),
+          el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'own' }), el('span', null, 'Work in its own copy of the folder', el('span', { class: 'small quiet' }, 'The folder stays as it is until you bring the changes back.'))),
           el('p', { class: 'small quiet' }, 'It asks you before it changes anything your settings do not already allow.'),
         ],
+        work: async (v) => {
+          // Not ticked leaves it to the user's settings, which can ask for a copy every time.
+          made = await call('session/create', { workspace: v.workspace, mode: 'manual', own_copy: v.own ? true : undefined, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
+        },
       });
       if (!f) return;
-      const s = await call('session/create', { workspace: f.workspace, mode: 'manual', config_sources: [{ kind: 'user' }, { kind: 'project' }] });
-      await call('turn/send', { session_id: s.session_id, text: f.text });
-      location.hash = `#/session/${s.session_id}`;
+      location.hash = `#/session/${made.session_id}`;
+      await call('turn/send', { session_id: made.session_id, text: f.text });
     };
+    const about = (s) => [`${short(s.workspace)}, started ${ago(s.created_at)}`, s.parent?.kind === 'replay' && 'a second run of another session', s.copy && 'in its own copy'].filter(Boolean).join(', ');
     const main = all.filter((s) => !(s.parent && s.parent.kind === 'subagent'));
     return [
-      head('Sessions', button('Start a session', start, 'main')),
+      head('Sessions', usualModel !== null && button('Start a session', start, 'main')),
+      noModel(),
       main.length
         ? el('ul', { class: 'list' }, main.slice(0, 200).map((s) => el('li', null, el('a', { class: 'open entry', href: `#/session/${s.session_id}`, 'data-key': s.session_id },
-          el('div', { class: 'wrap' }, el('h3', null, s.agent || s.name || folder(s.workspace)), el('p', { class: 'small quiet' }, `${short(s.workspace)}, started ${ago(s.created_at)}`)),
+          el('div', { class: 'wrap' }, el('h3', null, s.agent || s.name || folder(s.workspace)), el('p', { class: 'small quiet' }, about(s))),
           el('span', { class: s.state === 'waiting' || s.state === 'running' ? 'small hot' : 'small quiet' }, STATE[s.state])))))
         : el('div', { class: 'empty' }, el('h2', null, 'No sessions yet'), el('p', null, 'Start one here, or run stewpot on the computer. Both show up in this list.')),
     ];
@@ -550,6 +589,8 @@ function sessionScreen(id) {
   const log = el('div', { class: 'log', 'aria-live': 'polite' });
   const open = el('div', { class: 'log' });
   const status = el('p', { class: 'quiet wrap' });
+  const facts = el('p', { class: 'small wrap', hidden: true });
+  const need = el('p', { class: 'problem', hidden: true }, 'No model is set up, so nothing answers here. ', el('a', { href: '#/sessions' }, 'How to set one up'));
   const box = el('textarea', { rows: 1, 'aria-label': 'Message', placeholder: 'Write a message' });
   const stop = button('Stop', () => call('turn/interrupt', { session_id: id }));
   const title = el('h1', { class: 'wrap' }, 'Session');
@@ -566,9 +607,26 @@ function sessionScreen(id) {
     const state = info.state === 'closed' ? 'Closed' : pending.size && busy ? 'Waiting for you' : busy ? 'Working' : 'Ready';
     status.replaceChildren(clean(`${state} in ${short(info.workspace)}, ${info.mode} mode, ${info.model}`));
     stop.hidden = !busy;
+    need.hidden = usualModel !== null;
+    drawFacts();
     const tickets = busy ? [...pending.values()].map((e) => (e.type === 'approval.requested' ? approvalTicket : questionTicket)({ ...e, requested_at: e.ts, agent: info.agent }, () => {})) : [];
     // Putting the same form back would take the keyboard away from it.
     if (tickets.length !== open.children.length || tickets.some((t, i) => t !== open.children[i])) open.replaceChildren(...tickets);
+  }
+
+  /** What is special about this session. Only drawn again when it changed, to leave the keyboard where it is. */
+  let factsOf = '';
+  function drawFacts() {
+    const now = JSON.stringify([info.copy, info.parent, info.untrusted]);
+    if (now === factsOf) return;
+    factsOf = now;
+    const said = [
+      info.parent?.kind === 'replay' && ['A second run of ', el('a', { href: `#/session/${info.parent.session_id}` }, 'this session'), '.'],
+      info.copy && ['Works in ', el('a', { href: `#/copy/${info.copy.copy_id}` }, 'its own copy'), ' of the project.'],
+      info.untrusted?.length > 0 && [button('Has read text from outside', () => outsideDialog(info.untrusted), 'plain')],
+    ].filter(Boolean);
+    facts.replaceChildren(...said.flatMap((x, i) => (i ? [' ', ...x] : x)));
+    facts.hidden = !said.length;
   }
 
   const SHOW = {
@@ -638,7 +696,17 @@ function sessionScreen(id) {
     'subagent.started': (e) => note(`Started helper ${e.name}: ${firstLine(e.task)}`),
     'subagent.finished': (e) => note(`Helper ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, !e.ok),
     'mode.changed': (e) => { info.mode = e.to; note(`Mode changed from ${e.from} to ${e.to}`); },
-    'context.untrusted': (e) => note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`),
+    'context.untrusted': (e) => {
+      if (!(info.untrusted || []).some((x) => x.kind === e.source.kind && x.name === e.source.name)) info.untrusted = [...(info.untrusted || []), e.source];
+      note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);
+    },
+    'checkpoint.created': (e) => { if (e.not_kept?.length) note(`Changed, but going back does not cover it: ${leftOutText(e.not_kept)}`); },
+    'checkpoint.restored': (e) => note(`Went back. ${e.files.length ? `${plural(e.files.length, 'file')} put back to how they were` : 'No file was changed'}${e.conflicts?.length ? `, ${plural(e.conflicts.length, 'file')} left alone` : ''}.${e.undo ? ' You can undo that under Options, Go back.' : ''}`),
+    'workspace.conflict': (e) => note(`${e.path}: ${e.detail}`, true),
+    'copy.created': (e) => note(`Works in its own copy of ${short(e.source)}.${e.left_out?.length ? ` Not in it: ${leftOutText(e.left_out)}` : ''}`),
+    'copy.applied': (e) => note(`${plural(e.files.length, 'file')} brought back into the project${e.conflicts?.length ? `, ${plural(e.conflicts.length, 'file')} left alone` : ''}`),
+    'copy.discarded': (e) => note(e.unmerged ? 'The copy was discarded, with work that was not brought back' : 'The copy was discarded'),
+    'replay.finished': (e) => say(replayReport(e.report, info)),
     'context.compacted': () => note('Earlier messages were summarised to make room'),
     'budget.exceeded': (e) => note(`Budget reached: ${e.budget}`, true),
     'timer.fired': (e) => note(`Timer: ${e.note}`),
@@ -673,6 +741,7 @@ function sessionScreen(id) {
     // A turn that was cut off has no end in the log.
     busy = info.state === 'running' || info.state === 'waiting';
     if (!log.childElementCount) note('Nothing has happened here yet.');
+    if (notPutBack.has(id)) note(`Not put back to how it was before the first run: ${leftOutText(notPutBack.get(id))}`);
     drawStatus();
     toEnd();
     if (busy) await listen(id);
@@ -721,11 +790,360 @@ function sessionScreen(id) {
   stop.hidden = true;
   view = { id, add };
   $('screen').replaceChildren(el('div', { class: 'session' },
-    el('div', { class: 'head' }, el('div', null, title, status), stop),
-    el('div', { class: 'stack' }, log, open),
+    el('div', { class: 'head' }, el('div', null, title, status, facts), el('div', { class: 'row' }, stop, button('Options', () => sessionOptions(info), '', 'options'))),
+    el('div', { class: 'stack' }, log, open, need),
     el('div', { class: 'write' }, form)));
   return poll;
 }
+
+// ------------------------------------------------------------------ what to do with a session
+/** Names and reasons of what is not covered, on one line. */
+const leftOutText = (l) => l.slice(0, 5).map((x) => `${short(x.path)} (${x.why})`).join(', ') + (l.length > 5 ? ` and ${l.length - 5} more` : '');
+/** Paths in a box that scrolls, so that a long list pushes no button off the screen. */
+const pathList = (items, label) => el('ul', { class: 'paths', tabIndex: 0, 'aria-label': label }, items.slice(0, 1000).map((i) => el('li', null, i)), items.length > 1000 && el('li', null, `and ${items.length - 1000} more`));
+const notCovered = (l) => l?.length > 0 && el('details', { class: 'small', 'data-key': 'left-out' }, el('summary', null, `Not covered: ${plural(l.length, 'file or folder', 'files and folders')}`), pathList(l.map((x) => `${x.path} (${x.why})`), 'Not covered'));
+
+/** A dialog that only tells something. */
+function tell(title, ...body) {
+  const d = $('ask');
+  d.replaceChildren(el('div', { class: 'stack' }, el('h2', null, title), body, el('div', { class: 'row' }, el('button', { type: 'button', class: 'main', on: { click: () => d.close() } }, 'Close'))));
+  d.onclose = () => d.replaceChildren();
+  d.showModal();
+}
+
+const outsideDialog = (sources) => tell('Text from outside',
+  el('p', null, 'This session has read words that did not come from you. They could try to steer it, so risky actions are checked more strictly from then on, as your settings say.'),
+  el('ul', { class: 'paths', tabIndex: 0, 'aria-label': 'Where it came from' }, sources.map((s) => el('li', null, outsideText(s)))),
+  el('p', { class: 'small quiet' }, 'The session keeps this mark. Files it changed since are marked too: ', el('a', { href: '#/untrusted', on: { click: () => $('ask').close() } }, 'see those files'), '.'));
+
+function sessionOptions(info) {
+  if (!info) return;
+  const d = $('ask');
+  // Once this dialog is gone: what comes next can open another one.
+  const then = (work) => () => { d.onclose = () => { d.replaceChildren(); Promise.resolve(work()).catch((e) => toast(e.message)); }; d.close(); };
+  const one = (label, about, work) => el('li', null, el('button', { type: 'button', class: 'plain', on: { click: then(work) } }, label), el('p', { class: 'small quiet' }, about));
+  d.replaceChildren(el('div', { class: 'stack' }, el('h2', null, 'Options'),
+    el('ul', { class: 'choices' },
+      one('Go back', 'Put files and conversation back to before something the agent did.', () => { location.hash = `#/rewind/${info.session_id}`; }),
+      one('Run it again', 'Give the same requests to another model or with other instructions, and compare the two runs.', () => runAgain(info)),
+      info.copy && one('See its copy', 'What it changed there, and bring it back into the project.', () => { location.hash = `#/copy/${info.copy.copy_id}`; })),
+    el('div', { class: 'row' }, el('button', { type: 'button', on: { click: () => d.close() } }, 'Close'))));
+  d.onclose = () => d.replaceChildren();
+  d.showModal();
+}
+
+// ------------------------------------------------------------------ going back
+const DONE_BACK = [['replace', 'Gets its earlier content back'], ['create', 'Was deleted, and comes back'], ['remove', 'Was not there then, and is removed']];
+
+const rewind = (id) => {
+  const goBack = (info, checkpoint, undo) => async () => {
+    const p = { session_id: id, checkpoint_id: checkpoint };
+    const would = await call('session/rewind', { ...p, preview: true });
+    const root = info.workspace.replace(/[\\/]$/, '');
+    const inside = (path) => (path.startsWith(root) ? path.slice(root.length + 1) || path : path);
+    const clear = would.changes.filter((c) => !c.conflict), held = would.changes.filter((c) => c.conflict);
+    const boxes = held.map((c, i) => el('input', { type: 'checkbox', name: `over${i}` }));
+    const key = onceKey();
+    let r;
+    const f = await ask({
+      title: undo ? 'Undo going back?' : 'Go back to before this?', action: undo ? 'Undo it' : 'Go back', danger: would.changes.length > 0,
+      body: [
+        el('p', null, 'The conversation goes on in a new session from that moment. This one stays.'),
+        would.changes.length === 0 && el('p', null, 'No file changes.'),
+        DONE_BACK.map(([action, what]) => {
+          const those = clear.filter((c) => c.action === action);
+          return those.length > 0 && el('div', null, el('h3', null, `${what}: ${plural(those.length, 'file')}`), pathList(those.map((c) => inside(c.path)), what));
+        }),
+        would.changes.length > 0 && el('p', { class: 'small' }, 'What these files hold now goes. It is kept only for undoing this.'),
+        notCovered(would.left_out),
+      ],
+      fields: held.length > 0 && el('fieldset', null,
+        el('legend', null, `Left as it is, because someone else changed it: ${plural(held.length, 'file')}`),
+        el('p', { class: 'small quiet' }, 'Tick a file to put it back all the same. The other change to it is then gone from the folder.'),
+        el('div', { class: 'pick' }, held.map((c, i) => el('label', { class: 'check' }, boxes[i], el('span', { class: 'wrap' }, inside(c.path), el('span', { class: 'small quiet' }, c.conflict)))))),
+      work: async () => { r = await call('session/rewind', { ...p, overwrite: held.filter((c, i) => boxes[i].checked).map((c) => c.path), idempotency_key: key }); },
+    });
+    if (!f) return;
+    toast(r.files.length ? `Went back. ${plural(r.files.length, 'file')} changed.` : 'Went back. No file changed.');
+    location.hash = `#/session/${r.session.session_id}`;
+  };
+  return {
+    title: 'Go back',
+    load: seldom(async () => {
+      const [info, { events }] = await Promise.all([call('session/get', { session_id: id }), call('events/read', { session_id: id })]);
+      const calls = new Map(), points = [];
+      for (const e of events) {
+        if (e.type === 'tool.requested') calls.set(e.call_id, e);
+        if (e.type === 'checkpoint.created' && e.checkpoint_id) {
+          const c = calls.get(e.call_id), input = c?.input && typeof c.input === 'object' ? c.input : {};
+          points.push({ id: e.checkpoint_id, ts: e.ts, files: e.files, more: e.more || 0, tool: c?.tool, about: firstLine(input.command || input.path || '') });
+        }
+        if (e.type === 'checkpoint.restored' && e.undo) points.push({ id: e.undo, ts: e.ts, files: e.files, more: 0, undo: true });
+      }
+      return { info, points: points.reverse() };
+    }),
+    draw: ({ info, points }) => {
+      const root = info.workspace;
+      const names = (p) => {
+        const some = p.files.slice(0, 3).map((f) => (f.startsWith(root) ? f.slice(root.length).replace(/^[\\/]/, '') : f));
+        const rest = p.files.length + p.more - some.length;
+        return some.join(', ') + (rest > 0 ? ` and ${rest} more` : '');
+      };
+      const row = (p) => el('li', { class: 'entry point' },
+        el('div', { class: 'wrap' }, el('h3', null, p.undo ? 'You went back' : p.tool ? `${toolName(p.tool)} ${p.about}` : 'A change'),
+          el('p', { class: 'small' }, p.undo ? `Changed ${names(p)}` : names(p)), el('p', { class: 'small quiet' }, ago(p.ts))),
+        button(p.undo ? 'Undo' : 'Go back to before this', goBack(info, p.id, p.undo), '', p.id));
+      return [
+        head('Go back', el('a', { class: 'button', href: `#/session/${id}` }, 'Back to the session')),
+        el('p', { class: 'wrap' }, `What ${info.agent || 'the agent'} changed in ${short(root)}, newest first. Going back undoes that change and all later ones of this session.`),
+        el('br'),
+        points.length ? [el('ul', { class: 'list' }, points.slice(0, 500).map(row)), points.length > 500 && el('p', { class: 'small quiet' }, `${points.length - 500} earlier ones are not shown. Use stewpot rewind for them.`)]
+          : el('div', { class: 'empty' }, el('h2', null, 'Nothing to go back to'), el('p', null, 'This session has changed no files that Stewpot could keep.')),
+      ];
+    },
+  };
+};
+
+// ------------------------------------------------------------------ running a session again
+const notPutBack = new Map(); // session of a second run -> files that could not be put back
+const dollars = (c) => (c === undefined || c === null ? 'cost not known' : `$${c > 0 && c < 0.1 ? c.toFixed(4) : c.toFixed(2)}`);
+
+async function runAgain(info) {
+  let params, plan;
+  const first = await ask({
+    title: 'Run it again', action: 'See what it may cost',
+    body: el('p', null, 'The same requests go to a model once more, with what you change here. This session and your project stay as they are.'),
+    fields: [
+      el('label', null, 'Model ', el('span', { class: 'small quiet' }, `empty for the same one, ${info.model}`), el('input', { name: 'model', placeholder: 'provider/model', autocomplete: 'off' })),
+      pickField('What it may do', 'mode', '', [['', 'The same as then'], ...MODES]),
+      el('label', null, 'Add to its instructions', el('textarea', { name: 'instructions', rows: 2 })),
+      el('details', null, el('summary', null, 'First request, files and limits'), el('div', { class: 'stack' }, el('span'),
+        el('label', null, 'Another first request', el('textarea', { name: 'request', rows: 2 })),
+        el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'record' }), el('span', null, 'Run nothing', el('span', { class: 'small quiet' }, 'Every call gets its answer from the first run. Else files and commands run again, in a copy and without network.'))),
+        el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'current' }), el('span', null, 'Use the instructions, skills and memory of now')),
+        el('label', null, 'Stop at this many US dollars', el('input', { type: 'number', name: 'cost', min: '0.01', step: '0.01', placeholder: '1' })),
+        el('label', null, 'Stop at this many tokens', el('input', { type: 'number', name: 'tokens', min: '1', step: '1', placeholder: 'a million, or three times the first run' })))),
+    ],
+    work: async (f) => {
+      params = {
+        session_id: info.session_id, model: f.model.trim() || undefined, mode: f.mode || undefined, instructions: f.instructions.trim() || undefined, request: f.request.trim() || undefined,
+        current_prompt: !!f.current, tools: f.record ? 'record' : 'copy', budgets: { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) },
+      };
+      plan = await call('session/replay', { ...params, preview: true });
+    },
+  });
+  if (!first) return;
+  const { recorded: r, budgets: b } = plan, key = onceKey();
+  let made;
+  const f = await ask({
+    title: 'Start this run?', action: 'Start the run',
+    body: [
+      el('dl', { class: 'facts' },
+        el('div', null, el('dt', null, 'The first run took'), el('dd', { class: 'wrap' }, `${plural(r.turns, 'turn')}, ${tokens(allTokens(r.usage))}, ${dollars(r.usage.cost_usd)}, with ${r.model}`)),
+        el('div', null, el('dt', null, 'This run stops at'), el('dd', { class: 'wrap' }, el('strong', null, `${dollars(b.max_cost_usd)} or ${tokens(b.max_tokens)}`), `, with ${params.model || info.model}`))),
+      el('p', null, 'A call to the model that has begun is not cut off, so the run can go over by one call. The limit in dollars only holds if Stewpot knows the price of the model.'),
+      el('p', { class: 'small quiet' }, 'Nobody is asked during the run. A call that would need you is refused and counted.'),
+    ],
+    work: async () => { made = await call('session/replay', { ...params, idempotency_key: key }); },
+  });
+  if (!f) return;
+  if (made.left_out.length) notPutBack.set(made.session.session_id, made.left_out);
+  location.hash = `#/session/${made.session.session_id}`;
+}
+
+const ENDED = { budget: 'a limit was reached', interrupted: 'it was stopped', error: 'of an error', rejected: 'a call was refused', paused: 'too many calls were refused', stuck: 'it went in circles' };
+
+/** Both runs next to each other. Answers and calls are the words of models. */
+function replayReport(r, info) {
+  const time = (ms) => (ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
+  const rows = [
+    ['Model', (f) => f.model], ['Turns', (f) => f.turns], ['Steps', (f) => f.steps], ['Calls', (f) => f.calls], ['Refused', (f) => f.refused], ['Failed', (f) => f.failed],
+    ['Tokens', (f) => tokens(allTokens(f.usage)).replace(' tokens', '')], ['Cost', (f) => dollars(f.usage.cost_usd).replace('cost ', '')], ['Time', (f) => time(f.duration_ms)],
+  ];
+  const both = (title, a, b, none) => el('div', { class: 'both' },
+    [['First run', a], ['This run', b]].map(([name, text]) => el('div', null, el('h4', null, `${title}, ${name.toLowerCase()}`), text ? el('pre', { tabIndex: 0 }, text) : el('p', { class: 'quiet' }, none))));
+  const callText = (c) => c && toolName(c).replace('|', ' ');
+  const same = r.recorded.answer === r.replayed.answer, d = r.first_difference;
+  return el('section', { class: 'report' },
+    el('h2', null, 'The two runs'),
+    r.reason !== 'finished' && el('p', { class: 'problem' }, `This run ended early, because ${ENDED[r.reason] || r.reason}.${r.turns_left ? ` ${plural(r.turns_left, 'request')} of the first run ${r.turns_left === 1 ? 'was' : 'were'} not sent.` : ''}`),
+    el('table', null,
+      el('thead', null, el('tr', null, el('td'), el('th', { scope: 'col' }, el('a', { href: `#/session/${r.of}` }, 'First run')), el('th', { scope: 'col' }, 'This run'))),
+      el('tbody', null, rows.map(([name, of]) => el('tr', null, el('th', { scope: 'row' }, name), el('td', null, of(r.recorded)), el('td', null, of(r.replayed)))))),
+    el('p', null, `${plural(r.same_calls, 'call is', 'calls are')} the same in both. In this run ${r.ran} ran and ${r.from_record} ${r.from_record === 1 ? 'was' : 'were'} answered from the first run.`),
+    r.not_in_record.length > 0 && el('p', { class: 'wrap' }, `${plural(r.not_in_record.length, 'call was', 'calls were')} not made, because the first run has no answer to them: ${[...new Set(r.not_in_record)].map(toolName).join(', ')}.`),
+    r.needed_person > 0 && el('p', null, `${plural(r.needed_person, 'call')} needed a person and ${r.needed_person === 1 ? 'was' : 'were'} refused.`),
+    d && both(`Call ${d.call}, where they part`, callText(d.recorded), callText(d.replayed), 'No more calls.'),
+    same ? el('p', null, 'The last answer is the same.') : both('Last answer', r.recorded.answer, r.replayed.answer, 'No answer.'),
+    info.copy && el('p', null, el('a', { href: `#/copy/${info.copy.copy_id}` }, 'See how its files differ from the project')));
+}
+
+// ------------------------------------------------------------------ own copies
+const COPY_DOES = { create: 'new', replace: 'changed', remove: 'removed' };
+const holds = (c) => (c.problem ? 'Cannot be compared' : [c.changed > 0 && `${plural(c.changed, 'file')} to bring back`, c.commits && 'has commits'].filter(Boolean).join(', ') || (c.unmerged ? 'Parts cannot be looked into' : 'Nothing to bring back'));
+
+const copies = {
+  title: 'Copies',
+  load: seldom(() => call('copy/list')),
+  draw: ({ copies: all }) => [
+    head('Copies'),
+    all.length
+      ? [el('p', null, 'Separate copies of a project in which sessions work. Nothing in them reaches the project until you bring it back.'), el('br'),
+        el('ul', { class: 'list' }, [...all].reverse().map((c) => el('li', null, el('a', { class: 'open entry', href: `#/copy/${c.copy_id}`, 'data-key': c.copy_id },
+          el('div', { class: 'wrap' }, el('h3', null, folder(c.source)), el('p', { class: 'small quiet' }, `A copy of ${short(c.source)}, made ${ago(c.created_at)}`)),
+          el('span', { class: c.problem ? 'small bad' : c.unmerged ? 'small' : 'small quiet' }, holds(c))))))]
+      : el('div', { class: 'empty' }, el('h2', null, 'No copies'), el('p', null, 'When you start a session, you can let it work in its own copy of the folder. The copy then shows up here, and you decide what comes back.')),
+  ],
+};
+
+/** A unified diff, a node for each line. Which side a line is on stays readable without colours. */
+const diffNodes = (text) => text.split('\n').map((l) => (/^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l) ? el('span', { class: l[0] === '+' ? 'added' : 'gone' }, `${l}\n`) : `${l}\n`));
+
+const copy = (id) => {
+  const chosen = new Map(); // file -> whether to bring it back, once somebody said
+  let result = null, most = 200;
+  const picked = (c) => (chosen.has(c.path) ? chosen.get(c.path) : !c.conflict);
+  const read = async () => {
+    try { return await call('copy/diff', { copy_id: id }); } catch (e) {
+      // It may still be there, but cannot be compared, for example because the project is gone.
+      const { copies: all } = await call('copy/list');
+      const c = all.find((x) => x.copy_id === id);
+      if (!c) throw e;
+      return { copy: c, changes: [], left_out: [], failed: e.message };
+    }
+  };
+  /** What is there now. Something else than what is on the screen has to be looked at first. */
+  const still = async (seen) => {
+    const now = await read();
+    if (JSON.stringify([now.changes, now.copy.commits]) === JSON.stringify([seen.changes, seen.copy.commits])) return now;
+    await refresh(true);
+    throw new Error('Something changed since this was shown. Look at it again first.');
+  };
+  const bringBack = (seen) => async () => {
+    await still(seen);
+    const take = seen.changes.filter(picked);
+    const all = seen.changes.every((c) => picked(c) || c.conflict);
+    const p = {
+      copy_id: id, overwrite: take.filter((c) => c.conflict).map((c) => c.path),
+      // Naming thousands of files takes long. Without names it is all of them, and conflicts stay as they are.
+      files: all && take.length > 1000 ? [] : take.map((c) => c.path),
+    };
+    const would = (await call('copy/apply', { ...p, preview: true })).changes;
+    const over = new Set(p.overwrite), go = would.filter((c) => !c.conflict);
+    const group = (title, l) => l.length > 0 && el('div', null, el('h3', null, `${title}: ${plural(l.length, 'file')}`), pathList(l.map((c) => c.path), title));
+    const stay = would.filter((c) => c.conflict && over.has(c.path));
+    if (!go.length) { tell('None of these can come back', pathList(stay.map((c) => `${c.path} (${c.conflict})`), 'Files that stay as they are')); return; }
+    const lost = go.filter((c) => over.has(c.path)), key = onceKey();
+    const f = await ask({
+      title: `Bring back ${plural(go.length, 'file')}?`, action: 'Bring back', danger: lost.length > 0,
+      body: [
+        el('p', { class: 'wrap' }, `Into ${short(seen.copy.source)}. What is there now is kept as long as this copy is.`),
+        group('Created', go.filter((c) => c.action === 'create')),
+        group('Replaced', go.filter((c) => c.action === 'replace' && !over.has(c.path))),
+        group('Removed', go.filter((c) => c.action === 'remove' && !over.has(c.path))),
+        stay.length > 0 && el('div', null, el('h3', null, 'Stays as it is'), pathList(stay.map((c) => `${c.path} (${c.conflict})`), 'Stays as it is')),
+        lost.length > 0 && el('div', null, el('h3', { class: 'bad' }, `Loses the changes made in the project: ${plural(lost.length, 'file')}`), pathList(lost.map((c) => c.path), 'Loses the changes made in the project')),
+      ],
+      fields: lost.length > 0 && el('label', { class: 'check' }, el('input', { type: 'checkbox', required: true }), el('span', null, 'Replace these changes with the version of the copy')),
+      work: async () => { result = await call('copy/apply', { ...p, idempotency_key: key }); },
+    });
+    if (!f) return;
+    chosen.clear();
+    toast(`Brought back ${plural(result.files.length, 'file')}`);
+    refresh(true);
+  };
+  const discard = (seen) => async () => {
+    const now = seen.failed ? seen : await still(seen);
+    const c = now.copy;
+    const blind = now.failed || c.problem, lost = c.unmerged || blind, key = onceKey();
+    const f = await ask({
+      title: 'Discard this copy?', action: 'Discard copy', danger: true,
+      body: lost ? [
+        blind ? el('p', { class: 'wrap' }, `Everything that was done in it is gone for good. What that is cannot be told: ${blind}`) : el('p', null, 'This is gone for good, and nothing brings it back:'),
+        now.changes.length > 0 && el('div', null, el('h3', null, `Changes in ${plural(now.changes.length, 'file')} that are not in the project`), pathList(now.changes.map((x) => `${x.path} (${COPY_DOES[x.action]})`), 'Files with changes')),
+        c.commits && el('p', null, 'Commits that were made in the copy.'),
+        now.left_out.length > 0 && el('div', null, el('h3', null, 'What the comparison does not cover'), pathList(now.left_out.map((x) => `${x.path} (${x.why})`), 'Not covered')),
+      ] : el('p', null, 'It holds nothing that is not in the project.'),
+      fields: lost && el('label', { class: 'check' }, el('input', { type: 'checkbox', required: true }), el('span', null, 'Throw this work away')),
+      work: () => call('copy/discard', { copy_id: id, unmerged: !!lost, idempotency_key: key }),
+    });
+    if (!f) return;
+    toast('Copy discarded');
+    location.hash = '#/copies';
+  };
+  return {
+    title: 'Copy',
+    load: seldom(read),
+    draw: (d) => {
+      const c = d.copy, n = () => d.changes.filter(picked).length;
+      const bring = button('', bringBack(d), 'main', 'bring');
+      const count = () => { bring.textContent = n() ? `Bring back ${plural(n(), 'file')}` : 'Bring back'; bring.disabled = !n(); };
+      count();
+      const row = (x) => {
+        const box = el('input', { type: 'checkbox', checked: picked(x), 'aria-label': `Bring back ${x.path}`, 'data-key': `b${x.path}`, on: { change: () => { chosen.set(x.path, box.checked); count(); } } });
+        const pre = el('pre', { class: 'diff', tabIndex: 0 });
+        // Drawn when somebody looks: there can be thousands.
+        const show = (e) => { if (e.currentTarget.open && !pre.childNodes.length) pre.append(...diffNodes(clean(x.diff || ''))); };
+        return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${x.path}`, on: { toggle: show } },
+          el('summary', null, el('span', { class: 'wrap' }, x.path), ' ', el('span', { class: 'small quiet' }, COPY_DOES[x.action]), x.conflict && el('span', { class: 'small bad wrap' }, ` Conflict: ${x.conflict}`)), pre));
+      };
+      const held = d.changes.filter((x) => x.conflict).length;
+      return [
+        head(`Copy of ${folder(c.source)}`, d.changes.length > 0 && bring, button('Discard', discard(d), 'danger')),
+        el('p', { class: 'wrap' }, `Made ${ago(c.created_at)} from ${short(c.source)} for `, el('a', { href: `#/session/${c.session_id}` }, 'this session'), '. ', el('span', { class: 'quiet' }, `It is in ${short(c.path)}.`)),
+        el('br'),
+        result?.replaced && [el('p', { class: 'wrap' }, `What was in the project before is kept in ${result.replaced}, as long as this copy is there.`), el('br')],
+        (d.failed || c.problem) && [el('p', { class: 'problem wrap' }, `This copy cannot be compared with the project: ${d.failed || c.problem}`), el('br')],
+        c.commits && [el('p', null, 'Commits were made in it. They are not brought back, only files are.'), el('br')],
+        held > 0 && [el('p', null, `${plural(held, 'file was', 'files were')} changed in the project too, or cannot be written there. ${held === 1 ? 'It stays as it is' : 'They stay as they are'} unless you tick ${held === 1 ? 'it' : 'them'}. The two versions are not merged.`), el('br')],
+        d.changes.length ? [el('ul', { class: 'list' }, d.changes.slice(0, most).map(row)),
+          d.changes.length > most && [el('br'), button(`Show all ${d.changes.length} files`, () => { most = Infinity; shown = ''; return refresh(); }, '', 'all')]]
+          : !d.failed && !c.problem && el('p', { class: 'quiet' }, 'No file differs from the project.'),
+        el('br'),
+        notCovered(d.left_out),
+      ];
+    },
+  };
+};
+
+// ------------------------------------------------------------------ files with text from outside
+const untrusted = {
+  title: 'Outside text',
+  load: async () => { const [{ files }, { workspaces }] = await Promise.all([call('untrusted/list'), places()]); return { files, workspaces }; },
+  draw: ({ files, workspaces }) => {
+    const roots = [...workspaces].sort((a, b) => b.length - a.length);
+    const rootOf = (f) => roots.find((w) => f === w || f.startsWith(w.replace(/[\\/]$/, '') + '/')) || '';
+    const groups = new Map();
+    for (const f of files) { const r = rootOf(f); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); }
+    const forget = (list, root) => async () => {
+      const key = onceKey();
+      let gone;
+      const f = await ask({
+        title: 'Forget these marks?', action: 'Forget', danger: true,
+        body: [pathList(files.filter((x) => list.some((l) => x === l || x.startsWith(`${l}/`))), 'Files'),
+          el('p', null, 'Do this when you have looked at what is in there. Sessions that read it later are then not checked more strictly because of it.'),
+          el('p', { class: 'small quiet' }, 'The files do not change. Sessions that have read them already keep their own mark.')],
+        // Full paths, so the folder only has to be one there is.
+        work: async () => { ({ files: gone } = await call('untrusted/forget', { workspace: root || folderOf(list[0]), files: list, idempotency_key: key })); },
+      });
+      if (!f) return;
+      toast(gone.length ? `Forgot ${plural(gone.length, 'mark')}` : 'These were not marked any more');
+      refresh(true);
+    };
+    const part = (root, list) => el('section', { class: 'group' },
+      el('div', { class: 'head' }, el('h2', { class: 'wrap', title: root }, root ? short(root) : 'Elsewhere'), list.length > 1 && button(`Forget all ${list.length}`, forget(list, root), '', `all${root}`)),
+      el('ul', { class: 'list' }, list.slice(0, 500).map((f) => el('li', { class: 'entry' }, el('span', { class: 'wrap' }, root && f !== root ? f.slice(root.replace(/[\\/]$/, '').length + 1) : f), button('Forget', forget([f], root), 'plain', f)))),
+      list.length > 500 && el('p', { class: 'small quiet' }, `and ${list.length - 500} more`));
+    return [
+      head('Outside text'),
+      el('p', null, 'These files were changed by a session that had read text from outside, such as a web page. What they hold may come from there, so a session that reads one is checked more strictly too.'),
+      el('br'),
+      files.length ? [...groups].map(([root, list]) => part(root, list))
+        : el('div', { class: 'empty' }, el('h2', null, 'No files are marked'), el('p', null, 'When a session changes files after it read text from outside, they show up here.')),
+    ];
+  },
+};
+const folderOf = (path) => path.replace(/[\\/][^\\/]*$/, '') || '/';
 
 // ------------------------------------------------------------------ tasks
 const tasks = {
@@ -1178,22 +1596,25 @@ async function news() {
   }
 }
 
-const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, ['schedules', 'artifacts', 'memory', 'notices', 'devices'].map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
+const more = { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open', href: `#/${k}` }, el('h3', null, SCREENS[k].title)))))] };
 
 // ------------------------------------------------------------------ screens
-const SCREENS = { team, requests, sessions, tasks, schedules, artifacts, memory, notices, devices, more };
+const SCREENS = { team, requests, sessions, tasks, copies, schedules, artifacts, memory, untrusted, notices, devices, more };
+/** Screens that a phone shows under More. */
+const EXTRA = ['copies', 'schedules', 'artifacts', 'memory', 'untrusted', 'notices', 'devices'];
+/** Screens about one thing. */
+const ONE = { artifact, copy, rewind };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 
 function drawNav() {
   const [, now] = location.hash.split('/');
-  const current = { session: 'sessions', artifact: 'artifacts' }[now] || now || 'team';
+  const current = { session: 'sessions', rewind: 'sessions', copy: 'copies', artifact: 'artifacts' }[now] || now || 'team';
   const link = (k, cls) => el('a', { href: `#/${k}`, class: cls, 'aria-current': current === k ? 'page' : null }, SCREENS[k].title,
     k === 'requests' && waitingCount > 0 && el('span', { class: 'count', 'aria-label': `${waitingCount} waiting` }, waitingCount));
-  const extra = ['schedules', 'artifacts', 'memory', 'notices', 'devices'];
   const last = link('more', 'more');
-  if (extra.includes(current)) last.setAttribute('aria-current', 'page');
+  if (EXTRA.includes(current)) last.setAttribute('aria-current', 'page');
   $('nav').replaceChildren(el('div', { class: 'brand' }, el('img', { src: '/mark.svg', alt: '', width: 36, height: 36 }), 'Stewpot'),
-    ...['team', 'requests', 'sessions', 'tasks'].map((k) => link(k)), ...extra.map((k) => link(k, 'extra')), last);
+    ...['team', 'requests', 'sessions', 'tasks'].map((k) => link(k)), ...EXTRA.map((k) => link(k, 'extra')), last);
 }
 
 async function badge() {
@@ -1211,7 +1632,7 @@ async function refresh(force) {
   const mine = round, s = screen;
   try {
     if (typeof s === 'function') { await s(); return; }
-    const data = await s.load();
+    const data = await s.load(force);
     if (mine !== round) return;
     const state = JSON.stringify(data) + Math.floor(Date.now() / 60000);
     const active = document.activeElement;
@@ -1238,7 +1659,7 @@ function go() {
   view = null;
   if (name === 'session' && id) screen = sessionScreen(decodeURIComponent(id));
   else {
-    screen = name === 'artifact' && id ? artifact(decodeURIComponent(id)) : SCREENS[name] || team;
+    screen = Object.hasOwn(ONE, name || '') && id ? ONE[name](decodeURIComponent(id)) : SCREENS[name] || team;
     $('screen').replaceChildren(head(screen.title));
     window.scrollTo(0, 0);
     setTitle();
@@ -1247,7 +1668,8 @@ function go() {
   refresh();
 }
 
-window.addEventListener('hashchange', () => { go(); $('screen').focus({ preventScroll: true }); });
+// A question belongs to the screen it was asked on.
+window.addEventListener('hashchange', () => { $('ask').close(); go(); $('screen').focus({ preventScroll: true }); });
 document.addEventListener('visibilitychange', () => {
   if (socket?.readyState !== WebSocket.OPEN) return;
   sayWatching();

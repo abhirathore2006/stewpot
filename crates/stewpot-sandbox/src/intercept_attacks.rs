@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use stewpot_core::credentials::{CredentialAccess, CredentialGate, CredentialRule, CredentialUse, CredentialValue};
-use stewpot_core::sandbox::NetworkAccess;
+use stewpot_core::sandbox::{NetworkAccess, SandboxProfile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::{self, pki_types};
 
-use crate::proxy::{HostFilterProxy, ProxyHandle};
+use crate::proxy::ProxyHandle;
 
 const VALUE: &str = "made-up-value-0123456789";
 
@@ -148,9 +148,25 @@ fn rule(o: &Origin) -> CredentialRule {
 }
 
 fn command(rules: Vec<CredentialRule>, network: NetworkAccess) -> Command {
+    command_denied(rules, network, Default::default())
+}
+
+fn command_denied(rules: Vec<CredentialRule>, network: NetworkAccess, denied: stewpot_core::denied::Denied) -> Command {
     let gate = Arc::new(FakeGate { rules, refuse: AtomicBool::new(false), uses: Default::default() });
     let access = CredentialAccess::new(gate.clone());
-    let proxy = HostFilterProxy::start_for(&network, &access, None, false).unwrap();
+    let profile = SandboxProfile {
+        read_roots: vec![],
+        write_roots: vec![],
+        deny_paths: vec![],
+        denied,
+        exceptions: vec![],
+        network,
+        credentials: Some(access.clone()),
+        refused: None,
+        reached: None,
+        limits: Default::default(),
+    };
+    let proxy = crate::ProxyPool::new().for_command(&profile, false).unwrap().unwrap();
     Command { access: Some(access), gate, proxy }
 }
 
@@ -228,6 +244,26 @@ async fn the_query_is_not_in_the_record() {
     assert_eq!(status(&c.get(&o, "/a?token=x", "").await), "200");
     assert!(o.seen()[0].starts_with("GET /a?token=x "));
     assert_eq!(c.gate.uses.lock().unwrap()[0].path, "/a");
+}
+
+/// A deny rule wins over everything, so also over a credential that the user lets a command use.
+#[tokio::test]
+async fn a_denied_host_gets_no_credential() {
+    use stewpot_core::policy::HostPattern;
+    let o = origin_for("localhost").await;
+    for name in ["LocalHost.", "127.0.0.1", "::1"] {
+        for network in [NetworkAccess::None, NetworkAccess::Any, NetworkAccess::Hosts(vec!["localhost".into()])] {
+            let denied = |h: &str| stewpot_core::denied::Denied { paths: vec![], hosts: vec![HostPattern::Exact(h.into())] };
+            let c = command_denied(vec![rule(&o)], network, denied(name));
+            let mut s = TcpStream::connect(("127.0.0.1", c.proxy.port())).await.unwrap();
+            let head = format!("CONNECT localhost:{} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", o.port, c.proxy.proxy_authorization());
+            s.write_all(head.as_bytes()).await.unwrap();
+            let mut got = String::new();
+            s.read_to_string(&mut got).await.unwrap();
+            assert!(got.starts_with("HTTP/1.1 403") && got.contains("on the deny list"), "{name}: {got}");
+            assert!(o.seen().is_empty() && c.gate.uses.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test]

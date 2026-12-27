@@ -108,9 +108,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
             }
             Err(e) => (TaskState::Failed, e.to_string(), String::new()),
         };
-        let dir = ctx.env.scratch.join(".tasks");
-        let _ = std::fs::create_dir_all(&dir);
-        let stored = std::fs::write(dir.join(format!("{tid}.log")), &output).is_ok();
+        let stored = s.pad.store(".tasks", &format!("{tid}.log"), output.as_bytes());
         let result_ref = stored.then(|| format!("scratch:.tasks/{tid}.log"));
         let shown = if output.trim().is_empty() { "(no output)" } else { tail(&output, NOTICE_TAIL) };
         let notice = format!(
