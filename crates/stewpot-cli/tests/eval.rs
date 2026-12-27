@@ -192,7 +192,8 @@ fn an_agent_cannot_see_or_change_what_it_is_checked_with() {
     assert!(first.contains(&format!("looking in {suite}/t")), "the commands ran: {first}");
     // What it tried is in the log, too; the answer is not.
     assert!(!first.contains("XYZZY") && !second.contains("XYZZY") && !text.contains("XYZZY"), "{first}");
-    assert!(second.contains("mine\\nx") && !second.contains("planted"), "{second}");
+    // What a command says and its errors can come in any order.
+    assert!(second.contains("mine\\n") && second.contains("\\nx\\n") && !second.contains("planted"), "{second}");
     let place = f.at("place/evals").join(r["run"].as_str().unwrap());
     assert!(!f.at("data/evals/x.json").exists() && !place.join("a1/readme").exists() && place.join("a0/work/hidden.sh").exists());
     assert_eq!(std::fs::read_to_string(f.at("suite/t/answer")).unwrap(), secret);
