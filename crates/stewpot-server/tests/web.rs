@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 19] = [
+const SCRIPTS: [(&str, &str); 20] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -44,6 +44,7 @@ const SCRIPTS: [(&str, &str); 19] = [
     ("/session.js", include_str!("../web/session.js")),
     ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
+    ("/attempts.js", include_str!("../web/attempts.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
     ("/settings.js", include_str!("../web/settings.js")),

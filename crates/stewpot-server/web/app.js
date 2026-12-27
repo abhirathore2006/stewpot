@@ -1,11 +1,11 @@
 'use strict';
 // The frame: the list at the side, which page is shown, finding everything, and keys.
 
-const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, copies, untrusted, devices, more: morePage() };
+const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, attempts: attemptsAll, copies, untrusted, devices, more: morePage() };
 /** The pages at the bottom of the side, and those that are found under More. */
-const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['copies', 'untrusted', 'devices'];
+const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['attempts', 'copies', 'untrusted', 'devices'];
 /** Screens about one thing. */
-const ONE = { artifact, copy, rewind };
+const ONE = { artifact, copy, rewind, attempts: attemptsOf };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 const screenIsPage = () => !screen?.panel;
 const parts = () => location.hash.split('/').map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
@@ -20,7 +20,7 @@ function sessionRow(n, depth, now, inNeeds) {
   const look = s.state === 'waiting' ? icon('requests', 'hot') : s.state === 'running' ? pot('working') : depth ? icon('agents', 'quiet') : null;
   const row = el('a', { class: `session-row${s.state === 'closed' ? ' closed' : ''}`, href: sessionLink(id), 'aria-current': here ? 'page' : null, 'data-key': `s${inNeeds ? 'n' : ''}${id}`, title: `${title}\n${s.workspace}\n${s.model}` },
     el('span', { class: 'row-state' }, look), el('span', { class: 'row-title' }, title), el('span', { class: 'row-age' }, age(Logic.lastUsed(s))),
-    el('span', { class: 'row-about' }, [state, inNeeds ? folder(s.workspace) : null, by && by !== title ? by : null, by || depth || s.model === usualModel ? null : modelName(s.model)].filter(Boolean).flatMap((x, i) => (i ? [', ', x] : [x]))));
+    el('span', { class: 'row-about' }, [state, inNeeds ? folder(s.workspace) : null, by && by !== title ? by : null, s.attempt && `attempt ${s.attempt.nth}`, by || depth || s.model === usualModel ? null : modelName(s.model)].filter(Boolean).flatMap((x, i) => (i ? [', ', x] : [x]))));
   row.style.setProperty('--depth', depth);
   // Subagents show where they matter: at work, or in the session that is open.
   const near = (m) => ['running', 'waiting'].includes(m.session.state) || m.session.session_id === now || m.subagents.some(near), open = here || side.query || n.subagents.some(near);
@@ -80,7 +80,7 @@ const makeRoom = (panel) => document.body.classList.toggle('side-folded', keep.g
 // ------------------------------------------------------------------ pages of the frame
 /** The start of something new: the same box as in a session, with where and by whom below it. */
 function newScreen() {
-  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual', box = null;
+  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
   return {
     /** Not drawn anew while it sends or listens. */
     holds: () => !!box?.held(),
@@ -107,22 +107,37 @@ function newScreen() {
         foot: el('p', null, 'Other agents work in their own copy unless your settings say otherwise. What they do by themselves is held by the sandbox only.'),
       }) } });
       const copyBox = el('input', { type: 'checkbox', checked: own, 'data-key': 'own', on: { change: () => { own = copyBox.checked; } } });
+      const manyBox = el('input', { type: 'checkbox', checked: !!several, 'data-key': 'several', on: { change: () => { several = manyBox.checked ? attemptPicks(external, () => {}) : null; drawPicks(); } } });
+      const ownLabel = el('label', { class: 'check slim' }, copyBox, el('span', { title: 'The folder stays as it is until you bring the changes back.' }, 'Work in its own copy')), who = el('div', { class: 'several' });
       const setFolder = (w) => { folderNow = w; keep.set('new.folder', w); drawPicks(); };
       const drawPicks = () => {
         where.replaceChildren(icon('folder'), el('span', null, folderNow ? short(folderNow) : 'Choose a folder'), icon('down', 'small-icon'));
         agent.replaceChildren(icon(by ? 'agents' : 'model'), el('span', null, by || 'Stewpot'), icon('down', 'small-icon'));
+        agent.hidden = ownLabel.hidden = !!several;
+        box.node.querySelector('.pick-button.model').hidden = !!several;
+        who.replaceChildren(...(several ? [several.node] : []));
         box.draw();
       };
       const send = async (text, attachments) => {
         if (!folderNow) throw new Error('Choose a folder first.');
-        const p = { workspace: folderNow, mode: mode || usualMode, model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined };
+        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
         // Not ticked leaves the copy to the user's settings, which can ask for one every time.
-        const make = (more) => call('session/create', { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] });
+        const make = (more) => {
+          const session = { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] };
+          return attempts ? call('attempt/start', { session, text, attachments, attempts, idempotency_key: onceKey() }) : call('session/create', session);
+        };
         const made = await make({}).catch(async (e) => {
           if (!/acknowledge_no_sandbox/.test(e.message)) throw e;
           if (!(await ask({ title: 'There is no sandbox here', action: 'Start it all the same', danger: true, body: el('p', null, `Nothing on this computer can hold what commands do. In the mode ${modeName(p.mode)} they run with all your rights, and you are not asked about each.`) }))) throw new Error('Not started. Choose the mode Manual to be asked instead.');
           return make({ acknowledge_no_sandbox: true });
         });
+        if (attempts) {
+          for (const a of attempts) if (!a.model.startsWith(EXTERNAL_MODEL)) lately(a.model);
+          sessionsNow = [...made.attempts.map((a) => a.session), ...sessionsNow];
+          mode = null; several = null;
+          setTimeout(() => { location.hash = attemptsLink(made.attempts_id); tick(); });
+          return;
+        }
         // A file that is refused must not leave an empty session behind.
         try { await call('turn/send', { session_id: made.session_id, text, attachments }); } catch (e) { await call('session/delete', { session_id: made.session_id }).catch(() => {}); throw e; }
         lately(p.model);
@@ -135,7 +150,7 @@ function newScreen() {
       box = composer({
         key: 'new', placeholder: 'Describe the work', session: () => null, busy: () => false, mode: () => mode || usualMode, model: () => model || usualModel || '', send,
         setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, stop: async () => {},
-        noModelWhy: () => (by ? `${by} brings its own model.` : ''),
+        noModelWhy: () => (several ? 'Each attempt has its own model. Choose them above.' : by ? `${by} brings its own model.` : ''),
         commands: () => STRICT.map((m) => ({ name: m, label: `Mode: ${MODES[m][1]}`, icon: m, on: async () => { if (m !== 'dangerous' || await sureDangerous()) { mode = m; box.draw(); } } })),
       });
       drawPicks();
@@ -144,8 +159,8 @@ function newScreen() {
         waits > 0 && el('section', null, el('h2', null, waits === 1 ? 'One thing needs you' : `${waits} things need you`), el('div', { class: 'tickets' }, open.questions.map((q) => questionTicket(q, refresh)), open.approvals.map((a) => approvalTicket(a, refresh)))),
         noModel(),
         may('send_turns') ? usualModel !== null && el('section', { class: 'start-box' }, el('h1', null, pot('resting'), 'What should be done?'),
-          el('div', { class: 'picks' }, where, external.length > 0 && agent, el('label', { class: 'check slim' }, copyBox, el('span', { title: 'The folder stays as it is until you bring the changes back.' }, 'Work in its own copy'))),
-          box.node, el('p', { class: 'small quiet' }, count ? 'It keeps to the rules in your settings and those of the folder.' : 'It keeps to the rules in your settings and those of the folder. Sessions that you start with stewpot on the computer show up here too.'))
+          el('div', { class: 'picks' }, where, external.length > 0 && agent, ownLabel, knows('attempt/start') && el('label', { class: 'check slim' }, manyBox, el('span', { title: 'Several models or agents do the same task at once, and you keep one.' }, 'Several attempts'))),
+          who, box.node, el('p', { class: 'small quiet' }, count ? 'It keeps to the rules in your settings and those of the folder.' : 'It keeps to the rules in your settings and those of the folder. Sessions that you start with stewpot on the computer show up here too.'))
           : empty('Choose a session', 'This browser may read sessions, but not start any.'));
     },
   };
@@ -175,7 +190,7 @@ function requestsPage() {
   };
 }
 function morePage() {
-  const about = { copies: 'Separate copies of a project in which sessions work', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
+  const about = { attempts: 'Tasks that several models or agents did at once, side by side', copies: 'Separate copies of a project in which sessions work', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
   return { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open with-icon', href: `#/${k}` }, icon(k), el('span', null, el('h3', null, SCREENS[k].title), el('p', { class: 'small quiet' }, about[k])))))), el('p', null, button('Keys of this app', showKeys, 'plain'))] };
 }
 
