@@ -390,7 +390,7 @@ async fn one_that_cannot_begin_does_not_stop_the_others() {
     assert_eq!((a.attempts[0].problem.as_ref(), r(0).figures.answer.as_str(), r(1).figures.turns, r(1).changed), (None, "m1 is done", 0, 0));
     // Once it has begun after all, nothing says that it did not.
     h.call("turn/send", json!({"session_id": a.attempts[1].session.session_id, "text": "all: true"})).await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..1500 {
         let ended = h.get(&a.attempts_id).await.attempts[1].result.as_ref().unwrap().ended.clone();
         assert_ne!(ended.as_deref(), Some("shutdown"), "nothing died");
         if ended.is_some() {

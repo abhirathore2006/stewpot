@@ -253,8 +253,8 @@ What each asks for, and what its maker says about being started by other program
   answer without them and cannot make them in the sandbox. It is made to be started by other programs:
   [Goose in Zed](https://goose-docs.ai/docs/guides/zed).
 - **OpenCode** asks as its own settings say. Start it once by itself first: it then writes a `.gitignore` into
-  `~/.config/opencode`, which the sandbox keeps closed, and without that file it stops. It changes files itself and then has
-  Stewpot write the same. It is made to be started by other programs:
+  `~/.config/opencode`, which the sandbox keeps closed, and without that file it stops. It changes files itself and then hands
+  the same to Stewpot, which then writes nothing and does not ask again. It is made to be started by other programs:
   [OpenCode ACP](https://opencode.ai/docs/acp/).
 - **Claude Agent** starts in its mode `auto`, in which it decides by itself and asks nobody. Stewpot puts it into the mode
   `default`, in which it asks before changes and commands. It may go from there into `plan`, in which it changes nothing. If it

@@ -79,7 +79,7 @@ const MAX_FILE: usize = 10 * 1024 * 1024;
 
 pub(crate) const PERMISSION: &str = "external.permission";
 const READ: &str = "external.read";
-pub(crate) const WRITE: &str = "external.write";
+const WRITE: &str = "external.write";
 /// What a program says it did by itself. Nobody was asked, and nothing checks it.
 const REPORTED: &str = "external.reported";
 /// Words that leave for a remote agent.
@@ -1386,6 +1386,11 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// Whether a call says what it is: the command, the files, or whatever else a tool of its kind takes.
+async fn holds(file: &Path, content: &str) -> bool {
+    let same_size = tokio::fs::metadata(file).await.is_ok_and(|m| m.is_file() && m.len() == content.len() as u64);
+    same_size && tokio::fs::read(file).await.is_ok_and(|b| b == content.as_bytes())
+}
+
 /// Some programs report a call as soon as their model begins to write it, with an empty input.
 fn says_what(r: &ExternalReport) -> bool {
     let empty = match &r.input {
@@ -1701,6 +1706,13 @@ impl ExternalHost for Host {
         }
         if content.len() > MAX_FILE {
             return Err("the file is too large".into());
+        }
+        // OpenCode changes a file itself, in the sandbox, and then hands over the same. Nothing is left to write, and
+        // nobody has to allow it twice. In the project it can read by itself all that no rule closes.
+        let ws = &self.s.env.workspace;
+        let at = crate::paths::normalize(&ws.join(path));
+        if self.can.read && at.starts_with(ws) && !crate::checkpoint::is_closed(&self.s, &at) && holds(&at, content).await {
+            return Ok(());
         }
         let (ok, output, _) = self.call(WRITE, json!({"path": path, "content": content}), self.stop.clone()).await;
         if ok { Ok(()) } else { Err(output) }

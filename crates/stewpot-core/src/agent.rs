@@ -1680,7 +1680,7 @@ async fn handle_call(
         crate::checks::before_change(rt, s, turn, cancel).await;
     }
     // Checkpoints and other sessions in the same folder (STB-3, STB-7).
-    let guard = match crate::checkpoint::before(rt, s, &meta, &spec, &input, &plan, effect).await {
+    let guard = match crate::checkpoint::before(rt, s, &meta, &spec, &plan, effect).await {
         Ok(g) => g,
         Err(why) => {
             if client_side {

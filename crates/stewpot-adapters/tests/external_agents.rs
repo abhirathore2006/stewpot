@@ -1189,15 +1189,33 @@ async fn what_it_wrote_twice_is_no_change_by_somebody_else() {
     let twice = |text: &str| task(json!([{"write": [file, text]}, {"ask": ["fs/write_text_file", {"path": file, "content": text}]}]));
     for (n, text) in [(1, "first"), (2, "second")] {
         p.send(&sid, &twice(text)).await;
-        p.answer(&sid, n, "allow_once").await;
+        // Nobody is asked, as nothing is left to write.
         p.ended(&sid, n).await;
         let log = p.log(&sid);
+        assert!(!json!(log).to_string().contains("external.write"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{}", errors(&log));
         // Before the second turn the user changes it. That is told.
         let told = all(&log, "workspace.conflict");
         assert_eq!(told.len(), n - 1, "{told:?}");
         std::fs::write(&file, "mine").unwrap();
     }
+}
+
+/// It is not told what a closed file holds, also not by guessing.
+#[tokio::test]
+async fn a_guess_at_a_closed_file_is_not_confirmed() {
+    let p = place(Setting::default());
+    let (shut, open) = (p.root.join("ws/secret.txt"), p.root.join("ws/README.md"));
+    let sid = p.create(json!({"mode": "manual", "deny": [{"id": "s", "match": "path", "path": shut}]})).await.unwrap();
+    std::fs::write(&shut, "HIDDEN").unwrap();
+    let guess = |f: &PathBuf, text: &str| json!({"ask": ["fs/write_text_file", {"path": f, "content": text}]});
+    let steps = json!([guess(&shut, "HIDDEN"), {"say": "|"}, guess(&shut, "HIDDEM"), {"say": "|"}, guess(&open, "one\ntwo\nthree\n")]);
+    p.send(&sid, &task(steps)).await;
+    let end = p.ended(&sid, 1).await;
+    let got: Vec<&str> = said(&end).split('|').collect();
+    assert_eq!(got[0], got[1], "{end}");
+    assert!(got[0].contains("error") || got[0].contains("message"), "{end}");
+    assert_ne!(got[0], got[2], "{end}");
 }
 
 /// Goose does not answer when it cannot make its folders, and in the sandbox it cannot.
@@ -1478,12 +1496,17 @@ async fn a_subagent_in_the_background_reports_when_it_is_waited_for() {
 
 #[tokio::test]
 async fn it_may_be_silent_while_a_call_runs() {
-    let model = vec![call("c1", "core.shell", json!({"command": "sleep 5"})), Message::assistant_text("Slept.")];
-    let driver = AcpDriver { silence: Duration::from_secs(3), ..Default::default() };
-    let p = place(Setting { model, driver, toml: DEV.into(), ..Default::default() });
+    let model = || vec![call("c1", "core.shell", json!({"command": "sleep 5"})), Message::assistant_text("Slept.")];
+    let driver = || AcpDriver { silence: Duration::from_secs(3), ..Default::default() };
+    let p = place(Setting { model: model(), driver: driver(), toml: DEV.into(), ..Default::default() });
     let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
     p.send(&sid, &task(json!([{"tool": ["agent", {"agent": "dev", "task": "Sleep."}]}]))).await;
     assert!(said(&p.ended(&sid, 1).await).contains("Slept."), "{}", errors(&p.log(&sid)));
+    // Nor is it ended at once when the call is over: it may think about the answer.
+    let p = place(Setting { model: model(), driver: driver(), toml: DEV.into(), ..Default::default() });
+    let sid = p.create(json!({"mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&sid, &task(json!([{"tool_begin": ["agent", {"agent": "dev", "task": "Sleep."}]}, {"sleep": 6.5}, {"say": "Thought."}]))).await;
+    assert!(said(&p.ended(&sid, 1).await).contains("Thought."), "{}", errors(&p.log(&sid)));
 }
 
 #[tokio::test]

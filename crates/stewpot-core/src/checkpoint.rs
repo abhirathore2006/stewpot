@@ -198,6 +198,11 @@ fn listed(root: &Path, paths: &[&str]) -> (Vec<String>, u64) {
     (paths.iter().take(MAX_LISTED).map(|p| shown(root, p)).collect(), paths.len().saturating_sub(MAX_LISTED) as u64)
 }
 
+/// Whether a deny rule closes this file of the project to every tool.
+pub(crate) fn is_closed(s: &Session, file: &Path) -> bool {
+    file.strip_prefix(&s.env.workspace).map_or(true, |rel| closed(s)(&rel.to_string_lossy()))
+}
+
 /// Whether a deny rule closes a path to every tool.
 fn closed(s: &Session) -> impl Fn(&str) -> bool {
     use stewpot_policy::Matcher;
@@ -435,7 +440,7 @@ fn who(rt: &Runtime, other: Option<&SessionId>) -> String {
 
 /// Get ready for an approved call: hold the files it names, stop it when someone else changed them
 /// since this session saw them, and keep what it is about to change. An error is for the model.
-pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &ToolSpec, input: &serde_json::Value, plan: &CallPlan, effect: Effect) -> Result<Guard, String> {
+pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, effect: Effect) -> Result<Guard, String> {
     let builtin = spec.kind == ToolKind::Builtin;
     let waits = builtin && matches!(spec.name.as_str(), "core.agent" | "core.team" | "core.answer");
     // Servers and clients say themselves whether a tool only reads.
@@ -444,11 +449,9 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     if plan.writes.is_empty() && !open && !reads {
         return Ok(Guard::default());
     }
-    // An external agent often has the file changed already when it hands over the same content. That loses nothing.
-    let same = input["content"].as_str().filter(|_| spec.name == crate::external_agents::WRITE).map(|c| crate::ids::sha256_hex(c.as_bytes()));
     let (rt, s, meta, spec, plan) = (rt.clone(), s.clone(), meta.clone(), spec.clone(), plan.clone());
     let (s2, meta2) = (s.clone(), meta.clone());
-    let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, same, open, waits, reads)).await;
+    let done = aside(move || before_now(&rt, &s, &meta, &spec, &plan, open, waits, reads)).await;
     done.unwrap_or_else(|| {
         failed(&s2, &meta2, &io::Error::other("an internal error"));
         Ok(Guard::default())
@@ -456,7 +459,7 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
 }
 
 #[allow(clippy::too_many_arguments)]
-fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, same: Option<String>, open: bool, waits: bool, reads: bool) -> Result<Guard, String> {
+fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan: &CallPlan, open: bool, waits: bool, reads: bool) -> Result<Guard, String> {
     let ws = &s.env.workspace;
     let mut g = Guard::default();
     let opened = Root::open(ws).and_then(|r| Ok((r, rt.shared(ws)?)));
@@ -504,8 +507,7 @@ fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan
                 // An edit quotes what it replaces, so it knows the file. Anything else is told.
                 None => other.is_some() && spec.name != "core.edit" && now != State::Absent,
             };
-            let same = matches!(&now, State::File { hash, .. } if same.as_ref() == Some(hash));
-            if changed && !same {
+            if changed {
                 // Told once; whoever then goes on does so knowingly.
                 lock(&s.seen).insert(p.clone(), now);
                 let why = format!("{} changed it since you last looked. Nothing was written. Read it again with core.read, then decide.", who(rt, other.as_ref()));
