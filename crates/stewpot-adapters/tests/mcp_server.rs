@@ -524,3 +524,21 @@ async fn masking_and_guardrails_hold_for_programs() {
     let v = s.tool("add_task", json!({"title": "Pay with 4111 1111 1111 1111"})).await;
     assert!(v["error"].as_str().is_some_and(|e| e.contains("masking rule refuses")), "{v}");
 }
+
+/// A program gets what is known about the change apart from the answer (CHK-5).
+#[tokio::test]
+async fn the_answer_says_what_was_checked() {
+    let s = serve(vec![call("c1", "core.edit", json!({"path": "new.txt", "new_string": "x"})), Message::assistant_text("Made.")]).await;
+    let id = s.tool("start", json!({"task": "Make it"})).await["session"].as_str().unwrap().to_string();
+    let open = loop {
+        let v = s.user("approval/list", json!({})).await["approvals"][0].clone();
+        if !v.is_null() {
+            break v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    s.user("approval/respond", json!({"session_id": open["session_id"], "request_id": open["request_id"], "decision": "allow_once"})).await;
+    let v = s.until(&id, "done").await;
+    assert_eq!(v["answer"], "Made.", "{v}");
+    assert!(v["checks"].as_str().unwrap().starts_with("Not checked: "), "{v}");
+}

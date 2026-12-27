@@ -77,6 +77,8 @@ pub mod custom {
     pub const QUESTION_REQUESTED: &str = "stewpot.question_requested";
     /// A file changed; value carries `path` and a unified `diff`.
     pub const FILE_CHANGED: &str = "stewpot.file_changed";
+    /// The project's checks ended; value has the fields of `checks.finished` and a `text`.
+    pub const CHECKS_FINISHED: &str = "stewpot.checks_finished";
     /// Model reasoning text.
     pub const THINKING: &str = "stewpot.thinking";
     /// A non-fatal error.
@@ -285,6 +287,11 @@ impl AgUiMapper {
             EventKind::ModeChanged { to, .. } => {
                 self.mode = Some(*to);
                 out.push(self.state_snapshot());
+            }
+            EventKind::ChecksFinished { .. } => {
+                let mut value = serde_json::to_value(&ev.kind).unwrap_or_default();
+                value["text"] = json!(stewpot_protocol::checks_shown(&ev.kind).map(|s| s.0));
+                out.push(Self::custom(custom::CHECKS_FINISHED, value));
             }
             EventKind::Error { code, message, retryable } => {
                 self.last_error = Some(message.clone());

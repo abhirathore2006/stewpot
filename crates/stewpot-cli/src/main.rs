@@ -13,6 +13,7 @@ mod eval;
 mod install;
 mod mcp;
 mod memory;
+mod checks;
 mod guardrails;
 mod masking;
 mod untrusted;
@@ -232,6 +233,16 @@ enum Cmd {
     Guardrails {
         #[command(subcommand)]
         cmd: Option<guardrails::GuardrailsCmd>,
+    },
+    /// See which of the project's own checks, such as its tests, run before an agent is done.
+    ///
+    /// Without any, it suggests some from what the project has. It never adds one by itself.
+    Checks {
+        #[command(subcommand)]
+        cmd: Option<checks::ChecksCmd>,
+        /// Folder of the project (default: the current directory).
+        #[arg(short = 'C', long, global = true)]
+        workspace: Option<PathBuf>,
     },
     /// See which files hold text from outside, and say which you have looked at.
     ///
@@ -854,6 +865,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             guardrails::main(&common, cmd.unwrap_or(guardrails::GuardrailsCmd::Show { json: false })).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        Cmd::Checks { cmd, workspace } => checks::main(&common, cmd, workspace).await,
         Cmd::Untrusted { cmd } => {
             untrusted::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)

@@ -199,6 +199,7 @@ struct Turn {
     cost: Option<f64>,
     asks: Option<String>,
     question: Option<String>,
+    checks: Option<String>,
 }
 
 fn turn_of(events: &[Event], turn: &str) -> Turn {
@@ -224,6 +225,7 @@ fn turn_of(events: &[Event], turn: &str) -> Turn {
             EventKind::ApprovalResolved { .. } => t.asks = None,
             EventKind::QuestionRequested { question, .. } => t.question = Some(question.clone()),
             EventKind::QuestionResolved { .. } => t.question = None,
+            EventKind::ChecksFinished { .. } => t.checks = stewpot_protocol::checks_line([e].into_iter()).or(t.checks),
             EventKind::TurnFinished { reason, result, .. } => t.ended = Some((reason.clone(), result.clone())),
             _ => {}
         }
@@ -521,6 +523,9 @@ impl McpServer {
         };
         if !answer.trim().is_empty() {
             v["answer"] = json!(cut(&answer, MAX_TEXT));
+        }
+        if let Some(c) = t.checks.filter(|_| t.ended.is_some()) {
+            v["checks"] = json!(c);
         }
         if !t.files.is_empty() {
             v["changed_files"] = json!(t.files.iter().take(MAX_PAGE).collect::<Vec<_>>());
@@ -924,6 +929,7 @@ fn entry(e: &Event) -> Option<Value> {
         EventKind::ApprovalResolved { decision, .. } => ("permission", snake(decision).as_str().unwrap_or_default().into()),
         EventKind::Error { message, .. } => ("error", message.clone()),
         EventKind::TurnFinished { reason, .. } => ("ended", reason.clone()),
+        EventKind::ChecksFinished { .. } => ("checks", stewpot_protocol::checks_shown(&e.kind)?.0),
         _ => return None,
     };
     (!text.trim().is_empty()).then(|| json!({"entry": e.seq, "at": e.ts, "what": what, "text": cut(&text, MAX_ENTRY)}))

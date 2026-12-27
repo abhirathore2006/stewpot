@@ -212,6 +212,8 @@ async fn edits_arrive_as_diffs() {
     assert_eq!(diff["oldText"], "hello stewpot\n");
     assert_eq!(diff["newText"], "goodbye stewpot\n");
     assert!(diff["path"].as_str().unwrap().ends_with("README.md"));
+    // An editor shows only text, so what is known about the change comes as text (CHK-5).
+    assert!(ups.iter().any(|u| u["sessionUpdate"] == "agent_message_chunk" && u["content"]["text"].as_str().unwrap().contains("[Not checked: ")), "{ups:?}");
 }
 
 #[tokio::test]

@@ -347,6 +347,8 @@ fn no_other_way_gets_around_a_lock() {
         // Locked without a value, the built-in rules are the least there is.
         ("masking", "[admin]\nlocked = [\"masking\"]".into(), json!({"masking": {"kinds": {"credentials": "off"}}}), Is("masking/try", "assigned", json!("hide"))),
         ("guardrails", "[guardrails]\nuse = [\"publishing\"]".into(), json!({"guardrails": {"use": []}}), Is("guardrails/try", "/guardrails/0/from", json!("administrator"))),
+        ("checks", "[checks.a]\nrun = \"true\"\n[admin]\nlocked = [\"checks\"]".into(), json!({"skip_checks": ["*"]}), Refused("locked the checks")),
+        ("checks", "[checks.a]\nrun = \"true\"\n[admin]\nlocked = [\"checks.a\"]".into(), json!({"skip_checks": ["a"]}), Refused("locked the checks")),
         ("deny", "[[deny]]\nid = \"no\"\nmatch = \"tool\"\ntool = \"x.y\"".into(), json!({"deny": [], "allow": allow}), Is("policy/get", "/deny", json!("no"))),
     ];
     let commands: [(&str, &str, &[&str], &str); 4] = [
@@ -691,5 +693,33 @@ fn the_administrator_can_forbid_telemetry_addresses_and_content() {
     for bad in ["forbid = true\nendpoint = \"https://a.test\"", "endpoint = \"https://u:p@a.test\"", "headers = [\"x\"]", "headers_file = \"near\"", "only = [\"https://a.test\"]", "signals = []", "labels = { \"service.name\" = \"x\" }"] {
         c.admin(&format!("[telemetry]\n{bad}"));
         assert!(!c.say(&["config", "check"]).0, "{bad}");
+    }
+}
+
+/// A check of the administrator that is locked runs, whatever the user's file and the flags say (CHK-2).
+#[test]
+fn a_locked_check_cannot_be_replaced_or_turned_off() {
+    let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.txt", "new_string": "x"}}]});
+    let ours = "[checks.ours]\nrun = \"echo of the administrator; exit 3\"\n";
+    for (admin, holds) in [("[admin]\nlocked = [\"checks.ours\"]", true), ("[admin]\nlocked = [\"checks\"]", true), ("", false)] {
+        let c = Computer::new(&format!("{ours}{admin}"));
+        std::fs::write(c.at("script.json"), json!({"steps": [made, {"text": "done"}, {"text": "done"}]}).to_string()).unwrap();
+        // Also in a session that names no configuration (SDK-15).
+        let mut client = Client::new(&c);
+        let s = client.call("session/create", json!({"workspace": c.at("ws"), "mode": "dangerous", "acknowledge_no_sandbox": true, "confirm_dangerous": true})).unwrap()["session_id"].clone();
+        client.call("turn/send", json!({"session_id": s, "text": "go"})).unwrap();
+        let ran = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            client.call("events/read", json!({"session_id": s})).unwrap().to_string().contains("turn.finished")
+        });
+        let log = client.call("events/read", json!({"session_id": s})).unwrap().to_string();
+        assert!(ran && log.contains("a.txt") && log.contains("of the administrator") == holds, "{admin}: {log}");
+        drop(client);
+        for user in ["[checks.ours]\nrun = \"true\"\n", "[checks.ours]\nenabled = false\n", "[flags]\nchecks = false\n"] {
+            let _ = std::fs::remove_file(c.at("ws/a.txt"));
+            c.user(user);
+            let (_, said) = c.say(&["run", "--approve-all", "go"]);
+            assert_eq!(said.contains("ours failed"), holds, "{admin} {user}: {said}");
+        }
     }
 }
