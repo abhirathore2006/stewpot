@@ -261,6 +261,15 @@ impl StdioTransport {
     fn close_message(&self) -> String {
         self.closed_tx.borrow().as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "connection closed".into())
     }
+
+    /// Write to the server. When it is gone, the reason is how it ended and what it said last, which
+    /// are known a little later, and not that a pipe is broken.
+    async fn write(&self, msg: &Value) -> Result<(), McpError> {
+        let Err(e) = write_line(&self.stdin, msg).await else { return Ok(()) };
+        let mut closed = self.closed_tx.subscribe();
+        let known = matches!(tokio::time::timeout(Duration::from_secs(3), closed.wait_for(Option::is_some)).await, Ok(Ok(_)));
+        Err(if known { McpError::Closed(self.close_message()) } else { e })
+    }
 }
 
 #[async_trait]
@@ -272,7 +281,7 @@ impl Transport for StdioTransport {
         if self.closed_tx.borrow().is_some() {
             return Err(McpError::Closed(self.close_message()));
         }
-        write_line(&self.stdin, &msg).await?;
+        self.write(&msg).await?;
         rx.await.map_err(|_| McpError::Closed(self.close_message()))
     }
 
@@ -280,7 +289,7 @@ impl Transport for StdioTransport {
         if self.closed_tx.borrow().is_some() {
             return Err(McpError::Closed(self.close_message()));
         }
-        write_line(&self.stdin, &msg).await
+        self.write(&msg).await
     }
 
     fn closed(&self) -> watch::Receiver<Option<CloseReason>> {
@@ -318,5 +327,25 @@ impl Transport for StdioTransport {
 
     fn pid(&self) -> Option<u32> {
         self.pid
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_that_ends_before_it_is_written_to_still_says_why() {
+        let spec: McpServerSpec = serde_json::from_value(serde_json::json!({
+            "name": "a", "command": "/bin/sh", "args": ["-c", "exec 0<&-; echo ready; sleep 1; echo 'no key was given' >&2; exit 3"]
+        }))
+        .unwrap();
+        let t = StdioTransport::spawn(&spec, "/bin/sh", BTreeMap::new(), &ServerRun::default()).unwrap();
+        // Until it does not read any more.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        assert!(write_line(&t.stdin, &msg).await.is_err(), "it still reads");
+        let why = t.request(1, msg).await.unwrap_err().to_string();
+        assert!(why.contains("no key was given") && why.contains('3'), "{why}");
     }
 }
