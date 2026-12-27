@@ -924,9 +924,9 @@ pub async fn find(backend: &Backend, session: String) -> Result<String> {
         None => Some(backend.folder(None)?),
     };
     let list = backend.call("session/list", json!({"workspace": here})).await.map_err(|e| anyhow!("{}", e.message))?;
-    // Newest first. Subagents' sessions are not ones a person started.
+    // Newest first. Subagents' sessions and replays are not work a person would go on with.
     let found = list["sessions"].as_array().into_iter().flatten().find(|s| {
-        if session == "last" { s["parent"]["kind"] != "subagent" } else { s["name"] == session.as_str() }
+        if session == "last" { s["parent"]["kind"] != "subagent" && s["parent"]["kind"] != "replay" } else { s["name"] == session.as_str() }
     });
     match found {
         Some(s) => Ok(s["session_id"].as_str().unwrap_or_default().to_string()),

@@ -52,6 +52,8 @@ PAGES = [
         ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
         ("copies.md", "Own copies", "docs/copies.md"),
         ("outside-text.md", "Text from outside", "docs/outside-text.md"),
+        ("replay.md", "Replay with changes", "docs/replay.md"),
+        ("evaluation.md", "Measuring agents", "docs/evaluation.md"),
         ("storage.md", "Postgres and S3", "docs/storage.md"),
         ("standards.md", "Standards", "docs/standards.md"),
         ("threat-model.md", "Threat model", "docs/threat-model.md"),

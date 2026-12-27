@@ -20,6 +20,7 @@ pub mod context;
 mod copies;
 pub mod declarative;
 pub mod engine;
+pub mod evaluation;
 pub mod eventlog;
 pub mod history;
 pub mod hooks;

@@ -2973,6 +2973,24 @@
           "type": "object"
         },
         {
+          "description": "A replay is over (TEL-7). It is in the log of the new session.",
+          "properties": {
+            "report": {
+              "$ref": "#/$defs/ReplayReport",
+              "description": "How the two runs differ."
+            },
+            "type": {
+              "const": "replay.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "report"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A task changed state.",
           "properties": {
             "task": {
@@ -4564,6 +4582,11 @@
           "const": "subagent",
           "description": "Started as a subagent.",
           "type": "string"
+        },
+        {
+          "const": "replay",
+          "description": "Runs the parent again with changes (TEL-7).",
+          "type": "string"
         }
       ]
     },
@@ -4843,6 +4866,132 @@
         "action"
       ],
       "type": "object"
+    },
+    "ReplayDifference": {
+      "description": "Where two runs part.",
+      "properties": {
+        "call": {
+          "description": "Which call, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recorded": {
+          "description": "The recorded call, cut when it is long. Without one, the recorded run had ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replayed": {
+          "description": "The call of this run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "call"
+      ],
+      "type": "object"
+    },
+    "ReplayReport": {
+      "description": "How a replay differs from its record.",
+      "properties": {
+        "first_difference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplayDifference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the calls of the two runs part for the first time."
+        },
+        "from_record": {
+          "description": "Calls answered from the record.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needed_person": {
+          "description": "Calls a person would have had to decide, and which were refused.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_in_record": {
+          "default": [],
+          "description": "Calls that were not made, because the record has no answer to them. Tool names, once per call.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "of": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The recorded session."
+        },
+        "ran": {
+          "description": "Calls that ran in the copy.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "`finished`, or why it stopped before the end: `budget`, `interrupted`, `error`, `rejected`, `paused` or `stuck`.",
+          "type": "string"
+        },
+        "recorded": {
+          "$ref": "#/$defs/RunFigures",
+          "description": "The recorded run."
+        },
+        "replayed": {
+          "$ref": "#/$defs/RunFigures",
+          "description": "This run."
+        },
+        "same_calls": {
+          "description": "Calls both runs made, with the same input.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turns_left": {
+          "description": "Recorded turns that were not sent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "of",
+        "reason",
+        "turns_left",
+        "recorded",
+        "replayed",
+        "same_calls",
+        "from_record",
+        "ran",
+        "needed_person"
+      ],
+      "type": "object"
+    },
+    "ReplayTools": {
+      "description": "Where a replay gets the results of tool calls from (TEL-7).",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "Reading, searching, editing and commands run again, in an own copy of the project and without\nnetwork. Everything else is answered from the record. Needs a sandbox.",
+          "type": "string"
+        },
+        {
+          "const": "record",
+          "description": "Nothing runs: every call is answered from the record.",
+          "type": "string"
+        }
+      ]
     },
     "Request": {
       "description": "A request from client to core.",
@@ -5168,6 +5317,71 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "RunFigures": {
+      "description": "What a run took and came to.",
+      "properties": {
+        "answer": {
+          "description": "Its last answer, cut when it is long.",
+          "type": "string"
+        },
+        "calls": {
+          "description": "Tool calls.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "description": "Time its turns took, with waiting for a person.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Calls that failed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "Model it ended with.",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Calls that were refused.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "description": "Answers of the model.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turns": {
+          "description": "Turns.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Tokens, and cost when the price is known."
+        }
+      },
+      "required": [
+        "model",
+        "turns",
+        "steps",
+        "calls",
+        "refused",
+        "failed",
+        "usage",
+        "duration_ms",
+        "answer"
       ],
       "type": "object"
     },
@@ -5869,6 +6083,129 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionReplayParams": {
+      "description": "`session/replay` parameters (TEL-7). What is left out stays as it was recorded.",
+      "properties": {
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "default": {},
+          "description": "Budgets of the whole replay. There is always one for tokens and one for cost."
+        },
+        "current_prompt": {
+          "default": false,
+          "description": "Build the system prompt from the instructions, skills and memory of now, not from the record.",
+          "type": "boolean"
+        },
+        "deny": {
+          "description": "More deny rules.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "hold": {
+          "default": false,
+          "description": "Make the session and its copy of the project, but send it nothing.",
+          "type": "boolean"
+        },
+        "instructions": {
+          "description": "Text to add at the end of the system prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Another mode. `auto` needs the change_mode scope; `dangerous` is refused."
+        },
+        "model": {
+          "description": "Another model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "default": false,
+          "description": "Only say what it would do and may cost. Starts nothing.",
+          "type": "boolean"
+        },
+        "request": {
+          "description": "Another first request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The recorded session. It is only read."
+        },
+        "tools": {
+          "$ref": "#/$defs/ReplayTools",
+          "default": "copy",
+          "description": "Where tool results come from."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionReplayResult": {
+      "description": "`session/replay` result. The replay goes on in the background and ends with `replay.finished`.",
+      "properties": {
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "description": "The limits. A model call that has begun when one is reached still counts, so the last one can go over."
+        },
+        "left_out": {
+          "default": [],
+          "description": "Files that could not be put back: the replay starts with what is there now.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "put_back": {
+          "default": [],
+          "description": "Files put back in the copy to how they were before the recorded session changed them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "recorded": {
+          "$ref": "#/$defs/RunFigures",
+          "description": "The recorded run."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The new session; for a preview, the recorded one."
+        },
+        "turns": {
+          "description": "Turns it will send.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "turns",
+        "recorded",
+        "budgets"
       ],
       "type": "object"
     },
@@ -6845,6 +7182,7 @@
     "copy.applied",
     "copy.discarded",
     "budget.exceeded",
+    "replay.finished",
     "task.updated",
     "message.received",
     "subagent.started",
@@ -7607,6 +7945,16 @@
         "$ref": "#/$defs/SessionListResult"
       },
       "scope": "read_events"
+    },
+    "session/replay": {
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/SessionReplayParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionReplayResult"
+      },
+      "scope": "send_turns"
     },
     "session/resume": {
       "keyed": false,

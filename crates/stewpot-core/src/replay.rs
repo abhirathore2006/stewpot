@@ -88,7 +88,7 @@ pub(crate) struct Replay {
 }
 
 /// Put `to` for each `from` that is a whole path or the start of one.
-fn swap(text: &str, folders: impl Iterator<Item = (String, String)>) -> String {
+pub fn swap(text: &str, folders: impl Iterator<Item = (String, String)>) -> String {
     let mut out = text.to_string();
     for (from, to) in folders.filter(|(a, b)| !a.is_empty() && a != b) {
         let mut next = String::with_capacity(out.len());
