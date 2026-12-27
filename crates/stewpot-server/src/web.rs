@@ -13,8 +13,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
-use stewpot_core::Engine;
-use stewpot_protocol::NoticeType;
+use stewpot_core::settings::{Change, Refused};
+use stewpot_core::{ClientCtx, Engine};
+use stewpot_protocol::{NoticeType, Scope};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -26,7 +27,8 @@ use crate::push::{PushRequest, WebPush};
 use crate::ws::{serve_accepted, socket_limits, ServeError};
 
 const MAX_HEAD: usize = 16 * 1024;
-const MAX_BODY: usize = 4 * 1024;
+/// A list of hosts is the longest thing that is sent.
+const MAX_BODY: usize = 16 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CONNECTIONS: usize = 128;
@@ -340,7 +342,7 @@ impl App {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -376,6 +378,21 @@ impl App {
         if r.path.starts_with("/auth/push") {
             return self.push(&me, r.path == "/auth/push", body);
         }
+        match r.path.as_str() {
+            "/auth/settings/allow" => {
+                return match self.issuer.allow_settings(&me, text("code")) {
+                    Ok(until) => {
+                        tracing::warn!(device = %me.id, "this browser may change settings for some minutes");
+                        Reply::json("200 OK", json!({ "until": until }))
+                    }
+                    // Not 401: the browser is still signed in.
+                    Err(e) if e.is_credential_error() => Reply::error("403 Forbidden", "this code has expired, was already used, or is none for settings"),
+                    Err(e) => Reply::failed(&e),
+                };
+            }
+            "/auth/settings" => return self.settings(me, body),
+            _ => {}
+        }
         let me = me.id;
         let id = if r.path == "/auth/sign-out" { me.as_str() } else { text("id") };
         match self.issuer.revoke_device(id) {
@@ -386,6 +403,37 @@ impl App {
             }
             Ok(false) => Reply::error("404 Not Found", "that device is not signed in"),
             Err(e) => Reply::failed(&e),
+        }
+    }
+
+    /// Change one setting. The browser's own token never may: a person typed a code from this computer
+    /// some minutes ago, and for that the right to administer is there for this one call.
+    fn settings(&self, me: Device, body: &Value) -> Reply {
+        if !self.issuer.may_change_settings(&me) {
+            return Reply::json("403 Forbidden", json!({ "error": "this browser needs a code from the computer that runs Stewpot first", "code_needed": true }));
+        }
+        let Ok(change) = serde_json::from_value::<Change>(body.clone()) else { return Reply::error("400 Bad Request", "name a setting, its value and the version that was shown") };
+        let client = ClientCtx {
+            client_id: me.id,
+            owner: me.owner,
+            scopes: vec![Scope::Administer],
+            sessions: None,
+            agent: None,
+            capabilities: Default::default(),
+            outbound: tokio::sync::mpsc::unbounded_channel().0,
+        };
+        match self.engine.change_setting(&client, &change) {
+            Ok(()) => Reply::json("200 OK", json!({})),
+            Err(Refused::Confirm(lost)) => Reply::json("409 Conflict", json!({ "error": "this needs a clear yes", "confirm": lost })),
+            Err(e) => {
+                let status = match &e {
+                    Refused::Forbidden(_) => "403 Forbidden",
+                    Refused::Changed => "409 Conflict",
+                    Refused::File(e) if e.kind() != std::io::ErrorKind::InvalidData && e.kind() != std::io::ErrorKind::Unsupported => "500 Internal Server Error",
+                    _ => "400 Bad Request",
+                };
+                Reply::error(status, &e.to_string())
+            }
         }
     }
 

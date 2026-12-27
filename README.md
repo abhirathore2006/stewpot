@@ -275,6 +275,9 @@ model. When no model is set up yet, the first screen says which command does tha
 unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
 change them. A schedule goes on after the browser that made it is signed out.
 
+**Settings** shows what counts and where it comes from. To change masking, guardrails, the network lists, models, the mode or
+which outside agents may be used, paste the code that `stewpot web settings` prints: see [settings](docs/settings.md#in-the-web-app).
+
 To use it from other devices, put it behind a proxy with HTTPS and name the address people open, such as
 `--web 127.0.0.1:7343 --web-url https://pot.example.com`. Then it answers under that name only. The proxy has to pass on the
 Host header and WebSockets. Without a proxy, use `--tls-cert` and `--tls-key` with `--web-url`. Published artifacts need an address of their own.
@@ -414,7 +417,7 @@ work as usual.
   spelled out, and keys pressed just before the question appears are ignored.
 - Subagents run side by side, each with a line saying what it is doing. Their questions come to you too.
 - You can type while it works: enter adds your message to the current turn, esc stops it.
-- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous. `/` lists the
+- `shift+tab` switches between plan, manual and auto; `/mode` also offers dangerous, and `/model provider/name` changes the model. `/` lists the
   commands, among them `/sessions` to switch sessions and `/output` for a step's full output.
 
 Colours follow a light or dark background and `NO_COLOR`. `--plain` prints simple lines, which is

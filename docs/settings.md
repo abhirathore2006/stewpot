@@ -40,6 +40,39 @@ Other files are not settings but records or sign-ins, with commands of their own
 | Agents, schedules and tasks | Made and changed while Stewpot runs, also from other computers. They are in the [storage](storage.md) you chose |
 | `plugins/` | What is installed, with its version and checksum |
 
+## In the web app
+
+**Settings** in the web app and the desktop app shows what counts, which file it comes from and what the administrator locked. It
+shows rules by their names: words to mask, commands and keys never reach the page. Projects have settings of their own, which
+`stewpot config show` lists in their folder.
+
+To change something there, run this on the computer that runs Stewpot and paste the code into the page:
+
+```sh
+stewpot web settings
+```
+
+The code works once, for ten minutes, and lets that one browser change your settings for 15 minutes. Being signed in is not
+enough, so a lost phone or an agent cannot do it. Only your own file is changed, and only these settings:
+
+| Setting | Counts |
+| --- | --- |
+| `model`, `mode` (`plan`, `manual` or `auto`) | For new sessions |
+| `reviewer_model` | For sessions that start or are opened again |
+| `[masking.kinds]`: what happens to each kind | For sessions that start or are opened again |
+| `[guardrails]` `use`: the sets that come with Stewpot | For sessions that start or are opened again |
+| `[network]` `only` and `block` | At once in the service. Other Stewpot programs that run follow when they next read the files, such as for a new session |
+| `[outside_agents.<name>]` `enabled` | For sessions that start or are opened again |
+
+Everything else is changed in the file: hooks, servers, tools, plugins, what programs run and with which arguments, files and
+folders, the sandbox, storage, telemetry, your own masking patterns and rules, and dangerous mode.
+
+- When a change protects less, the page says what will no longer hold, and nothing is written without a yes to that.
+- What the administrator locked or limited is refused by the service, whatever a page sends.
+- Your comments, the order and the mode of the file stay. A file that is a link, has a mistake or was changed since the page
+  showed it is not written.
+- The service's log has a line for each change: the setting's name and the browser, not the value.
+
 ## The administrator's file
 
 `/etc/stewpot/config.toml`, or `stewpot\config.toml` in the ProgramData folder on Windows. It has the same settings. Each is a

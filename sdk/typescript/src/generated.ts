@@ -2871,6 +2871,88 @@ export type SessionState =
   | "waiting" // Waiting for an approval or an answer.
   | "closed"; // Closed.
 
+/** One setting that can be changed in the web app. */
+export interface SettingChoice {
+  /** Its name. */
+  key: string;
+  /** What can be chosen. */
+  kind: SettingKind;
+  /**
+   * What counts, without that of a project. Null: nobody set it. For masking, `mixed` when not the
+   * same thing happens everywhere.
+   */
+  now: unknown;
+  /** Whether the user's file sets it. */
+  own: boolean;
+  /** Whose value it is: `administrator`, `user` or `built-in`. */
+  from: string;
+  /**
+   * `locked`: it cannot be changed. `limited`: it can only be made stricter than what the
+   * administrator set.
+   */
+  held: string;
+  /** When a change counts. */
+  counts: SettingCounts;
+  /** What it is about, for guardrails and outside agents. */
+  about?: string | null;
+  /** For a choice: the values. */
+  options?: string[];
+}
+
+/** When a change of a setting counts. */
+export type SettingCounts =
+  | "new_sessions" // For sessions that are new.
+  | "opened_sessions" // For sessions that start or are opened again. Those that are open keep what they have.
+  | "at_once"; // At once, for everything this service connects to and each command it starts.
+
+/** What can be chosen for a setting. */
+export type SettingKind =
+  | "model" // A model, as `provider/model`.
+  | "choice" // One of the options.
+  | "switch" // On or off.
+  | "hosts"; // A list of hosts.
+
+/** One setting that counts. */
+export interface SettingShown {
+  /** Its name, as in the file. */
+  key: string;
+  /** Its value, or the names of what is in it. */
+  value: string;
+  /** `administrator`, `user`, `project` or `built-in`. */
+  from: string;
+  /** `locked`, `limited`, or empty. */
+  held: string;
+}
+
+/** `settings/list` parameters. */
+export interface SettingsListParams {
+  /** Folder whose configuration counts too, if the user trusted it. */
+  workspace?: string | null;
+}
+
+/**
+ * `settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.
+ *
+ * No method changes a setting: the web app has an address of its own for that, which a person opens
+ * with a code from the computer that runs Stewpot.
+ */
+export interface SettingsListResult {
+  /** Stands for the user's file as it was read. A change names it, so that it is not made to another one. */
+  version: string;
+  /** The user's file. */
+  file: string;
+  /** Every setting that somebody set or locked. */
+  settings: SettingShown[];
+  /** Those that a person can change in the web app, also when nobody set them. */
+  changeable: SettingChoice[];
+  /** What does not count, and why. */
+  left_out: string[];
+  /** The administrator's file, if there is one. */
+  administrator?: string | null;
+  /** Why the files cannot be used. No session starts then, and the lists are empty. */
+  problem?: string | null;
+}
+
 /** Why the model stopped. */
 export type StopReason =
   | "end_turn" // Finished its answer.
@@ -3290,6 +3372,7 @@ export interface Methods {
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
+  "settings/list": { params: SettingsListParams; result: SettingsListResult };
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
@@ -3378,6 +3461,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
   "session/set_model": "send_turns",
+  "settings/list": "manage_config",
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",
