@@ -642,6 +642,10 @@ impl OutsideTalk for Talk {
         if tokio::time::timeout(Duration::from_secs(2), c.wait()).await.is_err() {
             let _ = c.kill().await;
         }
+        // Its changes are looked at next, so nothing of it may still write.
+        if let Some(pid) = self.pid {
+            stewpot_core::sandbox::gone(pid).await;
+        }
     }
 }
 

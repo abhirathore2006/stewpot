@@ -94,6 +94,8 @@ load only your deny rules and limits, not your allow rules or MCP servers.
 
 - It is not you. What it writes counts as text from outside from the first message, so risky calls are
   [checked more strictly](outside-text.md), and a message to one of your own sessions or agents is marked as coming from a program.
+- What it sends goes through [masking](masking.md) and [guardrails](guardrails.md) like any request, and it gets back what any
+  client sees.
 - It sees only sessions, agents and tasks of the folders you named, and only yours. That another session exists is not said.
 - It can stop, or go on with, only sessions that a program started. Yours and those of your agents are left alone.
 - It cannot choose the mode, except `plan`, nor the model, rules, tools or settings.

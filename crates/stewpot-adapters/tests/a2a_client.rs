@@ -683,3 +683,40 @@ async fn stewpot_can_be_the_other_side() {
         }
     }
 }
+
+/// What goes to another computer is what masking and guardrails leave, and its answer waits for them.
+#[tokio::test]
+async fn masking_and_guardrails_hold_for_remote_agents() {
+    let r = remote(true, |g| match g.method.as_str() {
+        "SendStreamingMessage" if g.text().contains("ask me") => Reply::Many(vec![task("INPUT_REQUIRED", "Whom to write to?", json!([]))], false),
+        "SendStreamingMessage" => Reply::Many(vec![task("WORKING", "", json!([])), piece("A blue ", false), piece("heron.", true), update("COMPLETED", "")], false),
+        _ => Reply::Error(-32601, "no"),
+    })
+    .await;
+    let more = "[masking.kinds]\nemail = { action = \"hide\", where = [\"outside\"] }\ncard = { action = \"refuse\", where = [\"outside\"] }\n\
+        [[guardrails.rule]]\nname = \"heron\"\nat = [\"answer\"]\nwords = [\"blue heron\"]\nthen = \"hide\"\n\
+        [[guardrails.rule]]\nname = \"owl\"\nat = [\"call\"]\ntools = [\"@outside\"]\nwords = [\"night owl\"]\nthen = \"hide\"\n";
+    let p = place(&r.url, more, vec![], 0);
+    let sid = p.create(json!({})).await;
+    let token = ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat();
+    p.send(&sid, &format!("Write to ann@corp-mail.org about the night owl with {token}.")).await;
+    assert_eq!(said(&p.ended(&sid, 1).await), "A [hidden by guardrail heron].");
+    let sent = r.all("SendStreamingMessage");
+    assert_eq!(sent[0].text(), "Write to [REDACTED email] about the [hidden by guardrail owl] with [REDACTED github-token].");
+    // A rule that refuses stops it.
+    p.send(&sid, "Pay with 4111 1111 1111 1111.").await;
+    let end = p.ended(&sid, 2).await;
+    assert!(said(&end).contains("Nothing was sent") && said(&end).contains("masking"), "{end}");
+    assert_eq!(r.all("SendStreamingMessage").len(), 1);
+    // So it is with an answer to its question.
+    p.send(&sid, "Please ask me.").await;
+    let q = p.next(&sid, "question.requested", 1).await;
+    p.call("question/respond", json!({"session_id": sid, "request_id": q["request_id"], "action": "accept", "content": {"answer": "ben@corp-mail.org"}})).await.unwrap();
+    let began = Instant::now();
+    while r.all("SendStreamingMessage").len() < 3 && began.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(r.all("SendStreamingMessage")[2].text(), "[REDACTED email]");
+    p.ended(&sid, 3).await;
+    assert!(!format!("{:?}", r.got.lock().unwrap()).contains("corp-mail"));
+}

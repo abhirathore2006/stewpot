@@ -21,7 +21,7 @@
 //!
 //! How a program is spoken to is behind [`OutsideDriver`]; this module knows no protocol.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,17 +31,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    CapabilityDecl, ContentBlock, Effect, ErrorCode, Event, EventKind, ExecDecl, FileChange, McpServerSpec, Message, Mode, Origin, OutsideAgentInfo,
+    CapabilityDecl, ContentBlock, Effect, ErrorCode, Event, EventKind, ExecDecl, FileChange, GuardMoment, MaskPlace, McpServerSpec, Message, Mode, Origin, OutsideAgentInfo,
     OutsideAgentRef, OutsideKind, Provenance, Role, SandboxGrant, StopReason, ToolKind, ToolOutcome, ToolRole, ToolSpec, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::confine::{Around, Loaded, ServerRun, Whose};
 use crate::eventlog::EventMeta;
+use crate::guardrails;
 use crate::ids::new_id;
 use crate::runtime::Runtime;
 use crate::sandbox::CommandSpec;
-use crate::secrets::Cleaner;
+use crate::masking::Stream;
 use crate::session::{lock, Session, SessionMeta};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
@@ -68,7 +69,7 @@ const MAX_FIELD: usize = 2000;
 /// Largest file it is given or may write.
 const MAX_FILE: usize = 10 * 1024 * 1024;
 
-const PERMISSION: &str = "outside.permission";
+pub(crate) const PERMISSION: &str = "outside.permission";
 const READ: &str = "outside.read";
 const WRITE: &str = "outside.write";
 /// What a program says it did by itself. Nobody was asked, and nothing checks it.
@@ -760,8 +761,36 @@ pub trait OutsideDriver: Send + Sync {
 
 // ------------------------------------------------------------------ tools behind the requests
 
-/// Files that were read for a program, by call. They are not in the log.
-type Slots = Arc<Mutex<HashMap<String, String>>>;
+/// What a call came to that is not in the log: the content of a file for the program, or the words for
+/// a remote agent as all rules left them, with the trace.
+#[derive(Default)]
+struct Slot {
+    text: String,
+    trace: Option<String>,
+}
+
+type Slots = Arc<Mutex<HashMap<String, Slot>>>;
+
+/// The tools of Stewpot that a request of an outside agent is like. A guardrail for one of them looks
+/// at the request too.
+pub(crate) fn stands_for(tool: &str) -> &'static [&'static str] {
+    match tool {
+        PERMISSION => &["core.shell", "core.edit", "core.read"],
+        WRITE => &["core.edit"],
+        READ => &["core.read"],
+        _ => &[],
+    }
+}
+
+/// The input of a call for guardrails: a command that somebody else's tool has in its own form is
+/// there as a command too.
+pub(crate) fn spelled_out(tool: &str, input: &Value) -> Value {
+    let mut out = input.clone();
+    if let (PERMISSION, Some(c), Some(o)) = (tool, command_in(&input["input"]), out.as_object_mut()) {
+        o.insert("command".into(), c.into());
+    }
+    out
+}
 
 /// The calls that requests of a program become. No model is offered them.
 struct Request {
@@ -899,9 +928,8 @@ impl Tool for Request {
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         if self.name == SEND {
-            if let Some(t) = ctx.traceparent.clone() {
-                lock(&self.slots).insert(ctx.call_id.clone(), t);
-            }
+            let text = input["text"].as_str().unwrap_or_default().into();
+            lock(&self.slots).insert(ctx.call_id.clone(), Slot { text, trace: ctx.traceparent.clone() });
             return Ok(ToolResult::ok("It is sent."));
         }
         let path = ctx.env.resolve(input["path"].as_str().unwrap_or_default());
@@ -914,7 +942,7 @@ impl Tool for Request {
                 let bytes = ctx.read_file(&path).await?;
                 let text = String::from_utf8(bytes).map_err(|_| ToolError::Failed(format!("{} is not text", path.display())))?;
                 let said = format!("{} bytes were given to the agent", text.len());
-                lock(&self.slots).insert(ctx.call_id.clone(), text);
+                lock(&self.slots).insert(ctx.call_id.clone(), Slot { text, trace: None });
                 Ok(ToolResult::ok(said))
             }
             WRITE => {
@@ -924,6 +952,17 @@ impl Tool for Request {
                     Ok(true) => Some(String::from_utf8_lossy(&ctx.read_file(&path).await?).into_owned()),
                     _ => None,
                 };
+                // It may have been given marks in place of values. Those are not written (MSK-4).
+                let old = before.as_deref().unwrap_or_default();
+                if crate::guardrails::has_mark(content) && !crate::guardrails::has_mark(old) {
+                    return Ok(ToolResult::error("Not written: a guardrail hid a part of this text, and what was there is not known here."));
+                }
+                let restored = match ctx.mask.as_ref().map(|m| m.rewritten(old, content)) {
+                    Some(Err(why)) => return Ok(ToolResult::error(why)),
+                    Some(Ok(r)) => r,
+                    None => None,
+                };
+                let content = restored.as_deref().unwrap_or(content);
                 ctx.write_file(&path, content.as_bytes()).await?;
                 let change: FileChange = crate::tools::edit::change(&path, before.as_deref(), content);
                 Ok(ToolResult { output: format!("wrote {}", change.path), changes: vec![change], ..Default::default() })
@@ -949,8 +988,12 @@ pub(crate) struct Open {
 /// A segment of its answer that was not written down yet, and counts for the turn.
 #[derive(Default)]
 struct Tally {
-    cleaner: Option<(Cleaner, bool)>,
+    stream: Option<(Stream, bool)>,
     text: String,
+    /// Its thoughts, while those are held back.
+    thought: String,
+    /// What waits for the guardrails, in order.
+    late: VecDeque<Late>,
     last: String,
     size: usize,
     usage: Usage,
@@ -960,6 +1003,12 @@ struct Tally {
     open: HashMap<String, (String, String, Instant)>,
     seen: BTreeSet<String>,
     reports: u32,
+}
+
+/// Something for the log that has to wait until guardrails have looked.
+enum Late {
+    Said { thought: String, text: String, stop_reason: StopReason },
+    Event(Box<EventKind>, EventMeta),
 }
 
 /// The session as a program sees it.
@@ -976,6 +1025,18 @@ struct Host {
     /// Why, when it is not the user.
     why: Mutex<Option<String>>,
     trace: Mutex<Option<String>>,
+    /// It is on another computer.
+    remote: bool,
+    /// A guardrail looks at answers.
+    looks: bool,
+    /// One could still change them, so nothing is shown before that.
+    holds: bool,
+    /// Ends the turn.
+    cancel: CancellationToken,
+    /// One at a time goes through what waits.
+    order: tokio::sync::Mutex<()>,
+    /// The guardrail that refused the final answer.
+    refused: Mutex<Option<String>>,
 }
 
 fn cut(s: &str, max: usize) -> String {
@@ -992,8 +1053,91 @@ impl Host {
     }
 
     fn show(&self, text: String, thinking: bool) {
-        if !text.is_empty() {
+        if !text.is_empty() && !self.holds {
             self.s.emit(EventKind::ModelDelta { text, thinking }, self.meta.clone());
+        }
+    }
+
+    /// Write it down, after all that waits.
+    fn log(&self, t: &mut Tally, kind: EventKind, meta: EventMeta) {
+        match self.looks {
+            true => t.late.push_back(Late::Event(Box::new(kind), meta)),
+            false => _ = self.s.emit(kind, meta),
+        }
+    }
+
+    fn stored(&self, text: &str) -> String {
+        self.s.mask.at(MaskPlace::Stored).text(text).into_owned()
+    }
+
+    fn said(&self, text: String, stop_reason: StopReason) {
+        let message = Message { role: Role::Assistant, content: vec![ContentBlock::text(text)] };
+        self.s.emit(EventKind::ModelMessage { message, stop_reason, model: self.model() }, self.meta.clone().with_provenance(Provenance::OtherSession));
+    }
+
+    /// Have the guardrails look at what waits, and write it down.
+    async fn catch_up(&self) {
+        if !self.looks {
+            return;
+        }
+        let _one_at_a_time = self.order.lock().await;
+        loop {
+            let Some(next) = lock(&self.tally).late.pop_front() else { return };
+            let (thought, text, stop_reason) = match next {
+                Late::Said { thought, text, stop_reason } => (thought, text, stop_reason),
+                Late::Event(kind, meta) => {
+                    self.s.emit(*kind, meta);
+                    continue;
+                }
+            };
+            let last = stop_reason == StopReason::EndTurn;
+            let mut content = vec![];
+            if !thought.is_empty() {
+                content.push(ContentBlock::Thinking { thinking: self.stored(&thought), signature: None });
+            }
+            if !text.is_empty() {
+                content.push(ContentBlock::text(text));
+            }
+            let mut m = Message { role: Role::Assistant, content };
+            let refused = guardrails::answer(&self.rt, &self.s, &self.meta, &self.cancel, &mut m, !last).await;
+            if last {
+                *lock(&self.refused) = refused;
+            }
+            for b in &m.content {
+                if let ContentBlock::Thinking { thinking, .. } = b {
+                    self.show_late(thinking, true);
+                }
+            }
+            let text = m.text();
+            if !text.is_empty() {
+                let stored = self.stored(&text);
+                self.show_late(&stored, false);
+                lock(&self.tally).last = stored;
+                self.said(text, stop_reason);
+            }
+        }
+    }
+
+    fn show_late(&self, text: &str, thinking: bool) {
+        if self.holds {
+            self.s.emit(EventKind::ModelDelta { text: text.into(), thinking }, self.meta.clone());
+        }
+    }
+
+    /// Words for the agent, without what is to be hidden from it and after the guardrails.
+    async fn for_it(&self, text: &str, at: GuardMoment, tool: Option<(&str, bool)>) -> Result<String, String> {
+        let text = self.s.clean(text);
+        let c = guardrails::text(&self.rt, &self.s, &self.meta, &self.stop, at, tool, text, true).await;
+        if let Some(why) = c.refused {
+            return Err(why);
+        }
+        let text = self.s.mask.at(MaskPlace::Model).text(&c.text).into_owned();
+        if !self.remote {
+            return Ok(text);
+        }
+        match self.s.mask.refuses(MaskPlace::Outside, &text) {
+            Some(why) => Err(format!("It cannot go to another computer, because {why}.")),
+            None => Ok(self.s.mask.at(MaskPlace::Outside).text(&text).into_owned()),
         }
     }
 
@@ -1003,26 +1147,33 @@ impl Host {
 
     /// Write down what it said so far as one message.
     fn settle(&self, t: &mut Tally, stop_reason: StopReason) {
-        if let Some((mut c, thinking)) = t.cleaner.take() {
+        if let Some((mut c, thinking)) = t.stream.take() {
             self.show(c.finish(), thinking);
         }
         let text = std::mem::take(&mut t.text);
+        if self.looks {
+            let (thought, text) = (std::mem::take(&mut t.thought), text.trim().to_string());
+            if !thought.is_empty() || !text.is_empty() {
+                t.late.push_back(Late::Said { thought, text, stop_reason });
+            }
+            return;
+        }
         if text.trim().is_empty() {
             return;
         }
-        t.last = text.trim().to_string();
-        let message = Message { role: Role::Assistant, content: vec![ContentBlock::text(t.last.clone())] };
-        self.s.emit(EventKind::ModelMessage { message, stop_reason, model: self.model() }, self.meta.clone().with_provenance(Provenance::OtherSession));
+        t.last = self.stored(text.trim());
+        self.said(text.trim().into(), stop_reason);
     }
 
     fn closed(&self, t: &mut Tally, id: &str, outcome: ToolOutcome, output: String) {
         let Some((call, _, began)) = t.open.remove(id) else { return };
         let meta = EventMeta { call_id: Some(call), ..self.meta.clone() }.with_provenance(Provenance::Tool);
-        self.s.emit(EventKind::ToolFinished { tool: REPORTED.into(), outcome, output, output_ref: None, task_id: None, duration_ms: began.elapsed().as_millis() as u64 }, meta);
+        self.log(t, EventKind::ToolFinished { tool: REPORTED.into(), outcome, output, output_ref: None, task_id: None, duration_ms: began.elapsed().as_millis() as u64 }, meta);
     }
 
     /// One request of the program, as a call through the whole pipeline.
     async fn call(&self, tool: &str, input: Value, cancel: CancellationToken) -> (bool, String, String) {
+        self.catch_up().await;
         let id = new_id("out");
         // Not a call of a model that could be made again after a restart: the program is gone then.
         let outer = EventMeta { call_id: Some(self.name.clone()), ..self.meta.clone() };
@@ -1051,16 +1202,18 @@ impl OutsideHost for Host {
             drop(t);
             return self.halt(format!("{} was stopped: it said more than {MAX_TEXT} bytes in one turn", self.name));
         }
-        if t.cleaner.as_ref().is_none_or(|c| c.1 != thinking) {
-            if let Some((mut old, was)) = t.cleaner.take() {
+        if t.stream.as_ref().is_none_or(|c| c.1 != thinking) {
+            if let Some((mut old, was)) = t.stream.take() {
                 self.show(old.finish(), was);
             }
-            t.cleaner = Some((Cleaner::new(&self.s.secrets.known_values()), thinking));
+            t.stream = Some((self.s.mask.stream(), thinking));
         }
-        if !thinking {
-            t.text.push_str(piece);
+        match thinking {
+            false => t.text.push_str(piece),
+            true if self.holds => t.thought.push_str(piece),
+            true => {}
         }
-        let shown = t.cleaner.as_mut().map(|c| c.0.push(piece)).unwrap_or_default();
+        let shown = t.stream.as_mut().map(|c| c.0.push(piece)).unwrap_or_default();
         self.show(shown, thinking);
     }
 
@@ -1082,7 +1235,7 @@ impl OutsideHost for Host {
             let paths: Vec<String> = r.paths.iter().take(20).map(|p| cut(p, MAX_FIELD)).collect();
             let input = json!({"agent": self.name, "title": title, "kind": cut(r.kind.as_deref().unwrap_or("other"), 40), "paths": paths});
             let meta = EventMeta { call_id: Some(call.clone()), ..self.meta.clone() };
-            self.s.emit(EventKind::ToolRequested { tool: REPORTED.into(), input, client_side: false }, meta);
+            self.log(&mut t, EventKind::ToolRequested { tool: REPORTED.into(), input, client_side: false }, meta);
             t.open.insert(r.id.clone(), (call, title, Instant::now()));
         }
         if let Some(ok) = r.done {
@@ -1124,10 +1277,12 @@ impl OutsideHost for Host {
             return Err("this session may not read files".into());
         }
         let (ok, output, id) = self.call(READ, json!({"path": path}), self.stop.clone()).await;
-        match lock(&self.slots).remove(&id) {
-            Some(text) if ok => Ok(crate::secrets::redact(&text, &self.s.secrets.known_values())),
-            _ => Err(output),
-        }
+        let got = lock(&self.slots).remove(&id);
+        let text = match got {
+            Some(slot) if ok => slot.text,
+            _ => return Err(output),
+        };
+        self.for_it(&text, GuardMoment::Result, Some((READ, false))).await
     }
 
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
@@ -1150,6 +1305,8 @@ impl OutsideHost for Host {
             r = self.call("core.shell", json!({"command": command}), cancel.clone()) => r,
             _ = self.stop.cancelled() => { cancel.cancel(); return OutsideRan { output: "stopped".into(), code: None } }
         };
+        // It was looked at as the result of a call. What only a model may not see is hidden here.
+        let output = self.s.mask.at(MaskPlace::Model).text(&output).into_owned();
         // As `core.shell` ends its output.
         let code = output.rsplit_once("\n[exit ").and_then(|(text, c)| Some((text.to_string(), c.trim_end().strip_suffix(']')?.parse().ok()?)));
         match code {
@@ -1159,12 +1316,18 @@ impl OutsideHost for Host {
     }
 
     fn note(&self, what: &str) {
-        self.s.emit(EventKind::ConfigChanged { what: cut(what, MAX_FIELD), origin: Origin::Config }, self.meta.clone());
+        self.s.emit(EventKind::ConfigChanged { what: self.s.clean(&cut(what, MAX_FIELD)), origin: Origin::Config }, self.meta.clone());
     }
 
     async fn ask(&self, question: &str, elsewhere: bool) -> OutsideAnswer {
         use crate::questions::{form_fields, secret_field, tidy, Answer, AskUser, Asker, Question};
-        let mut q = Question { server: self.model(), message: tidy(question, 4000), fields: vec![], url: None };
+        self.catch_up().await;
+        // It is something the agent says, so it is looked at like an answer.
+        let asked = guardrails::text(&self.rt, &self.s, &self.meta, &self.stop, GuardMoment::Answer, None, tidy(question, 4000), true).await;
+        if asked.refused.is_some() {
+            return OutsideAnswer::Nobody;
+        }
+        let mut q = Question { server: self.model(), message: asked.text, fields: vec![], url: None };
         if elsewhere {
             q.message = format!("It waits for a permission that you give elsewhere, not here:\n\n{}\n\nIs that done?", q.message);
         } else {
@@ -1177,7 +1340,14 @@ impl OutsideHost for Host {
         }
         let by = Asker { rt: self.rt.clone(), s: self.s.clone(), meta: self.meta.clone(), cancel: self.stop.clone(), clock: Arc::default() };
         match by.ask(q).await {
-            Answer::Accept(a) => OutsideAnswer::Said(a.get("answer").and_then(Value::as_str).unwrap_or("That is done. Please go on.").into()),
+            Answer::Accept(a) => match self.for_it(a.get("answer").and_then(Value::as_str).unwrap_or("That is done. Please go on."), GuardMoment::Request, None).await {
+                Ok(text) => OutsideAnswer::Said(text),
+                Err(why) => {
+                    let message = format!("Your answer was not given to {}. {why}", self.name);
+                    self.s.emit(EventKind::Error { code: ErrorCode::Forbidden, message, retryable: false }, self.meta.clone());
+                    OutsideAnswer::No
+                }
+            },
             Answer::Decline | Answer::Cancel => OutsideAnswer::No,
             Answer::Nobody => OutsideAnswer::Nobody,
             Answer::Stopped => OutsideAnswer::Stopped,
@@ -1443,9 +1613,19 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
 
     let mut text = words(s, events, open.told);
     let task = crate::board::take(rt, s);
-    if let Some(t) = &task {
-        text = format!("{text}\n\n{}", t.text);
+    let mut task = task;
+    if let Some(t) = task.take() {
+        // The rest was looked at when it came in.
+        let c = guardrails::text(rt, s, meta, cancel, GuardMoment::Request, None, s.clean(&t.text), true).await;
+        if let Some(why) = c.refused {
+            crate::board::taken_back(rt, s, t, Err(Some(&why))).await;
+            return (Step::Over("rejected", why), 0);
+        }
+        text = format!("{text}\n\n{}", c.text);
+        task = Some(t);
     }
+    // As for a model: its role was not in the log, and some things only a model may not see.
+    text = s.mask.at(MaskPlace::Model).text(&s.mask.at(MaskPlace::Stored).text(&text)).into_owned();
     let typed = task.is_none() && typed_by_the_user(s, events, open.told);
     open.told = events.last().map_or(0, |e| e.seq);
     let host = Arc::new(Host {
@@ -1459,13 +1639,22 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         stop: cancel.child_token(),
         why: Mutex::default(),
         trace: Mutex::default(),
+        remote: agent.remote.is_some(),
+        looks: s.cfg.guardrails.looks_at_answers(),
+        holds: s.cfg.guardrails.holds(GuardMoment::Answer, None),
+        cancel: cancel.clone(),
+        order: Default::default(),
+        refused: Mutex::default(),
     });
     if let Some(r) = &agent.remote {
-        // Whatever Stewpot knows to be secret stays here.
-        text = crate::secrets::redact(&text, &s.secrets.known_values());
         lock(&s.live).typed = typed;
         let (ok, output, id) = host.call(SEND, json!({"agent": name, "host": r.host, "text": text}), host.stop.clone()).await;
-        *lock(&host.trace) = lock(&open.slots).remove(&id);
+        // What masking and guardrails made of it, and nothing else, goes out.
+        let slot = lock(&open.slots).remove(&id);
+        let ok = ok && slot.is_some();
+        let slot = slot.unwrap_or_default();
+        text = slot.text;
+        *lock(&host.trace) = slot.trace;
         if !ok {
             let why = format!("Nothing was sent to {name}: {output}");
             if let Some(t) = task {
@@ -1493,6 +1682,16 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         let (host, stop) = (host.clone() as Arc<dyn OutsideHost>, host.stop.clone());
         tokio::spawn(async move { talk.say(text, host, stop).await })
     };
+    // Beside the work, for a guardrail can ask a person.
+    let done = CancellationToken::new();
+    let beside = host.looks.then(|| {
+        let (host, done) = (host.clone(), done.clone());
+        tokio::spawn(async move {
+            while tokio::time::timeout(Duration::from_millis(100), done.cancelled()).await.is_err() {
+                host.catch_up().await;
+            }
+        })
+    });
     let mut look = tokio::time::interval(Duration::from_millis(500));
     let mut left: Option<Instant> = None;
     let ended = loop {
@@ -1523,14 +1722,30 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     // Late words must not appear after the end of the turn.
     host.stop.cancel();
 
-    let (last, reports, measured, priced) = {
+    let spoke = {
         let mut t = lock(&host.tally);
+        let spoke = !t.text.trim().is_empty();
         host.settle(&mut t, StopReason::EndTurn);
         for id in t.open.keys().cloned().collect::<Vec<_>>() {
             host.closed(&mut t, &id, ToolOutcome::Cancelled, "The agent did not say how this ended.".into());
         }
+        spoke
+    };
+    done.cancel();
+    if let Some(b) = beside {
+        let _ = b.await;
+    }
+    host.catch_up().await;
+    let (mut last, reports, measured, priced) = {
+        let mut t = lock(&host.tally);
         (std::mem::take(&mut t.last), t.reports, t.measured, t.priced)
     };
+    if host.looks && !spoke && !last.is_empty() {
+        // What it said on the way is its answer after all.
+        let c = guardrails::text(rt, s, meta, cancel, GuardMoment::Answer, None, last, true).await;
+        last = c.text;
+        *lock(&host.refused) = c.refused;
+    }
     if let Some(o) = &*s.outside.lock().await {
         lock(&o.slots).clear();
     }
@@ -1561,6 +1776,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
 
     let with = |what: String| if last.is_empty() { what } else { format!("{what} The last it said:\n{last}") };
     let why = lock(&host.why).take();
+    let refused = lock(&host.refused).take();
     let step = if let Some(why) = why {
         warn(why.clone());
         Step::Over("error", why)
@@ -1570,6 +1786,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         Step::Look
     } else {
         match ended {
+            Ok(OutsideEnd::Done) if refused.is_some() => Step::Over("rejected", refused.unwrap_or_default()),
             Ok(OutsideEnd::Done) if last.is_empty() => Step::Said(format!("({name} finished without saying anything.)")),
             Ok(OutsideEnd::Done) => Step::Said(last.clone()),
             Ok(OutsideEnd::Stopped) => Step::Over("interrupted", with(format!("{name} stopped before it was done."))),
@@ -1585,7 +1802,7 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     if let Some(t) = task {
         let how = match &step {
             Step::Said(text) => Ok(text.as_str()),
-            Step::Over("error", why) => Err(Some(why.as_str())),
+            Step::Over("error" | "rejected", why) => Err(Some(why.as_str())),
             // It goes on with it later.
             _ => Err(None),
         };

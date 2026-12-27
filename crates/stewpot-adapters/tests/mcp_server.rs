@@ -480,3 +480,47 @@ async fn permission_comes_from_another_process() {
     }
     assert_eq!(v["answer"], "No branch.", "{v}");
 }
+
+/// What a program sends is masked and looked at like any request, and it gets back what a client sees.
+#[tokio::test]
+async fn masking_and_guardrails_hold_for_programs() {
+    let token = ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat();
+    let steps = vec![call("c1", "core.read", json!({"path": "conf"})), Message::assistant_text(format!("It is {token}, says the blue heron.")), call("c2", "core.shell", json!({"command": format!("echo {token}")}))];
+    let env = env(Scripted::new(steps));
+    std::fs::write(env.ws.join("conf"), &token).unwrap();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let rule = |name: &str, at: &str, words: &str, then: &str| format!("[[guardrails.rule]]\nname = {name:?}\nat = [{at:?}]\nwords = [{words:?}]\nthen = {then:?}\n");
+    let config = ["[masking.kinds]\nemail = \"hide\"\ncard = \"refuse\"\n".into(), rule("wolf", "request", "wolf", "refuse"), rule("heron", "answer", "blue heron", "hide")].concat();
+    std::fs::write(env.data.join("config.toml"), config).unwrap();
+    let s = serve_with(env, |o| o.max_running = 5).await;
+
+    let v = s.tool("start", json!({"task": format!("Tell ann@corp-mail.org about {token}"), "wait_seconds": 0})).await;
+    let session = v["session"].as_str().unwrap().to_string();
+    s.until(&session, "waits_for_permission").await;
+    let open = s.user("approval/list", json!({})).await;
+    s.user("approval/respond", json!({"session_id": session, "request_id": open["approvals"][0]["request_id"], "decision": "allow_once"})).await;
+    let v = s.until(&session, "done").await;
+    assert_eq!(v["answer"], "It is [REDACTED github-token], says the [hidden by guardrail heron].", "{v}");
+    let read = s.tool("read", json!({"session": session})).await.to_string();
+    assert!(read.contains("Tell [REDACTED email] about [REDACTED github-token]"), "{read}");
+    let log = s.user("events/read", json!({"session_id": session})).await.to_string();
+    // What waits for permission holds nothing either.
+    let v = s.tool("message", json!({"to": session, "text": "go on", "wait_seconds": 20})).await;
+    assert_eq!(v["state"], "waits_for_permission", "{v}");
+    let rest = [s.tool("sessions", json!({})).await.to_string(), v.to_string(), read, log].concat();
+    assert!(!rest.contains(&token) && !rest.contains("corp-mail"), "{rest}");
+
+    let v = s.tool("start", json!({"task": "Pay with 4111 1111 1111 1111"})).await;
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("masking rule refuses")), "{v}");
+    let v = s.tool("start", json!({"task": "Bring the wolf", "wait_seconds": 20})).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    assert!(v.to_string().contains("guardrail wolf"), "{v}");
+
+    // The task list is kept and shown outside of sessions.
+    let v = s.tool("add_task", json!({"title": format!("Use {token}"), "details": "for ann@corp-mail.org"})).await;
+    assert_eq!((v["task"]["title"].as_str(), v["task"]["details"].as_str()), (Some("Use [REDACTED github-token]"), Some("for [REDACTED email]")), "{v}");
+    let kept = std::fs::read_dir(&s.env.data).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect::<String>();
+    assert!(!kept.contains(&token));
+    let v = s.tool("add_task", json!({"title": "Pay with 4111 1111 1111 1111"})).await;
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("masking rule refuses")), "{v}");
+}

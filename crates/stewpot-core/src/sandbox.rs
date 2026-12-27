@@ -323,6 +323,24 @@ fn whole(cut: &mut Vec<u8>, bytes: &[u8]) -> String {
     String::from_utf8_lossy(&std::mem::replace(cut, rest)).into_owned()
 }
 
+/// Wait until nothing is left of a group that was ended, for half a second at most. The system ends
+/// programs a moment after it is told to, and one that was just being started may not have heard of it.
+#[cfg(unix)]
+pub async fn gone(pid: u32) {
+    let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else { return };
+    for _ in 0..100 {
+        // SAFETY: libc::kill has no memory-safety preconditions.
+        if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// There are no groups to wait for.
+#[cfg(not(unix))]
+pub async fn gone(_: u32) {}
+
 /// Kills a process and all it started when dropped.
 struct Group(u32);
 
@@ -463,16 +481,19 @@ pub(crate) async fn run_streams(
                 }
                 kill_tree(pid);
                 let _ = child.wait().await;
+                gone(pid).await;
                 out.timed_out = true;
                 break None;
             }
             _ = &mut watch => {
                 let _ = child.wait().await;
+                gone(pid).await;
                 break None;
             }
             _ = cancel.cancelled() => {
                 kill_tree(pid);
                 let _ = child.wait().await;
+                gone(pid).await;
                 out.cancelled = true;
                 break None;
             }

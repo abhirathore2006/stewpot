@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use stewpot_protocol::{BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, OutsideKind, RpcError, ToolKind, ToolSpec};
+use stewpot_protocol::{MaskPlace, BoardAddParams, BoardState, BoardTask, CapabilityDecl, Effect, OutsideKind, RpcError, ToolKind, ToolSpec};
 
 use crate::ids::now;
 use crate::runtime::Runtime;
@@ -61,9 +61,17 @@ fn find<'a>(f: &'a mut File, owner: &str, workspace: Option<&str>, id: &str) -> 
 }
 
 /// Add a task. Returns it, and whether it can be started now.
-pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: BoardAddParams, outside: bool) -> Result<(BoardTask, bool), RpcError> {
+pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, mut p: BoardAddParams, outside: bool) -> Result<(BoardTask, bool), RpcError> {
     if p.title.trim().is_empty() || p.title.len() + p.details.len() > MAX_TEXT {
         return Err(RpcError::invalid_params("a task needs a title, and at most 16 KB of text"));
+    }
+    // The list is kept and shown outside of sessions, so what is to be hidden never gets into it.
+    let mask = rt.mask();
+    for text in [&mut p.title, &mut p.details] {
+        if let Some(why) = mask.refuses(MaskPlace::Stored, text) {
+            return Err(RpcError::forbidden(format!("The task was not added: {why}, and a masking rule refuses that. Take it out first.")));
+        }
+        *text = mask.at(MaskPlace::Stored).text(text).into_owned();
     }
     change(rt, |f| {
         let here = |t: &&Stored| t.owner == owner && t.task.workspace == p.workspace;
@@ -116,6 +124,7 @@ fn claim(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str) -> Res
 
 /// Finish a task. Returns it and the assigned tasks that can start because of it.
 fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, result: &str, outside: bool) -> Result<(BoardTask, Vec<BoardTask>), RpcError> {
+    let result = rt.mask().at(MaskPlace::Stored).text(result).into_owned();
     change(rt, |f| {
         let t = find(f, owner, Some(workspace), id)?;
         if t.state != BoardState::Claimed || t.claimed_by.as_deref() != Some(who) {

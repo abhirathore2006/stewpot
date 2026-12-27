@@ -202,7 +202,7 @@ async fn answer(events: &mut tokio::sync::broadcast::Receiver<Event>, seen_as: &
             Err(RecvError::Closed) => return "The other session closed without answering.".into(),
         };
         match e.kind {
-            EventKind::InputAdded { text } if text == seen_as => turn = e.turn_id,
+            EventKind::InputAdded { text } if text == seen_as || e.provenance == stewpot_protocol::Provenance::OtherSession && crate::guardrails::has_mark(&text) => turn = e.turn_id,
             EventKind::ApprovalRequested { summary, .. } if turn.is_some() && e.turn_id == turn => {
                 stuck = Some((tokio::time::Instant::now() + patience, summary));
             }
@@ -265,10 +265,10 @@ impl Tool for MessageTool {
         Ok(CallPlan { summary: format!("message to {to}: {text}"), effect: Some(Effect::Mutating), ..Default::default() })
     }
 
-    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+    async fn run(&self, input: Value, _: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("messaging is not available here".into()))?;
         let to = input.get("to").and_then(Value::as_str).unwrap_or_default();
-        let text = &crate::secrets::redact(input.get("text").and_then(Value::as_str).unwrap_or_default(), &ctx.secrets.known_values());
+        let text = &h.session.mask.at(stewpot_protocol::MaskPlace::Stored).text(input.get("text").and_then(Value::as_str).unwrap_or_default());
         let owner = lock(&h.session.meta).owner.clone();
         let Some(target) = resolve(&h.rt, &owner, to) else {
             return Ok(ToolResult::error(format!("No session {to} that you can see.")));

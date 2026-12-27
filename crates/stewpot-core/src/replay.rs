@@ -316,6 +316,10 @@ impl Tool for Recorded {
 /// Take from the configuration all that would reach out of the replay, or answer in place of the model.
 pub(crate) fn contain(cfg: &mut LoadedConfig) {
     cfg.hooks.clear();
+    for name in cfg.guardrails.without_programs() {
+        let note = Some("a replay runs no programs of guardrails".to_string());
+        cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "guardrail".into(), name, origin: "replay".into(), note });
+    }
     cfg.mcp_servers.clear();
     cfg.command_tools.clear();
     cfg.sandbox_allow.clear();

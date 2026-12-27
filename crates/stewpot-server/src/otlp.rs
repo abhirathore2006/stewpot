@@ -732,6 +732,7 @@ impl TelemetrySink for Otlp {
             CallPurpose::Turn => "turn",
             CallPurpose::Compaction => "compaction",
             CallPurpose::Review => "review",
+            CallPurpose::Guardrail => "guardrail",
         };
         let first = c.first_chunk.map(|d| d.as_secs_f64());
         let a = known(json!({

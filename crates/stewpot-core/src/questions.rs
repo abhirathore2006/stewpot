@@ -133,10 +133,10 @@ impl AskUser for Asker {
         if self.rt.cfg.answers_elsewhere {
             return Answer::Nobody;
         }
-        // Like all that is logged, it holds no secret that Stewpot knows.
-        let known = self.rt.cfg.secrets.known_values();
+        // Like all that is logged, it holds nothing that is to be hidden.
+        let mask = self.s.mask.at(stewpot_protocol::MaskPlace::Stored);
         let shown = q.fields.iter_mut().flat_map(|f| [&mut f.title, &mut f.description]).flatten().chain([&mut q.message]);
-        shown.for_each(|t| *t = crate::secrets::redact(t, &known));
+        shown.for_each(|t| *t = mask.text(t).into_owned());
         let (tx, rx) = oneshot::channel();
         let id = crate::ids::new_id("req");
         let timeout = self.rt.cfg.approval_timeout;

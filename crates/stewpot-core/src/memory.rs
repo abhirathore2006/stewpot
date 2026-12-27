@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use regex::Regex;
 use serde_json::{json, Value};
 use stewpot_protocol::{CapabilityDecl, Effect, SessionId, ToolKind, ToolSpec};
 
+use crate::detect::{self, Detector};
 use crate::interfaces::{MemoryEntry, MemoryStore};
 use crate::skills::{parse_frontmatter, Frontmatter, SessionLink};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
@@ -268,38 +268,15 @@ impl MemoryStore for FileMemoryStore {
     }
 }
 
-fn secret_patterns() -> &'static [Regex] {
-    static P: std::sync::OnceLock<Vec<Regex>> = std::sync::OnceLock::new();
-    P.get_or_init(|| {
-        [
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)",
-            r"\bAKIA[0-9A-Z]{16}\b",
-            r"\bgh[pousr]_[A-Za-z0-9]{30,}\b",
-            r"\bgithub_pat_[A-Za-z0-9_]{30,}\b",
-            r"\bsk-[A-Za-z0-9_\-]{20,}\b",
-            r"\bxox[abposr]-[A-Za-z0-9\-]{10,}\b",
-            r"\bAIza[0-9A-Za-z_\-]{35}\b",
-            r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b",
-            r#"(?i)\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['"]?[^\s'"]{8,}"#,
-        ]
-        .iter()
-        .filter_map(|p| Regex::new(p).ok())
-        .collect()
-    })
-}
-
 /// Remove secrets from text bound for memory (MEM-6): every known secret value,
 /// then common credential shapes. Returns the text and how many were removed.
 pub fn scrub_secrets(text: &str, known: &[String]) -> (String, usize) {
-    let mut count = known.iter().filter(|k| k.len() >= 6 && text.contains(k.as_str())).count();
+    static FORMS: std::sync::OnceLock<Detector> = std::sync::OnceLock::new();
+    let forms = FORMS.get_or_init(|| Detector::new((0..detect::FORMS.len()).filter(|i| detect::FORMS[*i].kind == detect::CREDENTIALS), vec![]));
     let mut out = crate::secrets::redact(text, known);
-    for re in secret_patterns() {
-        let n = re.find_iter(&out).count();
-        if n > 0 {
-            count += n;
-            out = re.replace_all(&out, "[REDACTED]").into_owned();
-        }
-    }
+    let found = forms.find(&out);
+    let count = known.iter().filter(|k| k.len() >= 6 && text.contains(k.as_str())).count() + found.len();
+    found.into_iter().rev().for_each(|f| out.replace_range(f.at, crate::secrets::HIDDEN));
     (out, count)
 }
 
@@ -540,7 +517,10 @@ impl Tool for MemoryWriteTool {
             return Ok(if gone { ToolResult::ok(format!("Deleted {scope}/{id}.")) } else { ToolResult::error(format!("No entry {scope}/{id}.")) });
         }
         let raw = input.get("text").and_then(|v| v.as_str()).unwrap_or_default();
-        let (text, redacted) = scrub_secrets(raw, &ctx.secrets.known_values());
+        let (mut text, redacted) = scrub_secrets(raw, &ctx.secrets.known_values());
+        if let Some(m) = &ctx.mask {
+            text = m.at(stewpot_protocol::MaskPlace::Stored).text(&text).into_owned();
+        }
         let mut entry = MemoryEntry {
             id: String::new(),
             scope: scope.clone(),

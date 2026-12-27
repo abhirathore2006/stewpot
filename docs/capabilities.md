@@ -26,8 +26,8 @@ code and its tests on 27 December 2026.
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 12 | 0 | 2 | 0 |
 | [Settings](#settings) | 9 | 0 | 0 | 0 |
-| [Sensitive information](#sensitive-information) | 0 | 0 | 0 | 6 |
-| [Guardrails](#guardrails) | 0 | 0 | 0 | 5 |
+| [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
+| [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
 | [Network control](#network-control) | 0 | 0 | 1 | 4 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 6 | 0 | 4 | 2 |
 | [Stability](#stability) | 7 | 0 | 5 | 0 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 1 | 0 | 2 | 3 |
-| **All 403** | **247** | **15** | **91** | **50** |
+| **All 403** | **258** | **15** | **91** | **39** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -59,7 +59,7 @@ medium up to a week, large more.
 | | Gap | Why it matters | Size |
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
-| 2 | **No common control of content and network for an organisation:** masking (MSK), guardrails (GRD), one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
+| 2 | **No common control of the network for an organisation:** one network policy (NET), telemetry set by the administrator (TEL-10 to 12) | A team cannot set rules once for everybody | Large |
 
 After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), and denied files that appear while a command runs on Linux (POL-5).
 
@@ -164,7 +164,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | SDK-16 | Partial | `config/get` and `config/explain` show the session's own: `config::sdk_sessions_load_nothing_by_default`. `mcp/list` shows all servers of the same owner, also to a client limited to one session |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
-| SDK-18 | Partial | Secrets are taken out: `secrets::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
+| SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
 
 ## Tools
@@ -229,7 +229,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
 | SEC-1 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value` |
-| SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `secrets::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
+| SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `masking-rules::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
 | SEC-5 | Built | `outside::an_allow_rule_does_not_cover_a_risky_call_after_outside_text`, `outside::subagents_get_it_and_give_it_back`, `outside::files_pass_it_on_until_the_user_forgets_them`, `outside::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `outside::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `outside::what_changes_during_a_wait_is_asked_about_again`, `outside::a_schedule_remembers_that_outside_text_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_outside_text`. Files are followed by name, and a cloned repository does not count: [outside-text.md](outside-text.md#what-this-does-not-do) |
@@ -254,7 +254,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
 | CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
-| CSEC-11 | Built | `secrets::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
+| CSEC-11 | Built | `masking-rules::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
 | CSEC-14 | Built | `engine::several_clients_see_the_same_events` |
@@ -458,7 +458,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-6 | Built | `ag-ui::run_streams_text_events` |
 | ADP-7 | Partial | The event exists and clients show its text form, but nothing sends one |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
-| ADP-9 | Built | `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
+| ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
 | ADP-11 | Built | `outside-agents::a_leader_uses_it_like_any_subagent`, `outside-agents::it_can_be_a_member_of_a_team`, `outside-agents::both_sides_keep_to_the_schema`. With a made-up agent only: none of the named ones has been run |
 | ADP-12 | Built | `outside-agents::what_it_asks_for_goes_through_the_rules`, `outside-agents::the_sandbox_holds_what_it_does_by_itself`, `outside-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
@@ -477,7 +477,7 @@ What each asks for: [requirements.md](requirements.md#settings).
 | CFG-4 | Built | `admin-file::there_is_one_place`. Only programs built for tests can use another; one built that way for release does not compile |
 | CFG-5 | Built | `admin-file::only_a_file_that_nobody_else_can_change_counts`, `admin-file::a_file_that_cannot_be_used_is_no_missing_file`, `admin-file::links_are_followed_only_through_protected_places`, `admin-file::an_access_list_that_lets_others_write_is_seen`, `admin::nothing_starts_without_the_limits_of_the_administrator`. On Windows only a place that others may write to was tried |
 | CFG-6 | Built | `admin-file::a_setting_is_a_default_or_locked_or_limited`, `admin-file::a_mistake_in_what_is_locked_is_an_error`, `config::of_locked_lists_only_the_administrators_part_stays` |
-| CFG-7 | Built | `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
+| CFG-7 | Built | `admin::nobody_adds_an_outside_agent_to_locked_ones`, `admin::no_other_way_gets_around_a_lock`, which has every setting; `admin::what_is_locked_or_limited_holds_for_every_way_to_start_a_session`, `admin::a_session_that_goes_on_is_brought_in_line` |
 | CFG-8 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 | CFG-9 | Built | `admin::every_setting_is_shown_with_where_it_comes_from` |
 
@@ -487,12 +487,12 @@ What each asks for: [requirements.md](requirements.md#sensitive-information).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| MSK-1 | Missing | Only memory looks for forms of keys. Elsewhere only keys that Stewpot was given are hidden |
-| MSK-2 | Missing |  |
-| MSK-3 | Missing |  |
-| MSK-4 | Missing | Known keys are always hidden, with no choice |
-| MSK-5 | Missing |  |
-| MSK-6 | Missing |  |
+| MSK-1 | Built | `detect::the_published_forms_of_credentials_are_found_whole` `detect::pieces_give_what_the_whole_gives` `detect::hostile_text_takes_time_that_grows_with_its_length` `masking::a_credential_nobody_told_about_is_hidden_everywhere` `masking::side_ways_are_masked_too`. By form, so not every credential: [what is missed](masking.md#what-it-finds-and-what-it-misses) is measured and written down |
+| MSK-2 | Built | `detect::personal_data_is_found_and_its_check_digits_are_checked` `masking::personal_data_is_left_alone_until_it_is_chosen`. National IDs of eight countries, bank accounts as IBAN |
+| MSK-3 | Built | `masking::report_only_counts` `masking::a_broken_rule_stops_the_session_from_starting` `cli::masking_is_shown_tried_and_written` |
+| MSK-4 | Built | `masking::a_stand_in_stays_the_same_in_a_session_and_after_a_restart` `masking::an_edit_keeps_the_values_the_model_did_not_see` `masking::a_stand_in_or_a_mark_cannot_carry_a_value_away` `masking::refuse_stops_a_request_a_call_and_a_result` |
+| MSK-5 | Built | `outside-agents::sensitive_information_is_hidden_both_ways` `a2a-client::masking_and_guardrails_hold_for_remote_agents` `mcp-server::masking_and_guardrails_hold_for_programs` `masking::each_place_is_chosen_by_itself` `masking::nobody_goes_below_the_layer_above` `config::nobody_masks_less_than_the_administrator_set` |
+| MSK-6 | Built | `masking::report_only_counts` `masking::a_text_can_be_tried_without_a_session` `masking::an_old_session_goes_on_without_sending_what_it_holds` `cli::masking_is_shown_tried_and_written` |
 
 ## Guardrails
 
@@ -500,11 +500,11 @@ What each asks for: [requirements.md](requirements.md#guardrails).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| GRD-1 | Missing | Hooks can look at some of these moments, each with a program of its own |
-| GRD-2 | Missing | A hook can run a program |
-| GRD-3 | Missing |  |
-| GRD-4 | Missing | Deny rules and limits work this way |
-| GRD-5 | Missing |  |
+| GRD-1 | Built | `outside-agents::guardrails_look_at_what_it_says` `outside-agents::guardrails_look_at_what_it_asks_for` (not what it does by itself) `guardrails::a_request_is_refused_hidden_or_asked_about` `guardrails::a_call_is_refused_however_it_is_written` `guardrails::a_result_is_held_back_until_it_was_looked_at` `guardrails::an_answer_is_held_back_until_it_was_looked_at` `guardrails::text_added_in_the_middle_of_a_turn_is_looked_at` `guardrails::side_ways_are_looked_at_too`. [What is not looked at](guardrails.md#what-it-finds-and-what-it-misses) is written down |
+| GRD-2 | Built | `guardrails::a_question_to_a_model_fails_closed` `guardrails::questions_have_a_limit_of_their_own` `guardrails::a_program_decides_by_how_it_ends` `guardrails::the_ready_made_sets_are_useful_as_they_are`. Questions were tried with a scripted model, not a real one |
+| GRD-3 | Built | `guardrails::a_guardrail_asks_a_person_in_every_mode` `guardrails::a_guardrail_never_allows_what_policy_refuses` `guardrails::a_part_of_a_call_is_hidden_only_where_that_is_safe` `guardrails::a_program_decides_by_how_it_ends` |
+| GRD-4 | Built | `config::nobody_takes_a_guardrail_of_the_administrator_away` `guardrails::nobody_loosens_what_another_layer_set` |
+| GRD-5 | Built | `guardrails::the_log_has_every_decision_and_holds_up` `guardrails::guardrails_can_be_tried_on_a_text_and_on_a_session` `cli::guardrails_are_shown_tried_and_turned_on` |
 
 ## Network control
 
@@ -532,7 +532,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-6 | Built | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. A2A: `a2a-client::it_gets_a_task_and_answers` |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
-| TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets are taken out when the log is written; there is no step for it at export, and logs have no retention period |
+| TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets and recognised ones are taken out when the log is written; there is no step for it at export, and logs have no retention period |
 | TEL-10 | Partial | Each user can send to an address of their own: `cli::telemetry_goes_where_the_user_says_and_without_content`. The administrator cannot set one |
 | TEL-11 | Missing |  |
 | TEL-12 | Missing | Traces and metrics are sent, as JSON |
@@ -718,6 +718,10 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
+| guardrails | [crates/stewpot-core/tests/guardrails.rs](../crates/stewpot-core/tests/guardrails.rs) |
+| masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
+| masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
+| detect | [crates/stewpot-core/src/detect.rs](../crates/stewpot-core/src/detect.rs) |
 | outside-config | [crates/stewpot-core/src/outside_agents.rs](../crates/stewpot-core/src/outside_agents.rs) |
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |

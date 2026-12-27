@@ -569,6 +569,28 @@ pub enum EventKind {
         #[serde(default)]
         after_untrusted: AfterUntrusted,
     },
+    /// Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+    /// text, and says how often and what was done, never what it was.
+    #[serde(rename = "sensitive.found")]
+    SensitiveFound {
+        /// How often each form was found.
+        found: Vec<crate::masking::MaskCount>,
+    },
+    /// Guardrails looked at something (GRD-5). It comes before the event with that text, or before
+    /// the policy decides about that call.
+    #[serde(rename = "guardrail.checked")]
+    GuardrailChecked {
+        /// The moment.
+        at: crate::guardrails::GuardMoment,
+        /// The tool, for a call and its result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        /// What each decided. Never what was found.
+        results: Vec<crate::guardrails::GuardResult>,
+        /// Tokens and cost of all questions to a model in this session so far.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
+    },
     /// The session works in an own copy of its workspace (SUB-5).
     #[serde(rename = "copy.created")]
     CopyCreated {
@@ -724,6 +746,8 @@ impl EventKind {
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
             EventKind::ContextUntrusted { .. } => "context.untrusted",
+            EventKind::SensitiveFound { .. } => "sensitive.found",
+            EventKind::GuardrailChecked { .. } => "guardrail.checked",
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
@@ -796,6 +820,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
+    "guardrail.checked",
     "copy.created",
     "copy.applied",
     "copy.discarded",

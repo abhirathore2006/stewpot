@@ -58,6 +58,15 @@ in the project itself. In plan mode it can change nothing.
 The session, `stewpot outside` and the web app say which of the two applies. Without a sandbox, such as on Windows, an outside
 agent does not start. If you trust one with everything you can do, say `sandbox = { off = true }` for that one.
 
+[Masking](masking.md) holds for both directions: what is to be hidden from a model is hidden from an outside agent, also in the
+files and output it gets through Stewpot, and what it says is stored and shown without it. An agent that writes back a file with
+a hidden value keeps the value, or is refused.
+
+[Guardrails](guardrails.md) look at your request before it gets that, at each call it asks permission for (one for
+`core.shell`, `core.edit` or `core.read` counts for requests of that sort too), and at what it says. Nothing of an answer is
+shown before a guardrail that can change it has looked. **What it does by itself cannot be looked at**: neither masked, nor
+stopped by a guardrail. It reads files as they are, and sends what it likes to the hosts it may reach.
+
 What it reports it did is shown as "did by itself". That is its own word; Stewpot did not check it. Its changes to files are
 found by comparing the project before and after, so [going back](rewind.md) covers them.
 
@@ -130,6 +139,7 @@ No sandbox holds it, and it can do nothing on your computer. What matters is wha
 - Its questions are shown to you as coming from it. Never give a password there. If it wants you to sign in somewhere, you are
   told, and do that yourself.
 - Files it returns are named, not loaded.
+- Masking for the place `outside` and guardrails for `@outside` hold for each message. What they hide is not sent.
 
 The key and the task go only to the server you named. Its card cannot send them to another; if messages belong elsewhere,
 name that address as `endpoint`. Redirects are not followed. Addresses inside your network, and `http://`, need

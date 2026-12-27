@@ -24,6 +24,8 @@ struct Place {
     engine: Engine,
     me: ClientCtx,
     root: PathBuf,
+    /// What a client is sent.
+    live: std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<stewpot_protocol::Notification>>,
     _dir: tempfile::TempDir,
 }
 
@@ -86,10 +88,9 @@ fn place(s: Setting) -> Place {
     cfg.providers = reg;
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    std::mem::forget(rx);
     let capabilities = ClientCapabilities { approvals: true, client_tools: false, ui_formats: vec![] };
     let me = ClientCtx { client_id: "t".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None, capabilities, outbound: tx };
-    Place { engine, me, root, _dir: dir }
+    Place { engine, me, root, live: rx.into(), _dir: dir }
 }
 
 fn task(steps: Value) -> String {
@@ -670,4 +671,165 @@ async fn it_can_be_a_member_of_a_team() {
     let tasks = p.call("board/list", json!({})).await.unwrap()["tasks"].clone();
     assert_eq!((tasks[0]["state"].as_str(), tasks[0]["result"].as_str()), (Some("done"), Some("The result.")), "{tasks}");
     assert_eq!((tasks[1]["state"].as_str(), tasks[1]["assignee"].as_str()), (Some("open"), None), "{tasks}");
+}
+
+// ------------------------------------------------------------------ masking and guardrails
+
+fn token() -> String {
+    ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat()
+}
+
+impl Place {
+    async fn watch(&self, sid: &str) {
+        self.call("events/subscribe", json!({"session_id": sid, "from_seq": 1})).await.unwrap();
+    }
+
+    /// All events a client was sent so far.
+    fn shown(&self) -> Vec<Value> {
+        let mut rx = self.live.lock().unwrap();
+        std::iter::from_fn(|| rx.try_recv().ok()).map(|n| n.params.get("event").cloned().unwrap_or(n.params)).collect()
+    }
+}
+
+fn deltas(shown: &[Value]) -> String {
+    all(shown, "model.delta").iter().map(|e| e["text"].as_str().unwrap()).collect()
+}
+
+/// Neither side gets what is to be hidden, also not in pieces, and a file keeps its values (MSK-1, MSK-4).
+#[tokio::test]
+async fn sensitive_information_is_hidden_both_ways() {
+    let toml = "[masking.kinds]\nemail = { action = \"hide\", where = [\"model\"] }\n";
+    let p = place(Setting { toml: toml.into(), ..Default::default() });
+    let ws = p.root.join("ws");
+    let (token, mail) = (token(), "ann@corp-mail.org");
+    std::fs::write(ws.join("conf"), format!("a = 1\nkey = \"{token}\"\nto = {mail}\n")).unwrap();
+    let allow = json!([{"id": "all", "match": "tool", "tool": "*"}]);
+    let sid = p.create(json!({"allow": allow, "system_prompt": format!("You use {token}.")})).await.unwrap();
+    p.watch(&sid).await;
+    let (one, two) = token.split_at(9);
+    let steps = json!([
+        {"think": format!("it is {one}")}, {"think": two}, {"say": format!("Here: {one}")}, {"say": format!("{two} and {mail}. ")},
+        {"update": {"sessionUpdate": "tool_call", "toolCallId": "a", "title": format!("use {token}"), "kind": "other", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": token}}]}},
+        {"ask": ["fs/read_text_file", {"path": ws.join("conf")}]},
+        {"terminal": {"command": "cat", "args": ["conf"], "cwd": ws}},
+        {"say": "Bye."}
+    ]);
+    // The token is in the request too.
+    p.send(&sid, &format!("Write to {mail} with {token}.\n{}", task(steps))).await;
+    let end = p.ended(&sid, 1).await;
+    assert!(said(&end).ends_with("Bye."), "{end} {}", errors(&p.log(&sid)));
+    // The made-up agent has the token from its steps only when the request still holds it, and that is hidden.
+    let got = json!(p.wire("got")).to_string();
+    assert!(!got.contains(&token) && !got.contains(mail), "{got}");
+    assert!(got.contains("You use [REDACTED") && got.contains("a = 1") && got.matches("[REDACTED email]").count() >= 3, "{got}");
+    let shown = json!(p.shown()).to_string();
+    assert!(!shown.contains(&token) && !json!(p.log(&sid)).to_string().contains(&token));
+
+    // It writes back what it was given, and the values stay.
+    let given = "a = 2\nkey = \"[REDACTED github-token]\"\nto = [REDACTED email]\n";
+    p.send(&sid, &task(json!([{"ask": ["fs/write_text_file", {"path": ws.join("conf"), "content": given}]}]))).await;
+    p.ended(&sid, 2).await;
+    assert_eq!(std::fs::read_to_string(ws.join("conf")).unwrap(), format!("a = 2\nkey = \"{token}\"\nto = {mail}\n"));
+    p.send(&sid, &task(json!([{"ask": ["fs/write_text_file", {"path": ws.join("other"), "content": given}]}]))).await;
+    p.ended(&sid, 3).await;
+    assert!(!ws.join("other").exists(), "a mark is not written in place of a value");
+}
+
+/// What it says by itself is hidden too, in whatever pieces it comes.
+#[tokio::test]
+async fn what_it_says_is_masked_in_pieces() {
+    let p = place(Setting::default());
+    // A file that the agent reads by itself.
+    std::fs::write(p.root.join("ws/secret"), format!("key {}", token())).unwrap();
+    let sid = p.create(json!({})).await.unwrap();
+    p.watch(&sid).await;
+    p.send(&sid, &task(json!([{"read": p.root.join("ws/secret")}, {"say": " so"}]))).await;
+    let end = p.ended(&sid, 1).await;
+    assert_eq!(said(&end), "ok key [REDACTED github-token] so");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let shown = p.shown();
+    assert_eq!(deltas(&shown), "ok key [REDACTED github-token] so");
+    assert!(!json!(shown).to_string().contains(&token()));
+    assert!(!all(&shown, "sensitive.found").is_empty());
+}
+
+fn rule(name: &str, at: &str, word: &str, then: &str) -> String {
+    format!("[[guardrails.rule]]\nname = {name:?}\nat = [{at:?}]\nwords = [{word:?}]\nthen = {then:?}\n")
+}
+
+/// Nothing of an answer is shown before a guardrail that can change it has looked (GRD-1, GRD-2).
+#[tokio::test]
+async fn guardrails_look_at_what_it_says() {
+    let toml = [rule("heron", "answer", "blue heron", "hide"), rule("owl", "answer", "night owl", "refuse"), rule("wolf", "request", "wolf", "refuse")].concat();
+    let p = place(Setting { toml, ..Default::default() });
+    let sid = p.create(json!({})).await.unwrap();
+    p.watch(&sid).await;
+    let report = |id: &str| json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "Look around", "kind": "read", "status": "completed"}});
+    p.send(&sid, &task(json!([{"think": "a night owl"}, {"say": "The blue "}, {"say": "heron. "}, {"sleep": 1}, report("a"), {"say": "It is "}, {"say": "a blue heron."}]))).await;
+    p.until(&sid, "a pause", |_| !p.wire("sent").is_empty() && json!(p.wire("sent")).to_string().contains("heron.")).await;
+    assert_eq!(deltas(&p.shown()), "", "nothing yet");
+    let end = p.ended(&sid, 1).await;
+    assert_eq!(said(&end), "It is a [hidden by guardrail heron].");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let shown = p.shown();
+    assert_eq!(deltas(&shown), "The [hidden by guardrail heron].It is a [hidden by guardrail heron].", "and the thought is left out");
+    let order: Vec<&str> = shown.iter().filter_map(|e| e["type"].as_str()).filter(|t| ["model.message", "tool.requested", "tool.finished"].contains(t)).collect();
+    assert_eq!(order, ["model.message", "tool.requested", "tool.finished", "model.message"]);
+
+    // On the way it is withheld and the work goes on; at the end the turn is over.
+    p.send(&sid, &task(json!([{"say": "Night owl."}, report("b"), {"say": "Fine."}]))).await;
+    let end = p.ended(&sid, 2).await;
+    assert_eq!((end["reason"].as_str(), said(&end)), (Some("end_turn"), "Fine."));
+    // Also when the last words come before the last call.
+    for steps in [json!([{"say": "A night owl."}]), json!([{"say": "A night owl."}, report("c")])] {
+        let n = all(&p.log(&sid), "turn.finished").len() + 1;
+        p.send(&sid, &task(steps)).await;
+        let end = p.ended(&sid, n).await;
+        assert!(!said(&end).to_lowercase().contains("night owl"), "{end}");
+        assert!(end["reason"] == "rejected" || said(&end).contains("owl refused it"), "{end}");
+    }
+    let before = p.wire("got").len();
+    p.send(&sid, "Bring the wolf.").await;
+    let end = p.ended(&sid, 5).await;
+    assert_eq!((end["reason"].as_str(), p.wire("got").len()), (Some("rejected"), before), "it never got that: {end}");
+    assert!(!json!(p.shown()).to_string().to_lowercase().contains("night owl. "));
+}
+
+/// What it asks permission for is looked at as the call it is, and what it does by itself is not.
+#[tokio::test]
+async fn guardrails_look_at_what_it_asks_for() {
+    let toml = ["[guardrails]\nuse = [\"destructive-commands\"]\n".into(), rule("wolf", "call", "wolf", "hide"), rule("fox", "result", "fox", "hide")].concat();
+    let p = place(Setting { toml, ..Default::default() });
+    let ws = p.root.join("ws");
+    std::fs::write(ws.join("den"), "a fox sleeps").unwrap();
+    let sid = p.create(json!({"allow": [{"id": "all", "match": "tool", "tool": "*"}]})).await.unwrap();
+    let may = |input: Value| json!({"may": {"call": {"toolCallId": "m", "title": "do it", "kind": "execute", "rawInput": input}}});
+    p.send(&sid, &task(json!([
+        may(json!({"command": "echo wolf"})), may(json!({"command": "echo hello"})),
+        may(json!({"command": ["rm", "-rf", "build"]})), may(json!({"command": ["bash", "-lc", "r''m -rf build"]})), {"ask": ["fs/read_text_file", {"path": ws.join("den")}]},
+        {"update": {"sessionUpdate": "tool_call", "toolCallId": "a", "title": "rm -rf build", "kind": "execute", "status": "completed"}}
+    ]))).await;
+    for i in 1..=2 {
+        let a = p.answer(&sid, i, "reject").await;
+        assert!(a["reason"].as_str().unwrap().contains("destructive-commands"), "a person decides, whatever rule there is: {a}");
+    }
+    p.ended(&sid, 1).await;
+    let got: Vec<Value> = p.wire("got").into_iter().filter(|m| m["result"]["outcome"].is_object()).map(|m| m["result"]["outcome"]["optionId"].clone()).collect();
+    assert_eq!(got, ["no", "yes", "no", "no"], "a part of what it does itself cannot be hidden, so that is refused");
+    assert!(json!(p.wire("got")).to_string().contains("a [hidden by guardrail fox] sleeps"));
+    let looked = all(&p.log(&sid), "guardrail.checked");
+    assert!(!looked.iter().any(|e| e["tool"] == "outside.reported"));
+}
+
+/// An outside agent does not judge itself when no model is named for that.
+#[tokio::test]
+async fn a_question_of_a_guardrail_goes_to_a_model() {
+    let toml = "[[guardrails.rule]]\nname = \"tone\"\nat = [\"answer\"]\nask = \"Is it rude?\"\n";
+    let p = place(Setting { toml: toml.into(), model: vec![Message::assistant_text("{\"found\":false}"), Message::assistant_text("{\"found\":true}")], ..Default::default() });
+    let sid = p.create(json!({})).await.unwrap();
+    for (n, reason) in [(1, "end_turn"), (2, "rejected")] {
+        p.send(&sid, &task(json!([{"say": "You there."}]))).await;
+        let end = p.ended(&sid, n).await;
+        assert_eq!(end["reason"], reason, "{end}");
+    }
 }

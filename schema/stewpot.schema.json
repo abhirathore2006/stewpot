@@ -2856,6 +2856,71 @@
           "type": "object"
         },
         {
+          "description": "Something sensitive was found in a text that came in (MSK-6). It follows the event with that\ntext, and says how often and what was done, never what it was.",
+          "properties": {
+            "found": {
+              "description": "How often each form was found.",
+              "items": {
+                "$ref": "#/$defs/MaskCount"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "sensitive.found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "found"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Guardrails looked at something (GRD-5). It comes before the event with that text, or before\nthe policy decides about that call.",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/GuardMoment",
+              "description": "The moment."
+            },
+            "results": {
+              "description": "What each decided. Never what was found.",
+              "items": {
+                "$ref": "#/$defs/GuardResult"
+              },
+              "type": "array"
+            },
+            "tool": {
+              "description": "The tool, for a call and its result.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "guardrail.checked",
+              "type": "string"
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Usage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tokens and cost of all questions to a model in this session so far."
+            }
+          },
+          "required": [
+            "type",
+            "at",
+            "results"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The session works in an own copy of its workspace (SUB-5).",
           "properties": {
             "copy_id": {
@@ -3710,6 +3775,404 @@
       ],
       "type": "object"
     },
+    "GuardAction": {
+      "description": "What a guardrail does when it finds something.",
+      "oneOf": [
+        {
+          "const": "refuse",
+          "description": "The text or the call goes no further.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "A person decides.",
+          "type": "string"
+        },
+        {
+          "const": "hide",
+          "description": "The found part is hidden. Where that cannot be done, it is refused.",
+          "type": "string"
+        },
+        {
+          "const": "report",
+          "description": "Only the log says so.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardInfo": {
+      "description": "A guardrail that holds.",
+      "properties": {
+        "from": {
+          "description": "Whose it is.",
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/GuardrailRule",
+          "description": "The guardrail."
+        }
+      },
+      "required": [
+        "from",
+        "rule"
+      ],
+      "type": "object"
+    },
+    "GuardMoment": {
+      "description": "When a guardrail looks.",
+      "oneOf": [
+        {
+          "const": "request",
+          "description": "Text that asks something of the agent, before the model gets it.",
+          "type": "string"
+        },
+        {
+          "const": "call",
+          "description": "A tool call, before it runs.",
+          "type": "string"
+        },
+        {
+          "const": "result",
+          "description": "What a tool gave, before the model gets it.",
+          "type": "string"
+        },
+        {
+          "const": "answer",
+          "description": "What the model says, before it is stored and shown.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardOutcome": {
+      "description": "What a guardrail decided.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "It found nothing.",
+          "type": "string"
+        },
+        {
+          "const": "reported",
+          "description": "It found something, and only says so.",
+          "type": "string"
+        },
+        {
+          "const": "hidden",
+          "description": "The found part was hidden.",
+          "type": "string"
+        },
+        {
+          "const": "asked",
+          "description": "A person is asked.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "It refused.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It could not check, which counts as refusing unless it only reports.",
+          "type": "string"
+        },
+        {
+          "const": "not_tried",
+          "description": "Only when guardrails are tried: a question or a program, which would cost or run something.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardResult": {
+      "description": "The decision of one guardrail.",
+      "properties": {
+        "from": {
+          "description": "Whose it is: `administrator`, `user`, `project` or `session`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The guardrail.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/GuardOutcome",
+          "description": "The decision."
+        },
+        "why": {
+          "description": "Why, without what was found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "from",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "GuardTried": {
+      "description": "What guardrails would decide at one place of a text or a session.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/GuardMoment",
+          "description": "The moment."
+        },
+        "results": {
+          "description": "The decisions.",
+          "items": {
+            "$ref": "#/$defs/GuardResult"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The event, for a session.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text as it would go on, when a part of it is hidden.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "description": "The tool.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "results"
+      ],
+      "type": "object"
+    },
+    "GuardrailRule": {
+      "additionalProperties": false,
+      "description": "One guardrail. It has one check: `words` and `pattern`, `sensitive`, `longer_than`, `ask` or `run`.",
+      "properties": {
+        "ask": {
+          "description": "A question about the text, in plain words, that a model answers with yes or no. Yes counts as found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When it looks.",
+          "items": {
+            "$ref": "#/$defs/GuardMoment"
+          },
+          "type": "array"
+        },
+        "longer_than": {
+          "description": "More characters than this.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, for the log and for people: letters, digits, `-`, `_` and `.`.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "A regular expression, in the syntax of Rust's `regex`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "description": "A program, started by the shell, that gets JSON on standard input. It ends with 0 when all\nis well and with 2 when it found something. Only in configuration files.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sensitive": {
+          "description": "Kinds or forms of sensitive information, named as in `[masking.kinds]`. What masking hid\nbefore is not in the text any more.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "then": {
+          "$ref": "#/$defs/GuardAction",
+          "default": "refuse",
+          "description": "What happens then."
+        },
+        "timeout_ms": {
+          "description": "How long the model or the program may take, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tools": {
+          "description": "For calls and results: which tools, as names with `*`. `@outside` is every tool that reaches\nout of this computer. Every tool when absent.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "words": {
+          "description": "Words or phrases, found in any letter case.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "at"
+      ],
+      "type": "object"
+    },
+    "GuardrailsSpec": {
+      "additionalProperties": false,
+      "description": "`[guardrails]` in `config.toml`, and `guardrails` in `session/create`.",
+      "properties": {
+        "max_cost_usd": {
+          "description": "Most cost for questions in one session, in USD.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "description": "Most tokens for questions in one session; 200000 when nobody says. When they are used up,\nquestions fail.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model that answers questions, as `provider/model`. Without one it is the reviewer's, or\nthe session's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "The guardrails.",
+          "items": {
+            "$ref": "#/$defs/GuardrailRule"
+          },
+          "type": "array"
+        },
+        "use": {
+          "description": "Ready-made sets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "GuardrailsTryParams": {
+      "description": "`guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardMoment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The moment the text is for; `request` when absent."
+        },
+        "guardrails": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardrailsSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "More guardrails to try."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A session to look at, as it is stored."
+        },
+        "text": {
+          "description": "A text to look at. For a call it can be the JSON of the input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "description": "The tool, for a call and a result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Folder whose configuration counts too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GuardrailsTryResult": {
+      "description": "`guardrails/try` result.",
+      "properties": {
+        "guardrails": {
+          "description": "The guardrails that hold.",
+          "items": {
+            "$ref": "#/$defs/GuardInfo"
+          },
+          "type": "array"
+        },
+        "tried": {
+          "description": "What they would decide. For a session, the first 500 places where one finds or skips something.",
+          "items": {
+            "$ref": "#/$defs/GuardTried"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "guardrails",
+        "tried"
+      ],
+      "type": "object"
+    },
     "InitializeParams": {
       "description": "`initialize` parameters (PROTO-3).",
       "properties": {
@@ -3821,6 +4284,352 @@
       "required": [
         "path",
         "why"
+      ],
+      "type": "object"
+    },
+    "MaskAction": {
+      "description": "What happens to something sensitive. The later ones are stricter.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "It is not looked for.",
+          "type": "string"
+        },
+        {
+          "const": "report",
+          "description": "It stays, and is counted.",
+          "type": "string"
+        },
+        {
+          "const": "stand_in",
+          "description": "A stand-in takes its place: the same one for the same value, from which only this computer\ncan tell the value.",
+          "type": "string"
+        },
+        {
+          "const": "hide",
+          "description": "A mark with the name of its form takes its place.",
+          "type": "string"
+        },
+        {
+          "const": "refuse",
+          "description": "The text it is in is withheld, a request with it is refused, and so is a call that would\nsend it out.",
+          "type": "string"
+        }
+      ]
+    },
+    "MaskCount": {
+      "description": "How often one form was found. Never what was found.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What was done, the strictest over all places."
+        },
+        "count": {
+          "description": "How often.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "form": {
+          "description": "The form, or the name of a pattern of the user's own.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Its kind; `own` for a pattern of the user's own.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "form",
+        "kind",
+        "action",
+        "count"
+      ],
+      "type": "object"
+    },
+    "MaskEffective": {
+      "description": "What holds for one form.",
+      "properties": {
+        "form": {
+          "description": "The form, or the name of a pattern of the user's own.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Its kind.",
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What a model provider gets."
+        },
+        "outside": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What calls give to the outside."
+        },
+        "stored": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What is stored and shown."
+        },
+        "telemetry": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "What telemetry gets."
+        }
+      },
+      "required": [
+        "form",
+        "kind",
+        "model",
+        "stored",
+        "telemetry",
+        "outside"
+      ],
+      "type": "object"
+    },
+    "MaskIn": {
+      "additionalProperties": false,
+      "description": "An action in places of its own.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/MaskAction",
+          "description": "The action."
+        },
+        "where": {
+          "description": "Where.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "where"
+      ],
+      "type": "object"
+    },
+    "MaskPattern": {
+      "additionalProperties": false,
+      "description": "Something of the user's own to look for. It is looked for in each line by itself.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The action; `hide` when absent."
+        },
+        "name": {
+          "description": "Name, shown in marks: letters, digits, `-` and `_`.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "A regular expression, in the syntax of Rust's `regex`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "description": "Where, when not in the places the whole part names.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "words": {
+          "description": "Words or phrases, found in any letter case.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "MaskPlace": {
+      "description": "Where that holds.",
+      "oneOf": [
+        {
+          "const": "model",
+          "description": "What a model provider gets.",
+          "type": "string"
+        },
+        {
+          "const": "stored",
+          "description": "What is stored in the session and shown to clients. A model reads the session, so this\nholds for the provider too.",
+          "type": "string"
+        },
+        {
+          "const": "telemetry",
+          "description": "What telemetry gets.",
+          "type": "string"
+        },
+        {
+          "const": "outside",
+          "description": "What a call gives to MCP servers, tools of clients and tools that reach the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "MaskRule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MaskAction",
+          "description": "The action, in the places the whole part names."
+        },
+        {
+          "$ref": "#/$defs/MaskIn",
+          "description": "The action, in places of its own."
+        }
+      ],
+      "description": "The action for one kind or form."
+    },
+    "MaskingPlace": {
+      "description": "Something sensitive in one event of a session.",
+      "properties": {
+        "event": {
+          "description": "Its type.",
+          "type": "string"
+        },
+        "found": {
+          "description": "What it holds.",
+          "items": {
+            "$ref": "#/$defs/MaskCount"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The event.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "event",
+        "found"
+      ],
+      "type": "object"
+    },
+    "MaskingSpec": {
+      "additionalProperties": false,
+      "description": "`[masking]` in `config.toml`, and `masking` in `session/create`.",
+      "properties": {
+        "kinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MaskRule"
+          },
+          "description": "The action for each kind (`credentials`, `email`, `phone`, `card`, `bank_account`,\n`national_id`) or for one form, such as `jwt`. The rule for a form goes before that for its kind.",
+          "type": "object"
+        },
+        "patterns": {
+          "description": "The user's own patterns and words.",
+          "items": {
+            "$ref": "#/$defs/MaskPattern"
+          },
+          "type": "array"
+        },
+        "where": {
+          "description": "Where it holds; everywhere when absent.",
+          "items": {
+            "$ref": "#/$defs/MaskPlace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MaskingTryParams": {
+      "description": "`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are.",
+      "properties": {
+        "masking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rules to try instead of the configured ones."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A session to look at, as it is stored."
+        },
+        "text": {
+          "description": "A text to look at.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Folder whose configuration counts too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MaskingTryResult": {
+      "description": "`masking/try` result.",
+      "properties": {
+        "found": {
+          "description": "What was found, and how often.",
+          "items": {
+            "$ref": "#/$defs/MaskCount"
+          },
+          "type": "array"
+        },
+        "places": {
+          "description": "Where in the session, the first 200 places.",
+          "items": {
+            "$ref": "#/$defs/MaskingPlace"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "description": "What holds for each form.",
+          "items": {
+            "$ref": "#/$defs/MaskEffective"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "The text as it would be stored and shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rules",
+        "found"
       ],
       "type": "object"
     },
@@ -5998,12 +6807,34 @@
           },
           "type": "array"
         },
+        "guardrails": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardrailsSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs."
+        },
         "idempotency_key": {
           "description": "Idempotency key (PROTO-12): creating again with the same key returns the first session.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "masking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is hidden of sensitive information (MSK-4), instead of what the configuration says.\nNothing goes below what the administrator set, and hiding less than the defaults needs the\nchange_mode scope."
         },
         "mcp_servers": {
           "default": [],
@@ -7385,6 +8216,8 @@
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "sensitive.found",
+    "guardrail.checked",
     "copy.created",
     "copy.applied",
     "copy.discarded",
@@ -7871,6 +8704,16 @@
       },
       "scope": "read_events"
     },
+    "guardrails/try": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/GuardrailsTryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/GuardrailsTryResult"
+      },
+      "scope": "read_events"
+    },
     "initialize": {
       "keyed": false,
       "params": {
@@ -7880,6 +8723,16 @@
         "$ref": "#/$defs/InitializeResult"
       },
       "scope": null
+    },
+    "masking/try": {
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/MaskingTryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MaskingTryResult"
+      },
+      "scope": "read_events"
     },
     "mcp/list": {
       "keyed": false,
