@@ -595,7 +595,7 @@ interface.
 | ATM-5 | Built | `attempts::all_or_none_are_started` `attempts::one_that_cannot_begin_does_not_stop_the_others` |
 | ATM-6 | Built | `cli::attempts_are_made_compared_kept_and_thrown_away` `attempts::keeping_one_does_not_change_what_is_compared`. That one which changed meanwhile stays was only tried by hand |
 | ATM-7 | Built | `attempts::they_outlive_a_restart_and_a_fork_is_none_of_them` `attempts::one_that_cannot_begin_does_not_stop_the_others` `attempts::budgets_hold_for_each_and_only_so_many_work_at_once` `cli::a_question_says_which_attempt_asks` |
-| ATM-8 | Built | `attempts::what_attempts_say_is_limited_and_masked` `cli-attempts::a_change_is_one_line` |
+| ATM-8 | Built | `attempts::what_attempts_say_is_limited_and_masked` `attempts-list::lines_are_counted_only_while_there_is_room_and_time` `cli-attempts::a_change_is_one_line` |
 
 ## Review of changes
 
@@ -1001,6 +1001,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web-code | [crates/stewpot-server/tests/code.test.mjs](../crates/stewpot-server/tests/code.test.mjs) |
 | web-files | [crates/stewpot-server/tests/attach.test.mjs](../crates/stewpot-server/tests/attach.test.mjs) |
 | attempts | [crates/stewpot-core/tests/attempts.rs](../crates/stewpot-core/tests/attempts.rs) |
+| attempts-list | [crates/stewpot-core/src/attempts.rs](../crates/stewpot-core/src/attempts.rs) |
 | attempts-start | [crates/stewpot-core/src/copies/start.rs](../crates/stewpot-core/src/copies/start.rs) |
 | cli-attempts | [crates/stewpot-cli/src/attempts.rs](../crates/stewpot-cli/src/attempts.rs) |
 | web-logic | [crates/stewpot-server/tests/logic.test.mjs](../crates/stewpot-server/tests/logic.test.mjs) |

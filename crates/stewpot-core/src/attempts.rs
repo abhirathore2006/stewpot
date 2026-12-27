@@ -416,3 +416,20 @@ fn compare(rt: &Runtime, mine: &SessionMeta, other: Option<&SessionMeta>, files:
     }
     Ok(AttemptDiffResult { files: out, more: 0, left_out })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list stays quick with large changes: lines are counted only while there is room and time (ATM-8).
+    #[test]
+    fn lines_are_counted_only_while_there_is_room_and_time() {
+        let is = |t: &str| (State::File { hash: String::new(), mode: 0o644, size: t.len() as u64 }, Some(t.as_bytes().to_vec()));
+        let gone = (State::Absent, None);
+        let (later, mut room) = (Instant::now() + Duration::from_secs(60), 10);
+        assert_eq!(file("a", &gone, &is("1\n2\n3\n"), later, &mut room).added, Some(3));
+        assert_eq!(file("b", &gone, &is("1\n2\n3\n"), later, &mut room).added, None, "no room is left for it");
+        assert_eq!(file("c", &gone, &is("1\n2\n"), later, &mut room).added, Some(2));
+        assert_eq!(file("d", &gone, &is("1\n"), Instant::now(), &mut 10).added, None, "no time is left");
+    }
+}
