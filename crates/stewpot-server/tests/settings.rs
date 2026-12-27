@@ -1,5 +1,8 @@
 //! Settings in the web app (CFG-10 to CFG-13): who may change what, and what is left of the file.
 
+// Some of it is only used by tests for Unix.
+#![cfg_attr(windows, allow(unused))]
+
 mod common;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,15 +44,17 @@ impl Home {
         cfg.copies_dir = dir.path().join("copies");
         cfg.home = dir.path().join("home");
         let file = dir.path().join("etc/stewpot/config.toml");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&cfg.data_dir).unwrap();
         if !admin.is_empty() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, admin).unwrap();
-        }
-        #[cfg(unix)]
-        for p in ["etc", "etc/stewpot"] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path().join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+            // On Windows others can change what is in a temporary folder, so nothing there counts as
+            // the administrator's. Tests with such a file are for Unix.
+            #[cfg(unix)]
+            for p in ["etc", "etc/stewpot"] {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir.path().join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         cfg.admin = Place::for_tests(&file, dir.path());
         let engine = Engine::new(cfg).unwrap();
@@ -154,6 +159,7 @@ fn nothing_that_runs_a_program_or_names_a_file_can_be_changed() {
     assert_eq!(h.text(), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_the_administrator_holds_is_refused_here_and_not_only_in_the_page() {
     let h = Home::new(
@@ -183,6 +189,7 @@ fn what_the_administrator_holds_is_refused_here_and_not_only_in_the_page() {
     h.forbidden("mode", json!("plan"), "");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_model_that_the_administrator_did_not_approve_is_refused() {
     let h = Home::new("[approved]\nmodels = [\"idle/good\"]\n", "");
@@ -282,6 +289,7 @@ fn a_link_is_not_followed_out_of_the_folder() {
     assert!(h.file().is_symlink());
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_shown_has_names_and_no_words_commands_or_keys() {
     let h = Home::new(
