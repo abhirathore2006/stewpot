@@ -1912,6 +1912,17 @@
               "description": "System prompt for the main model.",
               "type": "string"
             },
+            "telemetry": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ManagedTelemetry"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The administrator has telemetry of this session sent (TEL-10)."
+            },
             "tools": {
               "description": "Tools available to the model.",
               "items": {
@@ -2848,6 +2859,29 @@
           "required": [
             "type",
             "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A command asked for a host that it may not reach (NET-5).",
+          "properties": {
+            "host": {
+              "description": "The host.",
+              "type": "string"
+            },
+            "rule": {
+              "description": "The setting that refused it, such as `network.only` or `sandbox.network`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "network.refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "rule"
           ],
           "type": "object"
         },
@@ -4280,6 +4314,24 @@
       "required": [
         "path",
         "why"
+      ],
+      "type": "object"
+    },
+    "ManagedTelemetry": {
+      "description": "Telemetry that the administrator set and the user cannot turn off.",
+      "properties": {
+        "content": {
+          "description": "Prompts, answers, and what tools read and write are sent as well.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Where it goes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "content"
       ],
       "type": "object"
     },
@@ -8083,6 +8135,7 @@
     "checkpoint.restored",
     "workspace.conflict",
     "context.untrusted",
+    "network.refused",
     "sensitive.found",
     "guardrail.checked",
     "copy.created",

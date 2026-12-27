@@ -4,6 +4,7 @@ use std::io::{BufRead, IsTerminal, Read};
 
 use anyhow::{anyhow, bail, Result};
 use clap::Subcommand;
+use stewpot_core::config::{Encoding, Signal};
 use stewpot_server::OtlpSettings;
 
 use crate::tui::clean;
@@ -28,15 +29,26 @@ pub enum TelemetryCmd {
         /// not shown. Can be repeated.
         #[arg(long, value_name = "NAME")]
         with_header: Vec<String>,
+        /// Also send the audit log: decisions, approvals, changes of mode and what was loaded.
+        #[arg(long)]
+        audit_log: bool,
+        /// Send protobuf instead of JSON.
+        #[arg(long)]
+        protobuf: bool,
     },
     /// Send nothing any more, and forget the address and headers.
     Off,
 }
 
 fn describe(s: &OtlpSettings) -> String {
-    let what = if s.include_content { "Traces and metrics, WITH prompts, answers and what tools read and write," } else { "Traces and metrics, without prompts, answers or what tools read and write," };
+    let mut kinds = stewpot_server::signal_names(&s.signals);
+    kinds[..1].make_ascii_uppercase();
+    let what = if s.include_content { "WITH prompts, answers and what tools read and write," } else { "without prompts, answers or what tools read and write," };
     let how = if s.headers.is_empty() { String::new() } else { format!(" with the header {}", s.headers.keys().map(|k| clean(k)).collect::<Vec<_>>().join(", ")) };
-    format!("{what} go to {}{how}.", clean(&s.host()))
+    let form = if s.encoding == Encoding::Protobuf { ", as protobuf" } else { "" };
+    let labels = if s.labels.is_empty() { String::new() } else { format!(" Labels: {}.", s.labels.iter().map(|(k, v)| format!("{} = {}", clean(k), clean(v))).collect::<Vec<_>>().join(", ")) };
+    let who = if s.managed { " The administrator of this computer set this, and you cannot turn it off." } else { "" };
+    format!("{kinds}, {what} go to {}{how}{form}.{labels}{who}", clean(&s.host()))
 }
 
 fn value_of(name: &str) -> Result<String> {
@@ -56,16 +68,42 @@ fn value_of(name: &str) -> Result<String> {
 
 pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
     let cfg = setup::engine_config(common)?;
-    let (dir, admin) = (cfg.data_dir, cfg.admin.read().map_err(anyhow::Error::msg)?);
+    let (dir, place, admin) = (cfg.data_dir, cfg.admin.clone(), cfg.admin.read().map_err(anyhow::Error::msg)?);
     match cmd {
-        TelemetryCmd::Show => println!("{}", OtlpSettings::load(&dir, &admin)?.map_or("Telemetry is off.".into(), |s| describe(&s))),
-        TelemetryCmd::SendTo { endpoint, allow_internal, include_content, with_header } => {
+        TelemetryCmd::Show => {
+            let all = OtlpSettings::all(&dir, &admin, &place)?;
+            if all.is_empty() {
+                println!("Telemetry is off.");
+            }
+            all.iter().for_each(|s| println!("{}", describe(s)));
+            let t = &admin.cfg.telemetry;
+            for (yes, what) in [
+                (t.forbid, "The administrator of this computer does not allow telemetry.".to_string()),
+                (t.only.is_some(), format!("The administrator of this computer allows it only to: {}.", clean(&t.only.clone().unwrap_or_default().join(", ")))),
+                (t.forbid_content, "The administrator of this computer does not allow sending content.".into()),
+            ] {
+                if yes {
+                    println!("{what}");
+                }
+            }
+        }
+        TelemetryCmd::SendTo { endpoint, allow_internal, include_content, with_header, audit_log, protobuf } => {
             // Before anything is asked for or looked up.
-            if admin.locked("telemetry") {
-                return Err(anyhow!("the administrator of this computer locked telemetry; nothing was changed"));
+            admin.check_telemetry(&endpoint).map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
+            if include_content && admin.cfg.telemetry.forbid_content {
+                return Err(anyhow!("the administrator of this computer does not allow sending content; nothing was changed"));
             }
             let headers = with_header.into_iter().map(|n| value_of(&n).map(|v| (n, v))).collect::<Result<_>>()?;
-            let s = OtlpSettings { endpoint: endpoint.trim().into(), allow_internal, include_content, headers };
+            let s = OtlpSettings {
+                endpoint: endpoint.trim().into(),
+                allow_internal,
+                include_content,
+                headers,
+                labels: Default::default(),
+                signals: if audit_log { vec![Signal::Traces, Signal::Metrics, Signal::Logs] } else { stewpot_server::USUAL_SIGNALS.into() },
+                encoding: if protobuf { Encoding::Protobuf } else { Encoding::Json },
+                managed: false,
+            };
             s.check().await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
             s.save(&dir, &admin)?;
             println!("{}", describe(&OtlpSettings::load(&dir, &admin)?.unwrap_or(s)));
@@ -73,7 +111,10 @@ pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
         }
         TelemetryCmd::Off => {
             let had = OtlpSettings::forget(&dir, &admin)?;
-            println!("Telemetry is off.{}", if had { " A running service goes on until it is restarted." } else { "" });
+            for s in OtlpSettings::all(&dir, &admin, &place)? {
+                println!("{}", describe(&s));
+            }
+            println!("{} off.{}", if admin.cfg.telemetry.endpoint.is_some() { "Your own telemetry is" } else { "Telemetry is" }, if had { " A running service goes on until it is restarted." } else { "" });
         }
     }
     Ok(())

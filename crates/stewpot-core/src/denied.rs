@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 
 use crate::policy::{self, HostPattern, Matcher, PathPattern};
+use crate::reach::Network;
 
 /// The patterns and hosts that deny rules name. They win over everything that a profile opens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub struct Denied {
     pub paths: Vec<ClosedPattern>,
     /// Hosts.
     pub hosts: Vec<HostPattern>,
+    /// What holds for everything in this program (NET-3).
+    pub network: Network,
 }
 
 /// One pattern of paths.
@@ -26,7 +29,7 @@ pub struct ClosedPattern {
 impl Denied {
     /// What `rules` say.
     pub fn new(rules: &[policy::Rule]) -> Self {
-        let mut d = Denied::default();
+        let mut d = Denied { network: (*crate::reach::network()).clone(), ..Default::default() };
         for r in rules.iter().filter(|r| crate::copies::guards(r).is_none()) {
             match &r.matcher {
                 Matcher::Path(PathPattern::Glob(g)) | Matcher::Read(PathPattern::Glob(g)) => d.paths.push(ClosedPattern { glob: g.clone(), only_writing: false }),
@@ -38,6 +41,11 @@ impl Denied {
         d.paths.sort();
         d.paths.dedup();
         d
+    }
+
+    /// Whether a host may be closed, so that something has to look at each.
+    pub fn any_host(&self) -> bool {
+        !self.hosts.is_empty() || !self.network.is_open()
     }
 
     /// Whether a rule closes `path`, in the form the policy uses, for writing or for reading.

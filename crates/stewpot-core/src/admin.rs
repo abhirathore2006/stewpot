@@ -91,7 +91,15 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("storage.large", Kind::Plain),
     ("storage.postgres", Kind::Plain),
     ("storage.s3", Kind::Plain),
+    ("network.only", Kind::Always),
+    ("network.block", Kind::Always),
+    ("approved.providers", Kind::Always),
+    ("approved.models", Kind::Always),
+    ("approved.mcp_servers", Kind::Always),
     ("telemetry", Kind::Plain),
+    ("telemetry.forbid", Kind::Always),
+    ("telemetry.only", Kind::Always),
+    ("telemetry.forbid_content", Kind::Always),
     ("notices.web", Kind::Plain),
     ("notices.kinds", Kind::Plain),
 ];
@@ -151,6 +159,19 @@ impl Admin {
                 return Err(format!("{at}: [admin] limited names {key:?}, which has no stricter and looser values; it can be locked"));
             }
         }
+        let t = &cfg.telemetry;
+        let wrong = match &t.endpoint {
+            Some(_) if t.forbid => Some("forbid and endpoint contradict each other; to send there and nowhere else, lock \"telemetry\"".to_string()),
+            Some(_) if t.include_content && t.forbid_content => Some("include_content and forbid_content contradict each other".into()),
+            Some(e) => crate::user_config::no_keys(e).err(),
+            None => None,
+        };
+        if let Some(why) = wrong.or_else(|| (!t.headers.is_empty()).then(|| "headers is for users; name a headers_file".into())) {
+            return Err(format!("{at}: [telemetry] {why}"));
+        }
+        if t.headers_file.as_ref().is_some_and(|f| !f.is_absolute()) {
+            return Err(format!("{at}: [telemetry] headers_file needs the whole path"));
+        }
         let table = toml::from_str(text).map_err(|_| format!("{at}: not TOML"))?;
         Ok(Admin { path: Some(path.into()), cfg: Box::new(cfg), table })
     }
@@ -175,9 +196,16 @@ impl Admin {
         if cfg.admin.take().is_some() {
             out.push(("admin".to_string(), "only the administrator's file can lock settings".to_string()));
         }
-        let Some(a) = &self.cfg.admin else { return Ok((cfg, out)) };
+        if std::mem::take(&mut cfg.approved) != Default::default() {
+            out.push(("approved".to_string(), "only the administrator's file can approve".to_string()));
+        }
+        let Some(a) = &self.cfg.admin else {
+            self.hold_telemetry(&mut cfg.telemetry, &mut out);
+            return Ok((cfg, out));
+        };
         let mut table: toml::Table = toml::from_str(text).map_err(|_| format!("{origin}: not TOML"))?;
         table.remove("admin");
+        table.remove("approved");
         let before = out.len();
         for key in &a.locked {
             if take(&mut table, key) {
@@ -213,7 +241,39 @@ impl Admin {
                 }
             }
         }
+        self.hold_telemetry(&mut cfg.telemetry, &mut out);
         Ok((cfg, out))
+    }
+
+    /// Whether a user may send telemetry there (TEL-11).
+    pub fn check_telemetry(&self, endpoint: &str) -> Result<(), String> {
+        let t = &self.cfg.telemetry;
+        if self.locked("telemetry") {
+            return Err("the administrator of this computer locked telemetry".into());
+        }
+        if t.forbid {
+            return Err("the administrator of this computer does not allow telemetry".into());
+        }
+        let Some(only) = &t.only else { return Ok(()) };
+        let host = url::Url::parse(endpoint.trim()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+        match crate::policy::network::on_list(&host, only) {
+            Ok(true) => Ok(()),
+            _ => Err(format!("the administrator of this computer allows telemetry only to {}", if only.is_empty() { "nobody".into() } else { only.join(", ") })),
+        }
+    }
+
+    fn hold_telemetry(&self, t: &mut crate::config::TelemetryToml, out: &mut Vec<(String, String)>) {
+        let theirs = (t.headers_file.take().is_some(), std::mem::take(&mut t.forbid), t.only.take().is_some(), std::mem::take(&mut t.forbid_content));
+        if theirs != (false, false, false, false) {
+            out.push(("telemetry".into(), "headers_file, forbid, only and forbid_content count in the administrator's file only".into()));
+        }
+        if let Some(why) = t.endpoint.as_ref().and_then(|e| self.check_telemetry(e).err()) {
+            *t = Default::default();
+            out.push(("telemetry".into(), why));
+        }
+        if self.cfg.telemetry.forbid_content && std::mem::take(&mut t.include_content) {
+            out.push(("telemetry.include_content".into(), "the administrator of this computer does not allow sending content".into()));
+        }
     }
 
     /// Lower the budgets that the administrator limited.
@@ -234,7 +294,7 @@ impl Admin {
 
     /// Whether this server is one that the administrator set up, and not another with its name.
     pub(crate) fn has_server(&self, s: &stewpot_protocol::McpServerSpec) -> bool {
-        self.cfg.mcp_servers.get(&s.name).is_some_and(|m| m.command == s.command && m.args == s.args && m.url == s.url && m.env == s.env && m.sandbox == s.sandbox)
+        self.cfg.mcp_servers.get(&s.name).is_some_and(|m| m.command == s.command && m.args == s.args && m.url == s.url && m.env == s.env && m.sandbox == s.sandbox && s.cwd.is_none() && s.headers.is_empty())
     }
 
     /// Hooks, servers, tools and rules can also come from plugins, imports and projects. Where the
@@ -433,6 +493,13 @@ impl Place {
     /// The file, whether it is there or not.
     pub fn path(&self) -> &Path {
         &self.file
+    }
+
+    /// Another file of the administrator, which has to be protected in the same way.
+    pub fn beside(&self, file: &Path) -> Result<String, String> {
+        let other = Place { file: file.into(), ..self.clone() };
+        let real = other.protected()?.ok_or_else(|| format!("{} is not there", file.display()))?;
+        std::fs::read_to_string(real).map_err(|e| format!("{} cannot be read: {e}", file.display()))
     }
 
     /// Read it. An error means that no session may start.

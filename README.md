@@ -51,6 +51,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
 | `stewpot config show` | Every setting that counts, where it comes from, and what an administrator locked: [settings](docs/settings.md). |
+| `stewpot network check <address>` | Say whether an address may be reached, and which [setting](docs/network.md) decides. |
 | `stewpot telemetry send-to <address>` | Send traces and metrics to an [OpenTelemetry collector](docs/telemetry.md) of yours. Off by default, and without prompts or output. |
 
 [docs/install.md](docs/install.md) has more on installing, updating and removing. There is no release to download yet.

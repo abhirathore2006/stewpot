@@ -70,8 +70,11 @@ limited = ["mode", "storage.scratch_max"]
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
   and `storage.scratch_total_max`.
 - **Always limits,** without being named: `deny`, `limits`, [`masking`](masking.md), [`guardrails`](guardrails.md),
-  `after_untrusted`, `review_all`, `own_copy`, `skills.disabled` and `plugins.disabled`. Users can still add their own masking
-  rules and guardrails, unless you lock them; what one session asks for can then only be stricter. With `own_copy = true` every new session works in an own copy; one that began before stays where it is.
+  `after_untrusted`, `review_all`, `own_copy`, `skills.disabled` and `plugins.disabled`, `[network]` and `[approved]`
+  ([network control](network.md)), and in `[telemetry]` `forbid`, `only` and `forbid_content`. Users can still add their own
+  masking rules and guardrails, unless you lock them; what one session asks for can then only be stricter. An address for
+  [telemetry](telemetry.md#for-everybody-on-a-computer) is used besides the user's. With `own_copy = true` every new session
+  works in an own copy; one that began before stays where it is.
 
 There is no built-in budget. So if you lock `budgets` without setting one, users' files cannot set any either, and what one session
 asks for still counts, because it can only stop that session earlier. A locked mode is the same for every new session; a subagent

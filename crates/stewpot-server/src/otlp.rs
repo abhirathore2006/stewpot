@@ -1,7 +1,8 @@
-//! Telemetry export: OTLP over HTTP with JSON, using OpenTelemetry's conventions for generative AI
-//! (TEL-1 to TEL-4, TEL-6).
+//! Telemetry export: OTLP over HTTP as JSON or protobuf, using OpenTelemetry's conventions for generative AI
+//! (TEL-1 to TEL-4, TEL-6), with the audit trail as log records (TEL-12).
 //!
-//! Off until the user names a collector with `stewpot telemetry send-to`. The settings are `[telemetry]`
+//! Off until the user names a collector with `stewpot telemetry send-to`, or the administrator does in
+//! their file. Then it cannot be turned off, and both get their own copy (TEL-10). The settings are `[telemetry]`
 //! in `config.toml` and the values of headers are in the `auth` folder, both out of reach of every tool. Neither a project nor the environment can turn
 //! this on: `OTEL_EXPORTER_OTLP_ENDPOINT` is often set for other programs.
 //!
@@ -22,10 +23,11 @@ use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
 use stewpot_core::interfaces::{CallPurpose, ModelCall, TelemetrySink};
 use stewpot_core::secrets::{redact, SecretsBroker};
-use stewpot_core::admin::Admin;
-use stewpot_core::config::TelemetryToml;
+use stewpot_core::admin::{Admin, Place};
+use stewpot_core::config::{Encoding, Signal, TelemetryToml};
 use stewpot_core::user_config::Telemetry;
 use stewpot_net::{cause, guarded};
+use stewpot_protocol::guardrails::GuardOutcome;
 use stewpot_protocol::{ApprovalDecision, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -67,19 +69,61 @@ pub struct OtlpSettings {
     pub include_content: bool,
     /// Headers for the collector, such as a key.
     pub headers: BTreeMap<String, String>,
+    /// Said about everything.
+    pub labels: BTreeMap<String, String>,
+    /// What is sent.
+    pub signals: Vec<Signal>,
+    /// How it is written.
+    pub encoding: Encoding,
+    /// The administrator set this.
+    pub managed: bool,
+}
+
+/// What is sent when nobody says otherwise.
+pub const USUAL: [Signal; 2] = [Signal::Traces, Signal::Metrics];
+
+/// Names of what is sent, for people.
+pub fn names(s: &[Signal]) -> String {
+    let one = |s: &Signal| match s {
+        Signal::Traces => "traces",
+        Signal::Metrics => "metrics",
+        Signal::Logs => "the audit log",
+    };
+    s.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 impl OtlpSettings {
+    fn of(t: Telemetry, managed: bool) -> Option<Self> {
+        let s = t.set;
+        Some(OtlpSettings {
+            endpoint: s.endpoint?,
+            allow_internal: s.allow_internal,
+            include_content: s.include_content,
+            headers: t.values,
+            labels: s.labels,
+            signals: s.signals.unwrap_or(USUAL.into()),
+            encoding: s.encoding.unwrap_or_default(),
+            managed,
+        })
+    }
+
+    /// Everything that is to be sent from this computer: what the administrator set, and what the
+    /// user did. The same address gets it once.
+    pub fn all(data_dir: &Path, admin: &Admin, place: &Place) -> std::io::Result<Vec<Self>> {
+        let theirs = Telemetry::administrators(admin, place).map_err(std::io::Error::other)?.and_then(|t| Self::of(t, true));
+        let same = |a: &Self| theirs.as_ref().is_some_and(|t| t.endpoint.trim_end_matches('/') == a.endpoint.trim_end_matches('/'));
+        let own = Self::load(data_dir, admin)?.filter(|o| !same(o));
+        Ok(theirs.into_iter().chain(own).collect())
+    }
+
     /// What the user set, if anything.
     pub fn load(data_dir: &Path, admin: &Admin) -> std::io::Result<Option<Self>> {
-        Ok(Telemetry::load(data_dir, admin)?.and_then(|t| {
-            Some(OtlpSettings { endpoint: t.set.endpoint?, allow_internal: t.set.allow_internal, include_content: t.set.include_content, headers: t.values })
-        }))
+        Ok(Telemetry::load(data_dir, admin)?.and_then(|t| Self::of(t, false)))
     }
 
     /// Keep it in the user's config.
     pub fn save(&self, data_dir: &Path, admin: &Admin) -> std::io::Result<()> {
-        let set = TelemetryToml { endpoint: Some(self.endpoint.clone()), allow_internal: self.allow_internal, include_content: self.include_content, ..Default::default() };
+        let set = TelemetryToml { endpoint: Some(self.endpoint.clone()), allow_internal: self.allow_internal, include_content: self.include_content, signals: (self.signals != USUAL).then(|| self.signals.clone()), encoding: (self.encoding != Encoding::Json).then_some(self.encoding), ..Default::default() };
         Telemetry { set, values: self.headers.clone() }.save(data_dir, admin)
     }
 
@@ -98,7 +142,7 @@ impl OtlpSettings {
         for (name, value) in &self.headers {
             header(name, value)?;
         }
-        post(self, "traces", &json!({"resourceSpans": []})).await.map_err(|e| e.why)
+        post(self, *self.signals.first().unwrap_or(&Signal::Traces), None).await.map_err(|e| e.why)
     }
 }
 
@@ -119,11 +163,25 @@ struct Refusal {
     after: Option<Duration>,
 }
 
-async fn post(to: &OtlpSettings, signal: &str, body: &Value) -> Result<(), Refusal> {
+/// `body`: the resource, and the list of what is sent. Without it, an empty request.
+async fn post(to: &OtlpSettings, signal: Signal, body: Option<(&Value, Vec<Value>)>) -> Result<(), Refusal> {
+    let (path, outer, inner, items) = match signal {
+        Signal::Traces => ("traces", "resourceSpans", "scopeSpans", "spans"),
+        Signal::Metrics => ("metrics", "resourceMetrics", "scopeMetrics", "metrics"),
+        Signal::Logs => ("logs", "resourceLogs", "scopeLogs", "logRecords"),
+    };
+    let body = match body {
+        Some((resource, list)) => json!({outer: [{"resource": resource, inner: [{"scope": {"name": "stewpot", "version": env!("CARGO_PKG_VERSION")}, items: list}]}]}),
+        None => json!({outer: []}),
+    };
+    let (kind, body) = match to.encoding {
+        Encoding::Json => ("application/json", body.to_string().into_bytes()),
+        Encoding::Protobuf => ("application/x-protobuf", crate::protobuf::request(&body)),
+    };
     let never = |why: String| Refusal { why, retry: false, after: None };
     let (mut url, client) = guarded(&to.endpoint, to.allow_internal, TIMEOUT).map_err(never)?;
-    url.path_segments_mut().map_err(|()| never("that is not a web address".into()))?.pop_if_empty().extend(["v1", signal]);
-    let mut req = client.post(url).header("content-type", "application/json").body(body.to_string());
+    url.path_segments_mut().map_err(|()| never("that is not a web address".into()))?.pop_if_empty().extend(["v1", path]);
+    let mut req = client.post(url).header("content-type", kind).body(body);
     for (name, value) in &to.headers {
         let (n, v) = header(name, value).map_err(never)?;
         req = req.header(n, v);
@@ -242,13 +300,19 @@ struct State {
     sessions: HashMap<SessionId, About>,
     turns: HashMap<(SessionId, String), Turn>,
     calls: HashMap<(SessionId, String), Call>,
+    /// Spans, and what of the audit trail is to be sent.
     waiting: Vec<Value>,
+    audit: Vec<Value>,
     dropped: u64,
     metrics: BTreeMap<&'static str, Metric>,
     series: usize,
 }
 
 impl State {
+    fn queue(&mut self, s: Signal) -> &mut Vec<Value> {
+        if s == Signal::Logs { &mut self.audit } else { &mut self.waiting }
+    }
+
     fn span(&mut self, s: Span<'_>) {
         if self.waiting.len() >= KEPT {
             self.dropped += 1;
@@ -369,11 +433,13 @@ impl Otlp {
             hidden.push(v.clone());
             hidden.extend(v.split_whitespace().last().map(String::from));
         }
-        let resource = json!({"attributes": attributes(&known(json!({
+        let mut about = known(json!({
             "service.name": "stewpot",
             "service.version": env!("CARGO_PKG_VERSION"),
             "service.instance.id": id::<16>(),
-        })))});
+        }));
+        about.extend(to.labels.iter().map(|(k, v)| (k.clone(), json!(v))));
+        let resource = json!({"attributes": attributes(&about)});
         let me = Arc::new(Otlp { to, secrets, hidden, state: Mutex::default(), wake: Notify::new(), sending: Default::default(), resource, since: nanos(SystemTime::now()) });
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
@@ -392,7 +458,16 @@ impl Otlp {
                     _ = early => {}
                 }
                 wait = SPANS_EVERY;
-                let result = me.send_spans().await;
+                // A collector that takes one kind and not the other still gets that one.
+                let mut result = Ok(());
+                for signal in [Signal::Logs, Signal::Traces] {
+                    if let Err(e) = me.send_waiting(signal).await {
+                        if !e.retry || tries + 1 >= TRIES {
+                            me.give_up_batch(signal);
+                        }
+                        result = Err(e);
+                    }
+                }
                 if result.is_ok() && tokio::time::Instant::now() >= metrics_at {
                     metrics_at = tokio::time::Instant::now() + METRICS_EVERY;
                     // Totals only grow, so the next ones make up for these.
@@ -405,7 +480,7 @@ impl Otlp {
                         (tries, healthy) = (0, true);
                         let lost = std::mem::take(&mut lock(&me.state).dropped);
                         if lost > 0 {
-                            tracing::warn!("{lost} telemetry spans were left out because too many were waiting");
+                            tracing::warn!("{lost} telemetry spans or audit records were left out, because too many were waiting or the collector did not take them");
                         }
                     }
                     Err(e) => {
@@ -419,7 +494,6 @@ impl Otlp {
                             wait = e.after.unwrap_or(Duration::from_secs(1 << tries) + jitter).min(MAX_WAIT);
                         } else {
                             tries = 0;
-                            me.give_up_batch();
                         }
                     }
                 }
@@ -428,32 +502,37 @@ impl Otlp {
         me
     }
 
-    fn give_up_batch(&self) {
+    fn give_up_batch(&self, signal: Signal) {
         let mut st = lock(&self.state);
-        let n = st.waiting.len().min(BATCH);
-        st.waiting.drain(..n);
+        let q = st.queue(signal);
+        let n = q.len().min(BATCH);
+        q.drain(..n);
         st.dropped += n as u64;
     }
 
-    fn envelope(&self, outer: &str, inner: &str, items: &str, list: Value) -> Value {
-        json!({outer: [{"resource": self.resource, inner: [{"scope": {"name": "stewpot", "version": env!("CARGO_PKG_VERSION")}, items: list}]}]})
+    fn wants(&self, s: Signal) -> bool {
+        self.to.signals.contains(&s)
     }
 
-    async fn send_spans(&self) -> Result<(), Refusal> {
+    /// What waits of spans or of the audit trail.
+    async fn send_waiting(&self, signal: Signal) -> Result<(), Refusal> {
         let _one = self.sending.lock().await;
         loop {
-            let batch: Vec<Value> = lock(&self.state).waiting.iter().take(BATCH).cloned().collect();
+            let batch: Vec<Value> = lock(&self.state).queue(signal).iter().take(BATCH).cloned().collect();
             if batch.is_empty() {
                 return Ok(());
             }
             let n = batch.len();
-            post(&self.to, "traces", &self.envelope("resourceSpans", "scopeSpans", "spans", Value::Array(batch))).await?;
+            post(&self.to, signal, Some((&self.resource, batch))).await?;
             // New ones are added at the end, so these are still the first.
-            lock(&self.state).waiting.drain(..n);
+            lock(&self.state).queue(signal).drain(..n);
         }
     }
 
     async fn send_metrics(&self) -> Result<(), Refusal> {
+        if !self.wants(Signal::Metrics) {
+            return Ok(());
+        }
         let _one = self.sending.lock().await;
         let (start, now) = (self.since.to_string(), nanos(SystemTime::now()).to_string());
         let list: Vec<Value> = lock(&self.state)
@@ -495,7 +574,96 @@ impl Otlp {
         if list.is_empty() {
             return Ok(());
         }
-        post(&self.to, "metrics", &self.envelope("resourceMetrics", "scopeMetrics", "metrics", Value::Array(list))).await
+        post(&self.to, Signal::Metrics, Some((&self.resource, list))).await
+    }
+
+    /// What the audit trail has of an event: who did what, by which rule. Reasons, names of files,
+    /// hosts and what was loaded are content.
+    fn audit(&self, st: &mut State, e: &Event) {
+        let mut why = None;
+        let (warn, a) = match &e.kind {
+            EventKind::SessionStarted { agent, model, mode, sandbox, resumed, .. } => (*mode == stewpot_protocol::Mode::Dangerous || sandbox == "none", json!({
+                "gen_ai.agent.name": agent, "gen_ai.request.model": model, "stewpot.policy.mode": mode, "stewpot.sandbox": sandbox, "stewpot.session.resumed": resumed,
+            })),
+            EventKind::SessionClosed {} => (false, json!({})),
+            EventKind::PolicyDecided { tool, decision, source, rule, reason, mode, effect, dangerous } => {
+                why = Some(json!(reason));
+                (*dangerous || *decision == DecisionKind::Rejected, json!({
+                    "gen_ai.tool.name": tool, "stewpot.policy.decision": decision, "stewpot.policy.source": source, "stewpot.policy.rule": rule,
+                    "stewpot.policy.mode": mode, "stewpot.policy.effect": effect,
+                }))
+            }
+            EventKind::ApprovalRequested { request_id, tool, reason, .. } => {
+                why = Some(json!(reason));
+                (false, json!({"gen_ai.tool.name": tool, "stewpot.approval.id": request_id}))
+            }
+            EventKind::ApprovalResolved { request_id, decision, timed_out, by, reason } => {
+                why = reason.as_ref().map(|r| json!(r));
+                (false, json!({"stewpot.approval.id": request_id, "stewpot.approval.decision": decision, "stewpot.approval.timed_out": timed_out, "stewpot.approval.by": if by.is_some() { "leader" } else { "user" }}))
+            }
+            EventKind::ModeChanged { from, to, origin } => (*to == stewpot_protocol::Mode::Dangerous, json!({"stewpot.mode.from": from, "stewpot.mode.to": to, "stewpot.origin": origin})),
+            EventKind::ConfigChanged { what, origin } => {
+                why = Some(json!(what));
+                (false, json!({"stewpot.origin": origin}))
+            }
+            EventKind::ConfigLoaded { items, skipped, .. } => {
+                why = Some(json!({"loaded": items, "left_out": skipped}));
+                (false, json!({"stewpot.config.loaded": items.len(), "stewpot.config.left_out": skipped.len()}))
+            }
+            EventKind::CredentialUsed { name, method, host, path } => {
+                why = Some(json!(format!("{method} {host}{path}")));
+                (false, json!({"stewpot.credential.name": name}))
+            }
+            EventKind::NetworkRefused { host, rule } => {
+                // The setting can hold a host as well.
+                why = Some(json!(format!("{host} ({rule})")));
+                (true, json!({"stewpot.network.rule": rule.split(' ').next()}))
+            }
+            EventKind::ContextUntrusted { after_untrusted, .. } => (false, json!({"stewpot.after_untrusted": after_untrusted})),
+            // One that found nothing is no decision about anything.
+            EventKind::GuardrailChecked { at, tool, results, .. } if results.iter().any(|r| r.outcome != GuardOutcome::Passed) => {
+                let hit: Vec<_> = results.iter().filter(|r| r.outcome != GuardOutcome::Passed).collect();
+                why = Some(json!(hit.iter().filter_map(|r| r.why.as_ref().map(|w| format!("{}: {w}", r.name))).collect::<Vec<_>>()));
+                (hit.iter().any(|r| matches!(r.outcome, GuardOutcome::Refused | GuardOutcome::Failed)), json!({
+                    "stewpot.guardrail.at": at, "gen_ai.tool.name": tool, "stewpot.guardrail.name": hit.iter().map(|r| &r.name).collect::<Vec<_>>(),
+                    "stewpot.guardrail.outcome": hit.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+                }))
+            }
+            EventKind::SensitiveFound { found } => (false, json!({
+                "stewpot.sensitive.form": found.iter().map(|f| &f.form).collect::<Vec<_>>(), "stewpot.sensitive.action": found.iter().map(|f| f.action).collect::<Vec<_>>(),
+                "stewpot.sensitive.count": found.iter().map(|f| f.count).sum::<u32>(),
+            })),
+            _ => return,
+        };
+        if st.audit.len() >= KEPT {
+            st.dropped += 1;
+            return;
+        }
+        let mut a = known(a);
+        a.insert("gen_ai.conversation.id".into(), json!(e.session_id));
+        // Where to find it in the log of the session, which has all of it and its hash.
+        a.insert("stewpot.event.seq".into(), json!(e.seq));
+        for (k, v) in [("gen_ai.tool.call.id", &e.call_id), ("stewpot.client.id", &e.client_id), ("stewpot.cause", &e.cause)] {
+            if let Some(v) = v {
+                a.insert(k.into(), json!(v));
+            }
+        }
+        if let Some(w) = why.and_then(|w| self.content(|| w)) {
+            a.insert("stewpot.detail".into(), w);
+        }
+        let mut r = json!({
+            "timeUnixNano": event_time(e).to_string(), "observedTimeUnixNano": nanos(SystemTime::now()).to_string(),
+            "severityNumber": if warn { 13 } else { 9 }, "severityText": if warn { "WARN" } else { "INFO" },
+            "eventName": format!("stewpot.{}", e.kind.type_name()), "attributes": attributes(&a),
+        });
+        let turn = e.turn_id.as_ref().and_then(|t| st.turns.get(&(e.session_id.clone(), t.clone())));
+        if let Some(t) = turn.filter(|_| self.wants(Signal::Traces)) {
+            let call = e.call_id.as_ref().and_then(|c| st.calls.get(&(e.session_id.clone(), c.clone())));
+            r["traceId"] = json!(t.trace);
+            r["spanId"] = json!(call.map_or(&t.span, |c| &c.span));
+            r["flags"] = json!(1);
+        }
+        st.audit.push(r);
     }
 
     /// Text or a tree of it, only if the user wants content sent. Secrets go before anything is cut,
@@ -531,6 +699,9 @@ impl TelemetrySink for Otlp {
         let call_key = || (sid.clone(), e.call_id.clone().unwrap_or_default());
         let mut guard = lock(&self.state);
         let st = &mut *guard;
+        if self.wants(Signal::Logs) {
+            self.audit(st, e);
+        }
         match &e.kind {
             EventKind::SessionStarted { agent, model, .. } => {
                 if st.sessions.len() >= OPEN {
@@ -702,7 +873,10 @@ impl TelemetrySink for Otlp {
             }
             _ => {}
         }
-        if st.waiting.len() >= BATCH {
+        if !self.wants(Signal::Traces) {
+            st.waiting.clear();
+        }
+        if st.waiting.len().max(st.audit.len()) >= BATCH {
             self.wake.notify_one();
         }
     }
@@ -777,10 +951,18 @@ impl TelemetrySink for Otlp {
         Some(format!("00-{}-{}-01", t.trace, c.span))
     }
 
+    fn managed(&self) -> Option<stewpot_protocol::ManagedTelemetry> {
+        self.to.managed.then(|| stewpot_protocol::ManagedTelemetry { host: self.to.host(), content: self.to.include_content })
+    }
+
     async fn flush(&self) {
         let all = async {
-            if self.send_spans().await.is_ok() {
+            let audit = self.send_waiting(Signal::Logs).await;
+            if self.send_waiting(Signal::Traces).await.is_ok() {
                 let _ = self.send_metrics().await;
+            }
+            if let Err(e) = audit {
+                tracing::warn!("the end of the audit log did not arrive: {}", e.why);
             }
         };
         if tokio::time::timeout(LAST_WAIT, all).await.is_err() {
@@ -828,7 +1010,7 @@ mod tests {
                 });
             }
         });
-        (OtlpSettings { endpoint, allow_internal: true, include_content: false, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]) }, got)
+        (OtlpSettings { endpoint, allow_internal: true, include_content: false, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: USUAL.into(), encoding: Encoding::Json, managed: false }, got)
     }
 
     fn event(session: &str, turn: &str, call: Option<&str>, ms: u32, kind: Value) -> Event {
@@ -944,6 +1126,66 @@ mod tests {
         assert!(!long.as_str().unwrap().contains("wal") && long.as_str().unwrap().ends_with("[cut]"));
     }
 
+    /// The audit trail as log records (TEL-12): what was decided and by whom, under the span it belongs to.
+    #[tokio::test]
+    async fn the_audit_trail_is_sent_when_asked_for_and_holds_no_content() {
+        let records = |got: &Got| -> Vec<Value> {
+            let seen = lock(got).clone();
+            seen.iter().filter(|(h, _)| h.starts_with("POST /base/v1/logs ")).flat_map(|(_, b)| b["resourceLogs"][0]["scopeLogs"][0]["logRecords"].as_array().unwrap().clone()).collect()
+        };
+        let more = |o: &Otlp| {
+            for (n, kind) in [
+                json!({"type": "mode.changed", "from": "manual", "to": "dangerous", "origin": "client"}),
+                json!({"type": "network.refused", "host": "SECRET-HOST", "rule": "network.block SECRET-HOST"}),
+                json!({"type": "config.loaded", "source": "SECRET-PLACE", "items": ["SECRET-ITEM"], "skipped": []}),
+                json!({"type": "config.changed", "what": "SECRET-WHAT", "origin": "client"}),
+                json!({"type": "guardrail.checked", "at": "call", "tool": "core.shell", "results": [
+                    {"name": "calm", "from": "user", "outcome": "passed"}, {"name": "strict", "from": "administrator", "outcome": "refused", "why": "SECRET-GUARD"}]}),
+                json!({"type": "sensitive.found", "found": [{"form": "card", "kind": "personal", "action": "hide", "count": 2}]}),
+            ].into_iter().enumerate() {
+                let mut e = event("s", "t9", None, 950 + n as u32, kind);
+                (e.seq, e.client_id) = (40 + n as u64, Some("web".into()));
+                o.record(&e);
+            }
+        };
+        // Nobody who has telemetry today gets something new.
+        let (to, got) = collector(Some("200 OK")).await;
+        let o = Otlp::start(to, Arc::new(EnvSecrets::new()), vec![]);
+        play(&o);
+        o.flush().await;
+        assert!(records(&got).is_empty() && lock(&o.state).audit.is_empty());
+
+        for content in [false, true] {
+            let (mut to, got) = collector(Some("200 OK")).await;
+            to.include_content = content;
+            to.labels = BTreeMap::from([("team".into(), "kitchen".into())]);
+            to.signals = vec![Signal::Traces, Signal::Logs];
+            let o = Otlp::start(to, Arc::new(EnvSecrets::new()), vec![]);
+            play(&o);
+            more(&o);
+            o.flush().await;
+            let (all, spans) = (records(&got), spans(&got));
+            let named = |n: &str| all.iter().find(|r| r["eventName"] == n).unwrap_or_else(|| panic!("no record {n}"));
+            let (policy, tool) = (named("stewpot.policy.decided"), spans.iter().find(|s| s["name"] == "execute_tool mcp.x.look").unwrap());
+            assert_eq!((&policy["traceId"], &policy["spanId"]), (&tool["traceId"], &tool["spanId"]));
+            assert_eq!(attr(policy, "stewpot.policy.source"), &json!({"stringValue": "reviewer"}));
+            let mode = named("stewpot.mode.changed");
+            assert_eq!((&mode["severityText"], attr(mode, "stewpot.mode.to"), attr(mode, "stewpot.client.id"), attr(mode, "stewpot.event.seq")),
+                (&json!("WARN"), &json!({"stringValue": "dangerous"}), &json!({"stringValue": "web"}), &json!({"intValue": "40"})));
+            assert_eq!(attr(named("stewpot.network.refused"), "stewpot.network.rule"), &json!({"stringValue": "network.block"}));
+            let guard = named("stewpot.guardrail.checked");
+            let list = |v: &str| json!({"arrayValue": {"values": [{"stringValue": v}]}});
+            assert_eq!((&guard["severityText"], attr(guard, "stewpot.guardrail.name"), attr(guard, "stewpot.guardrail.outcome")), (&json!("WARN"), &list("strict"), &list("refused")));
+            assert_eq!(attr(named("stewpot.sensitive.found"), "stewpot.sensitive.count"), &json!({"intValue": "2"}));
+            let text = Value::Array(all.clone()).to_string();
+            assert_eq!(text.contains("SECRET-"), content, "{text}");
+            assert_eq!(text.contains("SECRET-HOST") && text.contains("SECRET-REASON") && text.contains("SECRET-ITEM"), content);
+            let seen = lock(&got).clone();
+            assert!(!seen.iter().any(|(h, _)| h.contains("/v1/metrics ")));
+            assert!(seen.iter().all(|(_, b)| b.to_string().contains("kitchen")));
+        }
+    }
+
     /// Whatever the collector does, agents go on, memory stays bounded and the end is not held up.
     #[tokio::test]
     async fn a_collector_that_never_answers_holds_nobody_up() {
@@ -968,7 +1210,7 @@ mod tests {
     async fn only_some_answers_are_worth_another_try() {
         for (reply, again) in [("503 Service Unavailable\r\nretry-after: 7", true), ("429 Too Many Requests", true), ("400 Bad Request", false), ("500 Internal Server Error", false), ("307 Temporary Redirect\r\nlocation: http://127.0.0.1:1/", false)] {
             let (to, got) = collector(Some(reply)).await;
-            let e = post(&to, "traces", &json!({})).await.err().unwrap();
+            let e = post(&to, Signal::Traces, None).await.err().unwrap();
             assert_eq!((e.retry, e.after.map(|d| d.as_secs())), (again, reply.contains("503").then_some(7)), "{reply}");
             assert_eq!(lock(&got).len(), 1);
         }

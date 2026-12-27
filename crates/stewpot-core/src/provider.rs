@@ -243,6 +243,10 @@ impl RetryingProvider {
         let mut last = ProviderError::new(ProviderErrorKind::Other, "no provider configured");
         for (i, (provider, model)) in self.chain.iter().enumerate() {
             self.asked.store(i, std::sync::atomic::Ordering::Relaxed);
+            if let Err(why) = crate::reach::model(provider.id(), model) {
+                last = ProviderError::new(ProviderErrorKind::Auth, why);
+                continue;
+            }
             let mut r = req.clone();
             r.model = model.clone();
             for attempt in 0..=self.max_retries {

@@ -86,6 +86,9 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
     let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
     let around = Around { sandbox: &sandbox, home: &cfg.home, workspace: &env.workspace, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };
     let servers = loaded.mcp_servers.iter().map(|s| {
+        if let Err(why) = admin.check_server(&s.spec) {
+            return (s.spec.clone(), format!("Not used: {why}."));
+        }
         let reach = match confine::server(&around, &loaded.sandbox_allow, s).sandbox {
             Some(c) => format!("In the sandbox. {}", c.reach()),
             None => "Outside the sandbox: it can do what you can.".into(),
@@ -161,6 +164,7 @@ async fn login(common: &Common, a: LoginArgs) -> Result<()> {
     }
     let (dir, servers) = servers(common, a.workspace)?;
     let spec = servers.into_iter().find(|s| s.name == a.server).ok_or_else(|| anyhow!("there is no MCP server {:?} here; `stewpot mcp list` shows them", a.server))?;
+    setup::engine_config(common)?.admin.read().and_then(|admin| admin.check_server(&spec)).map_err(anyhow::Error::msg)?;
     let Some(url) = spec.url.clone() else { bail!("{} is a program on this computer. It gets what it needs from `env` in its configuration", clean(&spec.name)) };
     if spec.headers.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
         bail!("{} has an Authorization header in its configuration, which is used instead of a sign-in", clean(&spec.name));

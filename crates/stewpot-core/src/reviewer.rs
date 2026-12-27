@@ -138,6 +138,9 @@ impl ActionReviewer for ModelReviewer {
                 None => return ReviewerVerdict::Failed(format!("no provider for reviewer model {}", req.model)).into(),
             },
         };
+        if let Err(why) = crate::reach::model(provider.id(), &model) {
+            return ReviewerVerdict::Failed(why).into();
+        }
         let mut body = serde_json::json!({
             "user_requests": req.user_requests,
             "proposed_action": { "tool": req.tool, "input": req.input, "summary": req.summary, "effect": req.effect },

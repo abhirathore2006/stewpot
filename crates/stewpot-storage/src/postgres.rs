@@ -291,12 +291,20 @@ impl Inner {
         if self.host.starts_with('/') {
             each.push(config);
         } else {
+            // An answer that will not change by asking again.
+            let refused = |r: stewpot_core::reach::Refusal| {
+                stewpot_core::reach::log(&r, "Stewpot");
+                Fail::Refused(io::Error::new(io::ErrorKind::PermissionDenied, r.why))
+            };
+            let network = stewpot_core::reach::network();
+            network.name(&self.host).map_err(refused)?;
             let found = tokio::net::lookup_host((self.host.as_str(), 0)).await.map_err(|e| Fail::Away(format!("the host was not found: {e}")))?;
-            each.extend(found.map(|a| {
+            for a in found {
+                network.address(&self.host, a.ip()).map_err(refused)?;
                 let mut c = config.clone();
                 c.hostaddr(a.ip());
-                c
-            }));
+                each.push(c);
+            }
         }
         let mut client = Err(Fail::Away("the host has no address".into()));
         for c in each {

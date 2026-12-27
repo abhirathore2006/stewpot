@@ -2301,6 +2301,8 @@ name = "stewpot-net"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+ "stewpot-core",
+ "tempfile",
  "tokio",
 ]
 
@@ -2334,6 +2336,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "stewpot-core",
+ "stewpot-net",
  "stewpot-protocol",
  "tempfile",
  "thiserror 2.0.24",
@@ -2408,6 +2411,7 @@ dependencies = [
  "reqwest",
  "sha2 0.10.9",
  "stewpot-core",
+ "stewpot-net",
  "stewpot-protocol",
  "tempfile",
  "time",

@@ -400,6 +400,64 @@ pub struct TelemetryToml {
     /// Names of headers the collector needs. Their values are not written here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<String>,
+    /// Said about everything that is sent, such as `team` or `deployment.environment.name`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// What is sent. Without it, traces and metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signals: Option<Vec<Signal>>,
+    /// How it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<Encoding>,
+    /// A file with the headers and their values. In the administrator's file only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_file: Option<PathBuf>,
+    /// Nobody may send telemetry. In the administrator's file only, like the next two.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forbid: bool,
+    /// The only hosts users may send it to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
+    /// Content is never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forbid_content: bool,
+}
+
+/// A kind of telemetry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Signal {
+    /// Turns, model calls, tools.
+    Traces,
+    /// Counts and times.
+    Metrics,
+    /// The audit trail.
+    Logs,
+}
+
+/// The two forms OTLP has over HTTP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Encoding {
+    /// Text.
+    #[default]
+    Json,
+    /// What every collector has to take.
+    Protobuf,
+}
+
+impl TelemetryToml {
+    fn check(&self) -> Result<(), String> {
+        for (k, v) in &self.labels {
+            if k.trim().is_empty() || k.len() > 128 || v.len() > 1024 || ["service.name", "service.version", "service.instance.id"].contains(&k.as_str()) {
+                return Err(format!("[telemetry] labels cannot have {k:?}"));
+            }
+        }
+        if self.signals.as_ref().is_some_and(Vec::is_empty) {
+            return Err("[telemetry] signals names nothing; leave it out for traces and metrics".into());
+        }
+        crate::policy::network::on_list("", self.only.as_deref().unwrap_or_default()).map(|_| ()).map_err(|e| format!("[telemetry] only: {e}"))
+    }
 }
 
 /// What the user wants to be told about. Where it goes is set with `stewpot notices`: such an
@@ -505,6 +563,12 @@ pub struct ConfigFile {
     /// What to be told about. Not in a project's file.
     #[serde(default)]
     pub notices: NoticesToml,
+    /// Which hosts may be reached, by anything. Not in a project's file.
+    #[serde(default)]
+    pub network: crate::reach::NetworkToml,
+    /// Which providers, models and MCP servers may be used. Counts in the administrator's file only.
+    #[serde(default)]
+    pub approved: crate::reach::ApprovedToml,
     /// What users may not change. Counts in the administrator's file only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin: Option<crate::admin::AdminToml>,
@@ -570,6 +634,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -898,7 +963,7 @@ impl Loader<'_> {
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
-        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notices != NoticesToml::default(), "notices")] {
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notices != NoticesToml::default(), "notices"), (cfg.network != Default::default(), "network")] {
             if weak && there {
                 out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
             }

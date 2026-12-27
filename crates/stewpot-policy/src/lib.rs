@@ -18,6 +18,7 @@
 
 mod danger;
 mod model;
+pub mod network;
 mod pattern;
 mod pipeline;
 

@@ -504,6 +504,9 @@ pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy:
 
 /// [`after`], for a command, which can end long after the call.
 pub(crate) fn after_command(rt: &Runtime, s: &Session, action: &policy::Action, reached: Option<&Reached>, network: &NetworkAccess, output: &str) {
+    for (host, rule) in reached.map(|r| r.refusals()).unwrap_or_default() {
+        s.emit(EventKind::NetworkRefused { host, rule }, EventMeta::default().with_provenance(Provenance::System));
+    }
     for h in reached.map(|r| r.hosts()).unwrap_or_default() {
         s.mark(OutsideKind::Command, &h);
     }

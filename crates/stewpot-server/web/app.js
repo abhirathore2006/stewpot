@@ -700,6 +700,8 @@ function sessionScreen(id) {
       if (!(info.untrusted || []).some((x) => x.kind === e.source.kind && x.name === e.source.name)) info.untrusted = [...(info.untrusted || []), e.source];
       note(`Read text from outside: ${outsideText(e.source)}.${{ review: ' Risky actions are checked more strictly now.', ask: ' You are asked about every risky action now.' }[e.after_untrusted] || ''}`);
     },
+    'session.started': (e) => { if (e.telemetry) note(`The administrator of this computer has telemetry${e.telemetry.content ? ' with prompts, answers and what tools read and write' : ', without prompts or answers,'} sent to ${e.telemetry.host}.`); },
+    'network.refused': (e) => note(`A command could not reach ${e.host}: closed by ${e.rule}.`),
     'checkpoint.created': (e) => { if (e.not_kept?.length) note(`Changed, but going back does not cover it: ${leftOutText(e.not_kept)}`); },
     'checkpoint.restored': (e) => note(`Went back. ${e.files.length ? `${plural(e.files.length, 'file')} put back to how they were` : 'No file was changed'}${e.conflicts?.length ? `, ${plural(e.conflicts.length, 'file')} left alone` : ''}.${e.undo ? ' You can undo that under Options, Go back.' : ''}`),
     'workspace.conflict': (e) => note(`${e.path}: ${e.detail}`, true),
