@@ -961,13 +961,16 @@ fn events_of(out: &std::process::Output) -> Vec<Value> {
     String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// What stands between two commands in the shell that checks run in.
+const THEN: &str = if cfg!(windows) { "&" } else { ";" };
+
 /// The words at the end, the data with `--json`, and turning one off (CHK-1, CHK-5).
 #[test]
 fn a_run_says_what_was_checked() {
     let made = json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "a.txt", "new_string": "x"}}]});
     let f = Fixture::new(json!({"steps": [made, {"text": "Made."}, {"text": "Made."}]}));
     std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
-    std::fs::write(f.dir.path().join("data/config.toml"), "[checks.types]\nrun = \"exit 0\"\n[checks.tests]\nrun = \"echo 1 of 2 failed; exit 1\"\n").unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), format!("[checks.types]\nrun = \"exit 0\"\n[checks.tests]\nrun = \"echo 1 of 2 failed{THEN} exit 1\"\n")).unwrap();
     let run = |args: &[&str]| {
         let _ = std::fs::remove_file(f.ws().join("a.txt"));
         f.cmd().current_dir(f.ws()).args(["run", "--approve-all"]).args(args).arg("go").stdin(Stdio::null()).output().unwrap()
@@ -980,7 +983,7 @@ fn a_run_says_what_was_checked() {
     let events = events_of(&run(&["--json"]));
     let last = events.iter().rfind(|e| e["type"] == "checks.finished").unwrap();
     let r = &last["results"][0];
-    assert_eq!((&r["name"], &r["command"], &r["outcome"], &r["exit_code"]), (&json!("tests"), &json!("echo 1 of 2 failed; exit 1"), &json!("failed"), &json!(1)), "{last}");
+    assert_eq!((&r["name"], &r["command"], &r["outcome"], &r["exit_code"]), (&json!("tests"), &json!(format!("echo 1 of 2 failed{THEN} exit 1")), &json!("failed"), &json!(1)), "{last}");
     assert!(r["output"] == "1 of 2 failed" && r["duration_ms"].is_u64(), "{r}");
     let events = events_of(&run(&["--json", "--skip-check", "tests"]));
     let of: Vec<_> = events.iter().filter(|e| e["type"] == "checks.finished").collect();
@@ -1038,7 +1041,7 @@ fn checks_are_listed_suggested_and_run() {
     assert!(!f.ws().join("ran").exists() && !f.ws().join(".stewpot").exists() && !f.dir.path().join("data/config.toml").exists());
     let project = f.ws().join(".stewpot/config.toml");
     std::fs::create_dir_all(project.parent().unwrap()).unwrap();
-    std::fs::write(&project, "[checks.tests]\nrun = \"make test\"\n[checks.words]\nrun = \"echo no; exit 1\"\nfiles = [\"*.md\"]\n").unwrap();
+    std::fs::write(&project, format!("[checks.tests]\nrun = \"make test\"\n[checks.words]\nrun = \"echo no{THEN} exit 1\"\nfiles = [\"*.md\"]\n")).unwrap();
     // One of a project that nobody trusts neither shows as active nor runs.
     let (_, said) = run(&["checks"]);
     assert!(said.contains("No checks are set up") || said.contains("trust"), "{said}");
