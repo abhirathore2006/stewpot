@@ -780,17 +780,7 @@ fn rewind_now(rt: &Runtime, s: &Session, id: &str, overwrite: &[String], preview
             Checkpoints::new(&*s.store, &s.id).create(ws, &undo, m)?;
         }
         done.undo = Some(undo_id);
-        // Files go before the folders they are in, and folders come before their files.
-        let rank = |s: &Step| match (&s.now, &s.target) {
-            (State::Dir, _) => 1,
-            (_, State::Absent) => 0,
-            (_, State::Dir) => 2,
-            _ => 3,
-        };
-        todo.sort_by(|(_, a), (_, b)| {
-            let (ra, rb) = (rank(a), rank(b));
-            ra.cmp(&rb).then_with(|| if ra < 2 { b.path.cmp(&a.path) } else { a.path.cmp(&b.path) })
-        });
+        todo.sort_by(|(_, a), (_, b)| in_order(a, b));
         let mut notes = vec![];
         for (i, step) in &todo {
             match put_back(&root, step, contents.get(&step.path)) {
@@ -810,6 +800,100 @@ fn rewind_now(rt: &Runtime, s: &Session, id: &str, overwrite: &[String], preview
     left_out.truncate(MAX_LISTED);
     done.left_out = left_out;
     Ok(done)
+}
+
+/// In the copy of a replay, put each file back to how it was before the recorded session changed it
+/// for the first time. Returns the files, and those for which that is not known.
+pub(crate) async fn start_again(rt: &Arc<Runtime>, s: &Arc<Session>, of: &crate::session::SessionMeta) -> Result<(Vec<String>, Vec<LeftOut>), String> {
+    let (rt, s, of) = (rt.clone(), s.clone(), of.clone());
+    let done = aside(move || start_again_now(&rt, &s, &of)).await;
+    done.unwrap_or_else(|| Err(io::Error::other("it was interrupted"))).map_err(|e| format!("the project could not be put back to how it was: {e}"))
+}
+
+fn start_again_now(rt: &Runtime, s: &Session, of: &crate::session::SessionMeta) -> io::Result<(Vec<String>, Vec<LeftOut>)> {
+    let folder = |m: &crate::session::SessionMeta| crate::paths::normalize(Path::new(m.copy.as_ref().map_or(&m.workspace, |c| &c.path)));
+    let all_meta = rt.all_meta();
+    // The session, those it was forked from, and the subagents of all of them that shared its folder.
+    let mut line = vec![(of.clone(), u64::MAX)];
+    while let Some(p) = line.last().and_then(|(m, _)| m.parent.clone()).filter(|p| p.kind == ParentKind::Fork && line.len() < 64) {
+        let Some(m) = rt.meta(&p.session_id).filter(|m| m.owner == of.owner) else { break };
+        line.push((m, p.seq.unwrap_or(u64::MAX)));
+    }
+    let mut i = 0;
+    while i < line.len() {
+        let above = line[i].0.clone();
+        let below = |m: &&crate::session::SessionMeta| {
+            m.owner == of.owner && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == above.session_id) && folder(m) == folder(&above)
+        };
+        line.extend(all_meta.iter().filter(below).map(|m| (m.clone(), u64::MAX)));
+        i += 1;
+    }
+    let mut records: Vec<(SessionId, PathBuf, Manifest)> = vec![];
+    for (m, upto) in &line {
+        let own = Checkpoints::new(&*s.store, &m.session_id).all()?;
+        records.extend(own.into_iter().filter(|c| c.order().0 <= *upto).map(|c| (m.session_id.clone(), folder(m), c)));
+    }
+    records.sort_by_key(|(_, _, m)| (m.time, m.order().0));
+
+    let root = Root::open(&s.env.workspace)?;
+    let shut = closed(s);
+    let mut left_out: Vec<LeftOut> = vec![];
+    let mut first: BTreeMap<String, (SessionId, Manifest, Entry)> = BTreeMap::new();
+    for (session, ws, m) in &records {
+        left_out.extend(m.not_kept.iter().cloned());
+        for e in &m.entries {
+            match relative(ws, Path::new(&e.path)).filter(|r| !shut(r)) {
+                Some(rel) => {
+                    first.entry(rel).or_insert_with(|| (session.clone(), m.clone(), e.clone()));
+                }
+                None => left_out.push(LeftOut { path: e.path.clone(), why: "outside the project folder, or closed by a rule".into() }),
+            }
+        }
+    }
+    let mut todo = vec![];
+    for (path, (session, m, e)) in first {
+        let content = Checkpoints::new(&*s.store, &session).content(&m.checkpoint_id, &e)?;
+        let target = match (&e.before, e.existed) {
+            (Some(b), _) => b.clone(),
+            (None, false) => State::Absent,
+            (None, true) => State::File { hash: String::new(), mode: 0o644, size: 0 },
+        };
+        if matches!(target, State::File { .. }) && content.is_none() {
+            left_out.push(LeftOut { path, why: "its earlier content is not kept any more".into() });
+            continue;
+        }
+        let now = look(&root, &path, MAX_NAMED).0;
+        if now != target {
+            todo.push((Step { path, target, from: (session, m.checkpoint_id.clone(), e), now, conflict: None }, content));
+        }
+    }
+    todo.sort_by(|(a, _), (b, _)| in_order(a, b));
+    let mut done = vec![];
+    for (step, content) in &todo {
+        match put_back(&root, step, content.as_ref()) {
+            Ok(()) => done.push(step.path.clone()),
+            // A folder that holds something else stays.
+            Err(_) if step.now == State::Dir => {}
+            Err(why) => left_out.push(LeftOut { path: step.path.clone(), why }),
+        }
+    }
+    done.sort();
+    left_out.sort_by(|a, b| a.path.cmp(&b.path));
+    left_out.dedup_by(|a, b| a.path == b.path);
+    left_out.truncate(MAX_LISTED);
+    Ok((done, left_out))
+}
+
+/// Files go before the folders they are in, and folders come before their files.
+fn in_order(a: &Step, b: &Step) -> std::cmp::Ordering {
+    let rank = |s: &Step| match (&s.now, &s.target) {
+        (State::Dir, _) => 1,
+        (_, State::Absent) => 0,
+        (_, State::Dir) => 2,
+        _ => 3,
+    };
+    let (ra, rb) = (rank(a), rank(b));
+    ra.cmp(&rb).then_with(|| if ra < 2 { b.path.cmp(&a.path) } else { a.path.cmp(&b.path) })
 }
 
 /// What each file has to become, and what stands against it.

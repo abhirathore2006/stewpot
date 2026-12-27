@@ -30,7 +30,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
     match method {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
         // What comes out of these is not among the sessions this client may see.
-        "session/create" | "session/fork" | "session/rewind" | "agent/create" | "mcp/list" if client.sessions.is_some() => {
+        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
         "session/create" => ok(session_create(rt, client, params(p)?).await?),
@@ -76,6 +76,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
             ok(Empty {})
         }
+        "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
         "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
@@ -540,6 +541,7 @@ async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionCre
         crashes: 0,
         last_seq: 0,
         copy,
+        replay: None,
         untrusted: vec![],
     };
     // Before the lock: a large project takes a while.
@@ -668,6 +670,108 @@ async fn fork_from(
     let _ = s.log.sync();
     lock(&rt.sessions).insert(id, s.clone());
     Ok(s.info())
+}
+
+/// Run a recorded session again with changes (TEL-7).
+async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayParams) -> Result<SessionReplayResult, RpcError> {
+    use crate::replay;
+    let of = check_visible(rt, client, &p.session_id)?;
+    if let Some(s) = rt.live(&p.session_id) {
+        if s.at_work().await {
+            return Err(RpcError::conflict("a turn is running in that session; wait for it"));
+        }
+    }
+    let events = rt.events(&p.session_id).map_err(|e| RpcError::internal(e.to_string()))?;
+    let turns = replay::turns_in(&events);
+    if turns == 0 {
+        return Err(RpcError::invalid_params("the session has no turns to run again"));
+    }
+    if p.mode == Some(Mode::Dangerous) {
+        return Err(RpcError::invalid_params("a replay does not run in dangerous mode"));
+    }
+    let (mode, contained) = replay::mode(of.mode, p.mode, p.tools);
+    if mode.strictness() < Mode::Manual.strictness() && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("auto mode needs the change_mode scope"));
+    }
+    if p.tools == ReplayTools::Copy && !rt.cfg.sandbox.is_enforcing() {
+        return Err(RpcError::conflict("commands of a replay only run in a sandbox, and there is none here; use tools: record, which runs nothing"));
+    }
+    let model = p.model.clone().unwrap_or_else(|| of.model.clone());
+    if rt.cfg.providers.resolve(&model).is_none() {
+        return Err(RpcError::invalid_params(format!("no provider for model {model}")));
+    }
+    let recorded = replay::figures(&events, &of.model);
+    let budgets = replay::budgets(&p.budgets, &of.params.budgets, &recorded);
+    if p.preview {
+        let session = info(rt, client, &p.session_id)?;
+        return Ok(SessionReplayResult { session, turns, recorded, budgets, put_back: vec![], left_out: vec![] });
+    }
+
+    let id = new_session_id();
+    let upto = events.last().map_or(0, |e| e.seq);
+    let mut meta = SessionMeta {
+        session_id: id.clone(),
+        owner: of.owner.clone(),
+        name: None,
+        // Not the agent itself: nothing it is sent, leads or remembers belongs here.
+        agent: None,
+        workspace: of.workspace.clone(),
+        created_at: now(),
+        model,
+        mode,
+        parent: Some(ParentRef { session_id: of.session_id.clone(), seq: Some(upto), kind: ParentKind::Replay }),
+        params: of.params.clone(),
+        session_approved: vec![],
+        client_tools: vec![],
+        closed: false,
+        scratch: None,
+        unfinished: false,
+        crashes: 0,
+        last_seq: 0,
+        copy: None,
+        replay: Some(replay::ReplayOf { session: of.session_id.clone(), upto, tools: p.tools, current_prompt: p.current_prompt, same_mode: p.mode.is_none() }),
+        untrusted: vec![],
+    };
+    let q = &mut meta.params;
+    (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));
+    (q.mcp_servers, q.credentials) = (vec![], vec![]);
+    q.budgets = budgets.clone();
+    q.deny.extend(p.deny);
+    q.system_prompt = match (p.current_prompt, q.system_prompt.take(), p.instructions) {
+        (true, Some(old), Some(new)) => Some(format!("{old}\n\n{new}")),
+        (true, old, new) => new.or(old),
+        // The recorded prompt has the old text already.
+        (false, _, new) => new,
+    };
+    if contained {
+        q.allow.extend(replay::allow_in_copy());
+    }
+    let mut prepared = None;
+    if p.tools == ReplayTools::Copy {
+        meta.params.own_copy = Some(true);
+        meta.copy = Some(rt.copies.place(&crate::paths::normalize(std::path::Path::new(&of.workspace)), None));
+        prepared = Some(crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?);
+    } else {
+        meta.params.own_copy = Some(false);
+    }
+    let s = {
+        let _g = rt.open_lock.lock().await;
+        let s = open_session(rt, meta, OpenKind::Create, Some(client.client_id.clone())).await?;
+        if let Some(p) = prepared {
+            p.taken();
+        }
+        lock(&rt.sessions).insert(id, s.clone());
+        s
+    };
+    let (put_back, left_out) = match p.tools {
+        ReplayTools::Copy => crate::checkpoint::start_again(rt, &s, &of).await.map_err(RpcError::internal)?,
+        ReplayTools::Record => Default::default(),
+    };
+    let out = SessionReplayResult { session: s.info(), turns, recorded, budgets, put_back, left_out };
+    if !p.hold {
+        tokio::spawn(replay::drive(rt.clone(), s, Some(client.client_id.clone()), p.request, of.model));
+    }
+    Ok(out)
 }
 
 async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindParams) -> Result<SessionRewindResult, RpcError> {
