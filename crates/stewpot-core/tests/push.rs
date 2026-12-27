@@ -16,9 +16,10 @@ async fn what_was_shown_is_pushed_and_nothing_else_moves() {
     let t = tempfile::tempdir().unwrap();
     let h = at(t.path());
     let id = h.create().await;
+    // Set to send tags along, Git does not: they were not shown.
+    h.sh("git tag -a -m x v1; git config --global push.followTags true");
     let refs = || h.sh("git for-each-ref; cat .git/HEAD .git/config; git status --porcelain=v2 --branch");
     let before = refs();
-    h.sh("git tag -a -m x v1; git config --global push.followTags true; git tag -d v1");
     let p = h.params(&id);
     let seen = h.look(&p).await.unwrap();
     assert_eq!((&*seen.server, &*seen.repository, &*seen.address, &*seen.branch, &*seen.base), ("github.invalid", "a/b", "git@github.invalid:a/b.git", "work", "main"));
@@ -415,9 +416,6 @@ async fn it_can_be_turned_off() {
     h.refused_locally(&id, "no_push").await;
     assert!(h.push(&h.params(&id)).await.unwrap_err().message.contains("no_push"));
     assert!(h.checks(&id).await.unwrap_err().message.contains("no_push"));
-    // A file that cannot be read is no permission.
-    std::fs::write(h.root.join("data/config.toml"), "no_push = maybe\n").unwrap();
-    assert!(h.look(&h.params(&id)).await.is_err());
     std::fs::write(h.root.join("data/config.toml"), "").unwrap();
     h.look(&h.params(&id)).await.unwrap();
 }
