@@ -1027,6 +1027,8 @@ async fn compaction_keeps_what_the_user_said_the_changed_files_and_the_notes() {
     let events = h.turn(&id, "go on", None).await;
     assert!(kinds(&events).contains(&"context.compacted"), "{:?}", kinds(&events));
     assert_eq!(turn_result(&events).1.as_deref(), Some("going on"));
+    // The summary was paid for, so it counts in the session's usage and its limits.
+    assert_eq!(kinds(&events).iter().filter(|k| **k == "usage.updated").count(), 2, "{:?}", kinds(&events));
 
     let after = serde_json::to_string(&model.seen.lock().unwrap().last().unwrap().messages).unwrap();
     for kept in ["THE SUMMARY", "never touch the lemons", "go on", "README.md", "remember the plums"] {

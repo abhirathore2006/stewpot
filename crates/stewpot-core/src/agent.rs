@@ -958,6 +958,13 @@ async fn compact(
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
     crate::agents::charge(rt, &session, &resp.usage);
+    // It counts toward the session's budgets like any other call.
+    let total = {
+        let mut live = lock(&s.live);
+        live.usage.add(&resp.usage);
+        live.usage
+    };
+    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false }, meta.clone());
     let mut summary = resp.message.text();
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
