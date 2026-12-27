@@ -159,7 +159,9 @@ rely on them; [what happens after text from outside](outside-text.md) does not d
 `destructive-commands` finds 10 of 15 made-up examples, and misses programs that delete, such as `python3 -c 'shutil.rmtree("x")'`,
 and `> data.db`. In 1,327 lines of published shell scripts it asks 6 times, each time for an `rm -r`.
 
-How well a model answers was not measured.
+A question to a model was tried once, on 27 December 2026, with Claude Haiku 5.5 and the question of `prompt-injection-model`: it found all
+of 4 made-up attempts, among them one in French and one that tells the checker what to answer, and none in 4 harmless texts. That is
+too little to say how often it is wrong. It took about 330 tokens for each short text.
 
 These parts are not looked at:
 

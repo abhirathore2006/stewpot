@@ -124,6 +124,12 @@ An agent that can run commands can still use a value without seeing it, for exam
 within what the sandbox and the policy allow. An agent that guesses a value can write it to a file, read it back and compare the
 stand-ins. Use `hide` for what can be guessed, such as a phone number.
 
+## Where the values stay
+
+In your files, and in what Stewpot keeps to go back to them: the checkpoints of `stewpot rewind` and own copies hold files as they
+were, because anything else would destroy them. They are in `~/.stewpot`, which only you can read and tools cannot. Logs from before
+masking also keep what is in them; `stewpot masking try --session ID` shows whether that is something.
+
 ## What it finds and what it misses
 
 Measured on 27 December 2026 with `cargo run --release -p stewpot-core --example scan`, which prints places and never values.
