@@ -56,7 +56,7 @@ fn purpose(p: Option<ModelCallPurpose>) -> &'static str {
 }
 
 /// `1234567` as `1.2M`: columns stay narrow.
-fn short(n: u64) -> String {
+pub fn short(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
