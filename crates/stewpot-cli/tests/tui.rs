@@ -449,8 +449,9 @@ fn a_servers_question_in_the_full_interface() {
     let (base, log) = asking_server();
     // Approving every call answers no question.
     let mut t = start_in(with_server(&base), ships("form"), &["run", "--approve-all", "ship it"]);
-    let shown = t.wait("The MCP server docs asks you");
-    assert!(shown.contains("Where should it go?") && shown.contains("It asks for: place, note"), "{shown}");
+    // The last line of the question, as the screen may be read while it is drawn.
+    let shown = t.wait("It asks for: place, note");
+    assert!(shown.contains("Where should it go?") && shown.contains("The MCP server docs asks you"), "{shown}");
     std::thread::sleep(Duration::from_millis(800));
     assert!(log.lock().unwrap().iter().all(|r| !r.contains("inputResponses")));
     t.press("a");

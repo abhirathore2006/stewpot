@@ -34,8 +34,38 @@ pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
 const MORE_TOKENS: u32 = 64_000;
 /// Default model steps per turn.
 pub const DEFAULT_MAX_STEPS: u32 = 200;
-/// Estimated context tokens that trigger compaction.
+/// Estimated context tokens that trigger compaction, unless `compact_at` says otherwise.
 pub const COMPACT_AT: u64 = 150_000;
+/// Room for an answer in a model that turned out to have little.
+const FEW_TOKENS: u32 = 4_000;
+
+/// What a model has room for, learned when it said that a request was too long (CTX-2). Not all providers
+/// tell beforehand, and a local model may have been started with less than it could have.
+#[derive(Clone, Debug)]
+pub struct Room {
+    model: String,
+    /// Estimated tokens of a request.
+    input: u64,
+    output: u32,
+}
+
+/// Estimated tokens at which the conversation is summarized.
+pub(crate) fn compact_at(s: &Session, model: &str) -> u64 {
+    let set = s.cfg.compact_at.map_or(COMPACT_AT, |n| n.get().into());
+    lock(&s.live).room.as_ref().filter(|r| r.model == model).map_or(set, |r| r.input.min(set))
+}
+
+/// After a model said that a request was too long: what to try next. `None` if nothing is left to leave out.
+fn less(room: Option<Room>, model: &str, system: u64, said: u64, max_tokens: u32) -> Option<Room> {
+    let known = room.filter(|r| r.model == model);
+    let output = known.as_ref().map_or(max_tokens, |r| r.output.min(max_tokens));
+    // Models count the room for the answer too. Asking for less loses nothing.
+    if output > FEW_TOKENS {
+        return Some(Room { model: model.into(), input: known.map_or(u64::MAX, |r| r.input), output: FEW_TOKENS });
+    }
+    let input = system + said * 6 / 10;
+    (said >= 500).then(|| Room { model: model.into(), input, output: ((input / 3) as u32).clamp(FEW_TOKENS, DEFAULT_MAX_TOKENS) })
+}
 
 /// A tool implemented by a client and called back over the protocol (SDK-4).
 pub struct ClientTool {
@@ -479,6 +509,7 @@ pub async fn run_turn(
     let mut continued = 0u32;
     let mut held_back = false;
     let mut max_tokens = DEFAULT_MAX_TOKENS;
+    let mut too_long = 0;
     let mut checked = crate::checks::Turn::default();
     // Said once per turn, when a model call used tokens at a price nobody knows.
     let mut said_unpriced = false;
@@ -549,7 +580,8 @@ pub async fn run_turn(
         let mut ctx = assemble(&events);
         let pdfs = rt.chain_for(&model_spec, &[]).is_some_and(|c| c.with_files(crate::attachments::Files::of(&s)).takes_pdfs());
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
-            && estimate_tokens(&ctx.system, &ctx.messages, pdfs) > COMPACT_AT
+            && ctx.messages.len() > 1
+            && estimate_tokens(&ctx.system, &ctx.messages, pdfs) > compact_at(&s, &model_spec)
             && compact(&rt, &s, &tmeta, &model_spec, &events, &cancel).await {
                 // What hooks add after it belongs in this request.
                 read_inbox(&rt, &s, &tmeta, &cancel).await;
@@ -575,7 +607,7 @@ pub async fn run_turn(
             system: ctx.system,
             messages: ctx.messages,
             tools: tool_defs(&s),
-            max_tokens,
+            max_tokens: lock(&s.live).room.as_ref().filter(|r| r.model == model_spec).map_or(max_tokens, |r| r.output.min(max_tokens)),
             temperature: None,
             thinking_budget: None,
         };
@@ -623,6 +655,17 @@ pub async fn run_turn(
                 if cancel.is_cancelled() {
                     break 'turn ("interrupted", None, None);
                 }
+                let full = e.kind == crate::provider::ProviderErrorKind::ContextTooLong;
+                if full && too_long < 5 && stewpot_protocol::flags::is_on(&s.flags, "context.compaction") {
+                    too_long += 1;
+                    let system = estimate_tokens(&req.system, &[], pdfs);
+                    let said = estimate_tokens("", &req.messages, pdfs);
+                    let mut live = lock(&s.live);
+                    if let Some(room) = less(live.room.take(), &model_spec, system, said, req.max_tokens) {
+                        live.room = Some(room);
+                        continue 'turn;
+                    }
+                }
                 let code = match e.kind {
                     crate::provider::ProviderErrorKind::RateLimited => ErrorCode::RateLimited,
                     crate::provider::ProviderErrorKind::Auth => ErrorCode::Unauthenticated,
@@ -630,9 +673,11 @@ pub async fn run_turn(
                     _ => ErrorCode::Unavailable,
                 };
                 s.emit(EventKind::Error { code, message: format!("model call failed: {}", e.message), retryable: e.retryable() }, tmeta.clone());
-                break 'turn ("error", Some(format!("The model call failed: {}", e.message)), None);
+                let hint = if full { " Take a model with more room, or give it fewer tools and shorter instructions." } else { "" };
+                break 'turn ("error", Some(format!("The model call failed: {}{hint}", e.message)), None);
             }
         };
+        too_long = 0;
         steps += 1;
         let (total, cache_broken) = {
             let mut live = lock(&s.live);
@@ -1183,17 +1228,29 @@ async fn compact(
     let chain = chain.with_files(crate::attachments::Files::of(s));
     let before = estimate_tokens(&ctx.system, &ctx.messages, chain.takes_pdfs());
     let mut messages = ctx.messages.clone();
-    messages.push(stewpot_protocol::Message::user_text(format!("{}{wishes}",
+    let ask = format!("{}{wishes}",
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
          decisions made, open tasks and next steps, and the files changed. Be concise but complete.",
-    )));
+    );
+    messages.push(stewpot_protocol::Message::user_text(ask.clone()));
     let mut req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
     s.mask.request(&mut req);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let clock = CallClock::start();
-    let resp = chain.complete(&req, &tx, cancel).await;
-    let took = clock.at.elapsed();
+    let mut clock = CallClock::start();
+    let mut resp = chain.complete(&req, &tx, cancel).await;
+    let mut took = clock.at.elapsed();
     clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
+    // What does not fit is left out, more each time. Otherwise the session could never go on.
+    let whole = req.messages[..req.messages.len() - 1].to_vec();
+    let mut size = before as usize * 4;
+    while size > 4000 && resp.as_ref().is_err_and(|e| e.kind == crate::provider::ProviderErrorKind::ContextTooLong) {
+        size = size * 6 / 10;
+        req.messages = vec![stewpot_protocol::Message::user_text(format!("{}\n\n{ask}", crate::context::shortened(&whole, size)))];
+        clock = CallClock::start();
+        resp = chain.complete(&req, &tx, cancel).await;
+        took = clock.at.elapsed();
+        clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
+    }
     let Ok(resp) = resp else { return false };
     let session = lock(&s.meta).clone();
     crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
@@ -1209,7 +1266,10 @@ async fn compact(
     let reqs = user_requests(events);
     if !reqs.is_empty() {
         summary.push_str("\n\nThe user's messages, verbatim:\n");
-        for r in reqs {
+        // A quarter of the room, so that a long text the user pasted does not fill it again at once.
+        // Hidden first: half a key would not be known as one.
+        let reqs = reqs.iter().map(|r| s.mask.at(MaskPlace::Model).text(r).into_owned()).collect();
+        for r in crate::context::within(reqs, compact_at(s, model) as usize) {
             summary.push_str(&format!("- {r}\n"));
         }
     }

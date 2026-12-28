@@ -269,5 +269,5 @@ pub(crate) fn context(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> 
         _ => None,
     });
     let compacts = live.as_ref().is_some_and(|s| stewpot_protocol::flags::is_on(&s.flags, "context.compaction"));
-    Ok(ContextGetResult { tokens: parts.iter().map(|p| p.tokens).sum(), parts, compact_at: compacts.then_some(crate::agent::COMPACT_AT), last_call, open: live.is_some() })
+    Ok(ContextGetResult { tokens: parts.iter().map(|p| p.tokens).sum(), parts, compact_at: compacts.then(|| live.as_ref().map(|s| crate::agent::compact_at(s, &meta.model))).flatten(), last_call, open: live.is_some() })
 }

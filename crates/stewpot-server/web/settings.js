@@ -65,6 +65,7 @@ const FILE_ONLY = {
   models: [
     { key: 'fallback_models', name: 'Models to fall back to', about: 'Tried in this order when the usual one does not answer.', line: `fallback_models = ["openai/gpt-5"]` },
     { key: 'compaction_model', name: 'Model that shortens long sessions', about: 'Without one, the session\u2019s own model does it.', line: `compaction_model = "openai/gpt-5-mini"` },
+    { key: 'compact_at', name: 'When long sessions are shortened', about: 'In tokens, by estimate. Set it below the room of a small model. Usually 150,000, or less once a model said that it was full.', line: `compact_at = 24000` },
   ],
   permissions: [
     { key: 'allow', name: 'Allow rules', about: 'What runs without asking you. Each lets more through, so a person writes them on the computer.', words: 'permissions rule', line: `[[allow]]

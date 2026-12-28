@@ -189,6 +189,8 @@ pub struct Live {
     pub usage: Usage,
     /// What the last model call left in the provider's cache.
     pub cached: Option<crate::agent::Cached>,
+    /// How much fits into a model that said it was full.
+    pub room: Option<crate::agent::Room>,
     /// State.
     pub state: SessionState,
     /// Turns run.
@@ -1122,6 +1124,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             tools,
             usage: Usage::default(),
             cached: None,
+            room: None,
             state: SessionState::Idle,
             turns: 0,
             session_approved: meta.session_approved.iter().cloned().collect(),

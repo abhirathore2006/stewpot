@@ -371,7 +371,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
 | CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. The context is shown by size, not by content: `longrun::a_context_is_shown_by_size_and_not_by_content` |
-| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
+| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | CTX-5 | Partial | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`. A subagent spends its parent's budget and has none of its own |
