@@ -31,7 +31,6 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-rustls.workspace = true
@@ -52,6 +51,7 @@ libc = "0.2"
 [dev-dependencies]
 stewpot.workspace = true
 stewpot-core = { workspace = true, features = ["test-seam"] }
+tempfile.workspace = true
 serde_json.workspace = true
 vt100 = "0.15"
 rcgen.workspace = true

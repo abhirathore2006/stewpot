@@ -12,7 +12,7 @@ use base64::Engine as _;
 use clap::Subcommand;
 use serde_json::json;
 use stewpot_core::dictation::sound::{wav, Sound};
-use stewpot_core::dictation::{installed, Dictation, RecorderToml};
+use stewpot_core::dictation::{clear, installed, Dictation, Folder, RecorderToml};
 use stewpot_core::interfaces::{Speech, SpeechToText};
 use stewpot_core::EngineConfig;
 use stewpot_protocol::dictation::{MAX_BYTES, MAX_SECONDS};
@@ -109,7 +109,9 @@ impl System {
 
 impl Microphone for System {
     fn start(&self) -> Result<Recording, String> {
-        Recording::start(&self.recorder()?)
+        // With another computer, no engine starts here that does it.
+        clear(&self.cfg.data_dir);
+        Recording::start(&self.recorder()?, &self.cfg.data_dir)
     }
 }
 
@@ -124,11 +126,15 @@ struct Heard {
 
 /// A recording that goes on. Dropping it ends the recorder and throws the sound away.
 pub struct Recording {
+    #[cfg(not(unix))]
     child: tokio::process::Child,
+    /// What the guard waits at, which starts the recorder and ends it also when Stewpot cannot.
+    #[cfg(unix)]
+    line: Option<std::fs::File>,
     heard: Arc<Mutex<Heard>>,
     readers: Vec<tokio::task::JoinHandle<()>>,
     /// The folder with its file, for a recorder that needs one. Private, and gone with this.
-    file: Option<(tempfile::TempDir, PathBuf)>,
+    file: Option<(Folder, PathBuf)>,
     gives: Gives,
     name: String,
     begun: Instant,
@@ -145,14 +151,10 @@ fn held(h: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
 }
 
 impl Recording {
-    fn start(r: &Recorder) -> Result<Recording, String> {
+    fn start(r: &Recorder, data_dir: &Path) -> Result<Recording, String> {
         let name = Path::new(&r.program).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let file = if r.args.iter().any(|a| a.contains("{file}")) {
-            let mut b = tempfile::Builder::new();
-            // Otherwise others on this computer could look into it.
-            #[cfg(unix)]
-            b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-            let dir = b.prefix("stewpot-dictation-").tempdir().map_err(|e| format!("there is no place for the recording: {e}"))?;
+            let dir = Folder::new(data_dir).map_err(|e| format!("there is no place for the recording: {e}"))?;
             let at = dir.path().join("recording.wav");
             Some((dir, at))
         } else {
@@ -161,20 +163,26 @@ impl Recording {
         let at = file.as_ref().map(|f| f.1.display().to_string()).unwrap_or_default();
         let mut env = stewpot_core::sandbox::allowlisted_env(&SOUND_ENV.map(String::from));
         env.insert("PATH".into(), r.path.clone());
-        let mut c = tokio::process::Command::new(&r.program);
-        c.args(r.args.iter().map(|a| a.replace("{file}", &at))).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let args = r.args.iter().map(|a| a.replace("{file}", &at));
         #[cfg(unix)]
-        c.process_group(0);
-        #[cfg(target_os = "linux")]
-        // SAFETY: one system call that needs no memory and is safe after a fork.
-        unsafe {
-            // One that writes into a file would not notice that Stewpot is gone.
-            c.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                Ok(())
-            });
-        }
+        let mut c = {
+            let me = std::env::current_exe().map_err(|e| format!("{name} could not be started: {e}"))?;
+            let mut c = tokio::process::Command::new(me);
+            // Stewpot ends it before. This is for one that hangs.
+            c.arg(crate::guard::NAME).arg((MAX_SECONDS + 5).to_string()).arg(file.as_ref().map_or(Path::new(""), |f| f.0.path())).arg(&r.program);
+            c.stdin(Stdio::piped()).process_group(0);
+            c
+        };
+        #[cfg(not(unix))]
+        let mut c = {
+            let mut c = tokio::process::Command::new(&r.program);
+            c.stdin(Stdio::null()).kill_on_drop(true);
+            c
+        };
+        c.args(args).env_clear().envs(env).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("{name} could not be started: {e}"))?;
+        #[cfg(unix)]
+        let line = Some(child.stdin.take().and_then(|i| i.into_owned_fd().ok()).map(std::fs::File::from).ok_or_else(|| format!("{name} could not be started"))?);
         let heard = Arc::new(Mutex::new(Heard::default()));
         let mut readers = vec![];
         if let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
@@ -199,7 +207,7 @@ impl Recording {
                 }
             }));
         }
-        Ok(Recording { child, heard, readers, file, gives: r.gives, name, begun: Instant::now() })
+        Ok(Recording { #[cfg(not(unix))] child, #[cfg(unix)] line, heard, readers, file, gives: r.gives, name, begun: Instant::now() })
     }
 
     /// Whether there will be no more: the longest time is over, there is no more room, or the recorder ended.
@@ -211,16 +219,19 @@ impl Recording {
 
     /// Tell the recorder, and what it started, to end.
     fn signal(&mut self, now: bool) {
-        let Some(pid) = self.child.id() else { return };
         #[cfg(unix)]
-        if let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) {
-            // SAFETY: libc::kill has no memory-safety preconditions. The recorder leads its own group, and is
-            // not waited for yet, so the number is still its own.
-            unsafe { libc::kill(-group, if now { libc::SIGKILL } else { libc::SIGINT }) };
+        {
+            use std::io::Write;
+            let word = if now { crate::guard::DROP } else { crate::guard::STOP };
+            // One byte always fits, and a guard that is gone hears nothing.
+            let _ = self.line.as_mut().map(|l| l.write_all(&[word]));
+            if now {
+                self.line = None;
+            }
         }
         #[cfg(not(unix))]
         {
-            let _ = (pid, now, self.child.start_kill());
+            let _ = (now, self.child.start_kill());
         }
     }
 
@@ -229,12 +240,9 @@ impl Recording {
         // Of its own accord before it was stopped: then what it says is why.
         let early = held(&self.heard).ended;
         self.signal(false);
-        if tokio::time::timeout(PATIENCE, self.child.wait()).await.is_err() {
-            self.signal(true);
-            let _ = tokio::time::timeout(PATIENCE, self.child.wait()).await;
-        }
+        // The output ends when all of them did, and the file is whole then.
         for r in self.readers.drain(..) {
-            let _ = tokio::time::timeout(PATIENCE, r).await;
+            let _ = tokio::time::timeout(2 * PATIENCE, r).await;
         }
         let (mut sound, why) = {
             let mut h = held(&self.heard);
@@ -250,6 +258,9 @@ impl Recording {
         let name = &self.name;
         let why = why.lines().map(str::trim).filter(|l| !l.is_empty()).map(clean).collect::<Vec<_>>();
         let why = why[why.len().saturating_sub(2)..].join(" ").chars().take(300).collect::<String>();
+        if sound.is_empty() && why.contains(" could not be started: ") {
+            return Err(why);
+        }
         if sound.is_empty() {
             let end = if early { "ended without recording anything" } else { "recorded nothing" };
             return Err(format!("{name} {end}{}. {}", if why.is_empty() { String::new() } else { format!(": {}", why.trim_end_matches('.')) }, allowed()));
@@ -390,6 +401,7 @@ pub async fn main(common: &Common, cmd: Option<DictationCmd>) -> Result<ExitCode
             backend.shutdown().await;
             let t: DictationGetResult = serde_json::from_value(r.map_err(|e| anyhow!("{}", clean(&e.message)))?)?;
             println!("{}", clean(&match (t.to, t.local) {
+                (Some(to), _) if t.why.is_some() => format!("The settings there name {to}. It does not work now: {}.", t.why.unwrap_or_default()),
                 (Some(to), true) => format!("Speech becomes text there with {to}.{}", whose(t.language)),
                 (Some(to), false) => format!("Speech goes from there to {to}, to the model {}.{}", t.model.unwrap_or_default(), whose(t.language)),
                 (None, _) => t.why.unwrap_or_default(),
@@ -401,11 +413,15 @@ pub async fn main(common: &Common, cmd: Option<DictationCmd>) -> Result<ExitCode
         if !went.is_empty() {
             println!("You agreed that the terminal sends what you say to: {}.", clean(&went.join("; ")));
         }
+        let problem = d.to().and_then(|_| d.problem(&cfg, vec![std::env::current_dir().unwrap_or_default(), cfg.scratch_dir.clone(), cfg.copies_dir.clone()]));
         match (d.to(), d.told()) {
             (Some(to), t) if d.set.command.is_some() => println!("Speech becomes text with {}, on this computer.{}", clean(&to), whose(t.language)),
             (Some(to), t) => println!("Speech goes to {}, to the model {}.{}", clean(&to), clean(&t.model.unwrap_or_default()), whose(t.language)),
             (None, t) if t.forbidden => println!("{}", t.why.unwrap_or_default()),
             _ => println!("{HOW}"),
+        }
+        if let Some(why) = problem {
+            println!("It does not work now: {}.", clean(&why));
         }
         let mic = System { cfg, folder: std::env::current_dir()? };
         println!("{}", clean(&match mic.recorder() {
@@ -498,7 +514,7 @@ mod tests {
             ("cp DESK/tone.wav \"$1\"; ls -ld \"$(dirname \"$1\")\" > DESK/mode; echo \"$1\" > DESK/where", &["{file}"], Gives::Wav),
         ] {
             let _ = std::fs::remove_file(d.at("pid"));
-            let r = Recording::start(&d.recorder(&format!("{text}\n{ON}"), args, gives)).unwrap();
+            let r = Recording::start(&d.recorder(&format!("{text}\n{ON}"), args, gives), &d.at("data")).unwrap();
             until(|| d.at("pid").exists()).await;
             assert!(!r.over());
             let pid = std::fs::read_to_string(d.at("pid")).unwrap();
@@ -513,7 +529,7 @@ mod tests {
     async fn one_that_is_thrown_away_leaves_nothing() {
         let d = Desk::new();
         // It does not listen when it is asked to end.
-        let r = Recording::start(&d.recorder("trap '' INT TERM; cp DESK/tone.wav \"$1\"; echo \"$1\" > DESK/where; sleep 60 & echo $! > DESK/child; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav)).unwrap();
+        let r = Recording::start(&d.recorder("trap '' INT TERM; cp DESK/tone.wav \"$1\"; echo \"$1\" > DESK/where; sleep 60 & echo $! > DESK/child; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav), &d.at("data")).unwrap();
         until(|| d.at("pid").exists()).await;
         let (pid, file) = (std::fs::read_to_string(d.at("pid")).unwrap(), std::fs::read_to_string(d.at("where")).unwrap());
         drop(r);
@@ -522,6 +538,20 @@ mod tests {
         let child = std::fs::read_to_string(d.at("child")).unwrap();
         until(|| !alive(&child)).await;
         assert!(!Path::new(file.trim()).exists());
+    }
+
+    /// A script can leave a part of itself running, and what a shell starts with `&` does not hear an interrupt.
+    #[tokio::test]
+    async fn stopping_ends_all_that_the_recorder_started() {
+        let d = Desk::new();
+        let r = Recording::start(&d.recorder("sleep 30 & echo $! > DESK/child\n(trap '' INT; while :; do sleep 0.05; [ -e DESK/end ] && exit; done) & \ntrap 'sleep 0.3; cp DESK/tone.wav \"$1\"; exit 0' INT; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav), &d.at("data")).unwrap();
+        until(|| d.at("pid").exists()).await;
+        // Its own end is waited for: the file is only whole then.
+        let s = r.stop().await;
+        let child = std::fs::read_to_string(d.at("child")).unwrap();
+        std::fs::write(d.at("end"), "").unwrap();
+        assert!((s.unwrap().seconds - 1.0).abs() < 0.01);
+        until(|| !alive(&child)).await;
     }
 
     #[tokio::test]
@@ -533,7 +563,7 @@ mod tests {
             ("echo 'device refused\u{1b}[31m' >&2; exit 1", "rec ended without recording anything: device refused"),
             ("head -c 100 DESK/tone.raw", "too short"),
         ] {
-            let r = Recording::start(&d.recorder(text, &[], Gives::Samples)).unwrap();
+            let r = Recording::start(&d.recorder(text, &[], Gives::Samples), &d.at("data")).unwrap();
             // It ended by itself, and that is noticed.
             until(|| r.over()).await;
             let e = r.stop().await.unwrap_err();
@@ -545,7 +575,7 @@ mod tests {
     async fn a_recorder_gets_no_keys_and_no_more_room_than_there_is() {
         let d = Desk::new();
         std::env::set_var("STEWPOT_TEST_SOME_KEY", "k");
-        let r = Recording::start(&d.recorder("env > DESK/env; yes | tr 'y\\n' '\\100\\100' | head -c 30000000", &[], Gives::Samples)).unwrap();
+        let r = Recording::start(&d.recorder("env > DESK/env; yes | tr 'y\\n' '\\100\\100' | head -c 30000000", &[], Gives::Samples), &d.at("data")).unwrap();
         until(|| r.over()).await;
         assert!(held(&r.heard).sound.len() <= ROOM);
         assert!(!std::fs::read_to_string(d.at("env")).unwrap().contains("STEWPOT_TEST_SOME_KEY"));

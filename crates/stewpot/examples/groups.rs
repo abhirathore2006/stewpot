@@ -176,8 +176,8 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     client.inbox().seen(InboxSeenParams { sessions: items.into_iter().map(|i| i.session.session_id).collect() }).await?;
     // -- dictation
     let speech = client.dictation().get().await?;
-    if speech.by == DictationBy::Nobody {
-        said.push(speech.why.unwrap_or_default());
+    if let Some(why) = speech.why {
+        said.push(why);
     } else {
         // The recording is base64, and goes where it was shown to go or nowhere.
         let data = attachment("note.wav", &std::fs::read("note.wav").unwrap_or_default()).data;

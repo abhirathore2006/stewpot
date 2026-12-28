@@ -12,6 +12,8 @@ mod config;
 mod connect;
 mod credentials;
 mod dictation;
+#[cfg(unix)]
+mod guard;
 mod eval;
 mod install;
 mod mcp;
@@ -707,6 +709,10 @@ fn log_file(common: &Common) -> Option<std::fs::File> {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(unix)]
+    if let Some(code) = guard::main() {
+        std::process::exit(code);
+    }
     // Windows gives the first thread 1 MB of stack, which is too little; elsewhere it has 8 MB.
     let run = std::thread::Builder::new().stack_size(8 << 20).spawn(start).expect("a thread to run in");
     run.join().unwrap_or(std::process::ExitCode::from(101))

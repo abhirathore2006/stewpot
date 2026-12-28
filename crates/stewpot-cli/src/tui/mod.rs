@@ -183,7 +183,7 @@ struct Ui {
     reviewed: std::collections::HashMap<String, String>,
     /// Where a side question says why it has no answer. It is asked while everything else goes on.
     aside: mpsc::UnboundedSender<String>,
-    speech: speak::Speech,
+    speech: speak::Shared,
     exit: Option<ExitCode>,
 }
 
@@ -299,11 +299,11 @@ impl Ui {
             }),
             Action::Dictate => self.dictate().await,
             Action::HeardOut => {
-                self.heard_out();
+                speak::lock(&self.speech).heard_out();
                 Ok(())
             }
             Action::Hush => {
-                self.hush();
+                speak::lock(&self.speech).stop();
                 Ok(())
             }
             Action::Steer(t) => {
@@ -571,6 +571,66 @@ impl Ui {
     }
 }
 
+#[derive(PartialEq)]
+enum Waited {
+    Done,
+    /// The user does not want to wait any more.
+    Stopped,
+    /// The system ends this program.
+    Leave,
+}
+
+/// Work that can wait long for another computer. Meanwhile a recording can be ended, and ends when it is too long.
+/// Other keys are for later, except that ctrl+c ends the waiting where it `may_stop`.
+#[allow(clippy::too_many_arguments)]
+async fn meanwhile(
+    work: impl std::future::Future<Output = ()>,
+    may_stop: bool,
+    speech: &speak::Shared,
+    keys: &mut mpsc::UnboundedReceiver<TermEvent>,
+    early: &mut std::collections::VecDeque<TermEvent>,
+    stop: &mut (impl std::future::Future<Output = ()> + Unpin),
+    tick: &mut tokio::time::Interval,
+    mut show: impl FnMut(Option<&view::Speaking>) -> std::io::Result<()>,
+) -> Waited {
+    tokio::pin!(work);
+    loop {
+        // Only what was seen is kept up to date: most work is over before anybody looks.
+        let was = speak::lock(speech).now.is_some();
+        tokio::select! {
+            biased;
+            _ = &mut work => return Waited::Done,
+            _ = &mut *stop => {
+                speak::lock(speech).stop();
+                return Waited::Leave;
+            }
+            Some(e) = keys.recv() => {
+                let k = match &e {
+                    TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(*k),
+                    _ => None,
+                };
+                let meant = k.as_ref().is_some_and(|k| speak::lock(speech).key(k));
+                if may_stop && k == Some(Key::Ctrl('c')) {
+                    return Waited::Stopped;
+                }
+                if !meant {
+                    early.push_back(e);
+                }
+            }
+            _ = tick.tick() => speak::lock(speech).look(),
+        }
+        if was {
+            let _ = show(speak::lock(speech).now.as_ref());
+        }
+    }
+}
+
+/// The screen as it was, with what dictation does now.
+fn still(shown: &[text::Line], now: Option<&view::Speaking>, w: usize) -> Vec<text::Line> {
+    let line = |l: &text::Line| if view::Speaking::is_line(l) { now.map_or_else(|| vec![text::dim("  Waiting for an answer")], |s| s.line(w)) } else { l.clone() };
+    shown.iter().map(line).collect()
+}
+
 /// Run the interface until the user leaves, or the single turn is over.
 pub async fn run(start: Start) -> Result<ExitCode> {
     let Start { backend, mut rx, session, prompt, files, reader, once, approve_all, output_schema, resumed, data_dir } = start;
@@ -589,7 +649,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     let mut wait = backend.first_events();
     let (aside, mut unanswered) = mpsc::unbounded_channel();
     let (said, mut words) = mpsc::unbounded_channel();
-    let speech = speak::Speech::new(Box::new(reader.microphone()), said);
+    let speech = speak::Speech::new(Box::new(reader.microphone()), backend.clone(), said);
     let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, speech, exit: None };
     if resumed {
         ui.history(&session).await?;
@@ -627,7 +687,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     // Keys pressed while an action waited for its answer.
     let mut early: std::collections::VecDeque<TermEvent> = Default::default();
     let stop = crate::stop_signal();
-    tokio::pin!(stop);
+    let mut stop = Box::pin(stop);
     let code = loop {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         // One column stays free, so no line wraps by itself.
@@ -641,8 +701,10 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             screen.draw(&done, vec![vec![]], (0, 0), true, cols as usize)?;
             break code;
         }
+        ui.app.speaking.clone_from(&speak::lock(&ui.speech).now);
         let (live, cursor) = ui.app.live(w, h, Instant::now());
-        screen.draw(&done, live, cursor, !ui.app.choosing(), cols as usize)?;
+        let (shown, choosing) = (live.clone(), ui.app.choosing());
+        screen.draw(&done, live, cursor, !choosing, cols as usize)?;
         if std::mem::take(&mut ui.app.bell) {
             screen.send("\x07")?;
         }
@@ -658,20 +720,13 @@ pub async fn run(start: Start) -> Result<ExitCode> {
                     _ => None,
                 };
                 if let Some(a) = action {
-                    // An answer from elsewhere can take long, so ctrl+c gets through.
-                    let stopped = {
-                        let act = ui.act(a);
-                        tokio::pin!(act);
-                        loop {
-                            tokio::select! {
-                                _ = &mut act => break false,
-                                Some(k) = keys.recv() => match k {
-                                    TermEvent::Key(k) if k.kind == KeyEventKind::Press && key(k) == Some(Key::Ctrl('c')) => break true,
-                                    k => early.push_back(k),
-                                }
-                            }
-                        }
-                    };
+                    let speech = ui.speech.clone();
+                    let act = ui.act(a);
+                    let ended = meanwhile(act, true, &speech, &mut keys, &mut early, &mut stop, &mut tick, |s| screen.draw(&[], still(&shown, s, w), cursor, !choosing, cols as usize)).await;
+                    if ended == Waited::Leave {
+                        ui.exit = Some(ExitCode::from(2));
+                    }
+                    let stopped = ended == Waited::Stopped;
                     if stopped {
                         ui.app.delivered(false);
                         if let Some((text, _)) = ui.unsure.as_ref().filter(|_| ui.app.input.is_empty()) {
@@ -683,18 +738,22 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             }
             n = rx.recv() => {
                 let Some(n) = n else { break ExitCode::from(1) };
-                ui.notification(n).await;
-                // Take what else is there before drawing again.
-                while let Ok(n) = rx.try_recv() {
+                let speech = ui.speech.clone();
+                let news = async {
                     ui.notification(n).await;
+                    // Take what else is there before drawing again.
+                    while let Ok(n) = rx.try_recv() {
+                        ui.notification(n).await;
+                    }
+                };
+                if meanwhile(news, false, &speech, &mut keys, &mut early, &mut stop, &mut tick, |s| screen.draw(&[], still(&shown, s, w), cursor, !choosing, cols as usize)).await == Waited::Leave {
+                    ui.exit = Some(ExitCode::from(2));
                 }
             }
             Some(why) = unanswered.recv() => ui.app.no_answer(&why),
             Some((n, w)) = words.recv() => ui.words(n, w),
             _ = tick.tick() => {
-                if ui.speech.over() {
-                    ui.heard_out();
-                }
+                speak::lock(&ui.speech).look();
                 let connected = ui.backend.remote().is_some_and(|r| r.connected());
                 if let Some(reason) = ui.turn.as_ref().and_then(Follow::overdue).filter(|_| connected) {
                     ui.ended(&reason);
@@ -702,7 +761,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             }
         }
     };
-    ui.speech.stop();
+    speak::lock(&ui.speech).stop();
     drop(raw);
     if ui.app.chat {
         let at = ui.backend.remote().map(|r| format!("--remote={} ", r.name())).unwrap_or_default();

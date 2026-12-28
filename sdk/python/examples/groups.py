@@ -160,8 +160,8 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     await client.inbox.seen(sessions=[i["session"]["session_id"] for i in items])
     # -- dictation
     speech = await client.dictation.get()
-    print(speech["why"] if speech["by"] == "nobody" else f"The sound goes to {speech['to']}")
-    if speech["by"] != "nobody":
+    print(speech.get("why") or f"The sound goes to {speech['to']}, through {speech.get('computer')}")
+    if not speech.get("why"):
         with open("note.wav", "rb") as f:
             data = base64.b64encode(f.read()).decode()
         print((await client.dictation.transcribe(data=data, to=speech["to"]))["text"])

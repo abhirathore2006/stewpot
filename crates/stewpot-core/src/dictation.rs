@@ -23,7 +23,7 @@ use self::sound::Sound;
 use crate::admin::Admin;
 use crate::config::Loader;
 use crate::confine::{Around, Loaded, Whose};
-use crate::engine::ClientCtx;
+use crate::engine::{ClientCtx, EngineConfig};
 use crate::interfaces::Speech;
 use crate::runtime::Runtime;
 use crate::sandbox::CommandSpec;
@@ -41,12 +41,12 @@ const MAX_PRINTED: usize = 256 * 1024;
 const MAX_WHY: usize = 300;
 /// How many are turned into text at once. A model can need all of a computer.
 pub(crate) const AT_ONCE: usize = 2;
-/// Folders older than this belong to nobody: a call takes ten minutes at most.
-const LEFT: Duration = Duration::from_secs(3600);
 /// What folders of a call are called.
 const NAME: &str = "dictation-";
+const LOCK: &str = "lock";
 /// What the settings lack, for the user.
 const UNSET: &str = "dictation is not set up; name a program or a server for it under [dictation] in config.toml on the computer that runs Stewpot, `stewpot dictation` shows how";
+const NO_SERVERS: &str = "this Stewpot cannot reach servers for dictation";
 const FORBIDDEN: &str = "the administrator of this computer does not allow dictation";
 
 /// `[dictation]` in the user's or the administrator's file: who turns speech into text.
@@ -202,6 +202,16 @@ impl Dictation {
         self.set.command.is_some() || self.set.base_url.as_ref().and_then(|u| url::Url::parse(u.trim()).ok()).is_some_and(here)
     }
 
+    /// Why the one that the settings name cannot do it now. Better said before somebody speaks for nothing.
+    pub fn problem(&self, cfg: &EngineConfig, theirs: Vec<PathBuf>) -> Option<String> {
+        if let Some(c) = &self.set.command {
+            let held = cfg.refuse_without_sandbox.clone().filter(|_| !cfg.sandbox.is_enforcing());
+            return held.or_else(|| installed(c, self.set.env.get("PATH"), &cfg.home, theirs).err());
+        }
+        let (url, Some(speech)) = (self.set.base_url.as_ref()?, &cfg.speech) else { return Some(NO_SERVERS.into()) };
+        speech.key(url, self.set.api_key_env.as_deref()).err()
+    }
+
     /// Who does it, or why nobody does.
     pub fn told(&self) -> DictationGetResult {
         let by = match (&self.set.command, &self.set.base_url) {
@@ -210,7 +220,8 @@ impl Dictation {
             _ => DictationBy::Nobody,
         };
         let why = (by == DictationBy::Nobody).then(|| if self.forbidden { FORBIDDEN } else { UNSET }.to_string());
-        DictationGetResult { by, to: self.to(), model: self.set.model.clone(), local: self.local(), language: self.set.language.clone(), why, forbidden: self.forbidden, max_bytes: MAX_BYTES as u64, max_seconds: MAX_SECONDS }
+        let computer = if by == DictationBy::Nobody { None } else { computer() };
+        DictationGetResult { by, to: self.to(), computer, model: self.set.model.clone(), local: self.local(), language: self.set.language.clone(), why, forbidden: self.forbidden, max_bytes: MAX_BYTES as u64, max_seconds: MAX_SECONDS }
     }
 }
 
@@ -220,21 +231,39 @@ fn load(rt: &Runtime) -> Result<Dictation, String> {
 
 /// `dictation/get`.
 pub(crate) fn get(rt: &Runtime) -> DictationGetResult {
-    let nobody = |why: String| DictationGetResult { why: Some(why), max_bytes: MAX_BYTES as u64, max_seconds: MAX_SECONDS, ..Default::default() };
     // Nobody knows then what is forbidden, so nothing else is used either.
     let d = match load(rt) {
         Ok(d) => d,
-        Err(e) => return DictationGetResult { forbidden: true, ..nobody(e) },
+        Err(e) => return DictationGetResult { why: Some(e), forbidden: true, max_bytes: MAX_BYTES as u64, max_seconds: MAX_SECONDS, ..Default::default() },
     };
-    match held(rt, &d) {
-        Some(why) => nobody(why),
-        None => d.told(),
+    let mut told = d.told();
+    if told.by != DictationBy::Nobody {
+        told.why = d.problem(&rt.cfg, theirs(rt));
     }
+    told
 }
 
-/// Why a program cannot be started, when nothing would hold it.
-fn held(rt: &Runtime, d: &Dictation) -> Option<String> {
-    rt.cfg.refuse_without_sandbox.clone().filter(|_| d.set.command.is_some() && !rt.cfg.sandbox.is_enforcing())
+/// Folders where an agent could have put a program.
+fn theirs(rt: &Runtime) -> Vec<PathBuf> {
+    let mut all = vec![rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
+    for s in lock(&rt.sessions).values() {
+        all.extend([PathBuf::from(&lock(&s.meta).workspace), s.env.workspace.clone()]);
+    }
+    all
+}
+
+/// What this computer calls itself.
+fn computer() -> Option<String> {
+    #[cfg(unix)]
+    let name = {
+        let mut b = [0u8; 256];
+        // SAFETY: a buffer of the length given. The last byte stays zero whatever is written.
+        let ok = unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len() - 1) } == 0;
+        ok.then(|| String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or_default()).into_owned())
+    };
+    #[cfg(not(unix))]
+    let name = std::env::var("COMPUTERNAME").ok();
+    name.map(|n| crate::questions::tidy(&n, 100)).filter(|n| !n.is_empty())
 }
 
 /// `dictation/transcribe`.
@@ -245,7 +274,7 @@ pub(crate) async fn transcribe(rt: &Arc<Runtime>, client: &ClientCtx, p: Dictati
         return Err(RpcError::forbidden(FORBIDDEN));
     }
     let Some(to) = d.to() else { return Err(unavailable(UNSET.into())) };
-    if let Some(why) = held(rt, &d) {
+    if let Some(why) = d.problem(&rt.cfg, theirs(rt)) {
         return Err(unavailable(why));
     }
     if p.to.as_ref().is_some_and(|t| *t != to) {
@@ -279,7 +308,7 @@ pub(crate) async fn transcribe(rt: &Arc<Runtime>, client: &ClientCtx, p: Dictati
 }
 
 async fn server(rt: &Runtime, d: &Dictation, base_url: &str, sound: &Sound, language: Option<&str>, timeout: Duration) -> Result<String, String> {
-    let Some(speech) = &rt.cfg.speech else { return Err("this Stewpot cannot reach servers for dictation".into()) };
+    let Some(speech) = &rt.cfg.speech else { return Err(NO_SERVERS.into()) };
     let key = speech.key(base_url, d.set.api_key_env.as_deref())?;
     if let Some(k) = key.as_ref().filter(|k| k.len() >= 8) {
         rt.cfg.secrets.hide(k);
@@ -287,21 +316,68 @@ async fn server(rt: &Runtime, d: &Dictation, base_url: &str, sound: &Sound, lang
     speech.transcribe(Speech { base_url, model: d.set.model.as_deref().unwrap_or_default(), language, key: key.as_deref(), sound, timeout }).await
 }
 
-/// The folder of one call. It goes when the call is over, however it ends.
-struct Folder(PathBuf);
+/// The folder of one recording. It goes when the call is over, however it ends. A lock beside it, where no
+/// program can write, says that somebody still uses it: it goes with the process, also with one that is killed.
+pub struct Folder {
+    path: PathBuf,
+    lock: Option<std::fs::File>,
+}
 
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+impl Folder {
+    /// A new one for a recording that is made here.
+    pub fn new(data_dir: &Path) -> std::io::Result<Folder> {
+        Folder::hold(crate::paths::normalize(data_dir).join("servers").join(format!("{NAME}{}", uuid::Uuid::now_v7().simple())))
+    }
+
+    fn hold(path: PathBuf) -> std::io::Result<Folder> {
+        crate::confine::make_private(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+        let at = path.with_extension(LOCK);
+        for _ in 0..5 {
+            let f = std::fs::File::options().create(true).truncate(false).write(true).open(&at)?;
+            match f.try_lock() {
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Ok(()) => {}
+            }
+            // Whoever clears up can be faster than the lock.
+            if at.exists() {
+                crate::confine::make_private(&path)?;
+                return Ok(Folder { path, lock: Some(f) });
+            }
+        }
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Where it is.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 
-/// Remove what is left of calls that Stewpot did not live to end.
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+        // Some systems remove no file that is open.
+        self.lock = None;
+        let _ = std::fs::remove_file(self.path.with_extension(LOCK));
+    }
+}
+
+/// Remove the recordings of processes that are gone.
+pub fn clear(data_dir: &Path) {
+    sweep(&crate::paths::normalize(data_dir).join("servers"));
+}
+
 pub(crate) fn sweep(servers: &Path) {
     for e in std::fs::read_dir(servers).into_iter().flatten().flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LEFT));
-        if old && e.file_name().to_string_lossy().starts_with(NAME) {
-            let _ = std::fs::remove_dir_all(e.path());
+        // The lock is there before the folder is, and goes after it. A folder without one is that of a tool
+        // server that has such a name.
+        let (at, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        if !name.strip_suffix(".lock").is_some_and(|n| n.starts_with(NAME) && !n.contains('.')) {
+            continue;
+        }
+        if let Some(f) = std::fs::File::options().write(true).open(&at).ok().filter(|f| f.try_lock().is_ok()) {
+            drop(Folder { path: at.with_extension(""), lock: Some(f) });
         }
     }
 }
@@ -338,11 +414,7 @@ pub fn installed(command: &str, path: Option<&String>, home: &Path, mut theirs: 
 /// network, and a folder of its own that holds nothing but the recording.
 async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound, language: Option<&str>, wait: Duration) -> Result<String, String> {
     let (home, written) = (&rt.cfg.home, d.set.command.as_deref().unwrap_or_default());
-    let mut theirs = vec![rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
-    for s in lock(&rt.sessions).values() {
-        theirs.extend([PathBuf::from(&lock(&s.meta).workspace), s.env.workspace.clone()]);
-    }
-    let (command, path) = installed(written, d.set.env.get("PATH"), home, theirs)?;
+    let (command, path) = installed(written, d.set.env.get("PATH"), home, theirs(rt))?;
     let mut own_env = d.set.env.clone();
     own_env.insert("PATH".into(), path);
     crate::external_agents::hide_keys(rt, &own_env);
@@ -361,8 +433,7 @@ async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound,
         sandbox: d.set.sandbox.clone(),
     };
     let own = crate::confine::own_home(&rt.cfg.data_dir, &client.owner, &Whose::User, &spec.name);
-    crate::confine::make_private(&own).map_err(|e| format!("{}: {e}", own.display()))?;
-    let folder = Folder(own.clone());
+    let folder = Folder::hold(own.clone()).map_err(|e| format!("{}: {e}", own.display()))?;
     let file = own.join(format!("recording.{}", sound.kind.extension()));
     save(&file, &sound.bytes).map_err(|e| format!("the recording could not be put into a file: {e}"))?;
     let fill = |a: &String| from_home(a, home).replace("{file}", &file.display().to_string()).replace("{language}", language.unwrap_or("auto"));
@@ -563,16 +634,18 @@ mod tests {
     #[test]
     fn what_a_crash_left_goes() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, old) in [("dictation-old", true), ("dictation-new", false), ("server-old", true)] {
-            let p = dir.path().join(name);
-            std::fs::create_dir(&p).unwrap();
-            if old {
-                std::fs::File::open(&p).unwrap().set_modified(std::time::SystemTime::now() - 2 * LEFT).unwrap();
-            }
+        for name in ["dictation-left", "dictation-0123456789ab", "server-old"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
         }
+        std::fs::write(dir.path().join("dictation-left.lock"), "").unwrap();
+        // One whose folder was never made, or is gone already.
+        std::fs::write(dir.path().join("dictation-early.lock"), "").unwrap();
+        let used = Folder::hold(dir.path().join("dictation-used")).unwrap();
         sweep(dir.path());
         let mut left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["dictation-new", "server-old"]);
+        assert_eq!(left, ["dictation-0123456789ab", "dictation-used", "dictation-used.lock", "server-old"], "a tool server can have that name too");
+        drop(used);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

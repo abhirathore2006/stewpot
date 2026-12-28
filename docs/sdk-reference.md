@@ -466,14 +466,14 @@ Returns `CopyListResult`: `copies`.
 
 ```ts
 const speech = await client.dictation.get();
-console.log(speech.by === "nobody" ? speech.why : `The sound goes to ${speech.to}`);
-if (speech.by !== "nobody") console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
+console.log(speech.why ?? `The sound goes to ${speech.to}, through ${speech.computer}`);
+if (!speech.why) console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
 ```
 
 ```python
 speech = await client.dictation.get()
-print(speech["why"] if speech["by"] == "nobody" else f"The sound goes to {speech['to']}")
-if speech["by"] != "nobody":
+print(speech.get("why") or f"The sound goes to {speech['to']}, through {speech.get('computer')}")
+if not speech.get("why"):
     with open("note.wav", "rb") as f:
         data = base64.b64encode(f.read()).decode()
     print((await client.dictation.transcribe(data=data, to=speech["to"]))["text"])
@@ -481,8 +481,8 @@ if speech["by"] != "nobody":
 
 ```rust,ignore
 let speech = client.dictation().get().await?;
-if speech.by == DictationBy::Nobody {
-    said.push(speech.why.unwrap_or_default());
+if let Some(why) = speech.why {
+    said.push(why);
 } else {
     // The recording is base64, and goes where it was shown to go or nowhere.
     let data = attachment("note.wav", &std::fs::read("note.wav").unwrap_or_default()).data;
@@ -492,7 +492,7 @@ if speech.by == DictationBy::Nobody {
 
 **`client.dictation.get`**: Who turns speech into text there, and where the sound goes. Needs `send_turns`.
 
-Returns `DictationGetResult`: `by`, `max_bytes`, `max_seconds`, `forbidden`, `language`, `local`, `model`, `to`, `why`.
+Returns `DictationGetResult`: `by`, `max_bytes`, `max_seconds`, `computer`, `forbidden`, `language`, `local`, `model`, `to`, `why`.
 
 **`client.dictation.transcribe`**: Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept. Needs `send_turns`.
 

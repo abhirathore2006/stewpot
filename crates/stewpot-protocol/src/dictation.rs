@@ -24,7 +24,7 @@ pub enum DictationBy {
 /// `dictation/get` result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DictationGetResult {
-    /// Who turns speech into text.
+    /// Who turns speech into text, as the settings say. Whether it is possible now is in `why`.
     pub by: DictationBy,
     /// The name of the program, or the host of the server. Tell the person before sound goes there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,10 +38,15 @@ pub struct DictationGetResult {
     /// The language that is spoken, such as `en`, when the settings name one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Why nobody does, and what to set.
+    /// The name of the computer that runs Stewpot. The sound goes there in any case, and an address such as
+    /// `localhost` does not say which one that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// Why it is not possible now, and what to do. It is there with `nobody`, and also when the settings name
+    /// somebody who cannot do it now. Then use nobody else instead: the settings chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    /// The administrator forbids it. Do not use another service instead.
+    /// The administrator forbids it, or the settings cannot be read. Do not use another service instead.
     #[serde(default)]
     pub forbidden: bool,
     /// Most bytes of one recording.

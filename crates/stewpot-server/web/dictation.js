@@ -32,14 +32,15 @@ const Dictation = (() => {
       return () => r.stop();
     },
   };
-  const HERE = ['localhost', '127.0.0.1', '[::1]'];
   /** The program or server that the settings of this Stewpot name. This page records, and gets text back. */
   const own = (d) => ({
     async where() {
       if (!window.isSecureContext) return browser.where('');
       if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) return { no: 'This browser does not let a page record sound. The dictation of your keyboard or system works in the box.' };
-      const to = !d.local ? clean(d.to) : HERE.includes(location.hostname) ? null : `the computer that runs this Stewpot, ${location.host}`;
-      return to ? { to, model: d.model && clean(d.model) } : { here: true };
+      // The page cannot tell where that is: also `localhost` can lead to another computer, through a tunnel.
+      const at = `the Stewpot on ${clean(d.computer || location.host)}`;
+      return d.local ? { to: at, says: ['The recording goes to ', el('b', null, at), ', and becomes text there. That can be this computer or another one.'] }
+        : { to: `${clean(d.to)}, through ${at}`, says: ['The recording goes to ', el('b', null, clean(d.to)), d.model && `, to the model ${clean(d.model)}`, `, and becomes text there. It gets there through ${at}.`] };
     },
     start(_, __, { words, end, now }) {
       let state = 'starting', stream = null, sound = null, clock = null, n = 0;
@@ -87,15 +88,15 @@ const Dictation = (() => {
       return Object.assign(stop, { drop: () => over('dropped') });
     },
   });
-  /** What the settings of this Stewpot say, and the browser when they say nothing. Where the administrator
-   *  forbids dictation, the browser's own service is no way around that. */
+  /** What the settings of this Stewpot say, and the browser only when they say nothing. The browser's own service
+   *  is no way around an administrator who forbids dictation, nor around a choice that does not work now. */
   async function usual() {
     if (!knows('dictation/get') || !may('send_turns')) return browser;
     const no = (why) => ({ where: async () => ({ no: sentence(why) }) });
     let d;
     try { d = await call('dictation/get'); } catch (e) { return no(e.message); }
+    if (d.forbidden || (d.by !== 'nobody' && d.why)) return no(d.why || 'Dictation is not possible now');
     if (d.by !== 'nobody') return own(d);
-    if (d.forbidden) return no(d.why);
     return { ...browser, async where(l) { const w = await browser.where(l); return w.no ? { no: `${w.no} ${sentence(d.why)}` } : w; } };
   }
   const sentence = (s) => { const t = clean(s); return `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? '' : '.'}`; };
@@ -153,7 +154,7 @@ const Dictation = (() => {
     if (where.to && keep.get('dictation.to', null) !== where.to) {
       const yes = await ask({
         title: 'Send what you say?', action: 'Agree and start',
-        body: el('p', null, 'This page records what you say. The recording goes to ', el('b', null, where.to), where.model && `, to the model ${where.model},`, ' and becomes text there, as the settings of this Stewpot say. Only text comes back, into the message box, and nothing is sent to an agent before you press Send.'),
+        body: el('p', null, 'This page records what you say. ', where.says, ' Only text comes back, into the message box, and nothing is sent to an agent before you press Send.'),
       });
       if (!yes || mine !== round) return;
       keep.set('dictation.to', where.to);

@@ -127,8 +127,8 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   await client.inbox.seen({ sessions: inbox.map((i) => i.session.session_id) });
   // -- dictation
   const speech = await client.dictation.get();
-  console.log(speech.by === "nobody" ? speech.why : `The sound goes to ${speech.to}`);
-  if (speech.by !== "nobody") console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
+  console.log(speech.why ?? `The sound goes to ${speech.to}, through ${speech.computer}`);
+  if (!speech.why) console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
   // -- usage
   const used = await client.usage.get({ workspace });
   for (const r of used.rows) console.log(r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd);

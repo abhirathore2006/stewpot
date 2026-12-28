@@ -2456,11 +2456,18 @@
       "properties": {
         "by": {
           "$ref": "#/$defs/DictationBy",
-          "description": "Who turns speech into text."
+          "description": "Who turns speech into text, as the settings say. Whether it is possible now is in `why`."
+        },
+        "computer": {
+          "description": "The name of the computer that runs Stewpot. The sound goes there in any case, and an address such as\n`localhost` does not say which one that is.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "forbidden": {
           "default": false,
-          "description": "The administrator forbids it. Do not use another service instead.",
+          "description": "The administrator forbids it, or the settings cannot be read. Do not use another service instead.",
           "type": "boolean"
         },
         "language": {
@@ -2502,7 +2509,7 @@
           ]
         },
         "why": {
-          "description": "Why nobody does, and what to set.",
+          "description": "Why it is not possible now, and what to do. It is there with `nobody`, and also when the settings name\nsomebody who cannot do it now. Then use nobody else instead: the settings chose.",
           "type": [
             "string",
             "null"

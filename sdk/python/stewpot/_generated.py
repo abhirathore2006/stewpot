@@ -1268,7 +1268,11 @@ DictationBy = Literal[
 
 
 class _DictationGetResultOptional(TypedDict, total=False):
-    #: The administrator forbids it. Do not use another service instead.
+    #: The name of the computer that runs Stewpot. The sound goes there in any case, and an address such as
+    #: `localhost` does not say which one that is.
+    computer: Optional[str]
+
+    #: The administrator forbids it, or the settings cannot be read. Do not use another service instead.
     forbidden: bool
 
     #: The language that is spoken, such as `en`, when the settings name one.
@@ -1283,14 +1287,15 @@ class _DictationGetResultOptional(TypedDict, total=False):
     #: The name of the program, or the host of the server. Tell the person before sound goes there.
     to: Optional[str]
 
-    #: Why nobody does, and what to set.
+    #: Why it is not possible now, and what to do. It is there with `nobody`, and also when the settings name
+    #: somebody who cannot do it now. Then use nobody else instead: the settings chose.
     why: Optional[str]
 
 
 class DictationGetResult(_DictationGetResultOptional):
     """`dictation/get` result."""
 
-    #: Who turns speech into text.
+    #: Who turns speech into text, as the settings say. Whether it is possible now is in `why`.
     by: DictationBy
 
     #: Most bytes of one recording.

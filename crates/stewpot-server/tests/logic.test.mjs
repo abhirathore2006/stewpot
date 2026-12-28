@@ -202,9 +202,9 @@ function ownDictation(d, { host = 'localhost', yes = true, answer = async () => 
   const box = { value: '', selectionStart: 0, selectionEnd: 0, setRangeText(t) { this.value += t; this.selectionStart = this.selectionEnd = this.value.length; }, dispatchEvent() {}, focus() {} };
   const btn = { setAttribute: (_, v) => { out.pressed = v; } }, turn = () => new Promise((r) => { setTimeout(r, 5); });
   const speak = (seconds = 1, level = 0.3) => port.onmessage({ data: Float32Array.from({ length: 48000 * seconds }, (_, i) => Math.sin(i / 20) * level) });
-  return { D, out, box, on, kept, speak, turn, press: async () => { await D.toggle(box, btn, (...x) => out.shown.push(x)); await turn(); } };
+  return { d, D, out, box, on, kept, speak, turn, press: async () => { await D.toggle(box, btn, (...x) => out.shown.push(x)); await turn(); } };
 }
-const SERVER = { by: 'server', to: 'speech.example.com', model: 'whisper-1', local: false, max_seconds: 300 }, PROGRAM = { by: 'program', to: 'whisper-cli', local: true, max_seconds: 300 };
+const SERVER = { by: 'server', computer: 'pot', to: 'speech.example.com', model: 'whisper-1', local: false, max_seconds: 300 }, PROGRAM = { by: 'program', computer: 'pot', to: 'whisper-cli', local: true, max_seconds: 300 };
 
 test("a recording goes where the settings say, after a yes that names the place", async () => {
   const no = ownDictation(SERVER, { yes: false });
@@ -224,9 +224,14 @@ test("a recording goes where the settings say, after a yes that names the place"
   // A yes is for one place.
   t.kept.set('dictation.to', 'elsewhere.example'); await t.press(); assert.equal(t.out.asked.length, 2);
   t.D.drop();
-  // On the computer itself nothing leaves it. From another device it does.
-  const here = ownDictation(PROGRAM); await here.press(); assert.ok(here.out.asked.length === 0 && here.D.on); here.D.drop();
-  const far = ownDictation(PROGRAM, { host: 'pot.example.com' }); await far.press(); assert.ok(far.out.asked[0].includes('the computer that runs this Stewpot, pot.example.com')); far.D.drop();
+  // An address such as localhost can be a tunnel, so the page asks there too, with the name the service gives.
+  for (const host of ['localhost', 'pot.example.com']) {
+    const p = ownDictation({ ...PROGRAM }, { host }); await p.press(); assert.ok(p.out.asked.length === 1 && p.out.asked[0].includes('the Stewpot on pot'), p.out.asked[0]);
+    p.D.drop(); await p.press(); assert.equal(p.out.asked.length, 1); p.D.drop();
+    // The tunnel leads elsewhere now.
+    p.d.computer = 'other'; await p.press(); assert.ok(p.out.asked[1].includes('the Stewpot on other')); p.D.drop();
+  }
+  const nameless = ownDictation({ ...PROGRAM, computer: undefined }); await nameless.press(); assert.ok(nameless.out.asked[0].includes('localhost')); nameless.D.drop();
 });
 
 test("a recording that is thrown away is not sent, and its words go nowhere", async () => {
@@ -263,6 +268,9 @@ test("a recording ends at its longest time, and silence is not sent", async () =
 test("where dictation is forbidden, the browser's own service is no way around", async () => {
   const t = ownDictation({ by: 'nobody', forbidden: true, why: 'the administrator of this computer does not allow dictation' });
   await t.press(); assert.ok(/^The administrator .* dictation\.$/.test(t.out.told[0]) && t.out.mic === 0 && !t.D.on);
+  // Set up, and not possible now. Who agreed to the browser's service before did not agree to it for this.
+  const broken = ownDictation({ ...PROGRAM, why: 'there is no sandbox here' }); broken.kept.set('dictation.away', true);
+  await broken.press(); assert.ok(broken.out.told[0] === 'There is no sandbox here.' && broken.out.mic === 0 && broken.out.asked.length === 0 && !broken.D.on);
   const lost = ownDictation({ fails: 'the link is down' }); await lost.press(); assert.equal(lost.out.told[0], 'The link is down.');
   // Not set up: the browser, which cannot here, and what to do about it.
   const none = ownDictation({ by: 'nobody', forbidden: false, why: 'dictation is not set up; name a program' }); await none.press();

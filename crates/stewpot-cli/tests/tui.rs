@@ -959,16 +959,13 @@ fn what_is_said_becomes_text_in_the_box() {
     // Thrown away.
     t.press("\x15\x14");
     t.wait("● Listening");
+    records(&t, 3);
     t.press("\x1b");
     t.wait("What should Stewpot do?");
-    gone(*recorders(&t).last().unwrap());
+    gone(recorders(&t)[2]);
     t.press("\x14");
     t.wait("● Listening");
-    let until = Instant::now() + Duration::from_secs(10);
-    while recorders(&t).len() < 4 {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    records(&t, 4);
     // SAFETY: the process is ours and not waited for yet.
     unsafe { libc::kill(t.child.0.id() as i32, libc::SIGTERM) };
     t.exit();
@@ -1026,4 +1023,125 @@ fn it_says_why_nobody_can_listen() {
     t.wait("What should Stewpot do?");
     t.press("\x14");
     t.wait("could not be started");
+}
+
+/// A recorder that writes into a file and has a part that does not end when it is asked to. By itself it all ends
+/// after half a minute, so that a failing test leaves nothing.
+fn stubborn(dir: &tempfile::TempDir, config: &str) {
+    let at = dir.path().canonicalize().unwrap();
+    let a = at.display();
+    let wait = "i=0; while [ $i -lt 600 ]; do i=$((i+1)); sleep 0.05; done";
+    let script = format!("#!/bin/sh\ntrap 'exit 0' INT\n(trap '' INT TERM HUP; {wait}) &\necho $! >> {a}/pids\ncp {a}/tone.wav \"$1\"\necho \"$1\" >> {a}/where\necho $$ >> {a}/pids\n{wait}\n");
+    std::fs::write(at.join("recorder"), script).unwrap();
+    let all = format!("{config}[dictation.recorder]\ncommand = \"{a}/recorder\"\nargs = [\"{{file}}\"]\n").replace("AT", &a.to_string());
+    std::fs::write(at.join("data/config.toml"), all).unwrap();
+}
+
+fn records(t: &Term, n: usize) -> (Vec<i32>, std::path::PathBuf) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while recorders(t).len() < n {
+        assert!(Instant::now() < until, "nothing records");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let all = std::fs::read_to_string(t.dir.path().join("where")).unwrap_or_default();
+    (recorders(t), std::path::Path::new(all.lines().last().unwrap_or("/x")).parent().unwrap().to_path_buf())
+}
+
+/// DIC-6: killed, or with its window closed, Stewpot can do nothing any more. The microphone goes off all the same.
+#[test]
+fn a_recorder_ends_however_stewpot_does() {
+    const PROGRAM: &str = "[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n";
+    for signal in [libc::SIGKILL, libc::SIGHUP] {
+        let dir = with_dictation(PROGRAM);
+        stubborn(&dir, PROGRAM);
+        let mut t = start_in(dir, json!({"steps": []}), &[]);
+        t.wait("What should Stewpot do?");
+        t.press("\x14");
+        t.wait("● Listening");
+        let (pids, folder) = records(&t, 2);
+        assert!(folder.exists());
+        // SAFETY: the process is ours and not waited for yet.
+        unsafe { libc::kill(t.child.0.id() as i32, signal) };
+        t.exit();
+        pids.into_iter().for_each(gone);
+        let until = Instant::now() + Duration::from_secs(5);
+        while folder.exists() {
+            assert!(Instant::now() < until, "the recording is still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// DIC-5: the keys that end a recording work while something else waits for the other computer.
+#[test]
+fn a_recording_ends_while_the_other_computer_is_silent() {
+    let config = "[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n";
+    let dir = with_dictation(config);
+    let p = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(p.join("there")).unwrap();
+    std::fs::copy(p.join("data/config.toml"), p.join("there/config.toml")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let there = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+        c.arg("--data-dir").arg(p.join("there")).arg("--scratch-dir").arg(p.join("there-scratch")).stdin(std::process::Stdio::null());
+        c
+    };
+    std::fs::write(p.join("there.json"), json!({"steps": []}).to_string()).unwrap();
+    let mut c = there();
+    c.arg("--fake-model").arg(p.join("there.json")).args(["service", "--web", &format!("127.0.0.1:{port}")]);
+    let service = Program(c.stderr(std::process::Stdio::null()).spawn().unwrap());
+    let link = std::iter::repeat_with(|| {
+        std::thread::sleep(Duration::from_millis(100));
+        there().args(["web", "login"]).output().unwrap()
+    }).take(100).find(|o| o.status.success()).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    c.arg("--data-dir").arg(p.join("data")).args(["connect", "--name", "pot", "--folder"]).arg(p.join("ws"));
+    let mut c = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(&link.stdout).unwrap();
+    assert!(c.wait().unwrap().success());
+
+    let mut t = start_in(dir, json!({"steps": []}), &["--remote"]);
+    t.wait("What should Stewpot do?");
+    t.press("\x14");
+    t.wait("Agree, and listen");
+    std::thread::sleep(Duration::from_millis(200));
+    t.press("\x1b[B\r");
+    // SAFETY: the process is ours and not waited for yet.
+    let service = |signal| unsafe { libc::kill(service.0.id() as i32, signal) };
+    // Without a key, the recorder ends by itself.
+    for (n, (key, then)) in [("\x1b", "Waiting for an answer"), ("", "Writing it down"), ("\r", "Writing it down"), ("\x03", "Stopped waiting")].into_iter().enumerate() {
+        t.wait("● Listening");
+        records(&t, n + 1);
+        service(libc::SIGSTOP);
+        // Another mode has to be asked for there, and nobody answers.
+        t.press("\x1b[Z");
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(t.text().contains("● Listening"), "{}", t.text());
+        if key.is_empty() {
+            // SAFETY: a stand-in that this test started, and that still runs.
+            unsafe { libc::kill(*recorders(&t).last().unwrap(), libc::SIGKILL) };
+        }
+        t.press(key);
+        let begun = Instant::now();
+        let shown = t.wait(then);
+        assert!(!shown.contains("● Listening"), "{shown}");
+        gone(*recorders(&t).last().unwrap());
+        assert!(begun.elapsed() < Duration::from_secs(5), "{key:?}");
+        service(libc::SIGCONT);
+        std::thread::sleep(Duration::from_millis(1500));
+        t.press("\x15\x14");
+    }
+    t.wait("● Listening");
+    records(&t, 5);
+    service(libc::SIGSTOP);
+    t.press("\x1b[Z");
+    std::thread::sleep(Duration::from_millis(400));
+    // SAFETY: as above.
+    unsafe { libc::kill(t.child.0.id() as i32, libc::SIGTERM) };
+    let pid = recorders(&t)[4];
+    let begun = Instant::now();
+    gone(pid);
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    service(libc::SIGCONT);
+    assert_eq!(t.exit(), 2);
 }

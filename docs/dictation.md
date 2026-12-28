@@ -54,10 +54,13 @@ A project cannot set any of this. The administrator can set it for everybody, an
 [`locked = ["dictation"]`](settings.md#the-administrators-file) without a value forbids it. The browser's own speech service is
 then not offered either.
 
+When what you chose cannot run now, because the program is missing, its key is, or a sandbox is required and there is none, the
+terminal, the page and `stewpot dictation` say so before you speak. Nothing else is used in its place.
+
 ## In the terminal
 
 `ctrl+t` or `/dictate` starts, and `ctrl+t` or enter ends it. The text goes where the cursor is. `esc` throws the recording away. It ends by
-itself after five minutes. While it listens a line says so, with the time and where the sound goes, also below a request that
+itself after five minutes. These keys and that limit also work while Stewpot waits for another computer. While it listens a line says so, with the time and where the sound goes, also below a request that
 waits for your answer.
 
 Recording needs a program too: `rec` or `sox` (SoX), or `ffmpeg`, and on Linux also `arecord` or `pw-record`. Stewpot takes the first it finds
@@ -70,7 +73,14 @@ args = ["-nostdin", "-loglevel", "error", "-f", "avfoundation", "-i", ":1", "-ac
 ```
 
 With `{file}` it writes WAV into a private file, which is deleted right after. Without it, it writes WAV to its output, and nothing is on
-the disk. It has to end when it is interrupted, as with ctrl+c. On a Mac, the system asks whether your terminal may use the microphone.
+the disk. It has to end when it is interrupted, as with ctrl+c. After two seconds it is ended, with all that it started.
+
+**The microphone goes off however Stewpot ends** on macOS and Linux, also when its window is closed or it is killed. A second small process of
+`stewpot`, `recorder-guard`, sees to that and deletes the file. Two things escape it: a recorder that puts itself into a process group of its
+own, and on a Mac, somebody who kills both processes at once, as `killall -9 stewpot` does. On Windows a recorder can go on when
+Stewpot is killed.
+
+On a Mac, the system asks whether your terminal may use the microphone.
 When it may not, the recording is silent, and Stewpot says so.
 
 With `stewpot --remote`, the terminal records on the computer you sit at, and the settings of the service say who turns it into text.
@@ -81,18 +91,22 @@ The microphone button uses your program or server when you have set one up. The 
 the rest. Press the button again when you are done. **Throw away** or Escape drops it. Leaving the session throws it away as well. When the page is hidden it
 stops listening and writes down what it has.
 
+The page asks once before it sends sound to your Stewpot, with the name of the computer that it runs on. It asks at a `localhost` address
+too, and in the desktop app: through a tunnel, such as [one with ssh](deploy.md), that can be another computer, and the page cannot tell.
+
 Without a setting, the button uses the speech recognition of the browser, [as before](web.md#the-message-box). When there is none
 either, it says why, and what to set.
 
 ## Where the sound goes
 
 - **You are asked first** when it leaves the computer you sit at, with the name of the place. The yes is for that place only: another
-  one asks again. In the browser, **Settings** takes it back; in the terminal, `stewpot dictation forget`. A program, or a server at a `localhost` address, needs no question on the same computer.
+  one asks again. In the browser, **Settings** takes it back; in the terminal, `stewpot dictation forget`. In the terminal, a program or a server at a `localhost` address needs no question when Stewpot runs on the same computer. The browser always asks.
 - If the settings change between your yes and the recording, it is refused and goes nowhere.
 - The program runs in the [sandbox](threat-model.md), without network. It can read the recording, the files its arguments name and what `read` names, and
   cannot write to your project. Where there is no sandbox, as on Windows, it runs without one, unless one is required.
 - A server is reached under the [rules of the network](network.md), over `https`, or `http` in your own network. A redirect is not followed. Its key goes to no other address.
-- **Nothing is kept.** Neither the sound nor the text is in a log, in telemetry or in an event. The text is in the session once you send it, like
+- **Nothing is kept on purpose.** A recording that has to be in a file is in a private folder in Stewpot's data folder, and goes when it became text.
+  When Stewpot is killed or the power fails, it can stay there until Stewpot starts the next time. Neither the sound nor the text is in a log, in telemetry or in an event. The text is in the session once you send it, like
   everything you type.
 - The text is one line of plain characters. At the start of the box a `/` or `!` is taken off, so that no word is a command.
 - [Masking](masking.md) does not see the sound. It sees the text when you send it to a model.

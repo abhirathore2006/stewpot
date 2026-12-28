@@ -26,6 +26,9 @@ struct Server {
 #[async_trait]
 impl SpeechToText for Server {
     fn key(&self, _: &str, variable: Option<&str>) -> Result<Option<String>, String> {
+        if variable == Some("NONE") {
+            return Err("NONE is not set".into());
+        }
         Ok(variable.map(|v| format!("value-of-{v}")))
     }
     async fn transcribe(&self, s: Speech<'_>) -> Result<String, String> {
@@ -266,8 +269,52 @@ async fn where_a_sandbox_is_required_no_program_runs_without_one() {
     let h = harness_with(PROGRAM, |c| c.refuse_without_sandbox = Some("there is no sandbox here".into()), Server::default());
     h.script("bin/whisper", "echo ran");
     let d = h.get().await;
-    assert!(d.by == DictationBy::Nobody && d.why.as_deref() == Some("there is no sandbox here"), "{d:?}");
+    // Set up, and not possible now: that is no reason to use anybody else.
+    assert!(d.by == DictationBy::Program && d.to.as_deref() == Some("whisper") && d.why.as_deref() == Some("there is no sandbox here"), "{d:?}");
     assert!(h.say(&tone(), json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn what_cannot_work_is_told_before_somebody_speaks() {
+    let h = harness("[dictation]\ncommand = \"no-such-program\"\nargs = [\"{file}\"]\n");
+    let d = h.get().await;
+    assert!(d.by == DictationBy::Program && d.why.as_deref().unwrap_or_default().contains("no-such-program is not installed"), "{d:?}");
+    let h = harness(&SERVER.replace("\"K\"", "\"NONE\""));
+    let d = h.get().await;
+    assert!(d.by == DictationBy::Server && d.why.as_deref().unwrap_or_default().contains("NONE is not set"), "{d:?}");
+    assert!(harness(SERVER).get().await.why.is_none());
+}
+
+/// A service that was killed is started again at once. What it left is new, and goes all the same.
+#[tokio::test]
+async fn what_a_killed_one_left_goes_at_the_next_start() {
+    let h = harness(PROGRAM);
+    h.script("bin/whisper", "echo $4 > ROOT/seen; sleep 4; echo done".replace("ROOT", &h.root.display().to_string()).as_str());
+    let left = h.root.join("data/servers/dictation-left");
+    let sound = tone();
+    let (said, ()) = tokio::join!(h.say(&sound, json!({})), async {
+        while !h.root.join("seen").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Not earlier: the first one clears up when it starts, too.
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("recording.wav"), tone()).unwrap();
+        std::fs::write(left.with_extension("lock"), "").unwrap();
+        let mut cfg = EngineConfig::from_home();
+        (cfg.data_dir, cfg.scratch_dir, cfg.copies_dir, cfg.home) = (h.root.join("data"), h.root.join("scratch"), h.root.join("copies"), h.root.join("home"));
+        let _second = Engine::new(cfg).unwrap();
+        for _ in 0..100 {
+            if !left.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!left.exists(), "nobody holds it");
+        assert!(std::path::Path::new(std::fs::read_to_string(h.root.join("seen")).unwrap().trim()).exists(), "one that is in use stays");
+    });
+    assert_eq!(said.unwrap(), "done");
+    let after: Vec<_> = std::fs::read_dir(h.root.join("data/servers")).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().starts_with("dictation-")).collect();
+    assert!(after.is_empty(), "{after:?}");
 }
 
 #[test]
