@@ -142,6 +142,23 @@ fn regex(glob: &str) -> Result<String, SandboxError> {
     Ok(format!("(regex #\"{out}(/|$)\")"))
 }
 
+/// All that may be written.
+fn written(profile: &SandboxProfile) -> impl Iterator<Item = &PathBuf> {
+    profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0))
+}
+
+/// Make the folders above a missing place that lies in another one that may be written. A command could otherwise
+/// prepare such a folder elsewhere, with a link in it, and move it there: only what exists can be held in place.
+fn make_parents(profile: &SandboxProfile) -> Result<(), SandboxError> {
+    let all = written(profile).map(|p| canonicalize_lossy(p)).collect::<Result<Vec<_>, _>>()?;
+    for p in all.iter().filter(|p| !p.exists() && all.iter().any(|o| o != *p && o.is_dir() && p.starts_with(o))) {
+        if let Some(d) = p.parent().filter(|d| !d.exists()) {
+            std::fs::create_dir_all(d).map_err(|e| SandboxError(format!("cannot make {}: {e}", d.display())))?;
+        }
+    }
+    Ok(())
+}
+
 /// Rules for denied patterns. They are the last ones.
 fn closed_patterns(profile: &SandboxProfile, budget: Budget) -> Result<String, SandboxError> {
     let mut p = String::new();
@@ -150,11 +167,12 @@ fn closed_patterns(profile: &SandboxProfile, budget: Budget) -> Result<String, S
         let what = if c.only_writing { "file-write*" } else { "file-read* file-write* process-exec" };
         p.push_str(&format!("(deny {what} {})\n", regex(&c.glob)?));
     }
-    if fits.is_empty() || profile.write_roots.is_empty() {
+    let written: Vec<_> = written(profile).cloned().collect();
+    if fits.is_empty() || written.is_empty() {
         return Ok(p);
     }
     // Only what can be written can be renamed.
-    let found = find(&profile.denied, &profile.write_roots, &[], budget)?;
+    let found = find(&profile.denied, &written, &[], budget)?;
     let mut above = std::collections::BTreeSet::new();
     for m in found.matches.keys() {
         above.extend(m.ancestors().skip(1).filter(|a| a.parent().is_some()).map(Path::to_path_buf));
@@ -309,8 +327,7 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
     // command that gets this folder would get what the link leads to; the second would be open under another name.
     // On Linux these are mount points, which nothing can move. This comes after all that opens something.
     let mut stay = std::collections::BTreeSet::new();
-    let written = profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0));
-    for place in written.chain(&profile.deny_paths) {
+    for place in written(profile).chain(&profile.deny_paths) {
         for f in rule_forms(place)? {
             stay.extend(f.ancestors().filter(|a| a.parent().is_some()).map(Path::to_path_buf));
         }
@@ -379,6 +396,7 @@ impl Sandbox for SeatbeltSandbox {
             return Err(SandboxError(format!("{} not found; the seatbelt backend needs macOS", self.exec.display())));
         }
         let proxy = self.proxies.for_command(profile, false)?;
+        make_parents(profile)?;
         let sbpl = build_profile(profile, &cmd, proxy.as_ref().map(|p| p.port()))?;
         let mut env = cmd.env;
         if let Some(proxy) = &proxy {

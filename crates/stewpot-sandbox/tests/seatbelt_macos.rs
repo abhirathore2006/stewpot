@@ -116,7 +116,7 @@ async fn what_may_be_written_cannot_be_moved_away() {
     // One that is not there yet can be made as a folder or file, and not as a link, nor can a link be moved there.
     p.write_roots.extend([at("later/deep"), at("outer/new/deep"), at("made")]);
     std::fs::create_dir(at("later")).unwrap();
-    for f in ["later/deep", "outer/new", "made"] {
+    for f in ["later/deep", "outer/new/deep", "made"] {
         let o = run(&sb, spec("/bin/ln", &["-s", "/etc", at(f).to_str().unwrap()], dir.path()), &p).await;
         assert!(o.status != Some(0) && !at(f).is_symlink(), "{f}: {o:?}");
         let work = format!("ln -s /etc outer/ready && mv outer/ready '{}'; rm -f outer/ready", at(f).display());
@@ -125,12 +125,30 @@ async fn what_may_be_written_cannot_be_moved_away() {
     }
     let o = run(&sb, spec("/bin/mkdir", &[at("later/deep").to_str().unwrap(), at("made").to_str().unwrap()], &at("")), &p).await;
     assert!(o.status == Some(0), "{o:?}");
+    // Nor can a folder with a link in it be moved to where one above the place is missing.
+    let far = tempfile::tempdir().unwrap();
+    p.write_roots.push(at("outer/late/deep"));
+    let work = format!("mkdir outer/t && ln -s '{}' outer/t/deep && mv outer/t outer/late", far.path().display());
+    run(&sb, spec("/bin/sh", &["-c", &work], &at("")), &p).await;
+    assert!(!at("outer/late/deep").is_symlink() && at("outer/late").is_dir());
+    run(&sb, spec("/bin/sh", &["-c", "echo x > outer/late/deep/file"], &at("")), &p).await;
+    assert!(!far.path().join("file").exists());
     // What is closed inside such a place cannot be moved out from under its rule either.
     std::fs::create_dir_all(at("state/own/prod")).unwrap();
     std::fs::write(at("state/own/prod/key"), "KEY").unwrap();
     p.deny_paths.push(at("state/own/prod/key"));
     let o = run(&sb, spec("/bin/sh", &["-c", "mv state/own/prod state/own/p2; cat state/own/p2/key state/own/prod/key"], &at("")), &p).await;
     assert!(at("state/own/prod/key").exists() && !o.output.contains("KEY"), "{o:?}");
+    // The same with a pattern, in a place that is only open as an exception.
+    let mut q = profile(vec![at("w")], NetworkAccess::None);
+    std::fs::create_dir_all(at("closed/tool/prod")).unwrap();
+    std::fs::create_dir_all(at("w")).unwrap();
+    std::fs::write(at("closed/tool/prod/key"), "KEY").unwrap();
+    q.deny_paths = vec![at("closed")];
+    q.exceptions = vec![(at("closed/tool"), true)];
+    q.denied.paths = vec![stewpot_core::denied::ClosedPattern { glob: format!("{}/closed/tool/prod/*", at("").canonicalize().unwrap().display()), only_writing: false }];
+    let o = run(&sb, spec("/bin/sh", &["-c", "mv closed/tool/prod closed/tool/p2; cat closed/tool/p2/key"], &at("")), &q).await;
+    assert!(at("closed/tool/prod/key").exists() && !o.output.contains("KEY"), "{o:?}");
     // Everything in them can still come and go.
     let work = "echo new > one.txt && mkdir outer/a && mv outer/a outer/between/b && rmdir outer/between/b && touch outer/between/inner/x state/own/y && mv state/own/y state/own/z";
     let o = run(&sb, spec("/bin/sh", &["-c", work], &at("")), &p).await;

@@ -229,7 +229,8 @@ fn matches(profile: &SandboxProfile, budget: Budget) -> Result<BTreeMap<PathBuf,
         return Ok(BTreeMap::new());
     }
     let whole = [PathBuf::from("/")];
-    let shown = [profile.read_roots.as_slice(), profile.write_roots.as_slice()].concat();
+    let mut shown = [profile.read_roots.as_slice(), profile.write_roots.as_slice()].concat();
+    shown.extend(profile.exceptions.iter().map(|e| e.0.clone()));
     let skip = [&["/dev", "/proc", "/sys"], SYSTEM_READ_PATHS].concat();
     let found = find(&profile.denied, if profile.read_roots.is_empty() { &whole } else { &shown }, &skip, budget)?;
     let advice = "Name a smaller place in the rule, such as `workspace/*.env`, or name the files without `*`";
@@ -397,6 +398,19 @@ mod tests {
         assert!(pos(&a, &["--ro-bind", "/", "/"]).is_none());
         assert!(pos(&a, &["--ro-bind-try", "/usr", "/usr"]).is_some());
         assert!(pos(&a, &["--ro-bind-try", "/nonexistent-src", "/nonexistent-src"]).is_some());
+    }
+
+    #[test]
+    fn patterns_are_looked_up_in_exceptions_too() {
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(at.join("closed/tool")).unwrap();
+        std::fs::write(at.join("closed/tool/a.key"), "").unwrap();
+        let mut p = profile(NetworkAccess::None);
+        p.read_roots = vec!["/usr".into()];
+        p.exceptions = vec![(at.join("closed/tool"), true)];
+        p.denied.paths = vec![stewpot_core::denied::ClosedPattern { glob: format!("{}/closed/tool/*.key", at.display()), only_writing: false }];
+        assert!(matches(&p, Budget::default()).unwrap().contains_key(&at.join("closed/tool/a.key")));
     }
 
     #[test]
