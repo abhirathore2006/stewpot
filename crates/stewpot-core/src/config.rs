@@ -875,6 +875,21 @@ impl Trust {
         }
         std::fs::write(&self.path, serde_json::to_string_pretty(&all).unwrap_or_default())
     }
+
+    /// Take the trust in a directory back, also in one that is gone. False if it was not on the list itself:
+    /// trust in a folder above it holds on.
+    pub fn distrust(&self, dir: &Path) -> std::io::Result<bool> {
+        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        let mut all = self.load();
+        let before = all.len();
+        // As the list shows it too: a folder that became a link since has another name now.
+        all.retain(|t| *t != d && Path::new(t) != dir);
+        if all.len() == before {
+            return Ok(false);
+        }
+        std::fs::write(&self.path, serde_json::to_string_pretty(&all).unwrap_or_default())?;
+        Ok(true)
+    }
 }
 
 /// Loads configuration for a session from the sources it names.

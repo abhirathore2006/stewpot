@@ -246,7 +246,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
 | SEC-5 | Built | `untrusted::an_allow_rule_does_not_cover_a_risky_call_after_untrusted_content`, `untrusted::subagents_get_it_and_give_it_back`, `untrusted::files_pass_it_on_until_the_user_forgets_them`, `untrusted::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `untrusted::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `untrusted::what_changes_during_a_wait_is_asked_about_again`, `untrusted::a_schedule_remembers_that_untrusted_content_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_untrusted_content`, `untrusted::what_an_earlier_version_kept_still_counts`. Files are followed by name, and a cloned repository does not count: [untrusted-content.md](untrusted-content.md#what-this-does-not-do) |
-| SEC-6 | Built | `config::untrusted_projects_load_nothing`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
+| SEC-6 | Built | `config::untrusted_projects_load_nothing`, `cli::trust_is_taken_back`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
 | SEC-7 | Built | `plugins::install_load_tamper_disable`, `cli::hooks_of_a_project_are_approved_by_hand`. No signing |
 | SEC-8 | Built | `invariants::default_deny_holds_in_dangerous_mode`, `longrun::moved_state_folders_are_still_off_limits` |
 | SEC-9 | Built | `eventlog::every_edit_breaks_the_chain` |

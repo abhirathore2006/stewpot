@@ -215,6 +215,78 @@ fn resume_picks_the_latest_session_in_this_folder() {
     }
 }
 
+/// Deleting shows what goes, asks, and takes subagents along. A name that is not there deletes nothing.
+#[test]
+fn sessions_are_deleted_with_their_subagents_after_asking() {
+    let f = Fixture::new(json!({"steps": [
+        {"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look around"}}]},
+        {"text": "looked"}, {"text": "done"}, {"text": "other"}, {"text": "other"}
+    ]}));
+    let go = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = go(&["run", "--approve-all", "--name", "lead", "go"]);
+    assert!(ok, "{said}");
+    let (ok, said) = go(&["run", "--name", "kept", "hello"]);
+    assert!(ok, "{said}");
+    let list = || go(&["sessions"]).1;
+    let before = list();
+    assert_eq!(before.lines().count(), 3, "{before}");
+    let sub = before.lines().find(|l| l.contains('└')).unwrap().split_whitespace().next().unwrap().to_string();
+
+    let (ok, said) = go(&["sessions", "delete", "lead"]);
+    assert!(!ok && said.contains(&sub) && said.contains("--yes") && !said.contains("kept"), "{said}");
+    let (ok, said) = go(&["sessions", "delete", "lead", "nobody", "--yes"]);
+    assert!(!ok && said.contains("no session named nobody"), "{said}");
+    assert_eq!(list(), before, "nothing went");
+
+    // The subagent is named too, and goes with its lead: that is one deletion, and no error.
+    let (ok, said) = go(&["sessions", "delete", &sub, "lead", "--yes"]);
+    assert!(ok && said.contains("deleted 1 of 1"), "{said}");
+    let after = list();
+    assert!(after.lines().count() == 1 && after.contains("kept"), "{after}");
+    let (ok, said) = go(&["sessions", "delete", &sub, "kept", "--yes"]);
+    assert!(!ok && said.contains(&format!("not deleted: {sub}")) && said.contains("deleted 1 of 2"), "{said}");
+    assert!(list().contains("no sessions"));
+}
+
+/// Trust can be taken back, also in a folder that is gone, and what is still trusted is said.
+#[test]
+fn trust_is_taken_back() {
+    let f = Fixture::new(json!({"steps": [{"text": "answer"}]}));
+    let (ws, below) = (f.ws(), f.ws().join("part"));
+    std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
+    std::fs::write(ws.join(".stewpot/config.toml"), "model = \"fake/of-the-project\"\n").unwrap();
+    std::fs::create_dir_all(&below).unwrap();
+    let go = |args: &[&std::ffi::OsStr]| {
+        let o = f.cmd().arg("trust").args(args).current_dir(&ws).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let trusted = |dir: &std::path::Path| {
+        let o = f.cmd().arg("doctor").current_dir(dir).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("cwd trust") && l.ends_with(" trusted") && !l.contains("not trusted"))
+    };
+    let (rm, list) = ("--remove".as_ref(), "--list".as_ref());
+    assert!(go(&[]).0 && go(&[below.as_os_str()]).0 && trusted(&ws) && trusted(&below));
+
+    let (ok, said) = go(&[rm, below.as_os_str()]);
+    assert!(ok && said.contains("a folder above it is trusted") && trusted(&below), "{said}");
+    assert!(go(&[below.as_os_str()]).0);
+    let (ok, said) = go(&[rm]);
+    assert!(ok && said.contains("Still trusted below it") && !trusted(&ws) && trusted(&below), "{said}");
+    let (ok, said) = go(&[rm]);
+    assert!(!ok && said.contains("was not on the list"), "{said}");
+
+    let shown = go(&[list]).1.trim().to_string();
+    std::fs::remove_dir_all(&below).unwrap();
+    // Its name leads elsewhere now, and is still the one on the list.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(f.dir.path().join("data"), &below).unwrap();
+    let (ok, said) = go(&[rm, shown.as_ref()]);
+    assert!(ok && go(&[list]).1.is_empty(), "{said}");
+}
+
 /// Unattended work with a lead agent must wait for the lead instead of refusing at once.
 #[test]
 fn without_input_an_approval_waits_for_the_lead() {

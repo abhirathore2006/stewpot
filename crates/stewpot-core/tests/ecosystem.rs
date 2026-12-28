@@ -473,7 +473,7 @@ async fn what_is_done_to_plugins_is_recorded() {
     assert_eq!(all.iter().rev().map(|c| c.action).collect::<Vec<_>>(), [Installed, Updated, Disabled, Enabled, Removed]);
     assert_eq!((&all[4].hash, &all[3].hash, &all[0].hash), (&first.hash, &second.hash, &second.hash));
     let c = &all[3];
-    assert_eq!((c.name.as_str(), c.version.as_deref(), c.by.as_str(), c.kind, c.source.as_str()), ("kit", Some("1.1.0"), "user", ChangeKind::Plugin, src.canonicalize().unwrap().to_str().unwrap()));
+    assert_eq!((c.name.as_str(), c.version.as_deref(), c.by.as_str(), c.kind, c.source.as_str()), ("kit", Some("1.1.0"), "user", ChangeKind::Plugin, stewpot_core::paths::normalize(&src).to_str().unwrap()));
     assert_eq!((&c.capabilities.exec[..], &c.capabilities.network[..]), (&["git".to_string()][..], &["example.org".to_string()][..]));
 
     // Not even in dangerous mode, by a tool or a command.

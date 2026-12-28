@@ -295,6 +295,8 @@ async fn sessions_hear_of_a_crash_and_when_it_runs_again() {
     broker.shutdown().await;
 }
 
+// Its server is a shell script.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_server_that_cannot_be_started_again_is_told_and_so_is_its_return() {
     let dir = tempfile::tempdir().unwrap();

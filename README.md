@@ -42,9 +42,9 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot dictation [test]` | Who turns speech into text for the message box, and whether it works. See [docs/dictation.md](docs/dictation.md). |
 | `stewpot lsp [test]` | Language servers, which tell an agent about new errors after each change and answer its questions about the code. Lists, suggests and tries them. See [docs/language-servers.md](docs/language-servers.md). |
 | `stewpot btw last "why this library?"` | Ask a session something on the side. Its agent does not see it. |
-| `stewpot sessions` / `stewpot events <id>` | List sessions; dump a session's event log as NDJSON. |
+| `stewpot sessions [delete <id>...]` / `stewpot events <id>` | List sessions, or delete some with their logs and scratchpads; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
-| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). |
+| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). `--list` shows the trusted folders, and `--remove` takes trust back. |
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |

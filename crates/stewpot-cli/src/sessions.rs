@@ -2,8 +2,71 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use std::process::ExitCode;
+
+use anyhow::{anyhow, Result};
+use clap::Subcommand;
+use serde_json::{json, Value};
 use stewpot_protocol::EventNotification;
+
+use crate::tui::clean;
+use crate::{setup, Common};
+
+#[derive(Subcommand)]
+pub enum SessionsCmd {
+    /// Delete sessions for good, with their subagents, logs and scratchpads. Shows them first, and asks.
+    ///
+    /// The project stays as it is, and so does an own copy with work that was not brought back.
+    Delete {
+        /// Session IDs or names.
+        #[arg(required = true, value_name = "SESSION")]
+        sessions: Vec<String>,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+/// Delete the sessions named. One that cannot be deleted is named, and the others go.
+pub async fn delete(common: &Common, named: Vec<String>, yes: bool) -> Result<ExitCode> {
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let mut ids = vec![];
+    for n in named {
+        ids.push(crate::run::find(&backend, n).await?);
+    }
+    let list = backend.call("session/list", json!({})).await.map_err(|e| anyhow!(e.message))?;
+    let all = list["sessions"].as_array().cloned().unwrap_or_default();
+    // Those below another one go with it, and would not be found any more by themselves.
+    let (mut go, mut within) = (vec![], None);
+    for (deep, s) in nested(&all) {
+        within = within.filter(|top| deep > *top);
+        if within.is_none() && ids.iter().any(|i| i == id(s)) {
+            within = Some(deep);
+            go.push(id(s).to_string());
+        }
+        if within.is_some() {
+            println!("{}  {}  {}", id(s), clean(&label(deep, s)), clean(s["workspace"].as_str().unwrap_or_default()));
+        }
+    }
+    // What the list does not have is for the engine to judge.
+    let known: HashSet<&str> = all.iter().map(id).collect();
+    for i in ids.iter().filter(|i| !known.contains(i.as_str())) {
+        println!("{}", clean(i));
+        go.push(i.clone());
+    }
+    if !crate::copies::go_ahead(yes)? {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut failed = 0;
+    for i in &go {
+        if let Err(e) = backend.call("session/delete", json!({"session_id": i})).await {
+            eprintln!("not deleted: {}: {}", clean(i), clean(&e.message));
+            failed += 1;
+        }
+    }
+    println!("deleted {} of {}", go.len() - failed, go.len());
+    Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
 
 fn id(s: &Value) -> &str {
     s["session_id"].as_str().unwrap_or_default()

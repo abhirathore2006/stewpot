@@ -130,6 +130,9 @@ enum Cmd {
         /// List trusted folders instead.
         #[arg(long)]
         list: bool,
+        /// Take the trust back.
+        #[arg(long, conflicts_with = "list")]
+        remove: bool,
     },
     /// Look at the hooks a project has for Claude Code or Codex, and approve them for use here.
     Hooks {
@@ -139,8 +142,10 @@ enum Cmd {
         #[arg(long, global = true)]
         workspace: Option<PathBuf>,
     },
-    /// List sessions.
+    /// List sessions, or delete some.
     Sessions {
+        #[command(subcommand)]
+        cmd: Option<sessions::SessionsCmd>,
         /// Only sessions in this workspace.
         #[arg(long)]
         workspace: Option<PathBuf>,
@@ -822,7 +827,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Connect(a) => connect::connect(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Disconnect { name } => connect::disconnect(&common, &name).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Trust { path, list } => {
+        Cmd::Trust { path, list, remove } => {
             let cfg = setup::engine_config(&common)?;
             let trust = stewpot_core::config::Trust::new(&cfg.data_dir);
             if list {
@@ -834,6 +839,22 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     Some(p) => p,
                     None => std::env::current_dir()?,
                 };
+                if remove {
+                    let (p, gone) = (stewpot_core::paths::normalize(&p), trust.distrust(&p)?);
+                    println!("{} {}", if gone { "no longer trusted:" } else { "was not on the list:" }, p.display());
+                    let shown = stewpot_core::paths::to_policy_path(&p);
+                    for t in trust.list() {
+                        if stewpot_core::policy::is_under(&t, &shown) {
+                            println!("Its config still loads, as a folder above it is trusted: {t}");
+                        } else if stewpot_core::policy::is_under(&shown, &t) {
+                            println!("Still trusted below it: {t}");
+                        }
+                    }
+                    if gone {
+                        println!("Sessions that are open keep the settings they loaded.");
+                    }
+                    return Ok(if gone { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
+                }
                 std::fs::create_dir_all(&cfg.data_dir)?;
                 trust.trust(&p)?;
                 println!("trusted {}", stewpot_core::paths::normalize(&p).display());
@@ -842,7 +863,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Hooks { cmd, workspace } => hooks(&common, cmd, workspace).await,
-        Cmd::Sessions { workspace, json } => {
+        Cmd::Sessions { cmd: Some(sessions::SessionsCmd::Delete { sessions, yes }), .. } => sessions::delete(&common, sessions, yes).await,
+        Cmd::Sessions { cmd: None, workspace, json } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let mut p = serde_json::json!({});
             if let Some(w) = workspace {
