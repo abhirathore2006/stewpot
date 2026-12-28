@@ -485,6 +485,8 @@ fn unseen(rt: &Runtime, s: &Session, action: &policy::Action, network: &NetworkA
         if let Some(p) = action.commands().find(|c| !crate::tools::shell::is_local(c)) {
             let name = p.first().map_or("a command", |p| p.rsplit('/').next().unwrap_or(p));
             s.mark(UntrustedKind::Command, &format!("{name}, which may have reached the network"));
+        } else if crate::tools::shell::runs_the_projects(&action.commands().collect::<Vec<_>>(), &s.env) {
+            s.mark(UntrustedKind::Command, "a program of the project, which may have reached the network");
         }
     }
 }

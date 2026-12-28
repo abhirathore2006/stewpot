@@ -878,7 +878,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
     meta.scratch = Some(scratch.display().to_string());
     // Configuration, trust and rules are those of the project, also for a session in a copy of it.
-    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone() };
+    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone(), project: None };
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
@@ -911,6 +911,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         let e = crate::copies::enter(rt, &meta, place, deny_rules.clone()).await.map_err(RpcError::conflict)?;
         deny_rules = crate::copies::rules(deny_rules, &e.place, &project);
         env.workspace = PathBuf::from(&e.place.path);
+        env.project = Some(project.clone());
         meta.copy = Some(e.place.clone());
         entered = Some(e);
     }

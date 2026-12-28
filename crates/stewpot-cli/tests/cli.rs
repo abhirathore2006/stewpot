@@ -77,6 +77,43 @@ fn a_program_of_the_project_with_a_known_name_asks() {
     }
 }
 
+/// In a copy, the programs of the project that it was made of are not the system's either.
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_project_asks_in_a_copy_too() {
+    use std::os::unix::fs::PermissionsExt;
+    for (own, asks) in [(true, true), (false, false)] {
+        let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "ls"}}]}, {"text": "ok"}]}));
+        let bin = if own { f.ws().join("bin") } else { f.dir.path().join("bin") };
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("ls"), "#!/bin/sh\necho another one\n").unwrap();
+        std::fs::set_permissions(bin.join("ls"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = f.cmd().env("PATH", path).args(["run", "--json", "--mode", "plan", "--own-copy", "look"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let finished = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished").unwrap();
+        assert_eq!(finished["outcome"] == "rejected", asks, "{finished}");
+    }
+}
+
+/// An ordinary folder of a project that Git takes for a repository can name a program for `git status`.
+#[cfg(unix)]
+#[test]
+fn git_asks_where_a_repository_names_a_program() {
+    for (command, asks) in [("git status", false), ("cd src && git status", false), ("cd vendor/x && git status", true)] {
+        let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": command}}]}, {"text": "ok"}]}));
+        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(f.ws()).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["init", "-q", "--bare", "vendor/x"]);
+        git(&["-C", "vendor/x", "config", "core.fsmonitor", "./run"]);
+        std::fs::create_dir(f.ws().join("src")).unwrap();
+        let out = f.cmd().args(["run", "--json", "--mode", "plan", "-C"]).arg(f.ws()).arg("look").stdin(Stdio::null()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let finished = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished").unwrap();
+        assert_eq!(finished["outcome"] == "rejected", asks, "{command}: {finished}");
+    }
+}
+
 #[test]
 fn serve_stdio_speaks_json_rpc() {
     let f = Fixture::new(json!({"steps": [{"text": "pong"}]}));

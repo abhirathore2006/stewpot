@@ -98,7 +98,7 @@ pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
                 Some(p) => std::path::absolute(p)?,
                 None => std::env::current_dir()?,
             };
-            let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
+            let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone(), project: None };
             let e = effective(&cfg.data_dir, &admin, &env).map_err(anyhow::Error::msg)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({"administrator": admin.path, "user": mine, "settings": e.settings, "left_out": e.left_out}))?);

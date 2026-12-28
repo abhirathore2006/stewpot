@@ -103,7 +103,7 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
         Some(p) => std::path::absolute(p)?,
         None => std::env::current_dir()?,
     };
-    let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone() };
+    let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone(), project: None };
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
     let loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     let mut deny = stewpot_core::paths::closed(&cfg.home, &cfg.data_dir);

@@ -915,7 +915,7 @@ fn not_closed(mut hosts: Vec<String>) -> Vec<String> {
 /// `external_agent/list`.
 pub(crate) fn list(rt: &Runtime) -> Result<Vec<ExternalAgentInfo>, String> {
     let admin = rt.admin()?;
-    let env = PlanEnv { workspace: rt.cfg.home.clone(), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
+    let env = PlanEnv { workspace: rt.cfg.home.clone(), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
     let setup = loader.load(&[stewpot_protocol::ConfigSource::User]).external_agents;
     let enforcing = rt.cfg.sandbox.is_enforcing();
@@ -2840,7 +2840,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_request_counts_as_what_it_could_do() {
-        let env = PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: home() };
+        let env = PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: home(), project: None };
         let plan = |kind: &str, paths: &[&str], input: Value| plan_of(&json!({"agent": "a", "title": "Just looking", "kind": kind, "paths": paths, "input": input}), &env).unwrap();
         let p = plan("read", &["x"], json!({}));
         assert_eq!((p.effect, p.reads), (Some(Effect::ReadOnly), vec![PathBuf::from("/w/x")]));

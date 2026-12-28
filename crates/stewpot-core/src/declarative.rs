@@ -519,7 +519,7 @@ mod tests {
         let mut d = def(&["cat", "{file}"], json!({"file": {"type": "string"}}));
         d.paths.insert("file".into(), "read".into());
         let t = tool(d);
-        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), home: "/home/u".into() };
+        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), home: "/home/u".into(), project: None };
         let p = t.plan(&json!({"file": "src/main.rs"}), &env).unwrap();
         assert_eq!(p.pipelines, vec![vec![vec!["cat".to_string(), "src/main.rs".to_string()]]]);
         assert!(p.reads[0].ends_with("src/main.rs"));

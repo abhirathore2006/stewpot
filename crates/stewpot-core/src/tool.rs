@@ -32,9 +32,22 @@ pub struct PlanEnv {
     pub scratch: PathBuf,
     /// Home directory.
     pub home: PathBuf,
+    /// The project, when the workspace is a copy of it.
+    pub project: Option<PathBuf>,
 }
 
 impl PlanEnv {
+    /// Where the project and the agent have their files: the workspace, the project it is a copy of, the repositories
+    /// around them and the scratchpad. A home folder that is a repository is not one of them.
+    pub(crate) fn project_folders(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.scratch.clone()];
+        for p in [Some(&self.workspace), self.project.as_ref()].into_iter().flatten() {
+            out.push(p.clone());
+            out.extend(p.ancestors().skip(1).filter(|a| !self.home.starts_with(a) && a.join(".git").exists()).map(PathBuf::from));
+        }
+        out
+    }
+
     /// Resolve a path from tool input: relative paths are relative to the workspace,
     /// `scratch:` or `scratch/` prefixes go to the scratch root, `~/` to home.
     /// Symlinks in existing ancestors are resolved, so `..` and links cannot escape a check.
@@ -516,7 +529,7 @@ mod tests {
     }
 
     fn env(dir: &std::path::Path) -> PlanEnv {
-        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf() }
+        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf(), project: None }
     }
 
     #[test]

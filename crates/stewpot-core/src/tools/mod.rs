@@ -4,6 +4,7 @@
 //! file system and processes only through [`ToolContext`](crate::tool::ToolContext) (P-3, TOOL-5).
 
 pub(crate) mod edit;
+mod git_quiet;
 mod read;
 mod search;
 pub(crate) mod shell;

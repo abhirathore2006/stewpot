@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn claude_patterns() {
-        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), home: "/home/u".into() };
+        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), home: "/home/u".into(), project: None };
         assert!(matches!(claude_deny_rule("Bash(curl:*)", "x", &env).unwrap().matcher, policy::Matcher::Command { ref program, .. } if program == "curl"));
         assert!(matches!(claude_deny_rule("Read(./.env)", "x", &env).unwrap().matcher, policy::Matcher::Read(_)));
         assert!(claude_deny_rule("Mystery(x)", "x", &env).is_none());
@@ -443,7 +443,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(ws.join(".mcp.json"), r#"{"mcpServers":{"gh":{"command":"x"}}}"#).unwrap();
-        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), home: dir.path().join("home") };
+        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), home: dir.path().join("home"), project: None };
         let approvals = Approvals::new(&dir.path().join("data"));
         let load = || {
             let mut out = LoadedConfig::default();

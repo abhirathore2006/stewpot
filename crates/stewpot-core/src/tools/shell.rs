@@ -79,25 +79,71 @@ fn is_the_systems(program: &str) -> bool {
     program.rsplit_once('/').is_none_or(|(dir, _)| ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].contains(&dir))
 }
 
-/// Whether one of the names leads to a program of the project or the scratchpad, as with an activated environment
-/// or a `./node_modules/.bin` in the user's `PATH`.
-fn replaced(p: &ParsedCommand, path: &std::ffi::OsStr, env: &PlanEnv) -> bool {
-    let all = || p.pipelines.iter().flatten().filter_map(|a| a.first());
-    // A folder that is not written out is another one after it.
-    let moves = all().any(|n| n == "cd");
-    let theirs = [env.workspace.clone(), env.scratch.clone()];
-    all().filter(|n| !n.contains('/')).any(|name| {
-        for dir in std::env::split_paths(path) {
-            if !dir.is_absolute() && moves {
-                return true;
+/// What `/bin/sh` does itself, whatever `PATH` says.
+const BUILT_IN: &[&str] = &["cd", "echo", "pwd", "true", "false", "test", "[", "printf", "type"];
+
+/// How this computer finds the program of a name.
+struct Lookup {
+    path: std::ffi::OsString,
+    /// Endings that a name may leave out.
+    endings: Vec<String>,
+    /// Windows looks where the command runs before anywhere else.
+    here_first: bool,
+}
+
+impl Lookup {
+    fn this_computer() -> Lookup {
+        let var = |k: &str| std::env::var_os(k).unwrap_or_default();
+        let endings = if cfg!(windows) { var("PATHEXT").to_string_lossy().split(';').map(String::from).collect() } else { vec![] };
+        Lookup { path: var("PATH"), endings, here_first: cfg!(windows) }
+    }
+
+    /// Whether one of the names leads to a program of the project or the scratchpad, as with an activated environment
+    /// or a `./node_modules/.bin` in the user's `PATH`.
+    fn replaced(&self, commands: &[&Vec<String>], env: &PlanEnv) -> bool {
+        let all = || commands.iter().filter_map(|a| a.first());
+        // A folder that is not written out is another one after it.
+        let moves = all().any(|n| n == "cd");
+        // `env echo` runs a program.
+        let by_shell = !self.here_first && !all().any(|n| n.rsplit('/').next() == Some("env"));
+        let theirs = env.project_folders();
+        let dirs: Vec<PathBuf> = self.here_first.then(|| ".".into()).into_iter().chain(std::env::split_paths(&self.path)).collect();
+        all().filter(|n| !n.contains('/') && !(by_shell && BUILT_IN.contains(&n.as_str()))).any(|name| {
+            for dir in &dirs {
+                if !dir.is_absolute() && moves {
+                    return true;
+                }
+                let at = env.workspace.join(dir);
+                let found = std::iter::once("").chain(self.endings.iter().map(String::as_str)).map(|e| at.join(format!("{name}{e}"))).find(|p| p.is_file());
+                if let Some(program) = found {
+                    return !dir.is_absolute() || crate::confine::inside(&program, &theirs);
+                }
             }
-            let program = env.workspace.join(&dir).join(name);
-            if program.is_file() {
-                return !dir.is_absolute() || crate::confine::inside(&program, &theirs);
-            }
-        }
-        false
-    })
+            false
+        })
+    }
+}
+
+/// Whether Git, if it is in the command, only shows something, and runs nothing that a repository names.
+fn git_is_quiet(commands: &[&Vec<String>], env: &PlanEnv) -> bool {
+    let of = |name: &'static str| commands.iter().filter(move |a| a.first().is_some_and(|n| n.rsplit('/').next() == Some(name)));
+    if of("git").next().is_none() {
+        return true;
+    }
+    let mut at = vec![env.workspace.clone()];
+    let moves: Vec<&[String]> = of("cd").map(|a| &a[..]).collect();
+    match moves[..] {
+        [] => {}
+        // It may fail, or be in a shell of its own.
+        [[_, to]] if !to.starts_with('-') && !to.contains(['$', '~', '*', '?', '[', '{']) => at.push(expand(env, &env.workspace, to)),
+        _ => return false,
+    }
+    at.iter().filter(|d| d.exists()).all(|d| super::git_quiet::is_quiet(d))
+}
+
+/// Whether commands that by their names are the system's may start a program of the project.
+pub(crate) fn runs_the_projects(commands: &[&Vec<String>], env: &PlanEnv) -> bool {
+    Lookup::this_computer().replaced(commands, env) || !git_is_quiet(commands, env)
 }
 
 /// Whether this command surely stays on this computer: it only reads or moves files.
@@ -131,9 +177,12 @@ fn is_read_only(name: &str, argv: &[String]) -> bool {
         "uniq" => operands().count() <= 1,
         "tree" => no("oR", &["--o"]),
         "file" => no("C", &["--c"]),
+        // It can take the program from another folder, or start it in one.
+        "env" => no("PCS", &["--c", "--s"]),
         "rg" => no("", &["--pre", "--hostname-bin"]),
         "ag" => no("", &["--pa"]),
-        "less" | "more" => no("oO", &["--log", "--LOG", "+"]),
+        // Other options write a file, or name one that starts a program.
+        "less" | "more" => args.iter().all(|a| !a.starts_with(['-', '+']) || a.strip_prefix('-').is_some_and(|l| l.chars().all(|c| "NRSFXniresMEm0123456789".contains(c)))),
         "printf" => no("v", &[]),
         "date" => no("s", &["--s"]) && operands().all(|a| a.starts_with('+')),
         "hostname" => no("Fb", &["--f", "--b"]) && operands().count() == 0,
@@ -258,7 +307,7 @@ impl Tool for ShellTool {
         }
         let parsed = parse(command);
         let (mut effect, reads, writes) = classify_command(&parsed);
-        if effect == Effect::ReadOnly && replaced(&parsed, &std::env::var_os("PATH").unwrap_or_default(), env) {
+        if effect == Effect::ReadOnly && runs_the_projects(&parsed.pipelines.iter().flatten().collect::<Vec<_>>(), env) {
             effect = Effect::Mutating;
         }
         let mut pipelines = parsed.pipelines.clone();
@@ -333,6 +382,10 @@ mod tests {
         classify_command(&parse(s))
     }
 
+    fn all(p: &ParsedCommand) -> Vec<&Vec<String>> {
+        p.pipelines.iter().flatten().collect()
+    }
+
     #[test]
     fn a_name_that_leads_into_the_project_is_not_the_systems() {
         let t = tempfile::tempdir().unwrap();
@@ -343,8 +396,9 @@ mod tests {
         for f in ["ws/bin/ls", "scratch/ls", "tools/ls"] {
             std::fs::write(at(f), "").unwrap();
         }
-        let env = PlanEnv { workspace: at("ws"), scratch: at("scratch"), home: at("") };
-        let is = |c: &str, path: &[PathBuf]| replaced(&parse(c), &std::env::join_paths(path).unwrap(), &env);
+        let env = PlanEnv { workspace: at("ws"), scratch: at("scratch"), home: at(""), project: None };
+        let look = |path: &[PathBuf], here_first| Lookup { path: std::env::join_paths(path).unwrap(), endings: vec![".bat".into()], here_first };
+        let is = |c: &str, path: &[PathBuf]| look(path, false).replaced(&all(&parse(c)), &env);
         let tools = at("tools");
         for first in [at("ws/bin"), at("scratch"), "bin".into(), "./bin".into()] {
             assert!(is("cat a | ls", &[first.clone(), tools.clone()]), "{first:?}");
@@ -352,6 +406,49 @@ mod tests {
         }
         assert!(!is("ls", &[at("ws/empty"), "empty".into(), tools.clone()]) && !is("wc", &[at("ws/bin")]));
         assert!(is("cd x && ls", &["empty".into(), tools]), "it is another folder there");
+        // The shell has these itself, and `env` does not.
+        for f in ["ws/bin/echo", "tools/echo", "ws/git.bat"] {
+            std::fs::write(at(f), "").unwrap();
+        }
+        assert!(!is("cd x && echo a", &["empty".into(), at("tools")]) && !is("echo a", &[at("ws/bin")]) && is("env echo a", &[at("ws/bin")]));
+        // As Windows does it.
+        assert!(look(&[at("tools")], true).replaced(&all(&parse("git status")), &env) && !look(&[at("tools")], true).replaced(&all(&parse("ls")), &env));
+        // In a part of a repository, and in a copy.
+        std::fs::create_dir_all(at("whole/.git")).unwrap();
+        std::fs::create_dir_all(at("whole/part")).unwrap();
+        std::fs::write(at("whole/ls"), "").unwrap();
+        let part = PlanEnv { workspace: at("whole/part"), ..env.clone() };
+        assert!(look(&[at("whole")], false).replaced(&all(&parse("ls")), &part) && !look(&[at("whole")], false).replaced(&all(&parse("ls")), &env));
+        let copy = PlanEnv { project: Some(at("whole/part")), ..env.clone() };
+        assert!(look(&[at("whole")], false).replaced(&all(&parse("ls")), &copy));
+        // A home that is a repository is not a project.
+        let home = PlanEnv { home: at("whole"), ..part };
+        assert!(!look(&[at("whole")], false).replaced(&all(&parse("ls")), &home));
+    }
+
+    #[test]
+    fn options_that_choose_a_program_are_no_reading() {
+        for c in ["env -P ./bin ls", "env -C sub ls", "env --chdir=sub ls", "less -k keys a", "less --lesskey-content=x a", "less -ko a", "more +!x a"] {
+            assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");
+        }
+        for c in ["env ls", "env -i ls", "less -RN a", "less a"] {
+            assert_eq!(classify(c).0, Effect::ReadOnly, "{c}");
+        }
+    }
+
+    #[test]
+    fn git_where_a_command_goes() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(ws.join("fine")).unwrap();
+        std::fs::create_dir_all(ws.join("odd")).unwrap();
+        std::fs::write(ws.join("odd/HEAD"), "").unwrap();
+        let env = PlanEnv { workspace: ws.clone(), scratch: ws.join("s"), home: ws.join("h"), project: None };
+        let quiet = |c: &str| git_is_quiet(&all(&parse(c)), &env);
+        assert!(quiet("ls odd") && quiet("git status") && quiet("cd fine && git log") && quiet("cd none && git log"));
+        for c in ["cd odd && git status", "(cd odd; /usr/bin/git diff)", "cd fine && cd ../odd && git log", "cd - && git log", "cd && git log"] {
+            assert!(!quiet(c), "{c}");
+        }
     }
 
     #[test]

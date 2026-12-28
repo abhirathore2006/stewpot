@@ -204,7 +204,7 @@ impl Runtime {
     pub(crate) fn config_for(&self, workspace: Option<&str>) -> crate::config::LoadedConfig {
         use stewpot_protocol::ConfigSource;
         let at = workspace.map_or_else(|| self.cfg.data_dir.clone(), |w| crate::paths::normalize(std::path::Path::new(w)));
-        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), home: self.cfg.home.clone() };
+        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), home: self.cfg.home.clone(), project: None };
         let sources = [vec![ConfigSource::User], workspace.map(|_| ConfigSource::Project).into_iter().collect()].concat();
         let (admin, broken) = self.admin().map_or_else(|why| (Default::default(), Some(why)), |a| (a, None));
         let mut cfg = crate::config::Loader { data_dir: &self.cfg.data_dir, admin: &admin, env: &env }.load(&sources);

@@ -619,7 +619,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     let asked_copy = p.own_copy;
     // What the client left out comes from the config files it asked to load.
     if !p.config_sources.is_empty() {
-        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone() };
+        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None };
         let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
         let cfg = loader.load(&p.config_sources);
         // A client that may not loosen the mode does not get a looser one from config either.
