@@ -742,6 +742,45 @@ fn a_theme_is_kept() {
     assert_eq!(s.screen().cell(row, 6).unwrap().bgcolor(), vt100::Color::Idx(189));
 }
 
+/// The user's own colours are on the screen, and when they are gone the usual ones are, with a word about it.
+#[test]
+fn a_theme_of_the_user_is_shown_and_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data/themes/dusk.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "name = \"Dusk\"\nbase = \"dark\"\n[colors]\nadded_line = \"#00005f\"\nadded_word = \"#00005f\"\n").unwrap();
+    let added = |t: &Term| {
+        let s = t.screen.lock().unwrap();
+        let row = (0..40).rev().find(|r| s.screen().contents_between(*r, 0, *r, 60).contains("+ let total")).unwrap();
+        let color = s.screen().cell(row, 6).unwrap().bgcolor();
+        color
+    };
+    let mut t = start_in(dir, json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    t.press("/theme pink\r");
+    t.wait("there is no theme pink. There are auto, light");
+    t.press("/theme\r");
+    t.wait("Dusk, dark");
+    t.press("\x1b");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("/theme dusk\r");
+    t.wait("cargo test");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(added(&t), vt100::Color::Idx(17), "{}", t.text());
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+    let mut t = start_in(t.dir, json!({"steps": []}), &["theme"]);
+    assert_eq!(t.exit(), 0);
+    assert!(t.text().contains("Theme dusk, color vision default") && t.text().contains("dusk: Dusk, dark"), "{}", t.text());
+    assert_eq!(added(&t), vt100::Color::Idx(17));
+    std::fs::remove_file(t.dir.path().join("data/themes/dusk.toml")).unwrap();
+    let mut t = start_in(t.dir, json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    assert_eq!(t.text().matches("Your theme dusk is not there any more").count(), 1, "{}", t.text());
+    t.press("/quit\r");
+    assert_eq!(t.exit(), 0);
+}
+
 /// One pixel.
 fn png() -> Vec<u8> {
     use base64::Engine as _;

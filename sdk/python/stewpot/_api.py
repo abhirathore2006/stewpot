@@ -83,6 +83,8 @@ from ._generated import (
     TaskListResult,
     TeamListResult,
     TelemetryGetResult,
+    ThemeGetResult,
+    ThemeListResult,
     TimerListResult,
     ToolListResult,
     TurnSendResult,
@@ -1343,6 +1345,25 @@ class Telemetry:
         return cast(TelemetryGetResult, await self._client.request("telemetry/get", {}))
 
 
+class Themes:
+    """``client.themes``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def get(self, id: str) -> ThemeGetResult:
+        """The colours of a theme.
+        `theme/get`, needs the `read_events` scope.
+        """
+        return cast(ThemeGetResult, await self._client.request("theme/get", {"id": id}))
+
+    async def list(self) -> ThemeListResult:
+        """The themes that can be chosen: the built-in ones and those of the user, and which files were refused.
+        `theme/list`, needs the `read_events` scope.
+        """
+        return cast(ThemeListResult, await self._client.request("theme/list", {}))
+
+
 class Timers:
     """``client.timers``"""
 
@@ -1489,6 +1510,7 @@ class ClientApi:
         self.shared_tasks = SharedTasks(client)
         self.tasks = Tasks(client)
         self.telemetry = Telemetry(client)
+        self.themes = Themes(client)
         self.timers = Timers(client)
         self.tools = Tools(client)
         self.untrusted = Untrusted(client)
@@ -1673,6 +1695,8 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "task/get": ("tasks.get", "tasks.get"),
     "task/list": ("tasks.list", "tasks.list"),
     "telemetry/get": ("telemetry.get", None),
+    "theme/get": ("themes.get", None),
+    "theme/list": ("themes.list", None),
     "timer/cancel": ("timers.cancel", "timers.cancel"),
     "timer/list": ("timers.list", "timers.list"),
     "tool/list": ("tools.list", "tools.list"),

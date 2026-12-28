@@ -1,7 +1,8 @@
 # Extending Stewpot: the design
 
 This page says how plugins will be able to extend every part of Stewpot, what holds them, and in which order that is built.
-**Most of it is not built yet.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md), and
+**Most of it is not built yet.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
+in [themes.md](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
 ## The idea
@@ -112,7 +113,7 @@ Colours as data: a name, `light` or `dark`, and a value for each of a small set 
 removed. The rest follows from the built-in theme it is based on. The same file colours the web app, the desktop app, the terminal and
 the frames of plugins. There is no CSS in it. A theme whose text cannot be read on its background is refused, and the
 settings for contrast and colour vision stay above it. Your own go to `themes/` in your settings folder, without a plugin. Themes in the
-base16 and base24 formats can be imported.
+base16 and base24 formats can be imported. All of that [works for your own](themes.md); what is missing is that a manifest names them.
 
 ### Commands
 

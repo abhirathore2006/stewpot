@@ -303,7 +303,7 @@ stewpot web revoke tok_…                     # or --all; open pages stop withi
 the subagents and the details. Choose the mode and the model below the message, add [pictures and PDFs](docs/attachments.md), or [dictate it](docs/dictation.md). Pause agents and set
 their limits, answer requests, and manage schedules, tasks, artifacts and memory, on a computer or a phone. A session can work in
 an [own copy](docs/copies.md) of the folder, several models can do [the same task](docs/attempts.md) side by side, and you can [go back](docs/rewind.md) to before a change, or [run a session again](docs/replay.md) with another
-model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all. `?` lists the keys.
+model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all, and [your own](docs/themes.md). `?` lists the keys.
 
 When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
 unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
@@ -471,7 +471,7 @@ work as usual.
 What changes files is shown first, and asks. No comes first there. Long conversations are summed up by themselves, so there is no command for it.
 
 Colours follow a light or dark background and `NO_COLOR`. `/theme` has light, dark and high contrast, and `/vision` has colours
-for red-green and blue-yellow colour blindness and for none at all; `stewpot theme` shows and sets both. `--plain` prints simple lines, which is
+for red-green and blue-yellow colour blindness and for none at all; `stewpot theme` shows and sets both. You can make [themes of your own](docs/themes.md). `--plain` prints simple lines, which is
 also what you get in pipes and scripts. Log messages go to `stewpot.log` in the state directory.
 
 ## Where things are kept, and resuming

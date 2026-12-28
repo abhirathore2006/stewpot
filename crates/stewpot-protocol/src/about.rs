@@ -51,6 +51,8 @@ pub fn about(method: &str) -> Option<&'static str> {
         "change/list" => "Plugins and hooks that were installed, approved or taken back, with when and by whom.",
         "plugin/list" => "Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.",
         "telemetry/get" => "Where telemetry goes, and what is in it.",
+        "theme/list" => "The themes that can be chosen: the built-in ones and those of the user, and which files were refused.",
+        "theme/get" => "The colours of a theme.",
         "flags/list" => "The feature flags and their defaults.",
         "task/list" => "Background commands and subagents of a session.",
         "task/get" => "One of them, with its output so far.",

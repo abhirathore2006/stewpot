@@ -262,6 +262,9 @@
         {"do": "client.notifications.set", "with": {"web": false, "kinds": ["budget_exceeded"]}, "get": {"kinds": ["budget_exceeded"]}},
         {"do": "client.notifications.test", "fails": "conflict"},
         {"do": "client.notifications.watching", "with": {}},
+        {"do": "client.themes.list", "get": {"themes": [{"id": "light", "from": "built_in"}, {"id": "dark", "base": "dark"}, {"high_contrast": true}, {"visions": ["default", "red-green", "blue-yellow", "monochrome"]}]}},
+        {"do": "client.themes.get", "with": "dark", "get": {"theme": {"name": "Dark"}, "colors": {"text": "~#"}}},
+        {"do": "client.themes.get", "with": {"id": "../dark"}, "fails": "not_found"},
         {"do": "client.dictation.get", "get": {"by": "nobody", "why": "~[dictation]"}},
         {"do": "client.dictation.transcribe", "with": {"data": "UklGRg=="}, "fails": "unavailable"}
       ]

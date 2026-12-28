@@ -203,7 +203,7 @@ async function palette() {
     go('New session', '#/new', 'new'), ...(id ? Object.entries(TABS).map(([k, t]) => go(t, sessionLink(id, k), k, 'of this session')) : []),
     go('Inbox', '#/requests', 'requests'), ...[...PAGES, ...EXTRA].filter((k) => k !== 'more').map((k) => go(SCREENS[k].title, `#/${k}`, k)),
     { label: 'Fold or unfold the side', icon: 'side', about: `${MOD}B`, on: () => foldSide() }, { label: 'Keys of this app', icon: 'keys', about: '?', on: showKeys },
-    ...Theme.THEMES.map((t) => ({ label: `Theme: ${THEME_NAMES[t]}`, icon: 'settings', on: () => Theme.set('theme', t) })), ...Theme.VISIONS.map((v) => ({ label: `Colour vision: ${VISION_NAMES[v]}`, icon: 'settings', on: () => Theme.set('vision', v) })),
+    ...[...Theme.THEMES.map((t) => [t, THEME_NAMES[t]]), ...ownThemes.map((t) => [t.id, themeLabel(t)])].map(([t, name]) => ({ label: `Theme: ${name}`, icon: 'settings', on: () => wearTheme(t) })), ...Theme.VISIONS.map((v) => ({ label: `Colour vision: ${VISION_NAMES[v]}`, icon: 'settings', on: () => Theme.set('vision', v) })),
   ];
   let rows = [], at = 0, asking = 0;
   const list = el('div', { class: 'palette-list', role: 'listbox', id: 'palette-list', 'aria-label': 'What was found' });
@@ -340,6 +340,7 @@ async function refresh(force) {
 let begun = false;
 async function opened() {
   tick();
+  loadThemes().then(renewTheme).catch(() => {});
   if (begun) { refresh(); return; }
   begun = true;
   go();

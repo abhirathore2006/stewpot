@@ -220,6 +220,10 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     for s in client.settings().list(SettingsListParams { workspace: Some(workspace.into()) }).await?.changeable {
         said.push(format!("{} from {}", s.key, s.from));
     }
+    // -- themes
+    let themes = client.themes().list().await?.themes;
+    let look = client.themes().get(&themes[0].id).await?;
+    said.push(format!("{} is {:?}: {} on {}", look.theme.name, look.theme.base, look.colors["text"], look.colors["ground"]));
     // -- flags
     for f in client.flags().list().await?.flags {
         said.push(format!("{}: {}", f.name, f.description));

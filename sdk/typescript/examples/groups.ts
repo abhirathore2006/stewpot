@@ -156,6 +156,10 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- settings
   const settings = await client.settings.list({ workspace });
   for (const s of settings.changeable) console.log(s.key, s.now, s.from);
+  // -- themes
+  const { themes } = await client.themes.list();
+  const { theme, colors } = await client.themes.get(themes[0].id);
+  console.log(`${theme.name} is ${theme.base}: ${colors.text} on ${colors.ground}`);
   // -- flags
   const { flags } = await client.flags.list();
   console.log(flags.filter((f) => f.stage === "experimental").map((f) => f.name));

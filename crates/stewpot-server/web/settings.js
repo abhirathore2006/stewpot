@@ -196,10 +196,10 @@ const settings = {
   title: 'Settings', cls: 'settings', query: '', tried: {},
   load: seldom(async () => {
     const quiet = (method) => (knows(method) ? call(method).catch(() => null) : null);
-    const [s, r, have, sent, servers, external, changes] = await Promise.all([may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list'), quiet('change/list')]);
+    const [themes, s, r, have, sent, servers, external, changes] = await Promise.all([loadThemes().then(async (l) => { await renewTheme(); return l; }).catch(() => null), may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list'), quiet('change/list')]);
     if (!r.ok) throw new Error('The settings could not be read.');
     const d = await r.json();
-    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, changes, until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
+    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, changes, refused: themes?.refused, themes: ownThemes, look: [Theme.get('theme'), Theme.why()], until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
   }),
   draw: (s) => {
     const open = s.until * 1000 > Date.now();
@@ -231,7 +231,7 @@ const settings = {
         more: el('details', { class: 'setting-line', 'data-key': `line-${x.key}` }, el('summary', null, x.cmd ? 'How to change it' : 'How to set it in the file'),
           x.cmd ? takeAlong(x.cmd, 'Run this on the computer that runs Stewpot:') : takeAlong(x.line, 'For example, in config.toml on the computer that runs Stewpot:')) };
     };
-    const extra = { models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers), plugins: () => changesPart(s.changes),
+    const extra = { appearance: () => refusedPart(s.refused), models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers), plugins: () => changesPart(s.changes),
       memory: () => el('p', null, el('a', { href: '#/memory' }, 'See and change what they remember')), budgets: () => el('p', null, el('a', { href: '#/team' }, 'Daily limits of agents')),
       notifications: () => el('p', null, el('a', { href: '#/notifications' }, 'Notifications of this browser, and what was sent')), telemetry: () => s.sent && el('p', null, telemetryLine(s.sent).flat().slice(0, -1)) };
     const all = SECTIONS.map(([id, sign, title, about, mine]) => ({ id, sign, title, about, counts: COUNTS[s.changeable.find((c) => mine(c.key))?.counts], rows: id === 'appearance' ? appearanceRows() : [...s.changeable.filter((c) => mine(c.key)).map(own), ...(s.none ? [] : (FILE_ONLY[id] || []).map(inFile))] }));
@@ -263,9 +263,12 @@ const settings = {
 // ------------------------------------------------------------------ how it looks, in this browser
 function appearanceRows() {
   const pickOne = (key, name, about, options, now, set, words) => ({ key, name, about, words, control: el('div', { class: 'setting-now' }, el('select', { 'aria-label': name, 'data-key': `look-${key}`, on: { change: (e) => set(e.target.value) } }, options.map(([v, t]) => el('option', { value: v, selected: v === now }, t)))) });
-  const theme = (what) => (v) => Theme.set(what, v);
+  const theme = (what) => (v) => { Theme.set(what, v); refresh(true); };
+  const now = Theme.get('theme'), missing = Theme.isOwn(now) && !ownThemes.some((t) => t.id === now);
+  const themes = [...Theme.THEMES.map((t) => [t, THEME_NAMES[t]]), ...ownThemes.map((t) => [t.id, themeLabel(t)]), ...(missing ? [[now, `${Theme.name()} (not there)`]] : [])];
+  const wear = (v) => wearTheme(v).catch((e) => toast(e.message)).then(() => refresh(true));
   return [
-    pickOne('theme', 'Theme', 'High contrast follows the system too, when the system asks for it.', Theme.THEMES.map((t) => [t, THEME_NAMES[t]]), Theme.get('theme'), theme('theme'), 'dark light colour color mode contrast'),
+    pickOne('theme', 'Theme', THEME_WHY[Theme.why()]?.(Theme.name()) || 'High contrast follows the system too, when the system asks for it. Your own themes are files in the folder themes of your settings.', themes, now, wear, `dark light colour color mode contrast ${ownThemes.map((t) => t.name).join(' ')}`),
     pickOne('vision', 'Colour vision', 'Chooses colours that stay apart for you. Signs and words say the same in each.', Theme.VISIONS.map((v) => [v, VISION_NAMES[v]]), Theme.get('vision'), theme('vision'), 'colour color blind blindness protanopia deuteranopia tritanopia achromatopsia monochrome'),
     pickOne('text', 'Text size', null, [['small', 'Small'], ['usual', 'Usual'], ['large', 'Large'], ['largest', 'Largest']], Theme.get('text'), theme('text'), 'font zoom'),
     pickOne('enter', 'Key that sends a message', 'The other one makes a new line. On a phone, only the button sends.', [['enter', 'Enter'], ['mod', `${MOD}Enter`]], keep.get('enter', 'enter'), (v) => keep.set('enter', v === 'enter' ? null : v), 'keyboard'),
@@ -275,6 +278,8 @@ function appearanceRows() {
     { key: 'keys', name: 'Keys', about: 'What the keyboard can do here.', value: `${MOD}K finds everything`, words: 'keyboard shortcuts', action: button('Show all', showKeys, '', 'show-keys') },
   ];
 }
+/** Files in the user's folder that are no themes, and why. */
+const refusedPart = (refused) => refused?.length > 0 && el('div', { class: 'beside' }, el('h3', null, 'Themes that are not used'), el('ul', { class: 'list' }, refused.map((r) => el('li', { class: 'wrap' }, el('b', null, r.file), el('p', { class: 'small quiet' }, r.why)))));
 /** A diff, states and a request in the colours that were chosen. */
 function lookSample() {
   const line = (sign, cls, no, ...text) => el('div', { class: `l ${cls}` }, el('span', { class: 'n', 'data-n': sign === '+' ? '' : no }), el('span', { class: 'n', 'data-n': cls === 'del' ? '' : no }), el('span', { class: 's' }, sign), el('span', { class: 'c' }, text));

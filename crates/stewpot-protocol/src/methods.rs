@@ -17,6 +17,7 @@ use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationT
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
+use crate::themes::{ThemeGetParams, ThemeGetResult, ThemeListResult};
 use crate::tools::ToolSpec;
 use crate::review::{ReviewComment, ReviewCommentParams, ReviewParams, ReviewResult, ReviewSendParams, ReviewSendResult, ReviewUncommentParams};
 use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, UntrustedSource, SessionId, SessionInfo};
@@ -2828,6 +2829,8 @@ methods! {
     PluginList = "plugin/list", Some(Scope::ManageConfig), Empty => PluginListResult;
     TelemetryGet = "telemetry/get", Some(Scope::ManageConfig), Empty => TelemetryGetResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
+    ThemeList = "theme/list", Some(Scope::ReadEvents), Empty => ThemeListResult;
+    ThemeGet = "theme/get", Some(Scope::ReadEvents), ThemeGetParams => ThemeGetResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;
     TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;
     TaskCancel = "task/cancel", Some(Scope::SendTurns), TaskRef => Empty;

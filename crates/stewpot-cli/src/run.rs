@@ -165,8 +165,13 @@ struct Term {
 impl Term {
     fn new(common: &Common) -> Self {
         let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-        let chosen = Some(Look::load(&look::folder(common))).filter(|l| color && *l != Look::default());
-        Term { color, theme: chosen.map(|l| l.theme(l.theme == look::ThemeName::Auto && tui::is_light_terminal())) }
+        let dir = look::folder(common);
+        let chosen = Some(Look::load(&dir)).filter(|l| color && *l != Look::default());
+        let theme = chosen.map(|l| l.theme(&dir, !matches!(l.theme, look::Chosen::Named(n) if n != look::ThemeName::Auto) && tui::is_light_terminal()));
+        if let Some(n) = theme.as_ref().and_then(|t| t.1.as_ref()) {
+            eprintln!("{}", clean(n));
+        }
+        Term { color, theme: theme.map(|t| t.0) }
     }
     fn shade(&self, c: tui::text::Color, usual: &str, s: &str) -> String {
         match self.theme {
@@ -1082,7 +1087,6 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     if a.own_copy {
         p["own_copy"] = json!(true);
     }
-    let term = Term::new(common);
     let info = backend.call("session/create", p).await.map_err(|e| {
         if let Some(r) = backend.remote() {
             anyhow!("{}: {}", r.name(), e.message)
@@ -1100,7 +1104,8 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
         return copy.after(full(common, (backend, rx), info, prompt, a.opts, false, files).await);
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
-    let mut c = Client { backend, rx, term, input: None, held: VecDeque::new(), session: session.clone() };
+    // The full interface says by itself when a theme is gone.
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
     // Show what config loaded, and what was skipped and why (CTX-8).
     if !a.opts.json {

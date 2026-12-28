@@ -115,15 +115,15 @@ test("the pages of the desktop app have the same colours", () => {
 });
 
 /** theme.js in a page that has only what it needs. */
-function page({ kept = {}, dark = false, contrast = false } = {}) {
-  const root = { dataset: {} }, media = {}, meta = { content: '' };
+function page({ kept = {}, dark = false, contrast = false, everybody = false } = {}) {
+  const style = {}, root = { dataset: {}, style: { setProperty: (k, v) => { style[k] = v; }, removeProperty: (k) => { delete style[k]; } } }, media = {}, meta = { content: '' };
   const world = {
-    document: { documentElement: root, querySelector: () => meta }, getComputedStyle: () => ({ getPropertyValue: () => ' #123456' }),
+    document: { documentElement: root, querySelector: () => meta, currentScript: { dataset: everybody ? { everybody: '' } : {} } }, getComputedStyle: () => ({ getPropertyValue: () => ' #123456' }),
     localStorage: { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }, removeItem: (k) => { delete kept[k]; } },
     matchMedia: (q) => (media[q] ||= { matches: q.includes('contrast') ? contrast : dark, addEventListener(_, f) { this.f = f; } }), dispatchEvent() {}, addEventListener() {}, Event: class {},
   };
   const Theme = new Function(...Object.keys(world), `${read('theme.js')}\nreturn Theme;`)(...Object.values(world));
-  return { Theme, root, media, kept };
+  return { Theme, root, media, kept, style };
 }
 test("the choice is there before the page is, and follows the system when it is left to it", () => {
   assert.deepEqual(page().root.dataset, { theme: 'light', vision: 'default', text: 'usual' });
@@ -141,4 +141,91 @@ test("the choice is there before the page is, and follows the system when it is 
   p.Theme.set('theme', 'auto');
   assert.equal(p.kept['look.theme'], undefined);
   assert.deepEqual([p.Theme.THEMES, p.Theme.VISIONS], [['auto', ...THEMES], VISIONS]);
+});
+
+/** As `theme/get` answers. */
+const DUSK = { theme: { id: 'dusk', name: 'Dusk', base: 'dark', from: 'user', visions: ['default', 'red-green'] }, colors: {}, page: { ground: '#1e1a2b' }, page_states: { added: '#aaffcc' } };
+/** What this browser keeps once it was chosen. */
+const chosen = (t = DUSK) => { const p = page(); p.Theme.wear(t); return p.kept; };
+
+test("a theme of the user's own is there at once and before the next page is", () => {
+  const p = page();
+  p.Theme.wear(DUSK);
+  assert.deepEqual([p.style, p.root.dataset.theme, p.Theme.get('theme')], [{ '--ground': '#1e1a2b', '--added': '#aaffcc' }, 'dark', 'dusk']);
+  const next = page({ kept: chosen() });
+  assert.deepEqual([next.style, next.root.dataset.theme, next.Theme.why()], [{ '--ground': '#1e1a2b', '--added': '#aaffcc' }, 'dark', '']);
+  next.Theme.set('theme', 'light');
+  assert.deepEqual([next.style, next.root.dataset.theme, next.kept], [{}, 'light', { 'look.theme': '"light"' }], 'nothing of it stays');
+});
+
+test("only colours are set, whatever is kept", () => {
+  const p = page({ kept: chosen({ ...DUSK, page: { ground: '#1e1a2b', surface: 'url(https://example.com)', hover: 'red', 'x;y': '#ffffff', code: '#FFF', quiet: 7 } }) });
+  assert.deepEqual(p.style, { '--ground': '#1e1a2b', '--added': '#aaffcc' });
+  for (const own of ['null', '7', '{}', '{"id":"dusk"}', '{"id":"dusk","base":"x"}', '{"id":"dawn","base":"dark","visions":["default"],"page":{"ground":"#1e1a2b"}}', '{"id":"dusk","base":"dark","visions":["default"]}']) {
+    const q = page({ kept: { 'look.theme': '"dusk"', 'look.own': own } });
+    assert.deepEqual([q.style, Object.keys(q.root.dataset)], [{}, ['theme', 'vision', 'text']], own);
+  }
+});
+
+test("what a person needs to see counts more than a theme", () => {
+  const more = page({ kept: chosen(), contrast: true });
+  assert.deepEqual([more.style, more.root.dataset.theme, more.Theme.why()], [{}, 'dark-high-contrast', 'contrast']);
+  const high = page({ kept: chosen({ ...DUSK, theme: { ...DUSK.theme, high_contrast: true } }), contrast: true });
+  assert.deepEqual([high.style['--ground'], high.root.dataset.theme, high.Theme.why()], ['#1e1a2b', 'dark-high-contrast', '']);
+  // States, changes and code have the colours made for who sees fewer, and what is not readable with them is not used.
+  const p = page({ kept: chosen() });
+  p.Theme.set('vision', 'red-green');
+  assert.deepEqual([p.style, p.root.dataset], [{ '--ground': '#1e1a2b' }, { theme: 'dark', vision: 'red-green', text: 'usual' }]);
+  p.Theme.set('vision', 'monochrome');
+  assert.deepEqual([p.style, p.root.dataset.theme, p.Theme.why()], [{}, 'dark', 'vision']);
+  p.Theme.set('vision', 'default');
+  assert.equal(p.style['--added'], '#aaffcc');
+});
+
+test("the page before the sign-in shows nothing of a user's theme", () => {
+  assert.deepEqual(page({ kept: chosen(), everybody: true }).style, {});
+  assert.match(read('signin.html'), /theme\.js" data-everybody/);
+  const p = page({ kept: chosen() });
+  p.Theme.forget();
+  assert.equal(p.kept['look.own'], undefined);
+  assert.match(read('pages.js'), /'\/auth\/sign-out', \{\}\); Theme\.forget\(\)/);
+});
+
+/** themes.js with a page and a service that answers `answer`. */
+function asking(p, answer, known = ['theme/list', 'theme/get']) {
+  const said = [], call = async (method, params) => { const a = await answer(method, params); if (a instanceof Error) throw a; return a; };
+  const own = new Function('Theme', 'call', 'knows', 'toast', `${read('themes.js')}\nreturn { loadThemes, wearTheme, renewTheme };`)(p.Theme, call, (m) => known.includes(m), (t) => said.push(t));
+  return { ...own, said };
+}
+const failed = (code) => Object.assign(new Error('no'), { code });
+
+test("a theme that is gone is said once, and comes back with its file", async () => {
+  for (const code of ['not_found', 'conflict']) {
+    const p = page({ kept: chosen() }), a = asking(p, () => failed(code));
+    await a.renewTheme();
+    await a.renewTheme();
+    assert.deepEqual([p.style, p.root.dataset.theme, p.Theme.why(), p.Theme.get('theme'), a.said.length], [{}, 'dark', 'gone', 'dusk', 1]);
+    assert.match(a.said[0], /Dusk.*not there any more/);
+    assert.deepEqual([page({ kept: p.kept }).root.dataset.theme, page({ kept: p.kept }).style], ['dark', {}], 'the next page begins with the fallback');
+    await asking(p, () => DUSK).renewTheme();
+    assert.deepEqual([p.style['--ground'], p.Theme.why()], ['#1e1a2b', '']);
+  }
+  // A lost connection says nothing about a theme.
+  const p = page({ kept: chosen() });
+  await asking(p, () => failed(undefined)).renewTheme();
+  await asking(p, () => failed('not_found'), []).renewTheme();
+  assert.equal(p.style['--ground'], '#1e1a2b');
+});
+
+test("a theme that cannot be used is not chosen, and a changed file is seen", async () => {
+  const p = page(), a = asking(p, () => failed('conflict'));
+  await assert.rejects(a.wearTheme('dusk'));
+  assert.equal(p.Theme.get('theme'), 'auto');
+  await asking(p, () => DUSK).wearTheme('dusk');
+  await asking(p, () => ({ ...DUSK, page: { ground: '#000000' } })).renewTheme();
+  assert.equal(p.style['--ground'], '#000000');
+  // Chosen while the answer was on its way: the answer is late.
+  await asking(p, () => { p.Theme.set('theme', 'light'); return DUSK; }).renewTheme();
+  assert.deepEqual([p.Theme.get('theme'), p.style], ['light', {}]);
+  assert.deepEqual([p.Theme.base(), page({ kept: chosen() }).Theme.base()], ['light', 'dark'], 'the desktop app is told of built-in ones only');
 });

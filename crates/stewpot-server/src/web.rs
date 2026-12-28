@@ -59,6 +59,7 @@ const SCRIPTS: &[(&str, &[u8])] = &[
     ("/attempts.js", include_bytes!("../web/attempts.js")),
     ("/agents.js", include_bytes!("../web/agents.js")),
     ("/schedules.js", include_bytes!("../web/schedules.js")),
+    ("/themes.js", include_bytes!("../web/themes.js")),
     ("/settings.js", include_bytes!("../web/settings.js")),
     ("/notifications.js", include_bytes!("../web/notifications.js")),
     ("/app.js", include_bytes!("../web/app.js")),

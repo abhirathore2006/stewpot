@@ -195,6 +195,10 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- settings
     for setting in (await client.settings.list(workspace=workspace))["changeable"]:
         print(setting["key"], setting["now"], setting["from"])
+    # -- themes
+    themes = (await client.themes.list())["themes"]
+    look = await client.themes.get(themes[0]["id"])
+    print(f"{look['theme']['name']} is {look['theme']['base']}: {look['colors']['text']} on {look['colors']['ground']}")
     # -- flags
     print([f["name"] for f in (await client.flags.list())["flags"] if f["stage"] == "experimental"])
     # -- untrusted

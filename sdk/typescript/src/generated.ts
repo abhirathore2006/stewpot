@@ -4503,6 +4503,79 @@ export interface TelemetryTarget {
   signals: string[];
 }
 
+/** Whether a theme is light or dark. */
+export type ThemeBase =
+  | "light" // Dark text on light.
+  | "dark"; // Light text on dark.
+
+/** Who made a theme. */
+export type ThemeFrom =
+  | "built_in" // It is part of Stewpot.
+  | "user" // A file in the user's own `themes` folder.
+  | "plugin"; // A plugin, which `plugin` names.
+
+/** `theme/get` parameters. */
+export interface ThemeGetParams {
+  /** The ID from `theme/list`. */
+  id: string;
+}
+
+/** `theme/get` result. Every colour is `#rrggbb`. */
+export interface ThemeGetResult {
+  /** What it is. */
+  theme: ThemeInfo;
+  /** The colour of every role, such as `text` or `accent`, also of those the theme leaves to its base. */
+  colors: { [key: string]: string };
+  /** For the web app: what differs from the built-in theme of its kind, by the names of its style sheet. */
+  page?: { [key: string]: string };
+  /**
+   * The same for states, changes and code. These count only for who sees all colours: with another setting the
+   * built-in ones do.
+   */
+  page_states?: { [key: string]: string };
+}
+
+/** A theme, without its colours. */
+export interface ThemeInfo {
+  /** What it is chosen by, such as `dark`, `dusk` or `acme.dusk` for one of a plugin. */
+  id: string;
+  /** Its name, for people. Show it as text. */
+  name: string;
+  /** Light or dark. What the theme leaves out comes from the built-in theme of this kind. */
+  base: ThemeBase;
+  /** Who made it. */
+  from: ThemeFrom;
+  /** With which settings for colour vision it can be read. With any other, show the built-in theme of its kind. */
+  visions: ThemeVision[];
+  /** Its text has a contrast of 7:1 or more. When a person asks for more contrast, one without this must not be shown. */
+  high_contrast?: boolean;
+  /** The plugin it comes from. */
+  plugin?: string | null;
+}
+
+/** `theme/list` result. */
+export interface ThemeListResult {
+  /** The built-in ones first, then the others by their IDs. */
+  themes: ThemeInfo[];
+  /** Files that were left out, and why. */
+  refused?: ThemeRefused[];
+}
+
+/** A file that is no theme that can be used. */
+export interface ThemeRefused {
+  /** Its name, without its folder. */
+  file: string;
+  /** What is wrong with it. */
+  why: string;
+}
+
+/** Which colours a person can tell apart, by the names of the setting. It counts more than any theme. */
+export type ThemeVision =
+  | "default" // All of them.
+  | "red-green" // Red and green look alike.
+  | "blue-yellow" // Blue and yellow look alike.
+  | "monochrome"; // None.
+
 /** `timer/cancel` parameters. */
 export interface TimerCancelParams {
   /** Session. */
@@ -4951,6 +5024,8 @@ export interface Methods {
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
   "telemetry/get": { params: Empty; result: TelemetryGetResult };
+  "theme/get": { params: ThemeGetParams; result: ThemeGetResult };
+  "theme/list": { params: Empty; result: ThemeListResult };
   "timer/cancel": { params: TimerCancelParams & IdempotencyKey; result: Empty };
   "timer/list": { params: SessionRef; result: TimerListResult };
   "tool/list": { params: SessionRef; result: ToolListResult };
@@ -5068,6 +5143,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "task/get": "read_events",
   "task/list": "read_events",
   "telemetry/get": "manage_config",
+  "theme/get": "read_events",
+  "theme/list": "read_events",
   "timer/cancel": "manage_schedules",
   "timer/list": "read_events",
   "tool/list": "read_events",

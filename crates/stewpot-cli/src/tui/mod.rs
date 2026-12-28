@@ -345,8 +345,21 @@ impl Ui {
                 }
                 sent
             }
+            Action::Themes(typed) => {
+                let (own, refused) = crate::look::own(&self.data_dir);
+                if typed.is_empty() {
+                    refused.iter().for_each(|r| self.app.note(&format!("Not used: {r}")));
+                    self.app.choose_theme(&own);
+                    return;
+                }
+                match crate::look::find(&typed, &self.data_dir) {
+                    Ok(theme) => return Box::pin(self.act(Action::SetLook(crate::look::Look { theme, ..self.app.look.clone() }))).await,
+                    Err(e) => Err(e),
+                }
+            }
             Action::SetLook(l) => {
-                self.app.look = l;
+                self.app.look = l.clone();
+                self.app.repaint = true;
                 crate::look::sample().into_iter().for_each(|s| self.app.say(s));
                 l.save(&self.data_dir).map(drop)
             }
@@ -637,8 +650,8 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     let raw = Raw::on()?;
     let light = light_background();
     let look = crate::look::Look::load(&data_dir);
-    let mut painted = look;
-    let mut screen = Screen::new(std::io::stdout(), look.theme(light));
+    let (theme, notice) = look.theme(&data_dir, light);
+    let mut screen = Screen::new(std::io::stdout(), theme);
     let mut app = App::new(info(&session, &backend), session.mode);
     app.chat = !once;
     app.look = look;
@@ -653,6 +666,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, speech, exit: None };
     if resumed {
         ui.history(&session).await?;
+        notice.iter().for_each(|n| ui.app.error(n));
     } else {
         // The first event says which sandbox is in use.
         ui.follow(&session.session_id.0).await?;
@@ -665,6 +679,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             ui.app.event(&e.event, true);
         }
         ui.app.header();
+        notice.iter().for_each(|n| ui.app.error(n));
         for n in first.into_iter().skip(1) {
             ui.notification(n).await;
         }
@@ -692,9 +707,10 @@ pub async fn run(start: Start) -> Result<ExitCode> {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         // One column stays free, so no line wraps by itself.
         let (w, h) = ((cols as usize).saturating_sub(1).clamp(20, 160), (rows as usize).saturating_sub(1).max(6));
-        if painted != ui.app.look {
-            painted = ui.app.look;
-            screen.set_theme(painted.theme(light));
+        if std::mem::take(&mut ui.app.repaint) {
+            let (theme, notice) = ui.app.look.theme(&ui.data_dir, light);
+            screen.set_theme(theme);
+            notice.iter().for_each(|n| ui.app.error(n));
         }
         let done = ui.app.done(w, h);
         if let Some(code) = ui.exit {

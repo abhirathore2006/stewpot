@@ -11,7 +11,8 @@ adds what a browser tab cannot do:
 - On a Mac, the menu of the app has the commands of the web app: settings (⌘,), new session (⌘N), search (⇧⌘F), find everything (⌘K), the
   session before or after (⌥↑ ⌥↓), and showing or hiding the sessions (⌘B) and the panel (⌘J). On Linux the page takes most of the
   [same keys](web.md#keys).
-- Its title bar and its own page follow the [theme](web.md#themes) you choose in the web app.
+- Its title bar and its own page follow the [theme](web.md#themes) you choose in the web app. For [one of your own](themes.md), they
+  have the built-in theme it is based on.
 - It remembers the size and place of its window.
 - It opens Stewpots on other computers, and switches between them.
 
@@ -76,7 +77,7 @@ the page Devices.
   app writes no tokens to logs or files; the cookie is kept by the system's web view, in your own folder.
 - **What a page can ask the system for** is the microphone, and then you are asked. The camera, your location and the screen are refused.
 - **The menu and the theme** work without commands: the app tells the page which menu item was chosen, and asks it for the theme, which
-  counts only if it is one of the fixed names.
+  counts only if it is one of the fixed names. It takes no colours from a page.
 - There are no developer tools in release builds.
 
 The [threat model](threat-model.md) has the rest.

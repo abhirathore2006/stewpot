@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 20] = [
+const SCRIPTS: [(&str, &str); 21] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -47,6 +47,7 @@ const SCRIPTS: [(&str, &str); 20] = [
     ("/attempts.js", include_str!("../web/attempts.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
+    ("/themes.js", include_str!("../web/themes.js")),
     ("/settings.js", include_str!("../web/settings.js")),
     ("/notifications.js", include_str!("../web/notifications.js")),
     ("/app.js", include_str!("../web/app.js")),
@@ -187,7 +188,7 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(loaded[0], "/theme.js");
     assert_eq!(loaded[1..], SCRIPTS.map(|(path, _)| path), "one that uses another comes after it");
     // Not deferred, and there before anything is drawn.
-    assert!(page.contains("<script src=\"/theme.js\"></script>") && include_str!("../web/signin.html").contains("<script src=\"/theme.js\"></script>"));
+    assert!(page.contains("<script src=\"/theme.js\"></script>") && include_str!("../web/signin.html").contains("<script src=\"/theme.js\" data-everybody></script>"));
     for (path, kind) in SCRIPTS.iter().map(|(path, _)| (*path, "text/javascript")).chain([("/theme.css", "text/css"), ("/style.css", "text/css"), ("/app.css", "text/css"), ("/code.css", "text/css")]) {
         let (status, head, _) = w.get(path, &cookie).await;
         assert!(status == 200 && head.contains(kind) && w.get("/", &cookie).await.2.contains(path), "{path}: {head}");

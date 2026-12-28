@@ -314,7 +314,7 @@ fn redraws_in_place() {
     let line = |s: &str| -> Line { vec![plain(s)] };
     let mut term = vt100::Parser::new(12, 20, 100);
     let mut buf = vec![];
-    let theme = crate::look::Look::default().theme(false);
+    let theme = crate::look::Look::default().theme(std::path::Path::new("."), false).0;
     let mut s = Screen::new(&mut buf, theme);
     s.draw(&[line("one")], vec![line("live 1"), line("live 2"), line("box")], (1, 3), true, 20).unwrap();
     s.draw(&[line("two"), line("three")], vec![line("live 3"), line("box")], (1, 2), true, 20).unwrap();
@@ -410,26 +410,34 @@ fn a_page_opens_only_when_asked_and_its_address_is_shown_whole() {
 /// A look is typed or picked, and what is wrong is said.
 #[test]
 fn themes_are_chosen() {
-    use crate::look::{ColorVision, Look, ThemeName};
+    use crate::look::{Chosen, ColorVision, Look, ThemeName};
+    let light = Chosen::Named(ThemeName::Light);
     let mut a = app();
     type_in(&mut a, "/theme dark");
-    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::SetLook(Look { theme: ThemeName::Dark, ..Look::default() })));
-    a.look.theme = ThemeName::Light;
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Themes("dark".into())));
+    a.look.theme = light.clone();
     type_in(&mut a, "/vision");
     assert_eq!(a.key(Key::Enter, Instant::now()), None);
     a.key(Key::Down, Instant::now());
     let later = Instant::now() + Duration::from_secs(1);
-    assert_eq!(a.key(Key::Enter, later), Some(Action::SetLook(Look { theme: ThemeName::Light, color_vision: ColorVision::RedGreen })), "the theme stays");
-    type_in(&mut a, "/theme pink");
+    assert_eq!(a.key(Key::Enter, later), Some(Action::SetLook(Look { theme: light.clone(), color_vision: ColorVision::RedGreen })), "the theme stays");
+    type_in(&mut a, "/vision pink");
     assert_eq!(a.key(Key::Enter, later), None);
-    assert!(done(&mut a).contains("There are auto, light, dark"));
+    assert!(done(&mut a).contains("There are default, red-green"));
+    // The user's own are below those of Stewpot, and the one in use is where the list begins.
+    a.choose_theme(&[stewpot_protocol::ThemeInfo { id: "dusk".into(), name: "Dusk".into(), ..Default::default() }]);
+    assert!(live(&a).contains("dusk") && live(&a).contains("Dusk, light"));
+    for _ in 0..4 {
+        a.key(Key::Down, later);
+    }
+    assert_eq!(a.key(Key::Enter, later + Duration::from_secs(1)), Some(Action::SetLook(Look { theme: Chosen::Own("dusk".into()), ..a.look.clone() })));
 }
 
 /// No meaning rests on a colour alone.
 #[test]
 fn signs_say_what_colours_say() {
     use crate::look::{ColorVision, Look};
-    let look = |v| Look { color_vision: v, ..Look::default() }.theme(false);
+    let look = |v| Look { color_vision: v, ..Look::default() }.theme(std::path::Path::new("."), false).0;
     let bad = [colored("x", Color::Red)];
     assert!(look(ColorVision::Monochrome).paint(&bad).contains("[1;"), "what went wrong is bold");
     // Text on a coloured background has a colour that fits it.

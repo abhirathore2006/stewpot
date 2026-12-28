@@ -102,6 +102,8 @@ pub async fn call(client: &Client, session: Option<&Session>, name: &str, params
         (None, "tasks.get") => give(Box::pin(client.tasks().get(whole(params, "")?)).await),
         (None, "tasks.list") => give(Box::pin(client.tasks().list(&one(&params, "session_id")?)).await),
         (None, "telemetry.get") => give(Box::pin(client.telemetry().get()).await),
+        (None, "themes.get") => give(Box::pin(client.themes().get(one::<String>(&params, "id")?)).await),
+        (None, "themes.list") => give(Box::pin(client.themes().list()).await),
         (None, "timers.cancel") => give(Box::pin(client.timers().cancel(whole(params, "")?)).await),
         (None, "timers.list") => give(Box::pin(client.timers().list(&one(&params, "session_id")?)).await),
         (None, "tools.list") => give(Box::pin(client.tools().list(&one(&params, "session_id")?)).await),

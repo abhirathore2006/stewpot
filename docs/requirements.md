@@ -66,6 +66,7 @@ Clients drive the harness through one JSON-RPC 2.0 protocol: they call methods, 
 |Turn |turn/send, turn/interrupt, turn/steer |
 |Events |events/subscribe |
 |Dictation |dictation/get, dictation/transcribe |
+|Themes |theme/list, theme/get |
 |Approvals |approval/respond, question/respond |
 |Tools |tool/register, tool/list, tool/result |
 |Policy |mode/set, policy/get, policy/explain |
