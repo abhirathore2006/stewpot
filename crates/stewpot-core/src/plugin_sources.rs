@@ -131,13 +131,20 @@ pub(crate) struct Got {
     pub origin: Option<PluginOrigin>,
     /// The name it has to have.
     name: Option<String>,
+    /// Somebody tries it out while writing it.
+    pub draft: Option<String>,
     /// Goes with this.
     _temporary: Option<tempfile_dir::Dir>,
 }
 
 impl Got {
     pub fn folder(dir: &Path) -> Got {
-        Got { dir: dir.into(), source: None, origin: None, name: None, _temporary: None }
+        Got { dir: dir.into(), source: None, origin: None, name: None, draft: None, _temporary: None }
+    }
+
+    /// One that is tried from its folder, by the ID of the try.
+    pub fn draft(dir: &Path, id: &str) -> Got {
+        Got { draft: Some(id.into()), ..Got::folder(dir) }
     }
 
     /// Whether the plugin is the one that was asked for.
@@ -203,7 +210,7 @@ fn taken(rt: &Runtime, f: &Fetched<'_>, repository: &str, folder: Option<&str>, 
     let source = format!("{}{}", f.place, folder.as_ref().map_or(String::new(), |p| format!("#{p}")));
     let made = f.made.and_then(crate::ids::at_second);
     let origin = PluginOrigin { repository: repository.into(), folder, at, commit: f.commit.clone(), committed_at: made, stray: f.stray, catalogue: None, catalogue_repository: None, catalogue_stray: false };
-    Ok(Got { dir, source: Some(source), origin: Some(origin), name: None, _temporary: Some(temporary) })
+    Ok(Got { dir, source: Some(source), origin: Some(origin), name: None, draft: None, _temporary: Some(temporary) })
 }
 
 /// Where a catalogue says that a plugin is.

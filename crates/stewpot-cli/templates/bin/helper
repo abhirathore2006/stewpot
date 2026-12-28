@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""An agent that speaks ACP, in lines of JSON. This one only says back what it was asked; put yours in its place."""
+import json
+import sys
+
+
+def send(m):
+    print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+
+
+for line in sys.stdin:
+    m = json.loads(line)
+    method, p = m.get("method"), m.get("params") or {}
+    if method == "initialize":
+        send({"id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}})
+    elif method == "session/new":
+        send({"id": m["id"], "result": {"sessionId": "one"}})
+    elif method == "session/prompt":
+        asked = " ".join(b.get("text", "") for b in p["prompt"])
+        send({"method": "session/update", "params": {"sessionId": p["sessionId"], "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "You asked: " + asked}}}})
+        send({"id": m["id"], "result": {"stopReason": "end_turn"}})
+    elif "id" in m and method:
+        send({"id": m["id"], "error": {"code": -32601, "message": "not here"}})

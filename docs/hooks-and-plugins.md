@@ -200,6 +200,28 @@ of yours fits them. Its [hooks](#what-a-hook-may-do) and
 server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
 program the plugin names, such as `npx`, can download others. Only install what you trust.
 
+### Write one
+
+```sh
+stewpot plugin new acme --with tool,panel   # a folder with parts that work, to change
+stewpot plugin dev ./acme                   # try it while you write it; Ctrl-C ends that
+stewpot plugin check ./acme                 # what it brings, and what is wrong with it; also --json
+```
+
+`--with` knows `command` (the default), `skill`, `subagent`, `theme`, `tool`, `hook`, `guardrail`, `check`, `language-server`, `mcp-server`, `models`,
+`external-agent`, and those that one program of the plugin does: `program`, `served-models`, `panel`, `page`, `channel`, `speech`, `memory` and
+`telemetry`. The programs are in Python and need nothing else. Any other language does, and the [SDKs](sdks.md#the-program-of-a-plugin) make a
+program shorter.
+
+- **`dev` shows what the plugin wants, and asks.** Then it loads a copy, for new sessions of every client, and again after each change. Changes that
+  want nothing more than before are not asked about, **so an agent that writes in this folder decides what runs with these permissions**. More is
+  asked about. After a mistake the version before goes on.
+- It starts the plugin's program at once, and shows what that writes to its log.
+- **The draft is gone when the command ends**, with its settings, keys and data. Lists and the log of each session call it a draft. It cannot take the
+  place of an installed plugin: uninstall that first.
+- **`check` fails** when the plugin could not be installed, or when a program named with `${PLUGIN_ROOT}` is not there or cannot be started. It also names what
+  others would trip over: no description, a version that nobody can compare, a signature that no longer fits, and files that Git does not have.
+
 ### What each part may use
 
 With `api_version = 2`, a `stewpot-plugin.toml` says for each tool, hook and server what that one needs:

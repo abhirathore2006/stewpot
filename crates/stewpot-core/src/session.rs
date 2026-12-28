@@ -1246,7 +1246,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         session.emit(
             EventKind::ConfigLoaded {
                 source: "session".into(),
-                items: items.iter().map(|i| format!("{}:{} ({})", i.kind, i.name, i.origin)).collect(),
+                // Of a plugin also its version: it is the only thing here that others wrote and that changes by itself.
+                items: items.iter().map(|i| format!("{}:{} ({}){}", i.kind, i.name, i.origin, i.note.as_ref().filter(|_| i.kind == "plugin").map_or(String::new(), |n| format!(": {n}")))).collect(),
                 skipped: skipped
                     .iter()
                     .map(|i| format!("{}:{} ({}): {}", i.kind, i.name, i.origin, i.note.clone().unwrap_or_default()))

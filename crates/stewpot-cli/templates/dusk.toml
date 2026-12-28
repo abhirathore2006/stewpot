@@ -1,0 +1,42 @@
+name = "Dusk"            # shown in lists, up to 40 characters
+base = "dark"            # or "light"
+# contrast = "high"      # based on the theme with high contrast, and held to more
+
+[colors]
+ground = "#1e1a2b"
+surface = "#272238"
+hover = "#332c48"
+code = "#191524"
+text = "#ece7f5"
+quiet = "#b9aed0"
+line = "#3f3756"
+border = "#8d80ab"
+accent = "#c9b6ff"
+on_accent = "#1e1a2b"
+focus = "#ffc2e2"
+
+side = "#14101f"
+on_side = "#ece7f5"
+side_quiet = "#b9aed0"
+side_attention = "#ffc49a"
+
+attention = "#ff8a4c"
+on_attention = "#1e1a2b"
+warning = "#ffb084"
+running = "#f0cf6a"
+success = "#8fdcaa"
+danger = "#ffb3c4"
+
+added = "#8fdcaa"
+removed = "#ffb3c4"
+added_line = "#1f3d36"
+removed_line = "#4a2536"
+added_word = "#285045"
+removed_word = "#5e2e43"
+
+comment = "#c9c0de"
+string = "#a5e3b8"
+keyword = "#f0b4e4"
+number = "#ffc49a"
+type = "#a9d3ff"
+function = "#cfc8ff"

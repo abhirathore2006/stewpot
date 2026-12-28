@@ -231,8 +231,13 @@ An SDK session has the plugins its caller names, and no others (SDK-15).
 ## Writing one
 
 `stewpot plugin new` makes a working one, for each kind of part. `stewpot plugin check` says what is wrong before anybody installs it.
-`stewpot plugin dev ./folder` loads it from where it is, starts it again after a change, and shows its log; it is marked as a draft everywhere, and is
-gone when the command ends. An example of each kind is tested with Stewpot itself, so the examples cannot go stale.
+`stewpot plugin dev ./folder` loads a copy, and again after each change, and shows the log of its program. It is marked as a draft in the lists and in the
+log of each session, and is gone when the command ends. What `new` writes is the example of each kind, and is tested by letting it do its work, so the
+examples cannot go stale. [How to use them](hooks-and-plugins.md#write-one).
+
+A draft goes the way of every install: a copy with a hash, the same questions, the same sandbox. Only one question is left out: after a change that wants
+nothing more, nobody is asked. So whoever can write in that folder, also an agent, decides what runs with the permissions you agreed to, as long as the
+command runs. A draft never takes the place of an installed plugin or its data, and it is not one that an administrator requires.
 
 ## What could go wrong
 

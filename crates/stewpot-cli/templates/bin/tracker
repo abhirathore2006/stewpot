@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""An MCP server with one tool, in lines of JSON. The SDKs at modelcontextprotocol.io do this for you."""
+import json
+import sys
+
+TOOL = {"name": "open", "description": "Lists open tickets", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}}
+
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    p = m.get("params") or {}
+    if m["method"] == "initialize":
+        out = {"result": {"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "{{name}}", "version": "0.1.0"}}}
+    elif m["method"] == "tools/list":
+        out = {"result": {"tools": [TOOL]}}
+    elif m["method"] == "tools/call":
+        out = {"result": {"content": [{"type": "text", "text": "No open tickets"}]}}
+    else:
+        out = {"error": {"code": -32601, "message": "not here"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **out}), flush=True)

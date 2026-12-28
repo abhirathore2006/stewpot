@@ -50,6 +50,9 @@ pub struct PluginInfo {
     /// The administrator requires it, so it cannot be turned off or removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+    /// Somebody writes it and tries it with `stewpot plugin dev`. It is gone when that ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 /// The commit of a repository that a plugin was installed from.

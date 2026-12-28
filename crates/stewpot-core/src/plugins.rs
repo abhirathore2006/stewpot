@@ -196,6 +196,9 @@ pub struct PluginRecord {
     /// What the user set for it. A secret itself is in the store of keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, serde_json::Value>,
+    /// Somebody writes it and tries it. It is there as long as the command that does this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 /// A plugin error, with a message meant for the user.
@@ -240,7 +243,41 @@ pub(crate) fn registry_path(data_dir: &Path) -> PathBuf {
 
 /// None are loaded when the registry cannot be read.
 fn load_registry(data_dir: &Path) -> BTreeMap<String, PluginRecord> {
-    read_registry(data_dir).unwrap_or_default()
+    now(data_dir).unwrap_or_default()
+}
+
+/// The registry without the drafts whose command ended.
+fn now(data_dir: &Path) -> Result<BTreeMap<String, PluginRecord>, PluginError> {
+    let mut all = read_registry(data_dir)?;
+    all.retain(|_, r| !r.draft || draft_lock(data_dir, &r.id).is_ok_and(|l| l.is_none()));
+    Ok(all)
+}
+
+fn new_install_id() -> String {
+    hex::encode(rand::random::<[u8; 8]>())
+}
+
+/// Every file of the plugin that a manifest names by `${PLUGIN_ROOT}`, and whether it is a program to start.
+fn named<'a>(v: &'a toml::Value, program: bool, f: &mut impl FnMut(&'a str, bool)) {
+    match v {
+        toml::Value::String(s) => _ = s.strip_prefix("${PLUGIN_ROOT}/").map(|s| f(s, program)),
+        // The first of a list is the program, and the rest are its arguments.
+        toml::Value::Array(all) => all.iter().enumerate().for_each(|(i, v)| named(v, program && i == 0, f)),
+        toml::Value::Table(t) => t.iter().for_each(|(k, v)| named(v, k == "command", f)),
+        _ => {}
+    }
+}
+
+fn draft_file(data_dir: &Path, id: &str) -> PathBuf {
+    plugins_dir(data_dir).join(format!("draft-{id}.lock"))
+}
+
+/// The lock that the command with a draft holds until it ends, however that happens. `None` while it does.
+fn draft_lock(data_dir: &Path, id: &str) -> std::io::Result<Option<Box<dyn crate::store::StoreLock>>> {
+    if !valid_name(id) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    crate::store::Store::try_lock(&crate::store::FileStore::new(plugins_dir(data_dir)), &format!("draft-{id}"))
 }
 
 /// The registry, to change it. One that is damaged is an error, or the change would forget every plugin in it.
@@ -633,6 +670,62 @@ fn looks(_: &Path) -> Option<String> {
     None
 }
 
+/// A plugin that somebody writes and tries (PLG-20). It is a copy like an installed one, with the same questions and
+/// limits, and goes with this.
+pub struct PluginDraft {
+    engine: crate::Engine,
+    dir: PathBuf,
+    id: String,
+    /// The name it has in the list.
+    loaded: Option<String>,
+    held: Option<Box<dyn crate::store::StoreLock>>,
+}
+
+impl PluginDraft {
+    fn got(&self) -> Got {
+        Got::draft(&self.dir, &self.id)
+    }
+
+    /// The plugin as it is in the folder now, against what was loaded of it.
+    pub fn look(&self) -> Result<PluginComparison, PluginError> {
+        self.engine.plugin_compare_got(&self.got(), &admin_now(self.engine.config())?)
+    }
+
+    /// Load what was shown. Sessions that are open have the one before, whose files are gone.
+    pub fn load(&mut self, shown: &str) -> Result<PluginRecord, PluginError> {
+        let name = self.look()?.plugin.name;
+        // One with another name is another plugin.
+        if self.loaded.as_ref().is_some_and(|had| *had != name) {
+            self.drop_loaded();
+        }
+        let r = self.engine.plugin_install_got(None, &self.got(), Seen::All(shown), Accepted::default(), &admin_now(self.engine.config())?)?;
+        self.loaded = Some(r.name.clone());
+        Ok(r)
+    }
+
+    /// Changes when a file in the folder does. Reads the files only where the system says too little about them.
+    pub fn state(&self) -> Option<String> {
+        looks(&self.dir).or_else(|| tree_hash(&self.dir).ok())
+    }
+
+    fn drop_loaded(&mut self) {
+        let Some(name) = self.loaded.take() else { return };
+        // Somebody may have removed it, and installed another.
+        let mine = load_registry(&self.engine.config().data_dir).get(&name).is_some_and(|r| r.id == self.id);
+        if let Err(e) = if mine { self.engine.plugin_uninstall(&name) } else { Ok(()) } {
+            tracing::warn!("the draft {name} could not be removed: {e}");
+        }
+    }
+}
+
+impl Drop for PluginDraft {
+    fn drop(&mut self) {
+        self.drop_loaded();
+        self.held = None;
+        let _ = std::fs::remove_file(draft_file(&self.engine.config().data_dir, &self.id));
+    }
+}
+
 /// What installing a plugin would bring, for the user to approve (PLG-2).
 #[derive(Clone, Debug)]
 pub struct Preview {
@@ -737,8 +830,9 @@ fn stage(data_dir: &Path, got: &Got, signed: bool) -> Result<Staged, PluginError
         publisher: None,
         installed_at: crate::ids::now(),
         capabilities: PluginCaps::default(),
-        id: hex::encode(rand::random::<[u8; 8]>()),
+        id: got.draft.clone().unwrap_or_else(new_install_id),
         settings: Default::default(),
+        draft: got.draft.is_some(),
     };
     let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![], warning: None, settings: vec![] } };
     std::fs::create_dir_all(&staged.dir).map_err(|e| err(e.to_string()))?;
@@ -769,7 +863,7 @@ fn stage(data_dir: &Path, got: &Got, signed: bool) -> Result<Staged, PluginError
     };
     (p.record.name, p.record.version, p.record.description, p.record.capabilities) = (name.clone(), version.clone(), description.clone(), plugin.caps());
     got.is(&p.record.name)?;
-    if signed {
+    if signed && got.draft.is_none() {
         p.record.publisher = crate::plugin_sources::publisher(&src, &p.record.name, &p.record.version, &p.record.hash)?;
     }
     if let Some(had) = load_registry(data_dir).remove(&p.record.name).filter(|_| signed) {
@@ -906,6 +1000,12 @@ fn install(data_dir: &Path, got: &Got, seen: Seen<'_>, accepted: Accepted, admin
 /// A plugin is its name and where it comes from. Another one of the same name would get the data of the first
 /// and what the user allowed it.
 fn same_plugin(had: &PluginRecord, new: &PluginRecord) -> Result<(), PluginError> {
+    match (had.draft, new.draft) {
+        (true, false) => return Err(err(format!("somebody tries a draft of {} with stewpot plugin dev; end that first", had.name))),
+        (false, true) => return Err(err(format!("a plugin named {} is installed, and its draft would take its place and its data. First run: stewpot plugin uninstall {0}", had.name))),
+        (true, true) if had.id != new.id => return Err(err(format!("another command tries a draft of {}", had.name))),
+        _ => {}
+    }
     if had.source == new.source {
         return Ok(());
     }
@@ -1098,13 +1198,19 @@ fn remove_all(p: &Path) -> std::io::Result<()> {
                 todo.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
             }
         }
+        // Another Stewpot may be removing it too, and then what this one is about to remove is not there.
+        for _ in 0..200 {
+            match std::fs::remove_dir_all(p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.exists() => std::thread::yield_now(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                other => return other,
+            }
+        }
         return std::fs::remove_dir_all(p);
     }
     if p.is_symlink() { std::fs::remove_file(p) } else { Ok(()) }
 }
 
-/// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
-/// must not fit one that a plugin gave the same name.
 /// Whether a server of a plugin can have this name. That of a required plugin takes the place of any other.
 fn free(out: &mut LoadedConfig, required: bool, name: &str, origin: &str) -> bool {
     let same = |x: &Loaded| crate::tool::name_segment(&x.spec.name) == crate::tool::name_segment(name);
@@ -1128,6 +1234,8 @@ fn insist(out: &mut LoadedConfig, kind: (&str, &str), name: &str, origin: &str) 
     out.skipped.extend(others.into_iter().map(|i| item(kind.1, name, &i.origin, Some(format!("it is a part of {origin}, which the administrator requires")))));
 }
 
+/// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
+/// must not fit one that a plugin gave the same name.
 pub(crate) fn server_name(plugin: &str, server: &str) -> String {
     format!("plugin_{plugin}_{server}")
 }
@@ -1557,6 +1665,12 @@ pub(crate) fn starting(data_dir: &Path, admin: &crate::admin::Admin) -> Vec<Stri
     all.filter(|(_, m)| m.program.as_ref().is_some_and(|p| p.start == crate::programs::Start::Startup)).map(|(_, m)| m.name).collect()
 }
 
+/// Whether a plugin that is in use has a program.
+pub(crate) fn has_program(data_dir: &Path, admin: &crate::admin::Admin, name: &str) -> bool {
+    let rec = in_use(data_dir, admin).unwrap_or_default().into_iter().find(|r| r.name == name);
+    rec.and_then(|r| approved_v2(data_dir, &r).ok().flatten()).is_some_and(|(_, m)| m.program.is_some())
+}
+
 /// The themes of plugins that are on, are what was approved and may be used. No session is asked: a theme is
 /// chosen for all of them.
 pub(crate) fn theme_files(data_dir: &Path, admin: &crate::admin::Place) -> Vec<(crate::themes::Origin, PathBuf)> {
@@ -1601,6 +1715,10 @@ pub fn finish_load(out: &mut LoadedConfig, sources: &[ConfigSource], data_dir: &
         } else {
             out.admin.check_plugin(rec).and_then(|_| load_plugin(out, data_dir, rec, env))
         };
+        // Whoever reads the log of a session later sees that this was no version that anybody has.
+        if let Some(i) = out.items.iter_mut().filter(|_| rec.draft).rfind(|i| i.kind == "plugin" && i.name == rec.name) {
+            i.note = Some(format!("a draft of version {}", rec.version));
+        }
         if let Err(e) = off {
             if required {
                 out.unsafe_config.get_or_insert(format!("the administrator requires the plugin {}, which does not load: {e}", rec.name));
@@ -1729,7 +1847,7 @@ fn can(c: PluginCaps) -> ChangeCapabilities {
 /// A plugin as clients see it.
 fn info(p: Preview) -> PluginInfo {
     let Preview { record: r, does, unused, warning, settings } = p;
-    PluginInfo { origin: r.origin, publisher: r.publisher, required: false, name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, warning, settings, problem: None }
+    PluginInfo { draft: r.draft, origin: r.origin, publisher: r.publisher, required: false, name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, warning, settings, problem: None }
 }
 
 fn installed_info(data_dir: &Path, admin: &crate::admin::Admin, r: PluginRecord) -> PluginInfo {
@@ -1758,7 +1876,7 @@ pub(crate) fn admin_now(cfg: &crate::EngineConfig) -> Result<crate::admin::Admin
 
 pub(crate) fn infos(cfg: &crate::EngineConfig) -> Result<Vec<PluginInfo>, PluginError> {
     let admin = admin_now(cfg)?;
-    Ok(read_registry(&cfg.data_dir)?.into_values().map(|r| installed_info(&cfg.data_dir, &admin, r)).collect())
+    Ok(now(&cfg.data_dir)?.into_values().map(|r| installed_info(&cfg.data_dir, &admin, r)).collect())
 }
 
 impl crate::Engine {
@@ -1775,6 +1893,7 @@ impl crate::Engine {
     }
 
     pub(crate) fn plugin_install_got(&self, by: Option<&str>, got: &Got, seen: Seen<'_>, accepted: Accepted, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
+        self.drop_ended_drafts();
         self.recorded(by, |dir| {
             let before = load_registry(dir);
             let r = install(dir, got, seen, accepted, admin)?;
@@ -1789,6 +1908,66 @@ impl crate::Engine {
         let p = preview(&self.config().data_dir, path)?;
         admin.check_plugin(&p.record).map_err(err)?;
         Ok(p)
+    }
+
+    /// Take out the drafts whose command could not do it, such as after a crash. They do not load any more, and this
+    /// takes their files and keys too.
+    pub(crate) fn drop_ended_drafts(&self) {
+        let dir = &self.config().data_dir;
+        for (name, r) in read_registry(dir).unwrap_or_default().into_iter().filter(|(_, r)| r.draft) {
+            // Held meanwhile, so that no other command does the same.
+            if let Ok(Some(_held)) = draft_lock(dir, &r.id) {
+                match self.plugin_uninstall(&name) {
+                    Ok(()) => _ = std::fs::remove_file(draft_file(dir, &r.id)),
+                    Err(e) => tracing::warn!("the draft {name} could not be removed: {e}"),
+                }
+            }
+        }
+    }
+
+    /// What a plugin in a folder would bring, and what in it is worth another look before somebody else gets it.
+    /// Nothing is installed, and what is installed does not matter. Waits for Git.
+    pub fn plugin_check(&self, dir: &Path) -> Result<(PluginInfo, Vec<String>), PluginError> {
+        let p = stage(&self.config().data_dir, &Got::folder(dir), false)?.preview.clone();
+        let r = &p.record;
+        // An install takes it as it is, and the part would fail when somebody needs it.
+        let text = std::fs::read_to_string(dir.join(MANIFEST)).unwrap_or_default();
+        let mut lacks = vec![];
+        named(&toml::from_str(&text).unwrap_or(toml::Value::Boolean(false)), false, &mut |f, runs| {
+            let at = dir.join(f);
+            match runs {
+                _ if !at.exists() => lacks.push(format!("{f} is not there")),
+                true if cfg!(unix) && !(at.is_file() && starts(&at)) => lacks.push(format!("{f} cannot be started; run chmod +x on it")),
+                _ => {}
+            }
+        });
+        if !lacks.is_empty() {
+            return Err(err(format!("plugin {}: the manifest names files that do not work: {}", r.name, lacks.join("; "))));
+        }
+        let mut hints = vec![];
+        if r.description.trim().is_empty() {
+            hints.push("it has no description, which people see before they install it".into());
+        }
+        if newer(&r.version, &r.version).is_none() {
+            hints.push(format!("the version {:?} is not one like 1.2.0, so nobody can tell which of two is newer", r.version));
+        }
+        if let Err(e) = crate::plugin_sources::publisher(dir, &r.name, &r.version, &r.hash) {
+            hints.push(e.0);
+        }
+        match self.plugin_unlike_git(dir) {
+            Ok(files) => hints.extend(files.unwrap_or_default().into_iter().map(|(f, why)| format!("{f}: {why}; who gets the plugin from the repository gets something else"))),
+            Err(e) => hints.push(format!("it is not known which files Git has: {e}")),
+        }
+        Ok((PluginInfo { installed_at: String::new(), ..info(p) }, hints))
+    }
+
+    /// Try the plugin in a folder while it is written. Nothing is loaded yet.
+    pub fn plugin_draft(&self, dir: &Path) -> Result<PluginDraft, PluginError> {
+        self.drop_ended_drafts();
+        let id = new_install_id();
+        // Before it is in the list, as one there without its lock is taken out.
+        let held = draft_lock(&self.config().data_dir, &id).map_err(|e| err(e.to_string()))?.ok_or_else(|| err("another command has this draft"))?;
+        Ok(PluginDraft { engine: self.clone(), dir: dir.into(), id, loaded: None, held: Some(held) })
     }
 
     /// Installed plugins.
@@ -1842,7 +2021,8 @@ impl crate::Engine {
     pub fn plugin_uninstall_by(&self, by: Option<&str>, name: &str) -> Result<(), PluginError> {
         let admin = admin_now(self.config())?;
         let left = self.recorded(by, |dir| {
-            let was = load_registry(dir).remove(name);
+            // Also a draft whose command ended.
+            let was = read_registry(dir)?.remove(name);
             if was.as_ref().is_some_and(|r| admin.requires_plugin(r)) {
                 return Err(err(format!("the administrator of this computer requires the plugin {name}")));
             }
@@ -1902,6 +2082,19 @@ mod tests {
         for (a, b, is) in [("1.10.0", "1.9", Some(true)), ("1.0", "1.0.1", Some(false)), ("2.0.0", "2.0.0-rc.1", Some(true)), ("2.0.0-rc.2", "2.0.0-rc.10", Some(false)), ("2.0.0-rc.1", "2.0.0-rc", Some(true)), ("v2", "1", Some(true)), ("1.0+b", "1.0.0", Some(false)), ("", "1", None), ("1.x", "1", None)] {
             assert_eq!(newer(a, b), is, "{a} {b}");
         }
+    }
+
+    #[test]
+    fn what_several_remove_at_once_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let at = t.path().join("x.gone");
+        (0..400).for_each(|i| std::fs::create_dir_all(at.join(format!("{i}/deep"))).unwrap());
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| remove_all(&at).map_err(|e| e.to_string()))).collect();
+            all.into_iter().for_each(|h| assert_eq!(h.join().unwrap(), Ok(())));
+        });
+        // The last of them found nothing at all.
+        assert!(!at.exists() && remove_all(&at).is_ok());
     }
 
     #[test]

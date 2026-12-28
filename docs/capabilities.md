@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 25 | 2 | 6 | 0 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 26 | 2 | 5 | 0 |
 | [MCP](#mcp) | 19 | 0 | 5 | 9 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
@@ -54,7 +54,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 536** | **401** | **16** | **78** | **41** |
+| **All 536** | **402** | **16** | **77** | **41** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -309,7 +309,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-17 | Built | `cli-plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` |
 | PLG-18 | Built | Panels made of data, in the web and desktop apps, the terminal, the command line and the SDKs: `cli-plugin-programs::a_panel_shows_what_the_program_says_and_tells_it_what_was_pressed`, `sdk_conformance`. Pages: `cli-plugin-programs::a_page_of_a_panel_is_the_one_that_was_approved`, `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it`. Results of MCP servers: MCP-18 |
 | PLG-19 | Built | Folder: `plugins::install_load_tamper_disable`. Repository: `cli-plugin-sources::a_plugin_comes_from_a_repository_with_its_commit`, `cli-plugin-sources::nothing_of_a_repository_runs_or_leads_out_of_it`, `cli-plugin-sources::a_made_up_tree_writes_nothing_elsewhere`, `cli-plugin-sources::a_server_cannot_fill_the_disk`, `cli-plugin-sources::a_commit_that_nothing_names_is_nobodys`, `cli-plugin-sources::nothing_is_got_where_scratchpads_are`, `cli-plugin-sources::a_git_that_an_agent_can_have_put_there_is_not_used`. Catalogue: `cli-plugin-sources::a_catalogue_lists_plugins_of_its_own_and_of_others`. Signature: `cli-plugin-sources::a_publishers_key_counts_from_the_first_install`. Updates: `cli-plugin-sources::an_update_is_shown_and_never_installed_by_itself`. All of it on the command line: `cli-plugin-sources::the_command_line_shows_all_of_it_first` |
-| PLG-20 | Partial | Command line; web and desktop apps: `web::a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown`; the list in the three SDKs: `sdk_conformance`. Not yet: commands to write one |
+| PLG-20 | Built | Command line; web and desktop apps: `web::a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown`; the list in the three SDKs: `sdk_conformance`. Made, checked and tried with Stewpot's own commands: `cli-plugin-write::every_part_that_new_writes_does_its_work`, `cli-plugin-write::check_says_what_is_wrong_and_installs_nothing`, `cli-plugin-write::a_draft_follows_its_folder_and_goes_with_the_command`, `cli-plugin-write::a_draft_that_wants_more_is_asked_about` |
 | SKL-1 | Built | `skills::frontmatter_subset`, `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-2 | Built | `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-3 | Partial | Folders and plugins: `skills::discovery_precedence_dedupe_and_extras`. Not from MCP servers |
@@ -1134,6 +1134,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | cli-mcp-pages | [crates/stewpot-cli/tests/mcp_pages.rs](../crates/stewpot-cli/tests/mcp_pages.rs) |
 | cli-plugin-programs | [crates/stewpot-cli/tests/plugin_programs.rs](../crates/stewpot-cli/tests/plugin_programs.rs) |
 | cli-plugin-sources | [crates/stewpot-cli/tests/plugin_sources.rs](../crates/stewpot-cli/tests/plugin_sources.rs) |
+| cli-plugin-write | [crates/stewpot-cli/tests/plugin_write.rs](../crates/stewpot-cli/tests/plugin_write.rs) |
 | cli-plugins | [crates/stewpot-cli/tests/plugins.rs](../crates/stewpot-cli/tests/plugins.rs) |
 | cli-commands | [crates/stewpot-cli/tests/commands.rs](../crates/stewpot-cli/tests/commands.rs) |
 | cli-themes | [crates/stewpot-cli/tests/themes.rs](../crates/stewpot-cli/tests/themes.rs) |

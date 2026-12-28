@@ -4867,6 +4867,9 @@ class _PluginInfoOptional(TypedDict, total=False):
     #: What it says about itself. Not the user's words.
     description: str
 
+    #: Somebody writes it and tries it with `stewpot plugin dev`. It is gone when that ends.
+    draft: bool
+
     #: When, RFC 3339. Empty for one that was only looked at.
     installed_at: str
 

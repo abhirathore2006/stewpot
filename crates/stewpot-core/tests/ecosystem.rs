@@ -394,7 +394,7 @@ command = "echo"
     let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
     let events = h.turn(&id, "hi", Some("allow_once")).await;
     let (items, _) = config_loaded(&events);
-    for want in ["plugin:kit (plugin:kit)", "hook:kit-post (plugin:kit)", "mcp_server:plugin_kit_kitdocs (plugin:kit)", "tool:plugin.kit.hello (plugin:kit)", "skill:kit-guide (plugin:kit)"] {
+    for want in ["plugin:kit (plugin:kit): version 1.2.0", "hook:kit-post (plugin:kit)", "mcp_server:plugin_kit_kitdocs (plugin:kit)", "tool:plugin.kit.hello (plugin:kit)", "skill:kit-guide (plugin:kit)"] {
         assert!(items.iter().any(|i| i == want), "missing {want} in {items:?}");
     }
     let outs = outputs(&events);

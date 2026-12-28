@@ -3623,6 +3623,8 @@ export interface PluginInfo {
   does: string[];
   /** What it says about itself. Not the user's words. */
   description?: string;
+  /** Somebody writes it and tries it with `stewpot plugin dev`. It is gone when that ends. */
+  draft?: boolean;
   /** When, RFC 3339. Empty for one that was only looked at. */
   installed_at?: string;
   /** The repository it came from. Nothing for one from a folder. */

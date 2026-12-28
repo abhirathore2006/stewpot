@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Fails while a text file of the project says FIXME. What it prints goes back to the agent."""
+import pathlib
+import sys
+
+found = [f"{p}:{n}: still to do" for p in pathlib.Path(".").glob("**/*.md") for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1) if "FIXME" in line]
+print("\n".join(found))
+sys.exit(1 if found else 0)

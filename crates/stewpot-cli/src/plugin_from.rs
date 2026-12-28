@@ -144,7 +144,7 @@ fn show(seen: &PluginComparison) {
 }
 
 /// Ask for a yes. Without a terminal nobody can give one.
-fn agreed(question: &str, yes: bool) -> Result<bool> {
+pub fn agreed(question: &str, yes: bool) -> Result<bool> {
     if yes {
         return Ok(true);
     }

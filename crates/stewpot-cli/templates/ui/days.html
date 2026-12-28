@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Days</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; color: var(--color-text-primary, CanvasText); }
+  #days { display: flex; align-items: flex-end; gap: 6px; height: 120px; padding: 12px; }
+  #days div { flex: 1; min-height: 2px; background: var(--color-text-primary, CanvasText); }
+  button { margin: 0 12px 12px; font: inherit; }
+</style>
+<div id="days" role="img" aria-label="No days yet"></div>
+<button type="button">Add a day</button>
+<script>
+  // It speaks MCP Apps with Stewpot around it. It has no network: the plugin's program gets what it needs.
+  let count = 0;
+  const waiting = new Map();
+  const send = (m) => parent.postMessage({ jsonrpc: '2.0', ...m }, '*');
+  const ask = (method, params) => new Promise((done) => { waiting.set(++count, done); send({ id: count, method, params }); });
+
+  function draw(data) {
+    const days = data?.days ?? [];
+    const box = document.getElementById('days');
+    box.setAttribute('aria-label', `Days: ${days.join(', ')}`);
+    box.replaceChildren(...days.map((n) => Object.assign(document.createElement('div'), { style: `height: ${10 * n}%` })));
+  }
+
+  addEventListener('message', ({ source, data: m }) => {
+    if (source !== parent || m?.jsonrpc !== '2.0') return;
+    if (m.method === 'ui/notifications/tool-result') draw(m.params.structuredContent);
+    else if (waiting.has(m.id)) { waiting.get(m.id)(m.result); waiting.delete(m.id); }
+  });
+  document.querySelector('button').onclick = async () => draw((await ask('tools/call', { name: 'add', arguments: {} }))?.structuredContent);
+  ask('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: '{{name}}', version: '0.1.0' }, appCapabilities: {} })
+    .then((here) => {
+      for (const [k, v] of Object.entries(here?.hostContext?.styles?.variables ?? {})) document.documentElement.style.setProperty(k, v);
+      send({ method: 'ui/notifications/initialized' });
+    });
+</script>
+</html>

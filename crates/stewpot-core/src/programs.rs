@@ -468,7 +468,7 @@ async fn running(rt: &Arc<Runtime>, owner: &str, plugin: &str, hash: Option<&str
 
 /// What it runs with. If that is another one, so is the program.
 fn key(of: &OfPlugin, own: &std::collections::BTreeMap<String, String>, run: &crate::confine::ServerRun) -> String {
-    format!("{:?} {:?} {own:?} {}", of.program.argv(), of.api, run.key())
+    format!("{} {:?} {:?} {own:?} {}", of.program.seal.hash(), of.program.argv(), of.api, run.key())
 }
 
 type SettingsAt = [Option<std::time::SystemTime>; 3];
@@ -1016,6 +1016,13 @@ impl crate::Engine {
     /// Start the programs of plugins that start with Stewpot, and keep them running. For the service of `owner`.
     pub fn start_programs(&self, owner: &str) {
         tokio::spawn(stay(Arc::downgrade(&self.inner), owner.to_string()));
+    }
+
+    /// Start the program of a plugin now, if it has one, and say why it cannot be.
+    pub async fn plugin_program_starts(&self, owner: &str, plugin: &str) -> Option<Result<(), String>> {
+        let cfg = self.config();
+        cfg.admin.read().ok().filter(|admin| crate::plugins::has_program(&cfg.data_dir, admin, plugin))?;
+        Some(running(&self.inner, owner, plugin, None).await.map(|_| ()))
     }
 
     /// The end of the log of a plugin's program, or `None` if it never ran.

@@ -194,12 +194,13 @@ impl Admin {
 
     /// Whether every session has to have this plugin.
     pub fn requires_plugin(&self, r: &crate::plugins::PluginRecord) -> bool {
-        self.cfg.approved.required_plugins.iter().any(|e| e.fits(r))
+        // A draft is not what the administrator chose.
+        !r.draft && self.cfg.approved.required_plugins.iter().any(|e| e.fits(r))
     }
 
     /// Which required plugin is not among these, and what to do about it.
     pub fn lacks_plugin(&self, installed: &[crate::plugins::PluginRecord]) -> Option<String> {
-        let e = self.cfg.approved.required_plugins.iter().find(|e| !installed.iter().any(|r| e.fits(r)))?;
+        let e = self.cfg.approved.required_plugins.iter().find(|e| !installed.iter().any(|r| !r.draft && e.fits(r)))?;
         let more = match e {
             PluginEntry::Exact(p) => [("from", &p.from), ("of the catalogue", &p.catalogue), ("signed by", &p.publisher)].iter().filter_map(|(w, v)| Some(format!(" {w} {}", v.as_ref()?))).collect(),
             PluginEntry::Name(_) => String::new(),

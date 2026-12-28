@@ -29,6 +29,7 @@ mod usage;
 mod network;
 mod panels;
 mod plugin_from;
+mod plugin_write;
 mod notifications;
 mod external_agents;
 mod remote;
@@ -652,6 +653,12 @@ enum HooksCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
+    /// Start a plugin of your own in a new folder, with parts that work.
+    New(plugin_write::NewArgs),
+    /// Say what a plugin in a folder would bring, and what is wrong with it. Installs nothing.
+    Check(plugin_write::CheckArgs),
+    /// Try a plugin from its folder while you write it: loads it again after each change, and shows its log.
+    Dev(plugin_write::DevArgs),
     /// Install a plugin from a folder, a git repository or a catalogue. It has a stewpot-plugin.toml, or a
     /// plugin.json as in the Agent Plugins specification. Shows what it can do and asks first.
     #[command(visible_alias = "add")]
@@ -1439,8 +1446,16 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
         panels::main(common, a).await?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    let engine = setup::engine_for_changes(setup::engine_config(common)?)?;
+    // A draft's program runs in the sandbox.
+    let engine = if matches!(cmd, PluginCmd::Dev(_)) { setup::engine(common)? } else { setup::engine_for_changes(setup::engine_config(common)?)? };
     match cmd {
+        PluginCmd::New(a) => plugin_write::new(&engine, &a)?,
+        PluginCmd::Check(a) => plugin_write::check(&engine, &a).await?,
+        PluginCmd::Dev(a) => {
+            let fine = plugin_write::dev(&engine, &a).await?;
+            setup::send_changes(&engine).await;
+            return Ok(if fine { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
+        }
         PluginCmd::Install(a) => {
             if !plugin_from::install(&engine, a).await? {
                 return Ok(std::process::ExitCode::FAILURE);
@@ -1463,7 +1478,8 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
                 println!("no plugins installed");
             }
             for r in all {
-                println!("{:<20} {:<10} {:<8} {}", r.name, one_line(&r.version), if r.enabled { "enabled" } else { "disabled" }, one_line(&r.description));
+                let state = if r.draft { "draft" } else if r.enabled { "enabled" } else { "disabled" };
+                println!("{:<20} {:<10} {:<8} {}", r.name, one_line(&r.version), state, one_line(&r.description));
                 if let Some(why) = &r.problem {
                     println!("    does not load: {}", one_line(why));
                 }
@@ -1474,6 +1490,9 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             let p = all.iter().find(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no plugin named {} is installed", one_line(&name)))?;
             show_plugin(p);
             plugin_from::show_origin(p);
+            if p.draft {
+                println!("It is a draft that somebody tries with stewpot plugin dev, and is gone when that ends.");
+            }
             println!("Installed {}. It is {}{}.", p.installed_at, if p.enabled { "on" } else { "off" }, if p.required { ", as the administrator requires" } else { "" });
             if let Some(why) = &p.problem {
                 println!("It does not load: {}", one_line(why));

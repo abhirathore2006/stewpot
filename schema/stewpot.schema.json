@@ -9385,6 +9385,10 @@
           },
           "type": "array"
         },
+        "draft": {
+          "description": "Somebody writes it and tries it with `stewpot plugin dev`. It is gone when that ends.",
+          "type": "boolean"
+        },
         "enabled": {
           "description": "On for this user. A project or a session can still turn it off.",
           "type": "boolean"
