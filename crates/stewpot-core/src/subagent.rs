@@ -14,7 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_protocol::{
-    CapabilityDecl, Effect, EventKind, Mode, Origin, ParentKind, ParentRef, Provenance, Scope, SessionId, TaskInfo, TaskKind, TaskState,
+    Budgets, CapabilityDecl, Effect, EventKind, Mode, Origin, ParentKind, ParentRef, Provenance, Scope, SessionId, TaskInfo, TaskKind, TaskState,
     ToolKind, ToolSpec, Usage,
 };
 use stewpot_policy as policy;
@@ -179,6 +179,60 @@ pub(crate) fn may_start(rt: &Runtime, s: &Session) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The budget of a subagent: at most what its parent has, and of tokens and cost what is left there now.
+/// `had` is what it used before, which its parent was charged for already.
+fn budgets_below(rt: &Runtime, parent: &Session, mut own: Budgets, had: &Usage) -> Result<Budgets, String> {
+    let mut left = lock(&parent.meta).params.budgets.clone();
+    let mut used = open_use(rt, &parent.id, None);
+    used.add(&owed_below(&rt.all_meta(), &parent.id, &parent.id));
+    left.max_tokens = left.max_tokens.map(|m| m.saturating_sub(used.total_tokens()));
+    left.max_cost_usd = left.max_cost_usd.map(|m| (m - used.cost_usd.unwrap_or(0.0)).max(0.0));
+    if left.max_tokens == Some(0) || left.max_cost_usd == Some(0.0) {
+        return Err("The budget of this session is used up, so no subagent can work.".into());
+    }
+    left.max_tokens = left.max_tokens.map(|m| m.saturating_add(had.total_tokens()));
+    left.max_cost_usd = left.max_cost_usd.map(|m| m + had.cost_usd.unwrap_or(0.0));
+    own.tighten(&left);
+    Ok(own)
+}
+
+/// What a session used, with what its subagents at work used and it was not charged for yet. `also` is at work too.
+fn open_use(rt: &Runtime, id: &SessionId, also: Option<&Session>) -> Usage {
+    let mut used = crate::agents::usage_of(rt, id);
+    let mut at_work: HashSet<SessionId> = lock(&rt.longrun.working).keys().cloned().collect();
+    at_work.extend(also.map(|s| s.id.clone()));
+    for s in at_work.iter().filter_map(|w| rt.live(w)) {
+        let meta = lock(&s.meta).clone();
+        if above(rt, &meta).iter().any(|m| m.session_id == *id) {
+            used.add(&less(&lock(&s.live).usage, &meta.billed.unwrap_or_default()));
+        }
+    }
+    used
+}
+
+/// The budget of a session above that all below it used up together, though none of them alone did.
+pub(crate) fn over_above(rt: &Runtime, s: &Session) -> Option<(&'static str, f64, f64)> {
+    let meta = lock(&s.meta).clone();
+    above(rt, &meta).into_iter().find_map(|m| {
+        let b = &m.params.budgets;
+        if b.max_tokens.is_none() && b.max_cost_usd.is_none() {
+            return None;
+        }
+        let used = open_use(rt, &m.session_id, Some(s));
+        let tokens = b.max_tokens.filter(|max| used.total_tokens() >= *max).map(|max| ("lead agent's tokens", max as f64, used.total_tokens() as f64));
+        tokens.or_else(|| b.max_cost_usd.zip(used.cost_usd).filter(|(max, c)| c >= max).map(|(max, c)| ("lead agent's cost", max, c)))
+    })
+}
+
+/// What a call says about the budget of the subagent it starts.
+fn asked_budgets(input: &Value) -> Result<Budgets, String> {
+    let Some(b) = input.get("budgets").filter(|b| !b.is_null()) else { return Ok(Budgets::default()) };
+    let known = ["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn"];
+    let fits = b.as_object().is_some_and(|o| o.iter().all(|(k, v)| known.contains(&k.as_str()) && v.as_f64().is_some_and(|v| v > 0.0)));
+    let read = serde_json::from_value(b.clone()).ok().filter(|_| fits);
+    read.ok_or_else(|| format!("budgets takes numbers above 0 for {}", known.join(", ")))
 }
 
 /// What the subagents below a session, but for one, used and nobody above was charged with yet.
@@ -498,6 +552,9 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         })?),
         None => None,
     };
+    let mut budgets = def.as_ref().map(|d| d.budgets.clone()).unwrap_or_default();
+    budgets.tighten(&asked_budgets(input)?);
+    let budgets = budgets_below(rt, parent, budgets, &Usage::default())?;
     {
         let mut started = lock(&rt.longrun.subagents);
         let n = started.entry(parent.id.clone()).or_insert(0);
@@ -538,6 +595,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
     let mut params = pmeta.params.clone();
     params.name = None;
     params.idempotency_key = None;
+    params.budgets = budgets;
     let own = (shared.is_none() && wants_copy(parent, input)).then(|| new_copy(rt, parent));
     let place = own.as_ref().or(shared).cloned();
     params.own_copy = Some(place.is_some());
@@ -648,11 +706,14 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     if meta.closed && (meta.kept_closed || closed_by.is_some_and(|c| c != client.client_id)) {
         return Err("The user closed this subagent. Do not go on with it, unless they ask for that.".into());
     }
+    let had = crate::agents::usage_of(rt, &meta.session_id);
+    let budgets = budgets_below(rt, parent, meta.params.budgets.clone(), &had)?;
     // The user confirmed that mode for this session, and what it starts may have it.
     let dangerous = lock(&parent.live).policy.mode() == stewpot_policy::Mode::Dangerous;
     let name = meta.agent.clone().unwrap_or_else(|| "subagent".into());
     let sub = crate::dispatch::resume_inner(rt, &client, meta, dangerous).await.map_err(|e| format!("Could not go on with the subagent: {}", e.message))?;
     tighten(rt, &sub);
+    lock(&sub.meta).params.budgets = budgets;
     // The new task can be what untrusted content wants, like the first one.
     sub.inherit(parent);
     sub.save_meta();
@@ -787,6 +848,17 @@ impl Tool for AgentTool {
                     "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the subagent"},
                     "background": {"type": "boolean", "description": "Run as a background task"},
                     "own_copy": {"type": "boolean", "description": "Work in an own copy of the project"},
+                    "budgets": {
+                        "type": "object",
+                        "description": "The most it may use. It stops there and says so. Never more than you have left",
+                        "properties": {
+                            "max_tokens": {"type": "integer", "minimum": 1},
+                            "max_cost_usd": {"type": "number", "exclusiveMinimum": 0},
+                            "max_wall_secs": {"type": "integer", "minimum": 1},
+                            "max_steps_per_turn": {"type": "integer", "minimum": 1}
+                        },
+                        "additionalProperties": false
+                    },
                     "resume": {"type": "string", "description": "Session ID of a subagent of yours to go on with, only together with task and background"}
                 },
                 "required": ["task"],
@@ -813,11 +885,12 @@ impl Tool for AgentTool {
         }
         let short: String = task.chars().take(100).collect();
         if let Some(id) = input["resume"].as_str().filter(|r| !r.is_empty()) {
-            if ["agent", "mode", "own_copy"].iter().any(|k| input.get(k).is_some()) {
-                return Err(ToolError::InvalidInput("a subagent keeps its name, mode and folder: give only task and background with resume".into()));
+            if ["agent", "mode", "own_copy", "budgets"].iter().any(|k| input.get(k).is_some()) {
+                return Err(ToolError::InvalidInput("a subagent keeps its name, mode, folder and budgets: give only task and background with resume".into()));
             }
             return Ok(CallPlan { summary: format!("subagent {id} again: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() });
         }
+        asked_budgets(input).map_err(ToolError::InvalidInput)?;
         let who = input.get("agent").and_then(Value::as_str).map(|a| format!(" {a}")).unwrap_or_default();
         let place = if input["own_copy"] == true { " (in its own copy)" } else { "" };
         Ok(CallPlan { summary: format!("subagent{who}{place}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })

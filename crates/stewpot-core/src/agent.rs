@@ -539,7 +539,7 @@ pub async fn run_turn(
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
         // Budgets (CTX-5).
-        let own = check_budgets(&s, &budgets, steps, max_steps, started);
+        let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_above(&rt, &s));
         let daily = own.is_none();
         if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
             crate::notifications::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);

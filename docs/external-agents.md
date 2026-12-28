@@ -179,7 +179,12 @@ tools = ["*"]
 description = "Reads a change and says what is wrong"
 prompt = "You review code. Look at the files; do not take the report's word for it."
 model = "openai/google/gemini-2.5-pro"
+budgets = { max_cost_usd = 0.5, max_wall_secs = 900 }   # also max_tokens, max_steps_per_turn and max_turns
 ```
+
+A subagent stops at its budget and its lead agent is told so. A lead agent can also give one in the call (`budgets` in `core.agent`), never more than
+the configuration says. Whatever they say, all subagents of a session together use no more tokens or money than that has left, but for the calls that are
+under way when it is used up.
 
 ```sh
 stewpot run --agent claude-acp --mode auto "You lead. Search memory for how this project is tested. Give the developer agent the

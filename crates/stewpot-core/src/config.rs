@@ -641,7 +641,7 @@ pub struct McpServerToml {
 }
 
 /// A declarative subagent (SUB-3).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDef {
     /// What it is for; shown to the model.
@@ -661,6 +661,9 @@ pub struct AgentDef {
     /// It works in an own copy of the project, unless the call says otherwise (SUB-5).
     #[serde(default)]
     pub own_copy: bool,
+    /// The most it may use, of what its parent has left (CTX-5).
+    #[serde(default)]
+    pub budgets: Budgets,
 }
 
 /// Parse one config file with precise errors (STB-9).

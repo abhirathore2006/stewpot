@@ -2532,6 +2532,7 @@ pub(crate) fn subagents(cfg: &mut crate::config::LoadedConfig) {
             own_copy: a.own_copy,
             mode: None::<Mode>,
             prompt: String::new(),
+            budgets: Default::default(),
         });
     }
 }

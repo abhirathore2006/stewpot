@@ -386,7 +386,7 @@ async fn only_own_subagents_are_gone_on_with() {
     h.model.add(false, vec![on(&sub, json!({"mode": "manual"})), on(&sub, json!({"agent": "x"})), on(&sub, json!({"own_copy": true})), say("no")]);
     h.turn(&first, "go").await;
     let outs = h.outputs(&first).await;
-    assert!(outs[1..].iter().all(|o| o.1.contains("keeps its name, mode and folder")), "{outs:?}");
+    assert!(outs[1..].iter().all(|o| o.1.contains("keeps its name, mode, folder and budgets")), "{outs:?}");
     assert_eq!(h.info(&sub).await["state"], "closed");
 }
 
@@ -655,6 +655,67 @@ async fn a_used_up_budget_stops_the_users_turn_too() {
     assert_eq!(h.turn(&sub, "more").await, "more");
     let e = h.call("turn/send", json!({"session_id": sub, "text": "and more"})).await.unwrap_err();
     assert!(e.message.contains("budget"), "{e:?}");
+}
+
+/// CTX-5: a subagent has a budget of its own, from the call or the configuration, and is stopped by it alone.
+#[tokio::test]
+async fn a_subagent_has_a_budget_of_its_own() {
+    let looks = || does("core__glob", json!({"pattern": format!("{}*", next())}));
+    let with = |b: Value| does("core__agent", json!({"task": "look at the plums", "budgets": b}));
+    // 15 tokens a step.
+    let h = harness(vec![with(json!({"max_tokens": 30})), go_on("more"), with(json!({"max_tokens": 0})), with(json!({"tokens": 5})), say("ok")], (0..9).map(|_| looks()).collect());
+    let id = h.create(json!({"budgets": {"max_tokens": 1000, "max_steps_per_turn": 7}})).await;
+    assert_eq!(h.turn(&id, "go").await, "ok");
+    let outs = h.outputs(&id).await;
+    assert!(outs[0].1.contains("stopped") && outs[0].1.contains("the tokens budget was reached"), "{outs:?}");
+    // Going on gives it no new one.
+    assert!(outs[1].1.contains("the tokens budget was reached"), "{outs:?}");
+    assert!(outs[2..4].iter().all(|o| o.1.contains("invalid input")) && h.subs(&id).await.len() == 1, "{outs:?}");
+    // Two steps of the subagent and five of its lead.
+    assert_eq!(h.used(&id).await, 70, "in input tokens");
+
+    // The configuration has the last word: a call can only ask for less.
+    let ask = json!({"task": "look", "agent": "reader", "budgets": {"max_tokens": 900}});
+    let h = harness_with(vec![does("core__agent", ask), say("ok")], (0..9).map(|_| looks()).collect(), |c| {
+        std::fs::create_dir_all(&c.data_dir).unwrap();
+        let text = "[agents.reader]\ndescription = \"Reads\"\nprompt = \"You read for others.\"\nbudgets = { max_tokens = 30 }\n";
+        std::fs::write(c.data_dir.join("config.toml"), text).unwrap();
+    });
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "go").await;
+    let EventKind::BudgetExceeded { limit, .. } = h.nth(&h.sub(&id).await, 1, |k| matches!(k, EventKind::BudgetExceeded { .. })).await else { unreachable!() };
+    assert_eq!(limit, 30.0);
+}
+
+/// CTX-5, SUB-1: what a subagent may use is never more than its lead agent has left, also of several at work at once.
+#[tokio::test]
+async fn subagents_share_what_their_lead_has_left() {
+    let looks = || does("core__glob", json!({"pattern": format!("{}*", next())}));
+    let big = |behind: bool| does("core__agent", json!({"task": "look at the plums", "background": behind, "budgets": {"max_tokens": 9000}}));
+    let h = harness(vec![big(false), say("ok"), start(), say("none")], (0..20).map(|_| looks()).collect());
+    let id = h.create(json!({"budgets": {"max_tokens": 60}})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    let EventKind::BudgetExceeded { limit, .. } = h.nth(&sub, 1, |k| matches!(k, EventKind::BudgetExceeded { .. })).await else { unreachable!() };
+    assert_eq!(limit, 45.0);
+    // One step of the lead, then three of the subagent until all is gone.
+    assert_eq!(h.used(&id).await, 40);
+
+    // Each of two has most of it for itself, and both together have no more.
+    let h = harness(vec![big(true), big(true), held(say("ok"))], (0..40).map(|_| looks()).collect());
+    let id = h.create(json!({"budgets": {"max_tokens": 100}})).await;
+    h.send(&id, "go").await;
+    h.model.held().await;
+    for sub in h.subs(&id).await {
+        h.nth(&sub, 1, |k| matches!(k, EventKind::BudgetExceeded { .. })).await;
+    }
+    let mut all = 0;
+    for sub in h.subs(&id).await {
+        all += h.used(&sub).await;
+    }
+    // Input alone. Five steps of both use up what is left; one more can be under way. Each alone would have made five.
+    assert!(all <= 60, "{all}");
+    h.model.go.notify_one();
 }
 
 /// Marks of untrusted content come along when a lead that has read some goes on with a subagent.

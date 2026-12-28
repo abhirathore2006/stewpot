@@ -21,8 +21,8 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 22 | 2 | 5 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 15 | 1 | 6 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 16 | 1 | 5 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 509** | **378** | **16** | **84** | **31** |
+| **All 509** | **380** | **16** | **82** | **31** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -376,7 +376,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
-| CTX-5 | Partial | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`. A subagent spends its parent's budget and has none of its own |
+| CTX-5 | Built | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`, `subagents::a_subagent_has_a_budget_of_its_own`, `subagents::subagents_share_what_their_lead_has_left` |
 | CTX-6 | Built | `config::long_instructions_are_cut_and_keep_their_origin` |
 | CTX-7 | Built | `aside::instructions_of_a_folder_are_given_when_the_agent_comes_to_it`, `aside::changed_instructions_are_given_again_unless_the_agent_changed_them`, `aside::instructions_are_given_again_after_a_summary`, `aside::instructions_of_a_folder_need_trust`, `aside::instructions_of_a_folder_keep_to_the_rules`, `aside::instructions_of_folders_are_limited_together`, `aside::instructions_that_others_may_have_written_are_not_given`, `aside::instructions_of_a_folder_say_only_what_is_new`. A folder that only a shell command read is not noticed |
 | MEM-1 | Built | `memory::file_store_scopes_search_update_delete` |
@@ -403,7 +403,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| SUB-1 | Partial | `longrun::subagent_returns_its_answer_to_the_parent`, `longrun::a_subagent_can_be_described_in_the_configuration`. No budget of its own |
+| SUB-1 | Built | `longrun::subagent_returns_its_answer_to_the_parent`, `longrun::a_subagent_can_be_described_in_the_configuration`, `subagents::a_subagent_has_a_budget_of_its_own` |
 | SUB-2 | Built | `invariants::subagent_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
 | SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
