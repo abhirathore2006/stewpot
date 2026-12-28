@@ -508,6 +508,7 @@ mod tests {
         assert!(sbpl.contains("(literal \"/nonexistent-ws\")"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_folders_above_an_open_place_are_there_and_closed() {
         let mut p = profile(NetworkAccess::None);

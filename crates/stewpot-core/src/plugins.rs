@@ -1283,6 +1283,8 @@ fn remove_all(p: &Path) -> std::io::Result<()> {
             match std::fs::remove_dir_all(p) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.exists() => std::thread::yield_now(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                // Windows keeps what another one removes until that has closed it, and refuses it meanwhile.
+                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(5)),
                 other => return other,
             }
         }

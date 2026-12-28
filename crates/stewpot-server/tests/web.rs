@@ -965,7 +965,7 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
         (json!({"do": "look", "path": "http://example.invalid/a/b"}), if cfg!(unix) { "not encrypted" } else { "nothing from repositories on this system" }),
         (json!({"do": "look", "path": kit, "at": "v1"}), "goes with the address"),
         (json!({"do": "look", "path": "acme@team"}), "no catalogue team"),
-        (json!({"do": "set_catalogue", "name": "team", "address": "file:///etc", "at": null}), "not https or ssh"),
+        (json!({"do": "set_catalogue", "name": "team", "address": "file:///etc", "at": null}), if cfg!(unix) { "not https or ssh" } else { "nothing from repositories on this system" }),
         (json!({"do": "install", "path": kit}), "which plugin"),
         (json!({"do": "install", "path": kit, "shown": "x"}), "changed"),
         (json!({"do": "look", "path": kit, "more": 1}), "which plugin"),
