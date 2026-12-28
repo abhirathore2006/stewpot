@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use stewpot_protocol::RpcError;
 
-use super::super::commit::repo::{in_reach, passes, Repo, Scoped};
+use super::super::commit::repo::{Repo, Scoped};
 use super::super::failed;
+use super::super::theirs::{words, Theirs};
 use super::address::{rewritten, Address};
 use crate::runtime::Runtime;
 use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, ResourceLimits};
@@ -37,14 +38,14 @@ pub(super) struct Said {
 }
 
 /// The folders of the user's `PATH` that are in none of these places.
-fn folders(rt: &Runtime, theirs: &[PathBuf]) -> OsString {
+fn folders(rt: &Runtime, theirs: &Theirs) -> OsString {
     let path = rt.cfg.path.clone().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-    let fine = |d: &PathBuf| d.is_absolute() && fs::canonicalize(d).is_ok_and(|r| !theirs.iter().any(|t| r.starts_with(t)));
+    let fine = |d: &PathBuf| d.is_absolute() && theirs.has(d).is_none();
     std::env::join_paths(std::env::split_paths(&path).filter(fine)).unwrap_or_default()
 }
 
 /// A program in these folders that does not lead back there.
-fn find(name: &str, path: &OsString, theirs: &[PathBuf]) -> Option<PathBuf> {
+fn find(name: &str, path: &OsString, theirs: &Theirs) -> Option<PathBuf> {
     let runs = |p: &Path| {
         #[cfg(unix)]
         {
@@ -54,7 +55,7 @@ fn find(name: &str, path: &OsString, theirs: &[PathBuf]) -> Option<PathBuf> {
         #[cfg(not(unix))]
         p.is_file()
     };
-    std::env::split_paths(path).map(|d| d.join(name)).find(|p| runs(p) && fs::canonicalize(p).is_ok_and(|r| !theirs.iter().any(|t| r.starts_with(t))))
+    std::env::split_paths(path).map(|d| d.join(name)).find(|p| runs(p) && theirs.has(p).is_none())
 }
 
 /// Hold a server to the lists of the administrator and the user, before anything is started. The program
@@ -131,6 +132,8 @@ pub(super) struct Outside<'r> {
     env: BTreeMap<String, String>,
     git: PathBuf,
     gh: Option<PathBuf>,
+    ssh: Option<PathBuf>,
+    theirs: Theirs,
     /// The user's settings that count.
     users: Vec<Scoped>,
 }
@@ -144,10 +147,11 @@ impl<'r> Outside<'r> {
         }
         fs::write(dir.join("HEAD"), "ref: refs/heads/none\n").map_err(failed)?;
         fs::write(dir.join("objects/info/alternates"), format!("{}\n", repo.common.join("objects").display())).map_err(failed)?;
-        let theirs = repo.agents_places();
+        let theirs = repo.open_to_agents();
         let path = folders(rt, &theirs);
-        let git = find("git", &path, &theirs).ok_or_else(|| failed("Git is not installed, or not where programs are looked for"))?;
+        let git = find("git", &path, &theirs).ok_or_else(|| failed("Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens"))?;
         let gh = find("gh", &path, &theirs);
+        let ssh = find("ssh", &path, &theirs);
         // What sign-in helpers need: where the user's files are, and the way to an agent or a keychain
         // that runs already. A token in a variable is not passed on.
         let mut env = allowlisted_env(&["SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"].map(String::from));
@@ -167,17 +171,23 @@ impl<'r> Outside<'r> {
         // taken along. Git reads the files again each time, so none may be where an agent can write.
         let users = |from: &Path| -> Result<Vec<Scoped>, RpcError> {
             let all = repo.scoped(from)?;
-            if let Some(f) = repo.users_in_reach(&all) {
-                return Err(failed(format!("Stewpot does not push here: {}", in_reach(&f))));
+            if let Some(why) = repo.users_in_reach(&all, &theirs) {
+                return Err(failed(format!("Stewpot does not push here: {why}")));
+            }
+            // Programs and files that they name, such as a helper for the sign-in.
+            for s in all.iter().filter(|s| !s.is_projects() && reaches(&s.key) && !s.key.starts_with("url.")) {
+                if let Some(at) = s.value.as_deref().and_then(|v| theirs.named(v, &rt.cfg.home)) {
+                    return Err(failed(format!("Stewpot does not push here: {} in your own Git settings names {at}", stewpot_protocol::file_shown(&s.key))));
+                }
             }
             Ok(all.into_iter().filter(|s| !s.is_projects() && (reaches(&s.key) || s.key.starts_with("remote.") || s.key.starts_with("hook."))).collect())
         };
-        // The same for what ssh and `gh` read by themselves.
+        // The same for what `gh` reads by itself. For ssh see `goes`.
         let config = env.get("XDG_CONFIG_HOME").map_or_else(|| rt.cfg.home.join(".config"), PathBuf::from);
         let gh_config = env.get("GH_CONFIG_DIR").map_or_else(|| config.join("gh"), PathBuf::from);
-        let others = [rt.cfg.home.join(".ssh/config"), gh_config.join("config.yml"), gh_config.join("hosts.yml")];
-        if let Some(f) = others.iter().find(|f| passes(f, &theirs)) {
-            return Err(failed(format!("Stewpot does not push here: your {} is where an agent can write", stewpot_protocol::file_shown(&f.display().to_string()))));
+        let others = [gh_config.join("config.yml"), gh_config.join("hosts.yml")];
+        if let Some(at) = others.iter().find_map(|f| Some(theirs.says(f, theirs.has(f)?))) {
+            return Err(failed(format!("Stewpot does not push here: the settings of gh are, or can be, in {at}")));
         }
         let there = users(&repo.own)?;
         fs::write(dir.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n").map_err(failed)?;
@@ -187,7 +197,7 @@ impl<'r> Outside<'r> {
             // They come after those that count here anyway, so the last one of each is that of the project.
             false => there.into_iter().map(|s| Scoped { scope: "taken".into(), ..s }).collect(),
         };
-        Ok(Outside { rt, dir, env, git, gh, users })
+        Ok(Outside { rt, dir, env, git, gh, ssh, theirs, users })
     }
 
     pub fn git_is(&self) -> String {
@@ -198,6 +208,19 @@ impl<'r> Outside<'r> {
         self.gh.as_ref().map(|g| g.display().to_string())
     }
 
+    /// The program for ssh, or the user's own command as it is written when that is none on the `PATH`.
+    pub fn ssh_is(&self) -> Option<String> {
+        let own = self.ssh().map(|c| (c, words(c).into_iter().next().unwrap_or_default()));
+        match own {
+            Some((c, first)) => Some(find(&first, &self.path(), &self.theirs).map_or_else(|| stewpot_protocol::file_shown(c), |p| p.display().to_string())),
+            None => self.ssh.as_ref().map(|s| s.display().to_string()),
+        }
+    }
+
+    fn path(&self) -> OsString {
+        self.env.get("PATH").map(OsString::from).unwrap_or_default()
+    }
+
     /// Where an address of the project leads with the user's settings, if a push may go there.
     pub fn goes(&self, url: &str) -> Result<Address, RpcError> {
         let no = |why: String| RpcError::conflict(format!("Stewpot does not push to the address of the remote origin: {why}"));
@@ -205,6 +228,14 @@ impl<'r> Outside<'r> {
         // For Git an address is the name of a remote as well, which can have another address for pushes.
         if let Some(s) = self.users.iter().find(|s| s.key.starts_with(&format!("remote.{}.", address.url))) {
             return Err(no(format!("your own Git settings have {}, which says something else for it", stewpot_protocol::file_shown(&s.key))));
+        }
+        if address.ssh {
+            if let Some(why) = super::ssh::wrong(self.ssh(), &self.rt.cfg.home, &self.theirs) {
+                return Err(no(why));
+            }
+            if self.ssh().is_none() && self.ssh.is_none() {
+                return Err(no("ssh is not installed, or only in folders where an agent can write".into()));
+            }
         }
         let lists = crate::reach::network();
         if lists.is_open() {
@@ -259,9 +290,10 @@ impl<'r> Outside<'r> {
         env.extend(set.map(|(k, v)| (k.to_string(), v)));
         env.extend(self.rt_git());
         // Another program than ssh may not know these options.
-        let own = self.ssh().unwrap_or("ssh");
-        let first = own.split_whitespace().next().unwrap_or_default();
-        if Path::new(first).file_name().is_some_and(|n| n == "ssh") {
+        let found = self.ssh.as_ref().map_or("ssh".into(), |s| format!("'{}'", s.display().to_string().replace('\'', "'\\''")));
+        let own = self.ssh().unwrap_or(&found);
+        let first = words(own).into_iter().next().unwrap_or_default();
+        if Path::new(&first).file_name().is_some_and(|n| n == "ssh") {
             // It leaves no connection open that outlives this. The user's ssh settings can lead a name
             // elsewhere, so with lists of hosts it has to be the one that was checked.
             let held = if crate::reach::network().is_open() { String::new() } else { format!(" -oHostName={} -oProxyCommand=none -oControlPath=none", address.host) };

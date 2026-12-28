@@ -137,7 +137,7 @@ the branch there is as you saw it: one that somebody reset or deleted a moment a
 
 **A key in any commit that goes** needs a clear yes, also one that a later commit takes out again, as does one in the title or the text. [Masking](masking.md) decides what looks like one.
 Stewpot looks at each new file, at the names of new files and folders, and at everything a commit says: its message, who wrote and who committed it, and lines that Git does not show.
-What is too much to look through is not pushed, and you are told: more than 100,000 new files or 1 GB of them, or more than 90 seconds of looking. Push that with Git.
+What is too much to look through is not pushed, and you are told: more than 100,000 new files or 1 GB of them, commits that come after more than 1,000 others, or more than 90 seconds of looking. Push that with Git.
 
 ### What runs, and with what
 
@@ -146,10 +146,14 @@ Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **ou
 - They never work in the project's repository. For each time Stewpot makes a new one in a private folder, which only borrows the project's objects. From there Git gets one full
   commit ID, one full branch name and the address that you saw. No hook runs, so `pre-push` does not either; your [checks](checks.md) are the place for that.
 - Your own settings of Git count: credential helpers, `core.sshCommand`, `insteadOf`, and what you include for this folder. Settings of the project do not. If it has one
-  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. - Files of your own settings may not be where an agent can write: in the project, a scratchpad or a copy, also through a link, as with dotfiles that you keep in a project. Then
-  there is no push, whatever is in them now. This holds for what Git reads, with what it includes, for `~/.ssh/config`, and for the settings of `gh`.
+  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. - Files of your own settings may not be where an agent can write, also through a link, as with dotfiles that you keep in a project. Then there is no push, whatever is in them now,
+  and you are told which file it is and what opens its place. This holds for what Git reads, for `~/.ssh/config`, both with all they include, and for the settings of `gh`.
+- An agent can write in this project and in that of every other session, in scratchpads and copies, in Stewpot's own folder, and wherever your settings let it: `write` below
+  `[sandbox]`, for a server, a hook or an external agent, and rules that allow to write. If you open your whole home folder like that, Stewpot does not push.
+- Nor may a program or file be there that these settings name by its path: a credential helper, `core.sshCommand`, and in ssh `ProxyCommand`, `Match exec` and others that start
+  something. Stewpot reads the command line and no further. What a script does in its turn, or which file a variable names, it does not know.
 - Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
-- Both programs come from the folders of your `PATH` that are not in the project, a scratchpad or a copy, and you see their full path.
+- `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write, and you see the full path of those that run. Your own `core.sshCommand` is shown instead of `ssh`.
 - The commits, folders and new files that go are hashed again first, as for a commit. One that is not what its ID says is not pushed.
 - Neither may ask you something. Sign in before, in a terminal: push once, or `gh auth login`. Stewpot does not read, store or pass on a token. So a sign-in that is only in a
   variable such as `GH_TOKEN` does not work here.

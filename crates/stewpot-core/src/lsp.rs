@@ -173,6 +173,11 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// What the user lets them use.
+    pub(crate) fn grants(&self) -> impl Iterator<Item = &SandboxGrant> {
+        self.each.values().filter_map(|s| s.def.sandbox.as_ref())
+    }
+
     /// Add those of one file, as [`crate::checks::Checks::add`]. Returns what was left out and why,
     /// and whether that was the whole server.
     pub(crate) fn add(&mut self, t: LspToml, origin: &str, weak: bool) -> Vec<(String, String, bool)> {

@@ -9,6 +9,7 @@
 
 mod commit;
 mod share;
+mod theirs;
 
 use std::io;
 use std::path::{Path, PathBuf};

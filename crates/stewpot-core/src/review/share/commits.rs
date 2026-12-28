@@ -30,6 +30,9 @@ const MAX_TIME: Duration = Duration::from_secs(90);
 /// Bytes of a path, as no system has longer ones, and of all new ones.
 const MAX_PATH: usize = 4096;
 const MAX_PATHS: usize = 64 << 20;
+/// Bytes of the commits that are read, and commits on the server that new ones may come after.
+const MAX_COMMIT_BYTES: usize = 256 << 20;
+const MAX_ENDS: usize = 1000;
 /// Warnings that are told one by one.
 const MAX_WARNINGS: usize = 20;
 
@@ -76,6 +79,8 @@ impl Commit {
 pub(super) struct History<'a, 'r> {
     repo: &'a Repo<'r>,
     seen: HashMap<String, Commit>,
+    bytes: usize,
+    until: Instant,
 }
 
 /// A folder in a commit, and what it was in those before.
@@ -112,15 +117,12 @@ struct Work {
 }
 
 impl Work {
-    fn new() -> Work {
-        Work { entries: MAX_ENTRIES, paths: MAX_PATHS, until: Instant::now() + MAX_TIME }
+    fn new(until: Instant) -> Work {
+        Work { entries: MAX_ENTRIES, paths: MAX_PATHS, until }
     }
 
     fn time(&self) -> Result<(), RpcError> {
-        match Instant::now() < self.until {
-            true => Ok(()),
-            false => Err(failed("it takes too long to look for keys in these commits; push with Git")),
-        }
+        in_time(self.until)
     }
 
     fn entries(&mut self, n: usize) -> Result<(), RpcError> {
@@ -137,6 +139,13 @@ impl Work {
     }
 }
 
+fn in_time(until: Instant) -> Result<(), RpcError> {
+    match Instant::now() < until {
+        true => Ok(()),
+        false => Err(failed("it takes too long to look through these commits; push with Git")),
+    }
+}
+
 fn large() -> RpcError {
     failed("too much changed in these commits to look for keys in it; push with Git")
 }
@@ -146,14 +155,23 @@ fn odd() -> RpcError {
 }
 
 impl<'a, 'r> History<'a, 'r> {
+    /// The time for all that is looked at begins here.
     pub fn new(repo: &'a Repo<'r>) -> Self {
-        History { repo, seen: HashMap::new() }
+        History { repo, seen: HashMap::new(), bytes: 0, until: Instant::now() + MAX_TIME }
     }
 
     fn read(&mut self, ids: &[String]) -> Result<(), RpcError> {
         let new: Vec<&str> = ids.iter().map(String::as_str).filter(|i| !self.seen.contains_key(*i)).collect::<HashSet<_>>().into_iter().collect();
+        if self.seen.len() + new.len() > 2 * MAX_WALK {
+            return Err(large());
+        }
         for part in new.chunks(10_000) {
+            in_time(self.until)?;
             for (id, b) in self.repo.objects("commit", part)? {
+                self.bytes += b.len();
+                if self.bytes > MAX_COMMIT_BYTES {
+                    return Err(large());
+                }
                 let c = Commit::parse(&id, &b).ok_or_else(odd)?;
                 self.seen.insert(id, c);
             }
@@ -170,6 +188,7 @@ impl<'a, 'r> History<'a, 'r> {
 
     /// What Git finds from one commit that is not in the others, the newest first.
     fn list(&self, from: &str, not: &[&str], most: usize) -> Result<Vec<String>, RpcError> {
+        in_time(self.until)?;
         let ask: String = std::iter::once(format!("{from}\n")).chain(not.iter().map(|n| format!("^{n}\n"))).collect();
         let said = self.repo.run(&["rev-list", "--topo-order", &format!("--max-count={}", most + 1), "--stdin"], Some(ask.into_bytes()), &[], &[])?;
         String::from_utf8_lossy(&said).lines().map(|l| is_hash(l).then(|| l.to_string()).ok_or_else(odd)).collect()
@@ -177,10 +196,24 @@ impl<'a, 'r> History<'a, 'r> {
 
     /// Whether a commit comes after another, by the parents that the commits themselves name.
     pub fn leads(&mut self, from: &str, to: &str) -> Result<bool, RpcError> {
-        if from == to {
-            return Ok(true);
+        Ok(self.behind(from, &HashSet::from([to.to_string()]))?.contains(to))
+    }
+
+    /// Those of `to` that a commit comes after, or is. One walk for all, however many there are.
+    fn behind(&mut self, from: &str, to: &HashSet<String>) -> Result<HashSet<String>, RpcError> {
+        let mut found: HashSet<String> = to.iter().filter(|t| *t == from).cloned().collect();
+        if found.len() == to.len() {
+            return Ok(found);
         }
-        let between = self.list(from, &[to], MAX_WALK)?;
+        // What all of them come after need not be walked through. One can come after another, so to stop at
+        // each would hide those behind it. If Git says a wrong one here, some are not found.
+        let all: Vec<&str> = to.iter().map(String::as_str).collect();
+        in_time(self.until)?;
+        let base = match all[..] {
+            [one] => one.to_string(),
+            _ => String::from_utf8_lossy(&self.repo.ask(&[&["merge-base", "--octopus"][..], &all].concat(), None, &[], &[], &[0, 1])?).lines().next().unwrap_or_default().to_string(),
+        };
+        let between = self.list(from, &[&base[..]].into_iter().filter(|b| is_hash(b)).collect::<Vec<_>>(), MAX_WALK)?;
         if between.len() > MAX_WALK {
             return Err(failed("the branch is too far from the one on the server to look at everything in between; push with Git"));
         }
@@ -188,15 +221,13 @@ impl<'a, 'r> History<'a, 'r> {
         let (mut next, mut been) = (vec![from], HashSet::new());
         while let Some(c) = next.pop() {
             for p in self.seen.get(c).map(|c| &c.parents[..]).unwrap_or_default() {
-                if p == to {
-                    return Ok(true);
-                }
                 if been.insert(p.as_str()) {
+                    found.extend(to.get(p).cloned());
                     next.push(p);
                 }
             }
         }
-        Ok(false)
+        Ok(found)
     }
 
     /// The commits that `head` has and none of `known` has, the newest first.
@@ -216,14 +247,18 @@ impl<'a, 'r> History<'a, 'r> {
         if !ids.is_empty() && !set.contains(&head.to_string()) {
             return Err(odd());
         }
-        for e in &ends {
-            let mut there = false;
-            for k in known {
-                there = there || self.leads(k, e)?;
+        if ends.len() > MAX_ENDS {
+            return Err(failed(format!("these commits come after more than {MAX_ENDS} others, too many to look at; push with Git")));
+        }
+        let mut open = ends.clone();
+        for k in known {
+            if !open.is_empty() {
+                let found = self.behind(k, &open)?;
+                open.retain(|e| !found.contains(e));
             }
-            if !there {
-                return Err(odd());
-            }
+        }
+        if !open.is_empty() {
+            return Err(odd());
         }
         self.read(&ends.into_iter().collect::<Vec<_>>())?;
         Ok(ids.iter().map(|i| self.seen[i].clone()).collect())
@@ -233,7 +268,7 @@ impl<'a, 'r> History<'a, 'r> {
     /// at the names of what is new, and at everything the commits say. Returns what needs a clear yes.
     pub fn warnings(&self, commits: &[Commit], mask: &Masker) -> Result<Vec<String>, RpcError> {
         const KEY: &str = "holds something that looks like a key or another value that masking hides.";
-        let mut work = Work::new();
+        let mut work = Work::new(self.until);
         let mut out = vec![];
         // All of a commit goes: who made it, and lines that no program shows.
         let raw = self.repo.objects("commit", &commits.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())?;
@@ -395,13 +430,14 @@ mod tests {
 
     #[test]
     fn looking_has_an_end() {
-        let mut w = Work { entries: 10, ..Work::new() };
+        let soon = Instant::now() + MAX_TIME;
+        let mut w = Work { entries: 10, ..Work::new(soon) };
         assert!(w.entries(10).is_ok() && w.entries(1).unwrap_err().message.contains("too much"));
-        let mut w = Work { until: Instant::now(), ..Work::new() };
+        let mut w = Work { until: Instant::now(), ..Work::new(soon) };
         assert!(w.entries(0).unwrap_err().message.contains("too long"));
-        let mut w = Work { paths: 5, ..Work::new() };
+        let mut w = Work { paths: 5, ..Work::new(soon) };
         assert!(w.path("abcde").is_ok() && w.path("f").is_err());
-        assert!(Work::new().path(&"x".repeat(MAX_PATH + 1)).is_err());
+        assert!(Work::new(soon).path(&"x".repeat(MAX_PATH + 1)).is_err());
     }
 
     #[test]

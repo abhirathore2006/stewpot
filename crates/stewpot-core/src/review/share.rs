@@ -33,6 +33,7 @@ mod address;
 mod commits;
 mod hub;
 mod outside;
+mod ssh;
 
 /// Characters of a title and of the text of a pull request.
 const MAX_TITLE: usize = 250;
@@ -436,7 +437,7 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &PushParams) -> Result<Pr
     }
     let commits: Vec<PushCommit> = going.iter().map(|c| PushCommit { commit: c.id.clone(), subject: words(c.subject(), 200, &mask), author: words(&c.author, 200, &mask) }).collect();
     let ids: Vec<&String> = going.iter().map(|c| &c.id).collect();
-    let programs: Vec<String> = [Some(outside.git_is()), outside.gh_is().filter(|_| p.pull)].into_iter().flatten().collect();
+    let programs: Vec<String> = [Some(outside.git_is()), outside.ssh_is().filter(|_| address.ssh), outside.gh_is().filter(|_| p.pull)].into_iter().flatten().collect();
     // Title and text are not in it: the person writes them after looking. That the base went on without
     // changing what goes does not matter either.
     let state = mask.state(&repo.folder, None, &json!([address.url, repo.branch, head, there, base, ids, programs, p.pull]));

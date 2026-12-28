@@ -121,6 +121,11 @@ pub struct Named {
 pub struct Setups(BTreeMap<String, Named>);
 
 impl Setups {
+    /// What the user lets them use.
+    pub(crate) fn grants(&self) -> impl Iterator<Item = &SandboxGrant> {
+        self.0.values().filter_map(|n| n.def.sandbox.as_ref())
+    }
+
     /// Add those of one file. The user may replace what the administrator did not lock. A project,
     /// whose folder is `weak`, adds its own and changes none of theirs. Returns each name, with what
     /// did not count of it.

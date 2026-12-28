@@ -15,6 +15,7 @@ use stewpot_protocol::RpcError;
 use super::objects;
 use crate::copies::git;
 use crate::review::failed;
+use crate::review::theirs::Theirs;
 use crate::runtime::Runtime;
 use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::tree::{Kind, Root};
@@ -474,7 +475,8 @@ impl<'r> Repo<'r> {
         self.ask(args, stdin, write, more, &[0])
     }
 
-    fn ask(&self, args: &[&str], stdin: Option<Vec<u8>>, write: &[PathBuf], more: &[(&'static str, Option<String>)], fine: &[i32]) -> Result<Vec<u8>, RpcError> {
+    /// The same, where other answers than 0 are `fine`.
+    pub fn ask(&self, args: &[&str], stdin: Option<Vec<u8>>, write: &[PathBuf], more: &[(&'static str, Option<String>)], fine: &[i32]) -> Result<Vec<u8>, RpcError> {
         let tmp = &self.tmp.0;
         // Nothing of ours that Git listens to goes along.
         let mut env = allowlisted_env(&[]);
@@ -713,8 +715,8 @@ impl<'r> Repo<'r> {
         }
         let all = self.scoped(&self.own).ok();
         // Git at the terminal would read it too.
-        if let Some(f) = all.as_ref().and_then(|a| self.users_in_reach(a)) {
-            return Share { careful: Some(format!("Stewpot shows no command to push: {}.", in_reach(&f))), ..Default::default() };
+        if let Some(why) = all.as_ref().and_then(|a| self.users_in_reach(a, &self.open_to_agents())) {
+            return Share { careful: Some(format!("Stewpot shows no command to push: {why}.")), ..Default::default() };
         }
         let project = all.map(projects);
         let mut share = by_hand(&self.settings, project.as_ref(), branch, self.default_branch().as_deref());
@@ -732,15 +734,15 @@ impl<'r> Repo<'r> {
         Scoped::parse(&said).ok_or_else(|| odd("Git does not tell which settings are those of the project"))
     }
 
-    /// Where an agent can write: the project with its repository, scratchpads and copies.
-    pub fn agents_places(&self) -> Vec<PathBuf> {
-        [&self.folder, &self.own, &self.common, &self.rt.cfg.scratch_dir, &self.rt.cfg.copies_dir].map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone())).to_vec()
+    /// Where agents can write.
+    pub fn open_to_agents(&self) -> Theirs {
+        Theirs::of(self.rt, &self.folder, &[&self.folder, &self.own, &self.common])
     }
 
     /// A file of the user's or the computer's settings that an agent can write, whatever is in it now: it
     /// can have more in it a moment later. `all` is what Git reads, with what it includes. A file that is
     /// not there, or not included at the moment, counts as well.
-    pub fn users_in_reach(&self, all: &[Scoped]) -> Option<PathBuf> {
+    pub fn users_in_reach(&self, all: &[Scoped], theirs: &Theirs) -> Option<String> {
         let home = &self.rt.cfg.home;
         let env: HashMap<_, _> = self.home().into_iter().filter_map(|(k, v)| Some((k, PathBuf::from(v.filter(|v| !v.is_empty())?)))).collect();
         let config = env.get("XDG_CONFIG_HOME").cloned().unwrap_or_else(|| home.join(".config"));
@@ -757,8 +759,7 @@ impl<'r> Repo<'r> {
                 files.push(to.strip_prefix("~/").map_or_else(|| s.file.parent().unwrap_or(home).join(to), |t| home.join(t)));
             }
         }
-        let places = self.agents_places();
-        files.into_iter().find(|f| passes(f, &places))
+        files.iter().find_map(|f| Some(format!("your own Git settings are, or can be, in {}", theirs.says(f, theirs.has(f)?))))
     }
 
     /// The address of the remote origin, unless the project's own settings bend what a push does.
@@ -777,35 +778,6 @@ impl<'r> Repo<'r> {
     pub fn in_another(&self, path: &str) -> bool {
         objects::above(path).any(|d| fs::symlink_metadata(self.folder.join(d).join(".git")).is_ok())
     }
-}
-
-/// Whether one of these places decides what is at a path: it is there, or a link on the way to it is.
-pub(in crate::review) fn passes(path: &Path, places: &[PathBuf]) -> bool {
-    let (mut at, mut links) = (PathBuf::new(), 0);
-    let mut rest: Vec<std::ffi::OsString> = path.components().rev().map(|c| c.as_os_str().into()).collect();
-    while let Some(c) = rest.pop() {
-        let next = if c == ".." { at.parent().unwrap_or(&at).to_path_buf() } else { at.join(&c) };
-        match fs::read_link(&next) {
-            Ok(to) => {
-                links += 1;
-                if links > 40 {
-                    return true;
-                }
-                rest.extend(to.components().rev().map(|c| std::ffi::OsString::from(c.as_os_str())));
-            }
-            // In the letter case that the disk has.
-            Err(_) => at = fs::canonicalize(&next).unwrap_or(next),
-        }
-        if places.iter().any(|p| at.starts_with(p)) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Said about such a file.
-pub(in crate::review) fn in_reach(file: &Path) -> String {
-    format!("your own Git settings are, or can be, in {}, where an agent can write", stewpot_protocol::file_shown(&file.display().to_string()))
 }
 
 fn nul(files: &[&str]) -> Vec<u8> {

@@ -26,7 +26,7 @@ async fn what_was_shown_is_pushed_and_nothing_else_moves() {
     assert_eq!((seen.new, seen.in_pull, seen.warnings.len()), (true, 1, 0));
     assert_eq!((seen.commits.len(), &*seen.commits[0].subject, &*seen.commits[0].author), (1, "Say three", "Ada <ada@example.org>"));
     assert_eq!((&*seen.title, &*seen.text), ("Say three", "As two is not enough."));
-    assert!(seen.programs.len() == 1 && seen.programs[0].ends_with("/git"), "{:?}", seen.programs);
+    assert!(seen.programs.len() == 2 && seen.programs[0].ends_with("/git") && seen.programs[1].ends_with("bin/ssh"), "{:?}", seen.programs);
     assert_eq!(h.branches(), "main one\n", "looking pushes nothing");
     let done = h.push(&PushParams { state: seen.state, ..p.clone() }).await.unwrap();
     assert_eq!(h.branches(), "main one\nwork Say three\n");
@@ -206,7 +206,7 @@ async fn programs_are_the_users_and_get_no_token() {
     std::fs::write(h.home("gh.opened"), pull(&"a".repeat(40), "open").to_string()).unwrap();
     let p = PushParams { pull: true, title: "T".into(), ..h.params(&id) };
     let seen = h.look(&p).await.unwrap();
-    assert!(seen.programs.len() == 2 && seen.programs[1] == h.root.join("bin/gh").display().to_string(), "{:?}", seen.programs);
+    assert!(seen.programs.len() == 3 && seen.programs[2] == h.root.join("bin/gh").display().to_string(), "{:?}", seen.programs);
     h.push(&PushParams { state: seen.state, ..p }).await.unwrap();
     assert!(!h.root.join("ran").exists());
     let names = |log: &str| -> std::collections::BTreeSet<String> { log.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.to_string()).filter(|k| k.chars().all(|c| c.is_ascii_uppercase() || c == '_')).collect() };
@@ -429,7 +429,7 @@ async fn a_pull_request_has_what_the_person_wrote() {
     std::fs::write(h.home("gh.opened"), pull(&head, "open").to_string()).unwrap();
     let p = PushParams { pull: true, title: "--title $(x)".into(), text: "One\n\n`two`\n".into(), draft: true, ..h.params(&id) };
     let seen = h.look(&p).await.unwrap();
-    assert!(seen.programs.len() == 2 && h.log("gh.body").is_empty(), "{seen:?}");
+    assert!(seen.programs.len() == 3 && h.log("gh.body").is_empty(), "{seen:?}");
     let done = h.push(&PushParams { state: seen.state.clone(), ..p.clone() }).await.unwrap();
     let body: serde_json::Value = serde_json::from_str(&h.log("gh.body")).unwrap();
     assert_eq!(body, json!({"title": "--title $(x)", "body": "One\n\n`two`", "head": "work", "base": "main", "draft": true, "maintainer_can_modify": false}));
@@ -686,6 +686,92 @@ async fn what_is_too_much_to_look_through_is_refused() {
     // Folders in folders, each many times: a few objects that stand for more files than a disk holds.
     h.sh("git reset -q --soft work~1; t=$(git rev-parse HEAD:d); for i in 1 2 3 4 5 6 7 8; do t=$(for n in 0 1 2 3 4 5 6 7 8 9; do printf \"040000 tree $t\\t$n\\n\"; done | git mktree); done; git reset -q --soft $(git commit-tree -p HEAD -m bomb $t)");
     h.refused(&id, "too much changed").await;
+}
+
+/// Files that ssh includes, and programs that the user's settings name (REV-12).
+#[tokio::test]
+async fn what_the_users_settings_lead_to_is_not_the_projects() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    let p = h.params(&id);
+    std::fs::create_dir_all(h.home(".ssh/more")).unwrap();
+    std::fs::create_dir_all(h.ws.join("ssh")).unwrap();
+    std::fs::write(h.home(".ssh/more/fine.conf"), "Host *\n  User git\n").unwrap();
+    std::os::unix::fs::symlink(h.ws.join("ssh"), h.home(".ssh/linked")).unwrap();
+    let ws = h.ws.display().to_string();
+    let home = h.home("").display().to_string();
+    // Nothing of it leads there.
+    for fine in ["Include more/*.conf\nInclude none/*\nProxyCommand /usr/bin/nc %h %p\nIdentityFile ~/../ws/key", "# Include ~/../ws/x\nMatch exec \"test -f ~/x\"\n  User git"] {
+        std::fs::write(h.home(".ssh/config"), fine).unwrap();
+        h.look(&p).await.unwrap();
+    }
+    for (bad, why) in [
+        ("Include ~/../ws/none", "an agent can write"),
+        ("Host other\n  include \"~/../ws/ssh/*.conf\"", "an agent can write"),
+        ("Include=linked/*", "an agent can write"),
+        ("Include l*/x", "an agent can write"),
+        ("Include more/[a-z]*.conf more/deep", "an agent can write"),
+        ("Include ${HOME}/x", "cannot be followed"),
+        ("Include ~other/x", "cannot be followed"),
+        ("Include config", "cannot be followed"),
+        ("Include more", "cannot be followed"),
+        ("ProxyCommand ~/../ws/x %h", "proxycommand"),
+        ("Match host a exec \"sh -c '~/../ws/x'\"", "match"),
+        ("KnownHostsCommand = %d/../ws/x", "knownhostscommand"),
+        ("UserKnownHostsFile ~/.ssh/known_hosts ~/../ws/x", "userknownhostsfile"),
+    ] {
+        std::fs::write(h.home(".ssh/more/deep"), format!("ProxyCommand {ws}/x")).unwrap();
+        std::fs::write(h.home(".ssh/config"), bad).unwrap();
+        let e = h.look(&p).await.unwrap_err();
+        assert!(e.message.contains(why), "{bad}: {e:?}");
+    }
+    assert!(h.log("ssh.log").matches("git-upload-pack").count() == 2, "only the fine ones asked the server");
+    std::fs::remove_file(h.home(".ssh/config")).unwrap();
+    std::fs::write(h.home("sshconfig"), format!("Match exec {ws}/x")).unwrap();
+    std::os::unix::fs::symlink(h.ws.join("tool"), h.home("tool")).unwrap();
+    for (key, value) in [
+        ("credential.helper", format!("!{ws}/helper")),
+        ("credential.helper", "!f() { ~/tool \"$1\"; }; f".into()),
+        ("credential.https://x.invalid.helper", format!("{home}tool")),
+        ("core.sshCommand", format!("{ws}/ssh/ssh")),
+        ("core.sshCommand", format!("ssh -o \"ProxyCommand={ws}/x\"")),
+        ("core.sshCommand", format!("ssh -F {home}sshconfig")),
+        ("http.sslCAInfo", format!("{ws}/ca.pem")),
+    ] {
+        h.sh(&format!("git config --global '{key}' '{}'", value.replace('\'', "'\\''")));
+        let e = h.look(&p).await.unwrap_err();
+        assert!(e.message.contains("an agent can write"), "{key} {value}: {e:?}");
+        h.sh(&format!("git config --global --unset '{key}'"));
+    }
+    // The user's own one elsewhere is shown and used.
+    script(&h.home("ssh"), SSH);
+    h.sh("git config --global core.sshCommand '~/ssh -4'; git config --global credential.helper store");
+    assert_eq!(h.look(&p).await.unwrap().programs[1], "\"~/ssh -4\"");
+    h.take(&p).await;
+}
+
+/// A commit that comes after very many others, each of which has to be on the server.
+#[tokio::test]
+async fn a_commit_with_very_many_parents_is_no_endless_work() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    // 20,000 commits on the server, and `n` of them as parents of one here.
+    h.sh("git checkout -q main; (echo 'feature done'; for i in $(seq 1 20000); do printf 'commit refs/heads/main\ncommitter A <a@b> %d +0000\ndata 1\nx\n' $((1700000000 + i)); [ $i = 1 ] && echo \"from $(git rev-parse main)\"; echo; done; echo done) | git fast-import --quiet; git reset -q --hard; git push -q \"$SERVER\" main");
+    let commit = |n: usize| h.sh(&format!("git checkout -q -B work main; c=$( (echo \"tree $(git rev-parse 'main^{{tree}}')\"; git rev-list main | awk 'NR % (20000 / {n}) == 0 {{ print \"parent \" $1 }}'; printf 'author A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\nmany\n') | git hash-object -t commit -w --stdin); git reset -q $c"));
+    commit(20000);
+    let from = std::time::Instant::now();
+    h.refused(&id, "too many to look at").await;
+    assert!(from.elapsed().as_secs() < 60, "{:?}", from.elapsed());
+    // Each of these comes after the next one, and all are found in one walk.
+    commit(500);
+    let seen = h.look(&h.params(&id)).await.unwrap();
+    assert_eq!(seen.commits.len(), 1);
+    assert!(from.elapsed().as_secs() < 100, "{:?}", from.elapsed());
+    // One that the server does not have is found among them.
+    h.sh("o=$(git commit-tree -m own 'main^{tree}' < /dev/null); c=$(git cat-file commit HEAD | awk -v o=$o '/^author/ { print \"parent \" o } { print }' | git hash-object -t commit -w --stdin); git reset -q $c");
+    assert_eq!(h.look(&h.params(&id)).await.unwrap().commits.len(), 2);
 }
 
 /// 500 commits in a folder of 20,000 files. Run by hand, for the time and the memory it takes.
