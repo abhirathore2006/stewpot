@@ -3058,6 +3058,33 @@ class GuardrailsTryResult(TypedDict):
     tried: List[GuardTried]
 
 
+class HookAttachment(TypedDict):
+    """A file that came with a message, as hooks see it."""
+
+    #: Its name.
+    name: str
+
+    #: What the content is, such as `image/png`.
+    media_type: str
+
+    #: Bytes.
+    size: int
+
+
+# What a `PermissionRequest` hook says to the request.
+HookBehavior = Literal[
+    "allow",  # No opinion: the user is asked.
+    "deny",  # Refuse the call without asking.
+]
+
+
+# The `decision` of a hook of `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `SubagentStop` or `PreCompact`.
+HookBlock = Literal[
+    "block",  # Refuse it. After `Stop` and `SubagentStop` the agent goes on instead.
+    "approve",  # No opinion.
+]
+
+
 # What a hook says to a tool call.
 HookDecision = Literal[
     "continue",  # It has nothing against it. The policy decides as it would without the hook.
@@ -3066,10 +3093,283 @@ HookDecision = Literal[
 ]
 
 
+class _HookInputBaseOptional(TypedDict, total=False):
+    #: The subagent's own session, when it is about one.
+    agent_id: Optional[SessionId]
+
+    #: The subagent's name, when it is about one.
+    agent_type: Optional[str]
+
+    #: Always `null`: Stewpot's log has a form of its own, which no script written for another tool can read.
+    transcript_path: Optional[str]
+
+    #: The turn, when it belongs to one.
+    turn_id: Optional[str]
+
+
+class HookInputBase(_HookInputBaseOptional):
+    """Fields every ``HookInput`` carries."""
+
+    #: Session. For a subagent, the one at the top.
+    session_id: SessionId
+
+    #: The project folder.
+    cwd: str
+
+    #: The mode the session works in.
+    permission_mode: HookPermissionMode
+
+    #: The session's model.
+    model: str
+
+    #: The session's folder for temporary files.
+    scratchpad_dir: str
+
+
+class HookInputPreToolUse(HookInputBase):
+    """Before a tool call is checked."""
+
+    hook_event_name: Literal["PreToolUse"]
+
+    #: The tool, by its shared name.
+    tool_name: str
+
+    #: Its input, with the shared names of the fields.
+    tool_input: Any
+
+    #: The call.
+    tool_use_id: str
+
+
+class HookInputPermissionRequest(HookInputBase):
+    """Before the user is asked about a call."""
+
+    hook_event_name: Literal["PermissionRequest"]
+
+    #: The tool, by its shared name.
+    tool_name: str
+
+    #: Its input, with the shared names of the fields.
+    tool_input: Any
+
+
+class HookInputPostToolUse(HookInputBase):
+    """After a call ran, also when it failed."""
+
+    hook_event_name: Literal["PostToolUse"]
+
+    #: The tool, by its shared name.
+    tool_name: str
+
+    #: Its input, with the shared names of the fields.
+    tool_input: Any
+
+    #: The call.
+    tool_use_id: str
+
+    #: What it gave: an object for some tools, text for the others.
+    tool_response: Any
+
+    #: How long it ran.
+    duration_ms: int
+
+
+class _HookInputUserPromptSubmitOptional(TypedDict, total=False):
+    #: The files that came with it. Absent when there are none.
+    attachments: List[HookAttachment]
+
+
+class HookInputUserPromptSubmit(HookInputBase, _HookInputUserPromptSubmitOptional):
+    """A user or a client sent something."""
+
+    hook_event_name: Literal["UserPromptSubmit"]
+
+    #: The text.
+    prompt: str
+
+
+class HookInputStop(HookInputBase):
+    """The agent has finished answering."""
+
+    hook_event_name: Literal["Stop"]
+
+    #: Whether a hook had it go on before, in this turn.
+    stop_hook_active: bool
+
+    #: The answer.
+    last_assistant_message: str
+
+
+class HookInputSubagentStart(HookInputBase):
+    """Before the first turn of a subagent."""
+
+    hook_event_name: Literal["SubagentStart"]
+
+
+class _HookInputSubagentStopOptional(TypedDict, total=False):
+    #: Always `null`, like `transcript_path`.
+    agent_transcript_path: Optional[str]
+
+
+class HookInputSubagentStop(HookInputBase, _HookInputSubagentStopOptional):
+    """A subagent has finished answering."""
+
+    hook_event_name: Literal["SubagentStop"]
+
+    #: Whether a hook had it go on before, in this turn.
+    stop_hook_active: bool
+
+    #: The answer.
+    last_assistant_message: str
+
+
+class HookInputSessionStart(HookInputBase):
+    """Before the first turn after a start, and after the conversation was summed up."""
+
+    hook_event_name: Literal["SessionStart"]
+
+    #: Why it starts.
+    source: HookSessionSource
+
+
+class HookInputSessionEnd(HookInputBase):
+    """A session is closed."""
+
+    hook_event_name: Literal["SessionEnd"]
+
+    #: Always `other`.
+    reason: str
+
+
+class _HookInputPreCompactOptional(TypedDict, total=False):
+    #: Always `null`.
+    custom_instructions: Optional[str]
+
+
+class HookInputPreCompact(HookInputBase, _HookInputPreCompactOptional):
+    """Before the conversation is summed up."""
+
+    hook_event_name: Literal["PreCompact"]
+
+    #: Always `auto`.
+    trigger: str
+
+
+class HookInputPostCompact(HookInputBase):
+    """After the conversation was summed up."""
+
+    hook_event_name: Literal["PostCompact"]
+
+    #: Always `auto`.
+    trigger: str
+
+    #: The summary.
+    compact_summary: str
+
+
+class HookInputInterrupt(HookInputBase):
+    """A user or a client stopped a turn."""
+
+    hook_event_name: Literal["Interrupt"]
+
+    #: Always `user`.
+    source: str
+
+    #: Always `stop`.
+    reason: str
+
+
+class HookInputNotification(HookInputBase):
+    """The user is notified of something."""
+
+    hook_event_name: Literal["Notification"]
+
+    #: What the notification says.
+    message: str
+
+    #: What it is about.
+    notification_type: NotificationType
+
+
+# What a hook of the events shared with Claude Code and Codex gets on stdin.
+HookInput = Union[
+    "HookInputPreToolUse",
+    "HookInputPermissionRequest",
+    "HookInputPostToolUse",
+    "HookInputUserPromptSubmit",
+    "HookInputStop",
+    "HookInputSubagentStart",
+    "HookInputSubagentStop",
+    "HookInputSessionStart",
+    "HookInputSessionEnd",
+    "HookInputPreCompact",
+    "HookInputPostCompact",
+    "HookInputInterrupt",
+    "HookInputNotification",
+]
+
+
 # When a hook of a client is told of a tool call (SDK-5).
 HookMoment = Literal[
     "pre_tool",  # Before it is decided on. The call waits for `hook/result`.
     "post_tool",  # After it ended. Nobody waits for an answer.
+]
+
+
+_HookOutputOptional = TypedDict(
+    "_HookOutputOptional",
+    {
+        # `false` ends the turn, or for `PreCompact` refuses the summary.
+        "continue": "Optional[bool]",
+        # Whether to block what happens.
+        "decision": "Optional[HookBlock]",
+        # What only some events have.
+        "hookSpecificOutput": "Optional[HookSpecificOutput]",
+        # Why it blocks.
+        "reason": "Optional[str]",
+        # Why it ends.
+        "stopReason": "Optional[str]",
+        # For the user, not for the model.
+        "systemMessage": "Optional[str]",
+    },
+    total=False,
+)
+
+
+class HookOutput(_HookOutputOptional):
+    """What a hook of the shared events may print, as one JSON object. Every field may be absent, and unknown ones are
+    passed over. A hook can refuse, have the user asked or add context; it can never allow.
+    """
+
+
+class HookPermissionAnswer(TypedDict, total=False):
+    """What a `PermissionRequest` hook answers."""
+
+    #: What it says to the request.
+    behavior: Optional[HookBehavior]
+
+    #: With `deny`: whether the turn ends too.
+    interrupt: Optional[bool]
+
+    #: With `deny`: why.
+    message: Optional[str]
+
+
+# What a `PreToolUse` hook says to a call.
+HookPermissionDecision = Literal[
+    "allow",  # No opinion: the policy decides as it would without the hook.
+    "deny",  # Refuse the call.
+    "ask",  # The user decides, even if a rule allows the call.
+    "defer",  # The same as `ask`.
+]
+
+
+# The mode of a session, by the names of Claude Code.
+HookPermissionMode = Literal[
+    "plan",  # Plan mode.
+    "default",  # Manual mode.
+    "auto",  # Auto mode.
+    "bypassPermissions",  # Dangerous mode.
 ]
 
 
@@ -3124,6 +3424,37 @@ class HookResultParams(_HookResultParamsOptional):
 
     #: What it says.
     decision: HookDecision
+
+
+# Why a session starts.
+HookSessionSource = Literal[
+    "startup",  # It is new.
+    "resume",  # It was opened again.
+    "fork",  # It is a fork of another one.
+    "compact",  # Its conversation was summed up. Only for the shared events.
+]
+
+
+class HookSpecificOutput(TypedDict, total=False):
+    """The part of a hook's answer that depends on the event."""
+
+    #: Text for the model, labelled as from a hook.
+    additionalContext: Optional[str]
+
+    #: `PermissionRequest`: the answer to the request.
+    decision: Optional[HookPermissionAnswer]
+
+    #: The event it is for. When it is there, it has to be the one the hook runs for.
+    hookEventName: Optional[str]
+
+    #: `PreToolUse`: what it says to the call.
+    permissionDecision: Optional[HookPermissionDecision]
+
+    #: `PreToolUse`: why.
+    permissionDecisionReason: Optional[str]
+
+    #: `PreToolUse`: the whole input the tool should get instead. It is checked like the first one.
+    updatedInput: Optional[Dict[str, Any]]
 
 
 class HookUnregisterParams(TypedDict):
@@ -3799,6 +4130,155 @@ Origin = Literal[
     "imported_config",  # Configuration imported from another harness.
     "trigger",  # A schedule, timer or other trigger.
 ]
+
+
+# The `decision` of a hook of Stewpot's own events. Unlike a hook of an SDK, it cannot have the user asked.
+OwnHookDecision = Literal[
+    "reject",  # Refuse it. `block` and `deny` are read as this too.
+    "continue",  # No opinion. `approve` and `allow` are read as this too.
+]
+
+
+class OwnHookInputBase(TypedDict):
+    """Fields every ``OwnHookInput`` carries."""
+
+    #: Session.
+    session_id: SessionId
+
+
+class OwnHookInputSessionStart(OwnHookInputBase):
+    """Before the first turn after a start."""
+
+    event: Literal["session_start"]
+
+    #: Why it starts.
+    source: HookSessionSource
+
+
+class OwnHookInputSessionEnd(OwnHookInputBase):
+    """A session is closed."""
+
+    event: Literal["session_end"]
+
+
+class _OwnHookInputUserPromptOptional(TypedDict, total=False):
+    #: The files that came with it. Absent when there are none.
+    attachments: List[HookAttachment]
+
+
+class OwnHookInputUserPrompt(OwnHookInputBase, _OwnHookInputUserPromptOptional):
+    """Something was sent to the agent."""
+
+    event: Literal["user_prompt"]
+
+    #: The text.
+    prompt: str
+
+
+class OwnHookInputPreModel(OwnHookInputBase):
+    """Before the model is asked."""
+
+    event: Literal["pre_model"]
+
+
+class OwnHookInputPostModel(OwnHookInputBase):
+    """The model answered."""
+
+    event: Literal["post_model"]
+
+    #: The text of the answer.
+    text: str
+
+
+class OwnHookInputPreTool(OwnHookInputBase):
+    """Before a tool call is checked."""
+
+    event: Literal["pre_tool"]
+
+    #: The tool, by Stewpot's name.
+    tool: str
+
+    #: Its input.
+    input: Any
+
+    #: What the call does, in a line.
+    summary: str
+
+
+class OwnHookInputPostTool(OwnHookInputBase):
+    """After a tool call."""
+
+    event: Literal["post_tool"]
+
+    #: The tool, by Stewpot's name.
+    tool: str
+
+    #: Its input.
+    input: Any
+
+
+class OwnHookInputPreCompact(OwnHookInputBase):
+    """Before the conversation is summed up."""
+
+    event: Literal["pre_compact"]
+
+
+class OwnHookInputSubagentStart(OwnHookInputBase):
+    """Before the first turn of a subagent."""
+
+    event: Literal["subagent_start"]
+
+    #: Its name.
+    agent: str
+
+
+class OwnHookInputSubagentStop(OwnHookInputBase):
+    """A subagent has finished answering."""
+
+    event: Literal["subagent_stop"]
+
+    #: Its name.
+    agent: str
+
+
+class OwnHookInputStop(OwnHookInputBase):
+    """A turn ended."""
+
+    event: Literal["stop"]
+
+    #: Why, such as `end_turn` or `interrupted`.
+    reason: str
+
+
+# What a hook of Stewpot's own events gets on stdin.
+OwnHookInput = Union[
+    "OwnHookInputSessionStart",
+    "OwnHookInputSessionEnd",
+    "OwnHookInputUserPrompt",
+    "OwnHookInputPreModel",
+    "OwnHookInputPostModel",
+    "OwnHookInputPreTool",
+    "OwnHookInputPostTool",
+    "OwnHookInputPreCompact",
+    "OwnHookInputSubagentStart",
+    "OwnHookInputSubagentStop",
+    "OwnHookInputStop",
+]
+
+
+class OwnHookOutput(TypedDict, total=False):
+    """What a hook of Stewpot's own events may print, as one JSON object. Every field may be absent, and unknown ones
+    are passed over.
+    """
+
+    #: Text for the model, labelled as from a hook.
+    add_context: Optional[str]
+
+    #: What it says. Nothing means `continue`.
+    decision: Optional[OwnHookDecision]
+
+    #: Why it rejects.
+    reason: Optional[str]
 
 
 # Kind of parent link.

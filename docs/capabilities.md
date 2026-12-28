@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 10 | 2 | 6 | 0 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 509** | **381** | **16** | **81** | **31** |
+| **All 509** | **382** | **16** | **81** | **30** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -287,9 +287,9 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | HOOK-3 | Partial | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. No HTTP, WASM or built-in Rust hooks |
 | HOOK-4 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` |
 | HOOK-5 | Built, not tested | Each run is logged: `ecosystem::plugins_install_load_and_stay_governed`. No test for the order |
-| HOOK-6 | Missing | Hook input and output are described in [hooks-and-plugins.md](hooks-and-plugins.md), not in the protocol schema |
+| HOOK-6 | Built | Shared and own events: `hooks::the_schema_has_every_event_that_fires`, `hooks::answers_are_read_as_the_schema_says`, `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `ecosystem::own_hooks_get_the_input_they_always_had`. Hooks of Agent Plugins have the schemas of that specification: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 | HOOK-7 | Built | `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `import::reads_the_shared_hook_format` |
-| PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. No subagents, commands or adapters |
+| PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. Subagents: `plugins::subagents_are_listed_and_named_after_the_plugin`, `plugins::subagents_that_ask_for_too_much_are_refused`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has`, `admin::a_plugins_subagent_keeps_to_the_administrators_models_and_locks`. No commands, which Stewpot does not have. No adapters, on purpose: they would run inside Stewpot |
 | PLG-2 | Built | `plugins::api_version_and_capabilities_are_enforced`, `cli::plugin_install_shows_what_it_does_and_asks` |
 | PLG-3 | Partial | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. No WASM or in-process Rust |
 | PLG-4 | Partial | Per user and project: `plugins::install_load_tamper_disable`. Not for one session |
@@ -987,6 +987,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | import | [crates/stewpot-core/src/import.rs](../crates/stewpot-core/src/import.rs) |
 | admin-file | [crates/stewpot-core/src/admin.rs](../crates/stewpot-core/src/admin.rs) |
 | memory | [crates/stewpot-core/src/memory.rs](../crates/stewpot-core/src/memory.rs) |
+| hooks | [crates/stewpot-core/src/hooks.rs](../crates/stewpot-core/src/hooks.rs) |
 | plugins | [crates/stewpot-core/src/plugins.rs](../crates/stewpot-core/src/plugins.rs) |
 | provider | [crates/stewpot-core/src/provider.rs](../crates/stewpot-core/src/provider.rs) |
 | reach | [crates/stewpot-core/src/reach.rs](../crates/stewpot-core/src/reach.rs) |

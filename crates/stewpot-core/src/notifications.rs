@@ -70,8 +70,6 @@ const PUSH_RETRIES: u32 = 3;
 const KEPT: usize = 100;
 /// In the `auth` folder. Its old name is read as that of the record with the queue is.
 const SETTINGS: &str = store::NOTIFICATIONS_RECORD;
-/// The hook event, by the name Claude Code gives it.
-const HOOK: &str = "Notification";
 
 /// Where the user wants notifications.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -318,8 +316,8 @@ async fn hooks(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NotificationType, agen
 }
 
 async fn hooks_say(rt: &Arc<Runtime>, s: &Arc<Session>, kind: NotificationType, text: String) {
-    let input = json!({"message": text, "notification_type": kind.as_str()});
-    let moment = crate::hooks::Moment { shared: Some((HOOK, input)), subject: vec![kind.as_str().into()], ..Default::default() };
+    let event = stewpot_protocol::HookEvent::Notification { message: text, notification_type: kind };
+    let moment = crate::hooks::Moment { shared: Some(event), subject: vec![kind.as_str().into()], ..Default::default() };
     crate::hooks::fire(rt, s, &EventMeta::default(), &Default::default(), moment).await;
 }
 

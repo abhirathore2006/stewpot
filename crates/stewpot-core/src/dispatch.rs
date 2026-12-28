@@ -123,8 +123,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 let rt = rt.clone();
                 // Nobody waits for these: the turn is over either way.
                 tokio::spawn(async move {
-                    let input = serde_json::json!({"source": "user", "reason": "stop"});
-                    let moment = crate::hooks::Moment { shared: Some(("Interrupt", input)), subject: vec!["user".into()], ..Default::default() };
+                    let event = HookEvent::Interrupt { source: "user".into(), reason: "stop".into() };
+                    let moment = crate::hooks::Moment { shared: Some(event), subject: vec!["user".into()], ..Default::default() };
                     crate::hooks::fire(&rt, &s, &EventMeta::turn(&turn), &Default::default(), moment).await;
                 });
             }
@@ -1128,8 +1128,8 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
         c.cancel();
     }
     let moment = crate::hooks::Moment {
-        own: Some(("session_end", serde_json::json!({"event": "session_end", "session_id": id}), None)),
-        shared: (!crate::hooks::is_subagent(&s)).then(|| ("SessionEnd", serde_json::json!({"reason": "other"}))),
+        own: Some(OwnHookEvent::SessionEnd {}),
+        shared: (!crate::hooks::is_subagent(&s)).then(|| HookEvent::SessionEnd { reason: "other".into() }),
         subject: vec!["other".into()],
         ..Default::default()
     };

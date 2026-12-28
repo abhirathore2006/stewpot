@@ -5791,6 +5791,61 @@
       ],
       "type": "object"
     },
+    "HookAttachment": {
+      "description": "A file that came with a message, as hooks see it.",
+      "properties": {
+        "media_type": {
+          "description": "What the content is, such as `image/png`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "media_type",
+        "size"
+      ],
+      "type": "object"
+    },
+    "HookBehavior": {
+      "description": "What a `PermissionRequest` hook says to the request.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "No opinion: the user is asked.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refuse the call without asking.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookBlock": {
+      "description": "The `decision` of a hook of `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `SubagentStop` or `PreCompact`.",
+      "oneOf": [
+        {
+          "const": "block",
+          "description": "Refuse it. After `Stop` and `SubagentStop` the agent goes on instead.",
+          "type": "string"
+        },
+        {
+          "const": "approve",
+          "description": "No opinion.",
+          "type": "string"
+        }
+      ]
+    },
     "HookDecision": {
       "description": "What a hook says to a tool call.",
       "oneOf": [
@@ -5811,6 +5866,381 @@
         }
       ]
     },
+    "HookInput": {
+      "description": "What a hook of the events shared with Claude Code and Codex gets on stdin.",
+      "oneOf": [
+        {
+          "description": "Before a tool call is checked.",
+          "properties": {
+            "hook_event_name": {
+              "const": "PreToolUse",
+              "type": "string"
+            },
+            "tool_input": {
+              "description": "Its input, with the shared names of the fields."
+            },
+            "tool_name": {
+              "description": "The tool, by its shared name.",
+              "type": "string"
+            },
+            "tool_use_id": {
+              "description": "The call.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "tool_name",
+            "tool_input",
+            "tool_use_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the user is asked about a call.",
+          "properties": {
+            "hook_event_name": {
+              "const": "PermissionRequest",
+              "type": "string"
+            },
+            "tool_input": {
+              "description": "Its input, with the shared names of the fields."
+            },
+            "tool_name": {
+              "description": "The tool, by its shared name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "tool_name",
+            "tool_input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After a call ran, also when it failed.",
+          "properties": {
+            "duration_ms": {
+              "description": "How long it ran.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hook_event_name": {
+              "const": "PostToolUse",
+              "type": "string"
+            },
+            "tool_input": {
+              "description": "Its input, with the shared names of the fields."
+            },
+            "tool_name": {
+              "description": "The tool, by its shared name.",
+              "type": "string"
+            },
+            "tool_response": {
+              "description": "What it gave: an object for some tools, text for the others."
+            },
+            "tool_use_id": {
+              "description": "The call.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "tool_name",
+            "tool_input",
+            "tool_use_id",
+            "tool_response",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A user or a client sent something.",
+          "properties": {
+            "attachments": {
+              "description": "The files that came with it. Absent when there are none.",
+              "items": {
+                "$ref": "#/$defs/HookAttachment"
+              },
+              "type": "array"
+            },
+            "hook_event_name": {
+              "const": "UserPromptSubmit",
+              "type": "string"
+            },
+            "prompt": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The agent has finished answering.",
+          "properties": {
+            "hook_event_name": {
+              "const": "Stop",
+              "type": "string"
+            },
+            "last_assistant_message": {
+              "description": "The answer.",
+              "type": "string"
+            },
+            "stop_hook_active": {
+              "description": "Whether a hook had it go on before, in this turn.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "stop_hook_active",
+            "last_assistant_message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the first turn of a subagent.",
+          "properties": {
+            "hook_event_name": {
+              "const": "SubagentStart",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A subagent has finished answering.",
+          "properties": {
+            "agent_transcript_path": {
+              "description": "Always `null`, like `transcript_path`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hook_event_name": {
+              "const": "SubagentStop",
+              "type": "string"
+            },
+            "last_assistant_message": {
+              "description": "The answer.",
+              "type": "string"
+            },
+            "stop_hook_active": {
+              "description": "Whether a hook had it go on before, in this turn.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "stop_hook_active",
+            "last_assistant_message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the first turn after a start, and after the conversation was summed up.",
+          "properties": {
+            "hook_event_name": {
+              "const": "SessionStart",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/HookSessionSource",
+              "description": "Why it starts."
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session is closed.",
+          "properties": {
+            "hook_event_name": {
+              "const": "SessionEnd",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Always `other`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the conversation is summed up.",
+          "properties": {
+            "custom_instructions": {
+              "description": "Always `null`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hook_event_name": {
+              "const": "PreCompact",
+              "type": "string"
+            },
+            "trigger": {
+              "description": "Always `auto`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "trigger"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After the conversation was summed up.",
+          "properties": {
+            "compact_summary": {
+              "description": "The summary.",
+              "type": "string"
+            },
+            "hook_event_name": {
+              "const": "PostCompact",
+              "type": "string"
+            },
+            "trigger": {
+              "description": "Always `auto`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "trigger",
+            "compact_summary"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A user or a client stopped a turn.",
+          "properties": {
+            "hook_event_name": {
+              "const": "Interrupt",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Always `stop`.",
+              "type": "string"
+            },
+            "source": {
+              "description": "Always `user`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "source",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user is notified of something.",
+          "properties": {
+            "hook_event_name": {
+              "const": "Notification",
+              "type": "string"
+            },
+            "message": {
+              "description": "What the notification says.",
+              "type": "string"
+            },
+            "notification_type": {
+              "$ref": "#/$defs/NotificationType",
+              "description": "What it is about."
+            }
+          },
+          "required": [
+            "hook_event_name",
+            "message",
+            "notification_type"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The subagent's own session, when it is about one."
+        },
+        "agent_type": {
+          "description": "The subagent's name, when it is about one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The project folder.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The session's model.",
+          "type": "string"
+        },
+        "permission_mode": {
+          "$ref": "#/$defs/HookPermissionMode",
+          "description": "The mode the session works in."
+        },
+        "scratchpad_dir": {
+          "description": "The session's folder for temporary files.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session. For a subagent, the one at the top."
+        },
+        "transcript_path": {
+          "description": "Always `null`: Stewpot's log has a form of its own, which no script written for another tool can read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn_id": {
+          "description": "The turn, when it belongs to one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "permission_mode",
+        "model",
+        "scratchpad_dir"
+      ],
+      "type": "object"
+    },
     "HookMoment": {
       "description": "When a hook of a client is told of a tool call (SDK-5).",
       "oneOf": [
@@ -5822,6 +6252,143 @@
         {
           "const": "post_tool",
           "description": "After it ended. Nobody waits for an answer.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookOutput": {
+      "description": "What a hook of the shared events may print, as one JSON object. Every field may be absent, and unknown ones are\npassed over. A hook can refuse, have the user asked or add context; it can never allow.",
+      "properties": {
+        "continue": {
+          "description": "`false` ends the turn, or for `PreCompact` refuses the summary.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether to block what happens."
+        },
+        "hookSpecificOutput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookSpecificOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What only some events have."
+        },
+        "reason": {
+          "description": "Why it blocks.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stopReason": {
+          "description": "Why it ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systemMessage": {
+          "description": "For the user, not for the model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HookPermissionAnswer": {
+      "description": "What a `PermissionRequest` hook answers.",
+      "properties": {
+        "behavior": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookBehavior"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it says to the request."
+        },
+        "interrupt": {
+          "description": "With `deny`: whether the turn ends too.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "With `deny`: why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HookPermissionDecision": {
+      "description": "What a `PreToolUse` hook says to a call.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "No opinion: the policy decides as it would without the hook.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refuse the call.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "The user decides, even if a rule allows the call.",
+          "type": "string"
+        },
+        {
+          "const": "defer",
+          "description": "The same as `ask`.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookPermissionMode": {
+      "description": "The mode of a session, by the names of Claude Code.",
+      "oneOf": [
+        {
+          "const": "plan",
+          "description": "Plan mode.",
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "Manual mode.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Auto mode.",
+          "type": "string"
+        },
+        {
+          "const": "bypassPermissions",
+          "description": "Dangerous mode.",
           "type": "string"
         }
       ]
@@ -5913,6 +6480,88 @@
         "request_id",
         "decision"
       ],
+      "type": "object"
+    },
+    "HookSessionSource": {
+      "description": "Why a session starts.",
+      "oneOf": [
+        {
+          "const": "startup",
+          "description": "It is new.",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "description": "It was opened again.",
+          "type": "string"
+        },
+        {
+          "const": "fork",
+          "description": "It is a fork of another one.",
+          "type": "string"
+        },
+        {
+          "const": "compact",
+          "description": "Its conversation was summed up. Only for the shared events.",
+          "type": "string"
+        }
+      ]
+    },
+    "HookSpecificOutput": {
+      "description": "The part of a hook's answer that depends on the event.",
+      "properties": {
+        "additionalContext": {
+          "description": "Text for the model, labelled as from a hook.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookPermissionAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`PermissionRequest`: the answer to the request."
+        },
+        "hookEventName": {
+          "description": "The event it is for. When it is there, it has to be the one the hook runs for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookPermissionDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`PreToolUse`: what it says to the call."
+        },
+        "permissionDecisionReason": {
+          "description": "`PreToolUse`: why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedInput": {
+          "additionalProperties": true,
+          "description": "`PreToolUse`: the whole input the tool should get instead. It is checked like the first one.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "HookUnregisterParams": {
@@ -7344,6 +7993,270 @@
           "type": "string"
         }
       ]
+    },
+    "OwnHookDecision": {
+      "description": "The `decision` of a hook of Stewpot's own events. Unlike a hook of an SDK, it cannot have the user asked.",
+      "oneOf": [
+        {
+          "const": "reject",
+          "description": "Refuse it. `block` and `deny` are read as this too.",
+          "type": "string"
+        },
+        {
+          "const": "continue",
+          "description": "No opinion. `approve` and `allow` are read as this too.",
+          "type": "string"
+        }
+      ]
+    },
+    "OwnHookInput": {
+      "description": "What a hook of Stewpot's own events gets on stdin.",
+      "oneOf": [
+        {
+          "description": "Before the first turn after a start.",
+          "properties": {
+            "event": {
+              "const": "session_start",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/HookSessionSource",
+              "description": "Why it starts."
+            }
+          },
+          "required": [
+            "event",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session is closed.",
+          "properties": {
+            "event": {
+              "const": "session_end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something was sent to the agent.",
+          "properties": {
+            "attachments": {
+              "description": "The files that came with it. Absent when there are none.",
+              "items": {
+                "$ref": "#/$defs/HookAttachment"
+              },
+              "type": "array"
+            },
+            "event": {
+              "const": "user_prompt",
+              "type": "string"
+            },
+            "prompt": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the model is asked.",
+          "properties": {
+            "event": {
+              "const": "pre_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model answered.",
+          "properties": {
+            "event": {
+              "const": "post_model",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text of the answer.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before a tool call is checked.",
+          "properties": {
+            "event": {
+              "const": "pre_tool",
+              "type": "string"
+            },
+            "input": {
+              "description": "Its input."
+            },
+            "summary": {
+              "description": "What the call does, in a line.",
+              "type": "string"
+            },
+            "tool": {
+              "description": "The tool, by Stewpot's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "tool",
+            "input",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After a tool call.",
+          "properties": {
+            "event": {
+              "const": "post_tool",
+              "type": "string"
+            },
+            "input": {
+              "description": "Its input."
+            },
+            "tool": {
+              "description": "The tool, by Stewpot's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "tool",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the conversation is summed up.",
+          "properties": {
+            "event": {
+              "const": "pre_compact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Before the first turn of a subagent.",
+          "properties": {
+            "agent": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "event": {
+              "const": "subagent_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A subagent has finished answering.",
+          "properties": {
+            "agent": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "event": {
+              "const": "subagent_stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn ended.",
+          "properties": {
+            "event": {
+              "const": "stop",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why, such as `end_turn` or `interrupted`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "OwnHookOutput": {
+      "description": "What a hook of Stewpot's own events may print, as one JSON object. Every field may be absent, and unknown ones\nare passed over.",
+      "properties": {
+        "add_context": {
+          "description": "Text for the model, labelled as from a hook.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnHookDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it says. Nothing means `continue`."
+        },
+        "reason": {
+          "description": "Why it rejects.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ParentKind": {
       "description": "Kind of parent link.",
@@ -11447,6 +12360,24 @@
       "stage": "experimental"
     }
   ],
+  "hooks": {
+    "own": {
+      "input": {
+        "$ref": "#/$defs/OwnHookInput"
+      },
+      "output": {
+        "$ref": "#/$defs/OwnHookOutput"
+      }
+    },
+    "shared": {
+      "input": {
+        "$ref": "#/$defs/HookInput"
+      },
+      "output": {
+        "$ref": "#/$defs/HookOutput"
+      }
+    }
+  },
   "jsonrpc": {
     "request": {
       "$ref": "#/$defs/Request"
