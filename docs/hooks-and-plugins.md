@@ -238,7 +238,8 @@ permissions = { write = ["workspace/notes"] }
   what the agent's own commands do.
 - `read` and `write` name `workspace`, a folder in it, or a folder in your home that starts with `~/`. Not all of the home folder.
 - A tool with `effect = "read_only"` runs without asking you, so it cannot have `write`, and the install says that it does not ask. What a tool
-  has in `paths` it gets as a full path.
+  has in `paths` it gets as a full path, and one that starts with `-` is refused unless the tool has `allow_dash_values`. If you give such a tool
+  `write` or `off` yourself, it asks like the others.
 - **Without a sandbox**, as on Windows or on Linux without Bubblewrap, such a part does not run. You can let one run all the same, in your own
   `config.toml`, with `off = true`: it can then do what you can, and gets no secrets, which only a sandbox can add. The same table gives a part more than it declares:
 

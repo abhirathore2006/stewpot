@@ -803,7 +803,9 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Optio
     let theirs = server.own.iter().map(|o| o.0.clone()).chain(folder.clone()).chain([own_home.clone(), around.workspace.to_path_buf()]);
     let written = grant.write.iter().chain(shared.unwrap_or_default()).filter_map(|w| place(w, around.home));
     let ground = Ground { strict: shared.is_some(), ..Ground::new(around.home, theirs.chain(written)) };
-    let own: Vec<PathBuf> = server.own.iter().map(|o| &o.0).chain(&folder).map(|p| crate::paths::normalize(p)).collect();
+    // One that it may write in is not looked up, so that `profile` sees a link in its place.
+    let place_of = |o: &(PathBuf, bool)| if o.1 { o.0.clone() } else { crate::paths::normalize(&o.0) };
+    let own: Vec<PathBuf> = server.own.iter().filter(|o| !o.1).map(place_of).chain(folder.as_deref().map(crate::paths::normalize)).collect();
 
     let stewpots = std::env::var("PATH").unwrap_or_default();
     let path = spec.env.get("PATH").filter(|_| user).unwrap_or(&stewpots);
@@ -822,7 +824,7 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Optio
         closed.extend(std::fs::canonicalize(&cwd));
     }
     read.extend(own);
-    let mut own: Vec<_> = server.own.iter().map(|o| (crate::paths::normalize(&o.0), o.1)).collect();
+    let mut own: Vec<_> = server.own.iter().map(|o| (place_of(o), o.1)).collect();
     own.push((own_home.clone(), true));
     let (mut profile, astray) = profile(around, &grant, own, read.into_iter().collect(), &ground);
     let system = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix", "/System", "/Library", "/private/etc", "/dev"];
@@ -987,8 +989,14 @@ pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, 
 }
 
 /// The part that servers and hooks have in common.
-fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut read_roots: Vec<PathBuf>, ground: &Ground) -> (SandboxProfile, Vec<String>) {
+fn profile(around: &Around, grant: &SandboxGrant, mut own: Vec<(PathBuf, bool)>, mut read_roots: Vec<PathBuf>, ground: &Ground) -> (SandboxProfile, Vec<String>) {
     let mut astray = vec![];
+    // Stewpot makes these itself. A link there was put by a program, and would open what it leads to.
+    own.retain(|(p, write)| {
+        let link = *write && p.is_symlink();
+        astray.extend(link.then(|| p.display().to_string()));
+        !link
+    });
     let deny = denied(around.deny);
     let mut exceptions = own.clone();
     let mut write_roots: Vec<PathBuf> = own.iter().filter(|o| o.1).map(|o| o.0.clone()).collect();
@@ -1098,6 +1106,9 @@ impl Confined {
     pub fn wrap(&self, mut cmd: CommandSpec, own_env: &std::collections::BTreeMap<String, String>) -> Result<CommandSpec, SandboxError> {
         if let Some(home) = &self.home {
             let tmp = home.join("tmp");
+            if let Some(p) = [home, &tmp].into_iter().find(|p| p.is_symlink()) {
+                return Err(SandboxError(format!("{} is a link, which Stewpot did not make; remove it", p.display())));
+            }
             make_private(home).and_then(|()| make_private(&tmp)).map_err(|e| SandboxError(format!("{}: {e}", home.display())))?;
             let mut set = |k: &str, v: String| {
                 if !own_env.contains_key(k) {
@@ -1457,6 +1468,33 @@ mod tests {
         a.sandbox = Some(grant);
         for_session(&mut a, Path::new("/w"));
         assert_eq!((a.args[0].as_str(), a.sandbox.unwrap().read[0].as_str(), a.instance.as_str()), ("--root=/w", "/w/docs", "per_session"));
+    }
+
+    /// A folder of its own that is a link leads to what somebody else chose (PLG-6).
+    #[test]
+    fn a_link_in_place_of_an_own_folder_opens_nothing() {
+        let (h, sandbox): (_, Arc<dyn Sandbox>) = (Home::new(), Arc::new(Passes));
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("proj"), deny: &[], limits: ResourceLimits::default() };
+        h.put("data/auth/key", "");
+        h.put("data/plugin-data/p/real/x", "");
+        h.link("../../auth", "data/plugin-data/p/link");
+        let (auth, data) = (h.root.join("data/auth"), |id: &str| h.root.join("data/plugin-data/p").join(id));
+        let opens = |p: &SandboxProfile, d: &Path| [&p.read_roots, &p.write_roots].iter().any(|l| l.iter().any(|r| r == d)) || p.exceptions.iter().any(|e| e.0 == d);
+        for (id, ok) in [("real", true), ("link", false)] {
+            let p = Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: data(id) };
+            let c = part(&around, &[], &p, None).unwrap().sandbox.unwrap();
+            assert_eq!((opens(&c.profile, &data(id)), opens(&c.profile, &auth), c.astray.is_empty()), (ok, false, ok), "a part, {id}");
+            let mut s = Loaded { spec: serde_json::from_value(serde_json::json!({"name": "s", "command": "true"})).unwrap(), from: Whose::Plugin("p".into()), own: vec![(h.root.join("r"), false), (data(id), true)], part: None, seal: None };
+            s.spec.sandbox = None;
+            let c = server(&around, &[], &s).sandbox.unwrap();
+            assert_eq!((opens(&c.profile, &data(id)), opens(&c.profile, &auth), c.astray.is_empty()), (ok, false, ok), "a server, {id}");
+            let hook = widened(&around, &Default::default(), vec![(data(id), true)], c.profile.clone());
+            assert_eq!((opens(&hook.0, &auth), hook.1.is_empty()), (false, ok), "a hook, {id}");
+        }
+        // Nor the home of a program.
+        let c = Confined { home: Some(data("link")), ..part(&around, &[], &Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: data("real") }, None).unwrap().sandbox.unwrap() };
+        let cmd = CommandSpec { program: "true".into(), args: vec![], cwd: h.root.clone(), env: Default::default(), stdin: None };
+        assert!(c.wrap(cmd, &Default::default()).unwrap_err().0.contains("is a link"));
     }
 
     /// The key goes by what the request will have, not by how the address is written.

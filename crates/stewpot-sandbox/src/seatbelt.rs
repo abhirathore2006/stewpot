@@ -321,6 +321,19 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         });
     }
     p.push_str(&closed_patterns(profile, Budget::default())?);
+    // What may be written stays where it is. With a link in its place, the next command that gets this folder would
+    // get what the link leads to. On Linux these are mount points, which nothing can move.
+    let mut stay = std::collections::BTreeSet::new();
+    let written = profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0));
+    for root in written {
+        for f in rule_forms(root)? {
+            stay.extend(f.ancestors().filter(|a| a.parent().is_some()).map(Path::to_path_buf));
+        }
+    }
+    if !stay.is_empty() {
+        let rules: Vec<_> = stay.iter().map(|p| literal(p)).collect::<Result<_, _>>()?;
+        p.push_str(&format!("(deny file-write-unlink\n  {})\n", rules.join("\n  ")));
+    }
     Ok(p)
 }
 

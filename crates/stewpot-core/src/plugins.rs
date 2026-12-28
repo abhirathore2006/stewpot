@@ -204,7 +204,8 @@ pub fn plugins_dir(data_dir: &Path) -> PathBuf {
 
 /// What a plugin keeps for itself (`PLUGIN_DATA`); it outlives updates.
 fn plugin_data(data_dir: &Path, name: &str) -> PathBuf {
-    let all = data_dir.join("plugin-data").join(name);
+    // Not the last part: a link there is none of ours.
+    let all = crate::paths::normalize(&data_dir.join("plugin-data")).join(name);
     install_id(data_dir, name).map_or(all.clone(), |id| all.join(id))
 }
 
@@ -485,7 +486,7 @@ fn read(root: &Path, data_dir: &Path) -> Result<Plugin, PluginError> {
         if !valid_folder(&p.name) {
             return Err(err(format!("a plugin cannot be named {}", p.name)));
         }
-        let data = crate::paths::normalize(&plugin_data(data_dir, &p.name));
+        let data = plugin_data(data_dir, &p.name);
         return Ok(Plugin::Portable(Box::new(agent_plugins::read(root, &data)?)));
     }
     let text = std::fs::read_to_string(root.join(MANIFEST))
@@ -895,31 +896,34 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
             }
         }
     }
-    save_registry(data_dir, &reg)?;
-    aside.iter().for_each(|(_, p)| remove_all(p));
-    Ok(())
+    if let Err(e) = save_registry(data_dir, &reg) {
+        aside.iter().for_each(|(from, to)| _ = std::fs::rename(to, from));
+        return Err(e);
+    }
+    let left: Vec<_> = aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
+    if left.is_empty() { Ok(()) } else { Err(err(format!("the plugin is uninstalled, but some of what it kept is still there; remove it yourself: {}", left.join(", ")))) }
 }
 
-/// Remove a folder, also one whose programs took away the right to change it.
-fn remove_all(p: &Path) {
-    if std::fs::remove_dir_all(p).is_ok() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut todo = vec![p.to_path_buf()];
-        while let Some(d) = todo.pop() {
-            // Not through a link that somebody puts there meanwhile.
-            let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(&d);
-            let _ = folder.and_then(|f| f.set_permissions(std::fs::Permissions::from_mode(0o700)));
-            // `file_type` does not follow links.
-            todo.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+/// Remove a folder, also one whose programs took away the right to look into it or to change it.
+fn remove_all(p: &Path) -> std::io::Result<()> {
+    if !p.is_symlink() && std::fs::remove_dir_all(p).is_err() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut todo = vec![p.to_path_buf()];
+            while let Some(d) = todo.pop() {
+                if let Ok(name) = std::ffi::CString::new(d.as_os_str().as_bytes()) {
+                    // SAFETY: the name ends with a zero and outlives the call. A link that somebody puts there
+                    // meanwhile is not followed. A folder that cannot be opened can still be changed so.
+                    unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW) };
+                }
+                // `file_type` does not follow links.
+                todo.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+            }
         }
+        return std::fs::remove_dir_all(p);
     }
-    if let Err(e) = std::fs::remove_dir_all(p) {
-        tracing::warn!("{} could not be removed: {e}", p.display());
-    }
+    if p.is_symlink() { std::fs::remove_file(p) } else { Ok(()) }
 }
 
 /// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
@@ -992,7 +996,7 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
     let seal = Arc::new(Seal::new(&root, &rec.hash));
     let m = match verified(data_dir, &root, rec)? {
         Plugin::Native(m) => *m,
-        Plugin::V2(m) => return load_v2(out, *m, rec, &root, &crate::paths::normalize(&plugin_data(data_dir, &rec.name)), env),
+        Plugin::V2(m) => return load_v2(out, *m, rec, &root, &plugin_data(data_dir, &rec.name), env),
         Plugin::Portable(p) => return load_portable(out, *p, &root, &plugin_data(data_dir, &rec.name), &origin, &seal),
     };
     let root_s = root.display().to_string();
@@ -1681,7 +1685,18 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         assert!(hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists());
         assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
 
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(uninstall(&data, "kit").is_err() && hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists(), "all of it is back");
+        std::fs::remove_dir(&tmp).unwrap();
+        #[cfg(unix)]
+        for (n, mode) in [("none", 0o000), ("blind", 0o300), ("fixed", 0o500)] {
+            use std::os::unix::fs::PermissionsExt;
+            let d = plugin_data(&data, "kit").join(n);
+            std::fs::create_dir_all(d.join("in")).unwrap();
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
         uninstall(&data, "kit").unwrap();
+        assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
         install(&data, &other, None, &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
         std::fs::write(registry_path(&data), "{").unwrap();

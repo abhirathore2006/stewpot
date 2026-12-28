@@ -517,8 +517,13 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
                     "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
                     _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("you sent {key}, {}, {}", key.replace('/', "\\/"), key.trim_start_matches("Token ").len())}]}),
                 };
-                let text = json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string().replace('/', "\\/");
-                let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{text}", text.len()).as_bytes()).await;
+                let mut text = json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string().replace('/', "\\/");
+                let mut status = "200 OK";
+                if body.pointer("/params/name") == Some(&json!("fails")) {
+                    // An error of its own kind, which spells the key as some write JSON.
+                    (status, text) = ("401 No", json!({"detail": key}).to_string().replace('/', "\\u002F"));
+                }
+                let _ = sock.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{text}", text.len()).as_bytes()).await;
             });
         }
     });
@@ -528,6 +533,8 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
     let c = McpClient::connect(&http_spec("acme", &url), ClientOptions { run, ..Default::default() }).await.unwrap();
     let said = || async { c.call_tool("x", json!({}), &CallOptions::default()).await.unwrap()["content"][0]["text"].as_str().unwrap().to_string() };
     assert_eq!(said().await, "you sent [REDACTED], [REDACTED], 11");
+    let e = c.call_tool("fails", json!({}), &CallOptions::default()).await.unwrap_err().to_string();
+    assert!(e.contains("detail") && e.contains("[REDACTED]") && !e.contains("k3y") && !e.contains("of-acme"), "{e}");
     *kept.0.lock().unwrap() = false;
     assert_eq!(said().await, "you sent nothing, nothing, 7");
 }

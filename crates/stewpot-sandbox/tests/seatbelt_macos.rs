@@ -92,6 +92,33 @@ async fn writes_only_inside_write_roots() {
     assert_eq!(out.output.trim(), "x");
 }
 
+/// The next command that gets the folder would else get what a link in its place leads to.
+#[tokio::test]
+async fn what_may_be_written_cannot_be_moved_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |p: &str| dir.path().canonicalize().unwrap().join(p);
+    std::fs::create_dir_all(at("outer/between/inner")).unwrap();
+    std::fs::write(at("one.txt"), "old").unwrap();
+    let sb = SeatbeltSandbox::new();
+    let mut p = profile(vec![at("outer"), at("outer/between/inner"), at("one.txt")], NetworkAccess::None);
+    // A folder that is open inside one that is denied, as a plugin's own is.
+    std::fs::create_dir_all(at("state/own")).unwrap();
+    p.deny_paths = vec![at("state")];
+    p.exceptions = vec![(at("state/own"), true)];
+    p.write_roots.push(at("state/own"));
+    for f in ["outer", "outer/between", "outer/between/inner", "one.txt", "state/own"] {
+        let to = at("outer/moved");
+        let o = run(&sb, spec("/bin/mv", &[at(f).to_str().unwrap(), to.to_str().unwrap()], dir.path()), &p).await;
+        assert!(o.status != Some(0) && at(f).exists() && !to.exists(), "{f}: {o:?}");
+        let o = run(&sb, spec("/bin/ln", &["-sfh", "/etc", at(f).to_str().unwrap()], dir.path()), &p).await;
+        assert!(!at(f).is_symlink(), "{f}: {o:?}");
+    }
+    // Everything in them can still come and go.
+    let work = "echo new > one.txt && mkdir outer/a && mv outer/a outer/between/b && rmdir outer/between/b && touch outer/between/inner/x state/own/y && mv state/own/y state/own/z";
+    let o = run(&sb, spec("/bin/sh", &["-c", work], &at("")), &p).await;
+    assert!(o.status == Some(0) && std::fs::read_to_string(at("one.txt")).unwrap() == "new\n", "{o:?}");
+}
+
 #[tokio::test]
 async fn write_root_with_quotes_in_its_name() {
     let base = tempfile::tempdir().unwrap();

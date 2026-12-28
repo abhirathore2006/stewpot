@@ -235,7 +235,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | SBX-1 | Partial | None and OS-native only. No container, microVM or remote backend |
-| SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
+| SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
