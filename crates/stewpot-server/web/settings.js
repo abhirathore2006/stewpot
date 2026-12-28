@@ -65,6 +65,7 @@ const FILE_ONLY = {
   models: [
     { key: 'fallback_models', name: 'Models to fall back to', about: 'Tried in this order when the usual one does not answer.', line: `fallback_models = ["openai/gpt-5"]` },
     { key: 'compaction_model', name: 'Model that shortens long sessions', about: 'Without one, the session\u2019s own model does it.', line: `compaction_model = "openai/gpt-5-mini"` },
+    { key: 'compact_at', name: 'When long sessions are shortened', about: 'In tokens, by estimate. Set it below the room of a small model. Usually 150,000, or less once a model said that it was full.', line: `compact_at = 24000` },
     { key: 'dictation', name: 'Dictation', about: 'A program of yours, or a server, that turns speech into text. Without one, the browser does it if it can.', words: 'speech voice microphone whisper transcription', line: `[dictation]
 command = "whisper-cli"
 args = ["-m", "~/models/ggml-base.bin", "-l", "{language}", "-nt", "-np", "-f", "{file}"]` },

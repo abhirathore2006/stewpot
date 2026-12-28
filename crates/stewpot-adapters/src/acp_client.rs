@@ -670,7 +670,11 @@ impl ExternalTalk for Talk {
                     if stopped.is_some_and(|s| s.elapsed() > self.driver.stopping) {
                         p.end("it did not stop when told to".into());
                     }
-                    if p.asked.load(Ordering::SeqCst) == 0 && lock(&p.heard).elapsed() > self.driver.silence {
+                    // While it waits for something from here it has nothing to say. Its time begins when that is over.
+                    if p.asked.load(Ordering::SeqCst) > 0 {
+                        *lock(&p.heard) = Instant::now();
+                    }
+                    if lock(&p.heard).elapsed() > self.driver.silence {
                         p.end(format!("it said nothing for {} s", self.driver.silence.as_secs()));
                     }
                 }

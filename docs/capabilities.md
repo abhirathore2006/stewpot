@@ -82,7 +82,7 @@ differently.
 | --- | --- | --- |
 | Models | Scripted answers. By hand: several models through OpenRouter | The APIs of Anthropic and OpenAI directly |
 | Sign-in with a ChatGPT plan | A stand-in for OpenAI's servers | A real account |
-| External agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, and Stewpot's tools for them | A made-up agent, and the published schemas of ACP and MCP | Any of these agents |
+| External agents: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, and Stewpot's tools for them | A made-up agent, and the published schemas of ACP and MCP. By hand on macOS: Goose and OpenCode with one task each | Codex, Gemini CLI and Claude Agent through their entries; Stewpot's tools in Goose and OpenCode; Linux |
 | Remote agents (A2A) | A made-up agent, the published A2A schema, and Stewpot's own A2A side | Any published agent |
 | Stewpot as an MCP server | Programs written for the tests, the published schemas, and Stewpot's own MCP client | Claude Code, Codex or another program |
 | MCP servers, their sign-in and their questions | Servers written for the tests, and the published schema | A public MCP server |
@@ -219,7 +219,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-10 | Built | `danger::download_piped_to_shell`, `engine::auto_mode_reviews_with_the_session_model` |
 | POL-11 | Built | `engine::review_all_with_a_chosen_reviewer` |
 | POL-12 | Built | `longrun::the_reviewer_does_not_take_a_parents_task_for_the_users_request` |
-| POL-13 | Built | `reviewer::verdicts_fail_closed`, `reviewer::an_answer_that_cannot_be_read_is_asked_for_once_more`, `engine::an_unsure_reviewer_tells_the_user_why` |
+| POL-13 | Built | `reviewer::verdicts_fail_closed`, `reviewer::an_answer_that_cannot_be_read_is_asked_for_once_more`, `reviewer::a_connection_that_breaks_is_tried_once_more`, `engine::an_unsure_reviewer_tells_the_user_why` |
 | POL-14 | Built | `engine::rejection_reaches_the_model`, `engine::three_rejections_pause` |
 | POL-15 | Built | `invariants::auto_reviews_destructive` |
 | POL-16 | Built | `config::project_cannot_loosen`, `invariants::loosening_needs_user_or_client` |
@@ -373,7 +373,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
 | CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. The context is shown by size, not by content: `longrun::a_context_is_shown_by_size_and_not_by_content` |
-| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. The threshold is fixed at about 150,000 tokens, and the strategy cannot be replaced |
+| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | CTX-5 | Partial | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`. A subagent spends its parent's budget and has none of its own |
@@ -478,8 +478,8 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
-| ADP-11 | Built | `external-agents::a_lead_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Claude Code was run once, through an entry of its own; none of the known entries has been |
-| ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
+| ADP-11 | Built | `external-agents::a_lead_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Goose and OpenCode were run once each in the sandbox, and Claude Code through an entry of its own. The entries for Codex, Gemini CLI and Claude Agent have not been run |
+| ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::a_guess_at_a_closed_file_is_not_confirmed`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::a_known_agent_finds_its_folders_at_its_first_start`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
 | ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-config::the_administrators_word_stands` |
 | ADP-14 | Built | `external-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `external-agents::it_gets_nothing_of_ours`, `external-config::entries_that_need_a_key_take_nothing_else` |
 | ADP-15 | Built | `external-agents::it_gets_some_of_our_tools_and_calls_go_through_the_rules`, `external-agents::in_plan_mode_its_tools_change_nothing`, `external-agents::guardrails_and_masking_hold_for_its_calls`, `external-agents::the_tools_can_be_narrowed_and_taken_away`, `config::external_agents_can_be_locked`, `external_agents::remote_agents_are_named_whole`. Not on Windows. No real agent has been tried |
@@ -743,7 +743,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-4 | Built | `engine::repeated_identical_calls_are_stuck`, `engine::edits_that_undo_each_other_are_stuck`, `loops::a_failure_no_change_helps_against_is_found`, `loops::the_same_error_from_different_attempts_is_found`; what must pass: `loops::asking_until_something_is_done_is_no_loop`, `loops::tests_that_run_again_after_a_change_are_no_loop`. Edits by shell commands are not seen, nor loops over several turns |
 | STB-5 | Partial | With a hook of your own: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No ready-made check |
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
-| STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
+| STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `external-agents::what_it_wrote_twice_is_no_change_by_somebody_else`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
 | STB-8 | Partial | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. An MCP server that dies later shows only in the next call to it |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open`, `events::events_with_the_old_names_are_read`, `store::a_record_with_an_old_name_is_read_until_the_new_one_is_there`, `untrusted::an_older_session_keeps_its_rules_and_its_external_agent` |

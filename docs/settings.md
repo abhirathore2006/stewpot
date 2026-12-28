@@ -67,6 +67,7 @@ enough, so a lost phone or an agent cannot do it. Only your own file is changed,
 | --- | --- |
 | `model`, `mode` (`plan`, `manual` or `auto`) | For new sessions |
 | `reviewer_model` | For sessions that start or are opened again |
+| `compact_at` | At how many tokens, by estimate, a conversation is summarized. Usually 150,000. Set it below the room of a small model, such as a local one. If a model says that a request is too long, Stewpot summarizes and goes on, and keeps below that for the rest of the session |
 | `[masking.kinds]`: what happens to each kind | For sessions that start or are opened again |
 | `[guardrails]` `use`: the sets that come with Stewpot | For sessions that start or are opened again |
 | `[network]` `only` and `block` | At once in the service. Other Stewpot programs that run follow when they next read the files, such as for a new session |

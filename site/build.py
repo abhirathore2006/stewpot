@@ -3,7 +3,7 @@
 
     site/build.py            build into target/site/book, and check every link inside the site
     site/build.py --serve    then show it on http://127.0.0.1:3000
-    site/build.py --check    only check docs/capabilities.md, without mdbook
+    site/build.py --check    only check docs/capabilities.md and links to files, without mdbook
 
 Needs mdbook. A new file in docs/ appears by itself; give it a place in PAGES to choose where.
 """
@@ -168,8 +168,6 @@ def check_capabilities():
 
 def main():
     check_capabilities()
-    if "--check" in sys.argv:
-        return
     pages = [(part, list(items)) for part, items in PAGES]
     known = {src for _, items in pages for _, _, src in items}
     for f in sorted((ROOT / "docs").glob("*.md")):
@@ -237,6 +235,8 @@ def main():
     shutil.copy(ROOT / "assets" / "stewpot-mark.svg", OUT / "theme" / "favicon.svg")
     for f in ("book.toml", "stewpot.css"):
         shutil.copy(ROOT / "site" / f, OUT / f)
+    if "--check" in sys.argv:
+        return
     subprocess.run(["mdbook", "build", str(OUT)], check=True)
     check_links(OUT / "book")
     if "--serve" in sys.argv:

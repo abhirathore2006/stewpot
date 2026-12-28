@@ -582,7 +582,10 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
         let rust: Vec<Option<PathBuf>> = RUST.iter().map(|p| open(around.home.join(p))).collect();
         let path = a.spec.env.get("PATH").map(String::as_str).unwrap_or_default();
         let programs = needs.programs.iter().flat_map(|p| installed(p, true, path, around.workspace, &[], &ground).open);
-        c.profile.read_roots.extend(rust.iter().flatten().cloned().chain(needs.read).chain(programs));
+        // A Python that somebody installed, such as Anaconda, has its library beside the folder on the `PATH`.
+        let bins = std::env::split_paths(path).filter(|d| d.is_absolute() && d.ends_with("bin") && d.join("python3").exists());
+        let libraries: Vec<PathBuf> = bins.filter_map(|d| ground.real(&d)?.parent().map(|p| p.join("lib"))).filter_map(open).collect();
+        c.profile.read_roots.extend(rust.iter().flatten().cloned().chain(needs.read).chain(programs).chain(libraries));
         // It has a home of its own, so its commands would not find these. Where it may load packages by
         // itself, it does that into its own folder, as these cannot be written.
         let loads = grant.network.iter().any(|h| h.trim() == "*" || h.trim().ends_with("crates.io"));

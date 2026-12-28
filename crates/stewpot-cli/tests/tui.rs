@@ -449,8 +449,9 @@ fn a_servers_question_in_the_full_interface() {
     let (base, log) = asking_server();
     // Approving every call answers no question.
     let mut t = start_in(with_server(&base), ships("form"), &["run", "--approve-all", "ship it"]);
-    let shown = t.wait("The MCP server docs asks you");
-    assert!(shown.contains("Where should it go?") && shown.contains("It asks for: place, note"), "{shown}");
+    // The last line of the question, as the screen may be read while it is drawn.
+    let shown = t.wait("It asks for: place, note");
+    assert!(shown.contains("Where should it go?") && shown.contains("The MCP server docs asks you"), "{shown}");
     std::thread::sleep(Duration::from_millis(800));
     assert!(log.lock().unwrap().iter().all(|r| !r.contains("inputResponses")));
     t.press("a");
@@ -947,6 +948,7 @@ fn what_is_said_becomes_text_in_the_box() {
     t.press("Look: \x14");
     assert!(t.wait("● Listening 0:0").contains("to whisper"));
     t.wait("Listening 0:01");
+    records(&t, 1);
     t.press("\r");
     let end = t.wait("the parser is broken");
     assert!(end.contains("Look: quit the parser is broken, please fix it.") && !end.contains("Listening") && !end.contains("Simmering"), "it waits in the box: {end}");
@@ -954,6 +956,7 @@ fn what_is_said_becomes_text_in_the_box() {
     // At the start of the box it is no command either.
     t.press("\x15/dictate\r");
     t.wait("● Listening 0:01");
+    records(&t, 2);
     t.press("\x14");
     t.wait("❯ quit the parser is broken");
     // Thrown away.
@@ -995,8 +998,10 @@ fn a_server_gets_nothing_without_a_yes() {
     t.press("\x1b");
     t.wait("What should Stewpot do?");
     std::thread::sleep(Duration::from_millis(300));
+    let before = recorders(&t).len();
     t.press("\x14");
     t.wait("● Listening 0:01");
+    records(&t, before + 1);
     t.press("\x14");
     t.wait("speech.invalid cannot be reached");
     assert!(seen.lock().unwrap().is_empty());
@@ -1005,6 +1010,7 @@ fn a_server_gets_nothing_without_a_yes() {
     t.wait("What should Stewpot do?");
     t.press("\x14");
     t.wait("● Listening 0:01");
+    records(&t, 1);
     t.press("\x14");
     t.wait("❯ from the server");
     assert_eq!(seen.lock().unwrap().len(), 1);
@@ -1128,7 +1134,9 @@ fn a_recording_ends_while_the_other_computer_is_silent() {
         gone(*recorders(&t).last().unwrap());
         assert!(begun.elapsed() < Duration::from_secs(5), "{key:?}");
         service(libc::SIGCONT);
-        std::thread::sleep(Duration::from_millis(1500));
+        // Until the words are there, nothing new begins.
+        t.wait(if then == "Writing it down" { "the parser is broken" } else { "What should Stewpot do?" });
+        t.wait("shift+tab changes mode");
         t.press("\x15\x14");
     }
     t.wait("● Listening");

@@ -1969,6 +1969,18 @@ async fn artifacts_stay_with_their_owner_and_workspace() {
     assert!(h.engine.handle(&other, "artifact/publish", json!({"id": id})).await.is_err());
     let listed = h.call("artifact/list", json!({})).await.unwrap();
     assert!(listed["artifacts"][0]["published"].is_null());
+    // A folder may be named through a link.
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&h.ws, &link).unwrap();
+        h.call("shared_task/add", json!({"workspace": link, "title": "look"})).await.unwrap();
+        for (folder, n) in [(&link, 1), (&h.ws, 1), (&elsewhere, 0)] {
+            for (m, what) in [("artifact/list", "artifacts"), ("shared_task/list", "tasks")] {
+                assert_eq!(h.call(m, json!({"workspace": folder})).await.unwrap()[what].as_array().unwrap().len(), n, "{m} {folder:?}");
+            }
+        }
+    }
 }
 
 /// A client that lost the answer to a request sends it again, also after the service restarted.

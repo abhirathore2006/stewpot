@@ -121,7 +121,7 @@ async fn the_shared_scenarios_pass() {
             play(&s, &client, &pot.ws()).await;
         } else {
             let dir = tempfile::tempdir().unwrap();
-            let ws = dir.path().canonicalize().unwrap().join("ws");
+            let ws = sdk::real(dir.path()).join("ws");
             std::fs::create_dir(&ws).unwrap();
             play(&s, &sdk::spawn(dir.path(), &s["model"]).await, &ws).await;
         }

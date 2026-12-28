@@ -201,6 +201,7 @@ only for reading:
   stays closed, as sign-ins to package registries are there. The agent has a home of its own, so `RUSTUP_HOME` and `CARGO_HOME`
   tell its commands where these are. `cargo` can use the packages that you have already. To let it load others, name
   `index.crates.io` and `static.crates.io` in `sandbox.network`; it then keeps them in its own home;
+- the `lib` folder beside each `bin` folder on your `PATH` that has a `python3`, as such a Python does not start without it;
 - in its own copy, the Git objects of the project's repository, which the copy's repository borrows. So `git status`, `git diff`
   and `git commit` work there. Nothing in the project's own `.git` can be changed. If that repository borrows objects from
   another one, or is a submodule, name the folder with the objects in `sandbox.read`.
@@ -223,8 +224,10 @@ Others must not be able to read the file (`chmod 600`).
 
 ## The known agents
 
-These were read in their published source on 27 December 2026. **None of these entries has been run with Stewpot yet**: the tests
-use a made-up agent. Claude Code has been run once, on 27 December 2026 on macOS, through an entry of its own
+These were read in their published source on 27 December 2026. **Goose 1.64.0 and OpenCode 1.19.6 have been run with Stewpot**, on
+28 December 2026 on macOS, in the sandbox and with GLM 5.4: each found and fixed a bug in its own copy and ran the tests, and
+what it asked for was decided in auto mode. **The entries for Codex, Gemini CLI and Claude Agent have not been run yet**: the
+tests use a made-up agent. Claude Code has been run once, on 27 December 2026 on macOS, through an entry of its own
 (`[external_agents.<name>]` with a `command`) and a key for another endpoint: it answered, reported its cost, and changed code in
 its own copy, all in the sandbox. The entry `claude-acp` itself, and signing in with a Claude plan, have not been run.
 
@@ -246,9 +249,12 @@ What each asks for, and what its maker says about being started by other program
 - **Gemini CLI** reads and writes files of the project through Stewpot, and asks before other tools. Google calls it a
   violation to use its sign-in through other software, so this entry works with an API key only, and `~/.gemini` stays closed:
   [terms of service](https://github.com/google-gemini/gemini-cli/blob/main/docs/resources/tos-privacy.md).
-- **Goose** is started so that it asks before every tool. It is made to be started by other programs:
+- **Goose** is started so that it asks before every tool. Stewpot makes its two folders before its first start, as Goose does not
+  answer without them and cannot make them in the sandbox. It is made to be started by other programs:
   [Goose in Zed](https://goose-docs.ai/docs/guides/zed).
-- **OpenCode** asks as its own settings say. It is made to be started by other programs:
+- **OpenCode** asks as its own settings say. Start it once by itself first: it then writes a `.gitignore` into
+  `~/.config/opencode`, which the sandbox keeps closed, and without that file it stops. It changes files itself and then hands
+  the same to Stewpot, which then writes nothing and does not ask again. It is made to be started by other programs:
   [OpenCode ACP](https://opencode.ai/docs/acp/).
 - **Claude Agent** starts in its mode `auto`, in which it decides by itself and asks nobody. Stewpot puts it into the mode
   `default`, in which it asks before changes and commands. It may go from there into `plan`, in which it changes nothing. If it

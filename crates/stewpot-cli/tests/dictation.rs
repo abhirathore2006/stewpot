@@ -156,7 +156,7 @@ fn a_blocked_server_is_not_reached() {
 /// the recording only when Stewpot is done with it.
 #[test]
 fn the_guard_of_a_recorder_does_not_wait_forever() {
-    for (most, ask) in [("1", false), ("60", true)] {
+    for (most, ask) in [("4", false), ("60", true)] {
         let c = Computer::new("");
         std::fs::create_dir_all(c.at("made")).unwrap();
         std::fs::write(c.at("made.lock"), "").unwrap();

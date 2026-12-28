@@ -526,6 +526,9 @@ pub struct ConfigFile {
     /// Compaction model.
     #[serde(default)]
     pub compaction_model: Option<String>,
+    /// Estimated tokens at which a conversation is summarized (CTX-2). Ignored in project config.
+    #[serde(default)]
+    pub compact_at: Option<std::num::NonZeroU32>,
     /// Fallback models, in order (MDL-3).
     #[serde(default)]
     pub fallback_models: Vec<String>,
@@ -721,6 +724,8 @@ pub struct LoadedConfig {
     pub reviewer_guidance: Vec<String>,
     /// Compaction model.
     pub compaction_model: Option<String>,
+    /// When a conversation is summarized.
+    pub compact_at: Option<std::num::NonZeroU32>,
     /// Fallbacks.
     pub fallback_models: Vec<String>,
     /// Mode.
@@ -916,6 +921,7 @@ impl Loader<'_> {
             let lock = |key: &str| self.admin.locked(key);
             out.reviewer_model = rest.reviewer_model.filter(|_| lock("reviewer_model"));
             out.compaction_model = rest.compaction_model.filter(|_| lock("compaction_model"));
+            out.compact_at = rest.compact_at.filter(|_| lock("compact_at"));
             out.fallback_models = if lock("fallback_models") { rest.fallback_models } else { vec![] };
             out.reviewer_guidance = if lock("reviewer_guidance") { rest.reviewer_guidance } else { vec![] };
             out.skipped.extend(rest.skipped.into_iter().filter(|i| i.kind == "config"));
@@ -1109,6 +1115,7 @@ impl Loader<'_> {
             if cfg.compaction_model.is_some() {
                 out.compaction_model = cfg.compaction_model;
             }
+            out.compact_at = cfg.compact_at.or(out.compact_at);
             if !cfg.fallback_models.is_empty() {
                 out.fallback_models = cfg.fallback_models;
             }

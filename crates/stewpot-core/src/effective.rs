@@ -96,6 +96,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
         ("model", loaded.model.clone().map(Value::String)),
         ("reviewer_model", loaded.reviewer_model.clone().map(Value::String)),
         ("compaction_model", loaded.compaction_model.clone().map(Value::String)),
+        ("compact_at", loaded.compact_at.map(|n| Value::from(n.get()))),
         ("fallback_models", (!loaded.fallback_models.is_empty()).then(|| Value::from(loaded.fallback_models.clone()))),
         ("mode", mode),
         ("after_untrusted", Value::try_from(loaded.after_untrusted).ok()),
@@ -189,7 +190,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
         let from = if d.administrators { "administrator" } else { "user" };
         push("dictation", d.to().map(|t| format!("{t}{model}")), from);
     }
-    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags", "dictation"].contains(&key) || key.starts_with("storage.");
+    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "compact_at", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags", "dictation"].contains(&key) || key.starts_with("storage.");
     // The rest have one value from the user, or else from the administrator.
     for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
         let only_theirs = key.starts_with("approved.") || key.starts_with("telemetry.");

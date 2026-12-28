@@ -12,7 +12,7 @@ use stewpot_policy::ReviewerVerdict;
 use stewpot_protocol::{CapabilityDecl, Effect, Message, StopReason, Usage};
 use tokio::sync::mpsc;
 
-use crate::provider::{ModelProvider, ModelRequest, ProviderRegistry};
+use crate::provider::{ModelProvider, ModelRequest, ProviderErrorKind, ProviderRegistry};
 
 /// Everything the reviewer may see.
 #[derive(Clone, Debug)]
@@ -190,6 +190,11 @@ impl ActionReviewer for ModelReviewer {
         for again in [false, true] {
             let resp = match tokio::time::timeout_at(until, provider.complete(&request, &tx)).await {
                 Ok(Ok(resp)) => resp,
+                // One broken connection is no reason to refuse either.
+                Ok(Err(e)) if !again && e.kind == ProviderErrorKind::Transient => {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    continue;
+                }
                 Ok(Err(e)) => return Review { verdict: ReviewerVerdict::Failed(format!("model error: {e}")), usage: used },
                 Err(_) => return Review { verdict: ReviewerVerdict::Failed(format!("no answer within {} s", self.timeout.as_secs())), usage: used },
             };
@@ -256,6 +261,9 @@ mod tests {
         }
         async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
             let text = self.0.lock().unwrap().remove(0);
+            if let Some(kind) = [("(gone)", ProviderErrorKind::Transient), ("(no key)", ProviderErrorKind::Auth)].iter().find(|k| k.0 == text) {
+                return Err(ProviderError::new(kind.1, text));
+            }
             Ok(ModelResponse { message: Message::assistant_text(text), stop_reason: StopReason::EndTurn, usage: Usage { output_tokens: 5, ..Default::default() }, model: req.model.clone() })
         }
     }
@@ -273,6 +281,17 @@ mod tests {
             let p = Arc::new(Says(std::sync::Mutex::new(says)));
             let r = ModelReviewer::new(p.clone(), "m").review(&request()).await;
             assert_eq!((r.verdict, p.0.lock().unwrap().len(), r.usage.unwrap().output_tokens), (want, left, tokens));
+        }
+    }
+
+    /// Nor does one broken connection refuse an action. Two do, and what will not get better does at once.
+    #[tokio::test]
+    async fn a_connection_that_breaks_is_tried_once_more() {
+        let allow = r#"{"verdict":"allow"}"#;
+        for (says, allowed, left) in [(vec!["(gone)", allow, "x"], true, 1), (vec!["(gone)", "(gone)", allow], false, 1), (vec!["(no key)", allow], false, 1), (vec!["(gone)", "sure", allow], false, 1)] {
+            let p = Arc::new(Says(std::sync::Mutex::new(says)));
+            let r = ModelReviewer::new(p.clone(), "m").review(&request()).await;
+            assert_eq!((r.verdict == ReviewerVerdict::Allow, p.0.lock().unwrap().len()), (allowed, left), "{:?}", r.verdict);
         }
     }
 
