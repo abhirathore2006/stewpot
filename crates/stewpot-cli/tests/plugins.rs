@@ -279,7 +279,7 @@ fn a_link_opens_nothing_for_a_part() {
     std::fs::create_dir(&shared).unwrap();
     p.program("link", &format!("#!/bin/sh\nln -s '{}' '{}' && echo made\n", p.at("").display(), all.display()));
     let with = |tool: &str, hook: &str| {
-        let may = |f: &str| format!("permissions = {{ {f} }}");
+        let may = |f: &str| format!("permissions = {{{f}}}");
         let t = text.replacen("permissions = {  }", &may(tool), 1).replacen("permissions = {  }", &may(hook), 1).replace("effect = \"read_only\"\n", "");
         std::fs::write(&manifest, t.replace("\"${PLUGIN_ROOT}/bin/probe\", \"tool\"", "\"${PLUGIN_ROOT}/bin/link\", \"tool\"")).unwrap();
         p.install();
@@ -292,9 +292,8 @@ fn a_link_opens_nothing_for_a_part() {
     // Nor one that is there for another reason and leads to the whole home folder.
     let home = dirs::home_dir().unwrap();
     std::os::unix::fs::symlink(&home, p.at("notes")).unwrap();
-    p.program("probe", &format!("#!/bin/sh\nif ls '{}' >/dev/null 2>&1; then echo home=yes; else echo home=no; fi > \"$PLUGIN_DATA/hook.txt\"\n", home.display()));
     let log = with("", &format!("read = [{:?}]", p.at("notes")));
-    assert_eq!(has(&p.saw("hook"), "home"), "no", "{log}");
+    assert!(log.contains("which is your whole home folder or holds it") && p.saw("hook").is_empty(), "{log}");
 }
 
 /// A tool that says it only reads runs without a question. Not any more when the user let it do more (PLG-6).

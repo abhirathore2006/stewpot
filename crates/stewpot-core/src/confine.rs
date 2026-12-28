@@ -510,8 +510,9 @@ fn too_wide(p: &Path, home: &Path) -> bool {
 /// Whether a path that was shown to the user really is all of the home folder, or a place that is closed by
 /// default such as `~/.ssh`, and did not look like it.
 fn hides(shown: &Path, real: &Path, home: &Path, closed: &[(PathBuf, bool)]) -> bool {
-    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
+    let both = |p: &Path| [Some(p.to_path_buf()), Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
     let wide = |p: &Path| both(home).iter().any(|h| too_wide(p, h));
+    // As it was written: where its links lead is what the user did not see.
     let shut = |p: &Path| closed.iter().any(|(d, default)| *default && both(d).iter().any(|d| p.starts_with(d)));
     wide(real) && !wide(shown) || shut(real) && !shut(shown)
 }
@@ -994,7 +995,7 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
     read_roots.extend(own.iter().map(|o| o.0.clone()));
     for (list, write) in [(&grant.read, false), (&grant.write, true)] {
         for given in list.iter().filter_map(|w| place(w, around.home)) {
-            let real = ground.real(&given).filter(|p| !ground.strict || !hides(&crate::paths::normalize(&given), p, around.home, &deny));
+            let real = ground.real(&given).filter(|p| !ground.strict || !hides(&given, p, around.home, &deny));
             let Some(p) = real else {
                 astray.push(given.display().to_string());
                 continue;
@@ -1385,6 +1386,30 @@ mod tests {
         h.put("package.json", "");
         h.put("proj/index.js", "");
         assert_eq!(named(&h.at("proj/index.js"), &g), Some(h.root.join("proj")));
+    }
+
+    /// What a link leads to is not what the user was shown.
+    #[test]
+    fn a_path_that_hides_a_closed_place_or_all_of_home_stays_closed() {
+        let h = Home::new();
+        h.put(".ssh/id", "");
+        let closed = [(h.root.join(".ssh"), true), (h.root.join("docs"), false)];
+        let hidden = |shown: &str, real: &str| hides(&h.root.join(shown), &h.root.join(real), &h.root, &closed);
+        assert!(hidden("proj/x", ".ssh") && hidden("proj/x", ".ssh/id") && hidden("proj/x", "") && hides(&h.root.join("x"), h.root.parent().unwrap(), &h.root, &closed));
+        h.link("../.ssh", "proj/key");
+        assert!(hidden("proj/key", ".ssh"), "it is not looked up first");
+        // So a part that names it does not get it, which the user can see for `~/.ssh` itself.
+        let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
+        let deny = [policy::Rule::new("default.ssh", policy::Layer::System, policy::Matcher::Path(policy::PathPattern::Under(h.at(".ssh"))))];
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("ws"), deny: &deny, limits: ResourceLimits::default() };
+        let reads = |f: &str| {
+            let grant = SandboxGrant { read: vec![h.at(f)], ..Default::default() };
+            let p = Part { plugin: "p".into(), what: "hook", name: "h".into(), command: "true".into(), grant, project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+            part(&around, &[], &p, None).unwrap().sandbox.unwrap().profile.read_roots.contains(&h.root.join(".ssh"))
+        };
+        assert_eq!((reads("proj/key"), reads(".ssh")), (false, true));
+        // Shown as what it is, or not closed by default.
+        assert!(!hidden(".ssh", ".ssh/id") && !hidden("", "") && !hidden("proj/x", "docs") && !hidden("proj/x", "proj"));
     }
 
     struct Passes;
