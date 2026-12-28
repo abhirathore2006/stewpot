@@ -132,9 +132,12 @@ pushed. If your branch, the one on the server, the address or the commits are ot
 **Only a person pushes**, in the same places as for a commit, and not while the agent works. No option says yes for you. Agents, tools, plugins, and programs with a token have no way there.
 
 **Never by force, and never to the branch that others start from.** That is the one the server names, the one this repository knows as `origin/HEAD`, `main`, `master` and names
-like them, and the one a pull request is for. If the server's branch has commits that yours does not have, you are told so; bring them in with Git.
+like them, and the one a pull request is for. If the server's branch has commits that yours does not have, you are told so; bring them in with Git. The push holds only while
+the branch there is as you saw it: one that somebody reset or deleted a moment ago does not get its commits back.
 
 **A key in any commit that goes** needs a clear yes, also one that a later commit takes out again, as does one in the title or the text. [Masking](masking.md) decides what looks like one.
+Stewpot looks at each new file, at the names of new files and folders, and at everything a commit says: its message, who wrote and who committed it, and lines that Git does not show.
+What is too much to look through is not pushed, and you are told: more than 100,000 new files or 1 GB of them, or more than 90 seconds of looking. Push that with Git.
 
 ### What runs, and with what
 
@@ -143,7 +146,8 @@ Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **ou
 - They never work in the project's repository. For each time Stewpot makes a new one in a private folder, which only borrows the project's objects. From there Git gets one full
   commit ID, one full branch name and the address that you saw. No hook runs, so `pre-push` does not either; your [checks](checks.md) are the place for that.
 - Your own settings of Git count: credential helpers, `core.sshCommand`, `insteadOf`, and what you include for this folder. Settings of the project do not. If it has one
-  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. The same goes for a file of yours that is in the project.
+  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. - Files of your own settings may not be where an agent can write: in the project, a scratchpad or a copy, also through a link, as with dotfiles that you keep in a project. Then
+  there is no push, whatever is in them now. This holds for what Git reads, with what it includes, for `~/.ssh/config`, and for the settings of `gh`.
 - Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
 - Both programs come from the folders of your `PATH` that are not in the project, a scratchpad or a copy, and you see their full path.
 - The commits, folders and new files that go are hashed again first, as for a commit. One that is not what its ID says is not pushed.
@@ -175,7 +179,7 @@ open it again. Commits stay possible.
 ### When you do it yourself
 
 After a commit Stewpot also shows the commands to copy: `git push -u origin <branch>`, and `gh pr create` when the server is GitHub. In your terminal Git does what the repository's
-settings say, and your hooks run. So there are no commands when the project's own settings would run a program for a push or send it elsewhere. When there is a hook
+settings say, and your hooks run. So there are no commands when the project's own settings would run a program for a push or send it elsewhere, or when a file of your own settings is where an agent can write. When there is a hook
 `pre-push`, you are told to look at it first.
 
 ## What is not there

@@ -276,8 +276,8 @@ fn refused(s: &Said, server: &str, mask: &Masker) -> RpcError {
     let out = String::from_utf8_lossy(&s.out);
     let no: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("!\t")?.split_once('\t')).map(|l| l.1).collect();
     let has = |all: &[&str]| all.iter().any(|w| s.err.contains(w) || no.iter().any(|l| l.contains(w)));
-    let hint = if has(&["non-fast-forward", "fetch first"]) {
-        " The branch there has other commits by now. Bring them in with Git first; Stewpot never pushes by force.".into()
+    let hint = if has(&["non-fast-forward", "fetch first", "stale info"]) {
+        " The branch there has other commits by now. Look at it with `git fetch`, and bring them in; Stewpot never pushes by force.".into()
     } else if has(&["terminal prompts disabled", "could not read Username", "Permission denied", "Authentication failed", "Host key verification failed"]) {
         format!(" Git has no sign-in for {server} that works without a question. Push once in a terminal, or set up a credential helper or an ssh key.")
     } else if has(&["error: 301", "error: 302", "error: 307", "error: 308", "redirect"]) {
@@ -490,7 +490,11 @@ pub(crate) fn push(rt: &Runtime, client: &ClientCtx, p: &PushParams) -> Result<P
         tracing::info!(session = %p.session_id, server = %address.host, repository = %address.repository, branch, commit = %head, "the user pushes");
         // One commit to one branch, both in full. Without a plus, nothing there is thrown away.
         let spec = format!("{head}:refs/heads/{branch}");
-        let s = outside.git(&address, &["push", "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "--", &address.url, &spec], 900)?;
+        // And only while the branch there is as it was shown: a server takes what comes after one that was
+        // reset or deleted meanwhile, with commits that were taken away. A lease by itself lets a push throw
+        // commits away; that this one comes after the shown one was looked at in `prepare`.
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{}", there.as_deref().unwrap_or_default());
+        let s = outside.git(&address, &["push", &lease, "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "--", &address.url, &spec], 900)?;
         if s.status != Some(0) {
             // Cut off late, it may have done it.
             let now = Remote::ask(&outside, &address, &[branch], repo.long, &mask);

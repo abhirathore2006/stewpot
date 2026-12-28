@@ -972,6 +972,12 @@ async fn how_to_share_a_commit_is_shown_and_not_done() {
     let done = h.take(&id, &["a"], "bent").await;
     assert!(done.commands.is_empty() && done.careful.as_ref().unwrap().contains("core.sshcommand"), "{done:?}");
     h.git(&["config", "--unset", "include.path"]);
+    // Neither may one of the user's files that an agent can write.
+    h.git(&["config", "--global", "include.path", &h.ws.join("mine").display().to_string()]);
+    h.write("a", "2d\n");
+    let done = h.take(&id, &["a"], "mine").await;
+    assert!(done.commands.is_empty() && done.careful.as_ref().unwrap().contains("an agent can write"), "{done:?}");
+    h.git(&["config", "--global", "--unset", "include.path"]);
     std::fs::create_dir_all(h.ws.join(".git/hooks")).unwrap();
     std::fs::write(h.ws.join(".git/hooks/pre-push"), "").unwrap();
     h.write("a", "2c\n");

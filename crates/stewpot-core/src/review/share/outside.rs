@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use stewpot_protocol::RpcError;
 
-use super::super::commit::repo::{Repo, Scoped};
+use super::super::commit::repo::{in_reach, passes, Repo, Scoped};
 use super::super::failed;
 use super::address::{rewritten, Address};
 use crate::runtime::Runtime;
@@ -36,12 +36,7 @@ pub(super) struct Said {
     pub late: bool,
 }
 
-/// Where an agent can write: the project, scratchpads and copies.
-fn theirs(rt: &Runtime, project: &Path) -> [PathBuf; 3] {
-    [project, &rt.cfg.scratch_dir, &rt.cfg.copies_dir].map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.into()))
-}
-
-/// The folders of the user's `PATH` that are in none of these.
+/// The folders of the user's `PATH` that are in none of these places.
 fn folders(rt: &Runtime, theirs: &[PathBuf]) -> OsString {
     let path = rt.cfg.path.clone().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let fine = |d: &PathBuf| d.is_absolute() && fs::canonicalize(d).is_ok_and(|r| !theirs.iter().any(|t| r.starts_with(t)));
@@ -149,7 +144,7 @@ impl<'r> Outside<'r> {
         }
         fs::write(dir.join("HEAD"), "ref: refs/heads/none\n").map_err(failed)?;
         fs::write(dir.join("objects/info/alternates"), format!("{}\n", repo.common.join("objects").display())).map_err(failed)?;
-        let theirs = theirs(rt, &repo.folder);
+        let theirs = repo.agents_places();
         let path = folders(rt, &theirs);
         let git = find("git", &path, &theirs).ok_or_else(|| failed("Git is not installed, or not where programs are looked for"))?;
         let gh = find("gh", &path, &theirs);
@@ -169,15 +164,24 @@ impl<'r> Outside<'r> {
             }
         }
         // The user's settings as they count for the project, and here. Those that only count there are
-        // taken along. An agent can write into a file of the user's that is in the project.
-        let users = |from: &Path| -> Result<Vec<Scoped>, RpcError> { Ok(repo.scoped(from)?.into_iter().filter(|s| !s.is_projects() && reaches(&s.key)).collect()) };
+        // taken along. Git reads the files again each time, so none may be where an agent can write.
+        let users = |from: &Path| -> Result<Vec<Scoped>, RpcError> {
+            let all = repo.scoped(from)?;
+            if let Some(f) = repo.users_in_reach(&all) {
+                return Err(failed(format!("Stewpot does not push here: {}", in_reach(&f))));
+            }
+            Ok(all.into_iter().filter(|s| !s.is_projects() && (reaches(&s.key) || s.key.starts_with("remote.") || s.key.starts_with("hook."))).collect())
+        };
+        // The same for what ssh and `gh` read by themselves.
+        let config = env.get("XDG_CONFIG_HOME").map_or_else(|| rt.cfg.home.join(".config"), PathBuf::from);
+        let gh_config = env.get("GH_CONFIG_DIR").map_or_else(|| config.join("gh"), PathBuf::from);
+        let others = [rt.cfg.home.join(".ssh/config"), gh_config.join("config.yml"), gh_config.join("hosts.yml")];
+        if let Some(f) = others.iter().find(|f| passes(f, &theirs)) {
+            return Err(failed(format!("Stewpot does not push here: your {} is where an agent can write", stewpot_protocol::file_shown(&f.display().to_string()))));
+        }
         let there = users(&repo.own)?;
         fs::write(dir.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n").map_err(failed)?;
         let here = users(&dir)?;
-        let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.into());
-        if let Some(s) = there.iter().chain(&here).find(|s| real(&s.file).starts_with(&repo.folder) || real(&s.file).starts_with(&repo.common)) {
-            return Err(failed(format!("your own Git settings take {} from a file in the project, where an agent can have written it", stewpot_protocol::file_shown(&s.key))));
-        }
         let users = match there.len() == here.len() && there.iter().zip(&here).all(|(a, b)| (&a.key, &a.value) == (&b.key, &b.value)) {
             true => there,
             // They come after those that count here anyway, so the last one of each is that of the project.
@@ -198,6 +202,10 @@ impl<'r> Outside<'r> {
     pub fn goes(&self, url: &str) -> Result<Address, RpcError> {
         let no = |why: String| RpcError::conflict(format!("Stewpot does not push to the address of the remote origin: {why}"));
         let address = Address::parse(&rewritten(url, &self.users).map_err(no)?).map_err(no)?;
+        // For Git an address is the name of a remote as well, which can have another address for pushes.
+        if let Some(s) = self.users.iter().find(|s| s.key.starts_with(&format!("remote.{}.", address.url))) {
+            return Err(no(format!("your own Git settings have {}, which says something else for it", stewpot_protocol::file_shown(&s.key))));
+        }
         let lists = crate::reach::network();
         if lists.is_open() {
             return Ok(address);
@@ -227,8 +235,10 @@ impl<'r> Outside<'r> {
 
     /// Write the settings for this address down, also over what Git itself wrote there.
     pub fn settle(&self, address: &Address, long: bool) -> Result<(), RpcError> {
-        let taken = self.users.iter().filter(|s| s.scope == "taken" && !s.key.starts_with("url.")).filter_map(|s| line(&s.key, s.value.as_deref())).collect::<String>();
-        fs::write(self.dir.join("config"), config(address, long, &taken)).map_err(failed)
+        let taken = self.users.iter().filter(|s| s.scope == "taken" && reaches(&s.key) && !s.key.starts_with("url.")).filter_map(|s| line(&s.key, s.value.as_deref())).collect::<String>();
+        // Newer versions of Git know hooks that are settings.
+        let hooks = self.users.iter().filter_map(|s| s.key.strip_prefix("hook.")?.strip_suffix(".command")).filter_map(|n| line(&format!("hook.{n}.enabled"), Some("false"))).collect::<String>();
+        fs::write(self.dir.join("config"), config(address, long, &(taken + &hooks))).map_err(failed)
     }
 
     /// Run Git. No hook, no question, only https and ssh.

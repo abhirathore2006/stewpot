@@ -246,7 +246,7 @@ async fn the_users_settings_of_git_count() {
     assert_eq!(h.log("other.log"), "other\n");
     // One of their files is in the project, so an agent can write there.
     h.sh("git config --global includeIf.gitdir:$PWD/.path \"$PWD/work.conf\"; cp \"$HOME/work.conf\" .");
-    h.refused_locally(&id, "from a file in the project").await;
+    h.refused_locally(&id, "where an agent can write").await;
 }
 
 impl H {
@@ -538,4 +538,166 @@ async fn failing_checks_reach_the_agent_as_data() {
     // Another branch is checked out, and the project names another server: what was pushed counts.
     h.sh("git checkout -q main; git remote set-url origin git@github.evil.invalid:x/y.git");
     assert_eq!(h.checks(&id).await.unwrap().branch, "work");
+}
+
+/// The same ID as a submodule before says nothing about what a file or a folder holds.
+#[tokio::test]
+async fn what_an_earlier_commit_calls_a_submodule_is_looked_at() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let p = h.params(&id);
+    let commits = |mode: &str, kind: &str, thing: &str| {
+        h.sh(&format!("git reset -q --hard; git checkout -q -B try work
+            git update-index --add --cacheinfo 160000,{thing},x; git commit -qm one
+            git reset -q --soft $(git commit-tree -p HEAD -m two $( (git ls-tree HEAD~1; printf '{mode} {kind} {thing}\\tx\\n') | git mktree))"));
+    };
+    let blob = h.sh(&format!("echo 'TOKEN={key}' | git hash-object -w --stdin")).trim().to_string();
+    commits("100644", "blob", &blob);
+    let seen = h.look(&p).await.unwrap();
+    assert!(seen.warnings.len() == 1 && seen.warnings[0].starts_with("x in the commit"), "{:?}", seen.warnings);
+    let tree = h.sh(&format!("printf '100644 blob {blob}\\tenv\\n' | git mktree")).trim().to_string();
+    commits("040000", "tree", &tree);
+    let seen = h.look(&p).await.unwrap();
+    assert!(seen.warnings.len() == 1 && seen.warnings[0].starts_with("x/env in the commit"), "{:?}", seen.warnings);
+    // Git keeps a link as a file, so a link before is no file either.
+    h.sh(&format!("git reset -q --hard; git checkout -q -B try work; git update-index --add --cacheinfo 120000,{blob},x; git commit -qm link; git update-index --cacheinfo 100644,{blob},x; git commit -qm file"));
+    assert_eq!(h.look(&p).await.unwrap().warnings.len(), 1);
+}
+
+/// Everything in a commit goes to the server, and its names too.
+#[tokio::test]
+async fn keys_in_names_and_headers_need_a_clear_yes() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let p = h.params(&id);
+    for (make, about) in [
+        (format!("GIT_COMMITTER_NAME={key} git commit -q --allow-empty -m x"), "The commit "),
+        (format!("GIT_AUTHOR_EMAIL={key} git commit -q --allow-empty -m x"), "The commit "),
+        (format!("c=$( (git cat-file commit HEAD | sed '/^$/,$d'; echo 'note {key}'; echo; echo x) | git hash-object -t commit -w --stdin --literally); git reset -q $c"), "The commit "),
+        (format!("echo 1 > {key}.txt; git add .; git commit -qm x"), "The name of "),
+        (format!("mkdir -p d/{key}; echo 1 > d/{key}/f; git add .; git commit -qm x"), "The name of "),
+        (format!("git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),{key}; git commit -qm x"), "The name of "),
+    ] {
+        h.sh(&format!("git reset -q --hard work; git checkout -q -B try; git clean -fdq; {make}"));
+        let seen = h.look(&p).await.unwrap();
+        assert!(seen.warnings.iter().any(|w| w.starts_with(about)), "{make}: {:?}", seen.warnings);
+        assert!(!format!("{seen:?}").contains("a1B2a1B2"), "{make}: {seen:?}");
+        let e = h.push(&PushParams { state: seen.state, ..p.clone() }).await.unwrap_err();
+        assert!(e.message.contains("clear yes") && !e.message.contains("a1B2a1B2"), "{e:?}");
+        // Taken out again, the name is in the history all the same.
+        h.sh("git rm -rqf --cached . ; git add a d/x; git commit -q --allow-empty -m later");
+        assert!(!h.look(&p).await.unwrap().warnings.is_empty(), "{make}");
+    }
+}
+
+/// A file of the user's settings that an agent can write, such as in a project of dotfiles.
+#[tokio::test]
+async fn settings_of_the_user_that_lie_in_the_project_stop_a_push() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    h.sh("cp -R \"$SERVER\" ../servers/elsewhere.git; mkdir -p ../servers/elsewhere.invalid; mv ../servers/elsewhere.git ../servers/elsewhere.invalid/x.git");
+    // The address is the name of a remote for Git. What was shown would not be where it goes.
+    h.sh("mv \"$HOME/.gitconfig\" dotfile; ln -s \"$PWD/dotfile\" \"$HOME/.gitconfig\"; printf '[remote \"git@github.invalid:a/b.git\"]\\n\\tpushurl = git@elsewhere.invalid:x.git\\n' >> dotfile");
+    let p = h.params(&id);
+    let r = h.look(&p).await;
+    if let Ok(seen) = &r {
+        h.push(&PushParams { state: seen.state.clone(), ..p.clone() }).await.ok();
+        assert!(!h.sh("git -C ../servers/elsewhere.invalid/x.git for-each-ref").contains("work"), "it went elsewhere than shown");
+    }
+    assert!(r.unwrap_err().message.contains("your own Git settings are"));
+    // Also with nothing in it, not there yet, only a link on the way, or included by a condition that is not met.
+    let real = "rm -f \"$HOME/.gitconfig\"; printf '[user]\\n\\tname = Ada\\n\\temail = a@b\\n' > \"$HOME/.gitconfig\"";
+    for (set, unset) in [
+        ("mkdir -p \"$HOME/.config/git\"; : > dotfile; ln -s \"$PWD/dotfile\" \"$HOME/.config/git/config\"", "rm -r \"$HOME/.config\""),
+        ("mkdir -p \"$HOME/.config\"; mkdir -p dots; ln -s \"$PWD/dots\" \"$HOME/.config/git\"", "rm -r \"$HOME/.config\""),
+        ("git config --global include.path \"$PWD/none\"", ""),
+        ("git config --global includeIf.gitdir:/nowhere/.path ../ws/none", ""),
+        ("ln -s \"$HOME/far\" link; cp \"$HOME/.gitconfig\" \"$HOME/far\"; ln -sf \"$PWD/link\" \"$HOME/.gitconfig\"", "rm link"),
+        ("mkdir \"$HOME/.ssh\"; : > sshconfig; ln -s \"$PWD/sshconfig\" \"$HOME/.ssh/config\"", "rm -r \"$HOME/.ssh\""),
+        ("mkdir -p \"$HOME/.config\" ghc; ln -s \"$PWD/ghc\" \"$HOME/.config/gh\"", "rm -r \"$HOME/.config\""),
+    ] {
+        h.sh(real);
+        h.look(&p).await.unwrap();
+        h.sh(set);
+        let e = h.look(&p).await.unwrap_err();
+        assert!(e.message.contains("an agent can write"), "{set}: {e:?}");
+        h.sh(if unset.is_empty() { "true" } else { unset });
+    }
+    // In the user's own file nobody else wrote it, and all the same it goes elsewhere than shown.
+    h.sh(real);
+    h.sh("git config --global 'remote.git@github.invalid:a/b.git.pushurl' git@elsewhere.invalid:x.git");
+    assert!(h.look(&p).await.unwrap_err().message.contains("something else for it"));
+    // Newer versions of Git know hooks that are settings.
+    h.sh(real);
+    h.sh("git config --global hook.mine.command true; git config --global hook.mine.event reference-transaction");
+    std::fs::write(h.home("before-ssh"), "git config hook.mine.enabled >> \"$HOME/enabled\"").unwrap();
+    h.look(&p).await.unwrap();
+    assert_eq!(h.log("enabled"), "false\n");
+}
+
+/// The branch on the server is another one at the moment of the push than the one that was shown.
+#[tokio::test]
+async fn a_branch_that_was_reset_or_deleted_does_not_get_its_commits_back() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    h.sh("echo leaked > b; git add b; git commit -qm B; git push -q \"$SERVER\" work; echo 4 > a; git commit -qam C");
+    let p = h.params(&id);
+    let was = h.sh("git rev-parse HEAD~1").trim().to_string();
+    let git = format!("git -C '{}'", h.server().display());
+    for (change, after) in [
+        (format!("{git} update-ref refs/heads/work {was}~1"), "main one\nwork Say three\n"),
+        (format!("{git} update-ref -d refs/heads/work"), "main one\n"),
+        // Moved on by somebody else, to what would even be a fast-forward from here.
+        (format!("{git} update-ref refs/heads/work main"), "main one\nwork one\n"),
+    ] {
+        h.sh(&format!("git -C \"$SERVER\" update-ref refs/heads/work {was}"));
+        std::fs::remove_file(h.home("before-ssh")).ok();
+        let seen = h.look(&p).await.unwrap();
+        assert_eq!(seen.commits.len(), 1);
+        std::fs::write(h.home("before-ssh"), format!("[ \"$1\" = git-receive-pack ] && {change}; true")).unwrap();
+        let r = h.push(&PushParams { state: seen.state, ..p.clone() }).await;
+        assert_eq!(h.branches(), after, "{change}: {r:?}");
+        assert!(r.unwrap_err().message.contains("other commits by now"));
+    }
+    // A new one that somebody else made meanwhile.
+    std::fs::remove_file(h.home("before-ssh")).unwrap();
+    h.sh("git -C \"$SERVER\" update-ref -d refs/heads/work");
+    let state = h.look(&p).await.unwrap().state;
+    std::fs::write(h.home("before-ssh"), format!("[ \"$1\" = git-receive-pack ] && {git} update-ref refs/heads/work main; true")).unwrap();
+    assert!(h.push(&PushParams { state, ..p.clone() }).await.is_err());
+    assert_eq!(h.branches(), "main one\nwork one\n");
+    assert!(!h.events(&id).iter().any(|e| matches!(e.kind, EventKind::BranchPushed { .. })));
+}
+
+/// What cannot be looked through is not pushed.
+#[tokio::test]
+async fn what_is_too_much_to_look_through_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    h.sh("e=$(git hash-object -w a); git reset -q --soft $(git commit-tree -p HEAD -m huge $(awk -v e=$e 'BEGIN { for (i = 0; i < 900000; i++) printf \"100644 blob %s\\tfile%d\\n\", e, i }' | git mktree))");
+    h.refused(&id, "too much changed").await;
+    // Folders in folders, each many times: a few objects that stand for more files than a disk holds.
+    h.sh("git reset -q --soft work~1; t=$(git rev-parse HEAD:d); for i in 1 2 3 4 5 6 7 8; do t=$(for n in 0 1 2 3 4 5 6 7 8 9; do printf \"040000 tree $t\\t$n\\n\"; done | git mktree); done; git reset -q --soft $(git commit-tree -p HEAD -m bomb $t)");
+    h.refused(&id, "too much changed").await;
+}
+
+/// 500 commits in a folder of 20,000 files. Run by hand, for the time and the memory it takes.
+#[tokio::test]
+#[ignore]
+async fn a_large_ordinary_repository() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    h.sh("git checkout -q main; mkdir big; for i in $(seq 1 20000); do echo $i > big/file$i; done; git add .; git commit -qm big; git push -q \"$SERVER\" main; git checkout -q -B work
+        for i in $(seq 1 500); do echo x$i > big/file$((i * 37)); git commit -qm c$i big/file$((i * 37)); done; git gc -q");
+    let from = std::time::Instant::now();
+    let seen = h.look(&h.params(&id)).await.unwrap();
+    println!("{} commits in {:?}", seen.commits.len(), from.elapsed());
 }

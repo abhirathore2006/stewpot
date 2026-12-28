@@ -1,10 +1,12 @@
 //! Which commits a push sends, and what is in them (REV-12). Git walks through the history, and what it
 //! says is believed only as far as the commits themselves say so, each hashed again: an agent can write
 //! into the project's objects, and could make a commit look like one that the server has.
+//! Looking has an end: what is too much to look through is not pushed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use stewpot_protocol::RpcError;
+use stewpot_protocol::{file_shown, MaskPlace, RpcError};
 
 use super::super::commit::objects::{items, Item};
 use super::super::commit::repo::Repo;
@@ -22,6 +24,12 @@ const MAX_NEW: usize = 100_000;
 const AT_ONCE: u64 = 32 << 20;
 /// Bytes of all new files.
 const MAX_BYTES: u64 = 1 << 30;
+/// Entries of folders that are compared, and the time for all of it.
+const MAX_ENTRIES: usize = 100_000_000;
+const MAX_TIME: Duration = Duration::from_secs(90);
+/// Bytes of a path, as no system has longer ones, and of all new ones.
+const MAX_PATH: usize = 4096;
+const MAX_PATHS: usize = 64 << 20;
 /// Warnings that are told one by one.
 const MAX_WARNINGS: usize = 20;
 
@@ -70,12 +78,67 @@ pub(super) struct History<'a, 'r> {
     seen: HashMap<String, Commit>,
 }
 
-/// What a file is in a commit, and what it was in those before.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Folder {
+/// A folder in a commit, and what it was in those before.
+struct Folder<'c> {
+    commit: &'c str,
     path: String,
     id: String,
     before: Vec<String>,
+    /// Its name was looked at.
+    named: bool,
+}
+
+/// What an entry is for Git. The same ID as another kind says nothing: a submodule's is not even here.
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Folder,
+    Submodule,
+    File,
+}
+
+fn is(i: &Item) -> Is {
+    match (i.is_dir(), i.is_repository()) {
+        (true, _) => Is::Folder,
+        (_, true) => Is::Submodule,
+        _ => Is::File,
+    }
+}
+
+/// How much is still looked at.
+struct Work {
+    entries: usize,
+    paths: usize,
+    until: Instant,
+}
+
+impl Work {
+    fn new() -> Work {
+        Work { entries: MAX_ENTRIES, paths: MAX_PATHS, until: Instant::now() + MAX_TIME }
+    }
+
+    fn time(&self) -> Result<(), RpcError> {
+        match Instant::now() < self.until {
+            true => Ok(()),
+            false => Err(failed("it takes too long to look for keys in these commits; push with Git")),
+        }
+    }
+
+    fn entries(&mut self, n: usize) -> Result<(), RpcError> {
+        self.entries = self.entries.checked_sub(n).ok_or_else(large)?;
+        self.time()
+    }
+
+    fn path(&mut self, p: &str) -> Result<(), RpcError> {
+        if p.len() > MAX_PATH {
+            return Err(failed("these commits have a path that is longer than any system takes; push with Git"));
+        }
+        self.paths = self.paths.checked_sub(p.len()).ok_or_else(large)?;
+        self.time()
+    }
+}
+
+fn large() -> RpcError {
+    failed("too much changed in these commits to look for keys in it; push with Git")
 }
 
 fn odd() -> RpcError {
@@ -167,52 +230,91 @@ impl<'a, 'r> History<'a, 'r> {
     }
 
     /// Look through every file that is new in these commits, also in those that a later one changes back,
-    /// and at what the commits say. Returns what needs a clear yes.
+    /// at the names of what is new, and at everything the commits say. Returns what needs a clear yes.
     pub fn warnings(&self, commits: &[Commit], mask: &Masker) -> Result<Vec<String>, RpcError> {
-        let mut out: Vec<String> = commits.iter().filter(|c| mask.holds(&c.message) || mask.holds(&c.author)).map(|c| format!("The message or the author of the commit {} holds something that looks like a key or another value that masking hides.", short(&c.id))).collect();
-        let mut files: BTreeMap<String, (String, &str)> = BTreeMap::new();
-        let mut trees: HashMap<String, Vec<Item>> = HashMap::new();
+        const KEY: &str = "holds something that looks like a key or another value that masking hides.";
+        let mut work = Work::new();
+        let mut out = vec![];
+        // All of a commit goes: who made it, and lines that no program shows.
+        let raw = self.repo.objects("commit", &commits.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())?;
         for c in commits {
-            let tree = |p: &String| self.seen.get(p).map(|p| p.tree.clone()).ok_or_else(odd);
-            let mut level = vec![Folder { path: String::new(), id: c.tree.clone(), before: c.parents.iter().map(tree).collect::<Result<_, _>>()? }];
-            while !level.is_empty() {
-                level.retain(|f| !f.before.contains(&f.id));
-                let want: HashSet<&str> = level.iter().flat_map(|f| f.before.iter().chain([&f.id])).map(String::as_str).filter(|i| !trees.contains_key(*i)).collect();
-                for (id, b) in self.repo.objects("tree", &want.into_iter().collect::<Vec<_>>())? {
-                    trees.insert(id, items(&b, self.repo.long).ok_or_else(odd)?);
+            work.time()?;
+            if mask.holds(&c.message) {
+                out.push(format!("The message of the commit {} {KEY}", short(&c.id)));
+            } else if mask.holds(&String::from_utf8_lossy(&raw[&c.id])) {
+                out.push(format!("The commit {} {KEY} It is not in the message, but in a name, an address or another line of its head.", short(&c.id)));
+            }
+        }
+        // Hidden first, and cut then.
+        let shown = |path: &str| file_shown(&mask.at(MaskPlace::Stored).text(path));
+        let mut files: BTreeMap<String, (String, &str)> = BTreeMap::new();
+        let mut names: BTreeMap<String, &str> = BTreeMap::new();
+        let mut folders = 0;
+        let tree = |p: &String| self.seen.get(p).map(|p| p.tree.clone()).ok_or_else(odd);
+        let mut level = vec![];
+        for c in commits {
+            level.push(Folder { commit: &c.id, path: String::new(), id: c.tree.clone(), before: c.parents.iter().map(tree).collect::<Result<_, _>>()?, named: false });
+        }
+        while !level.is_empty() {
+            level.retain(|f| !f.before.contains(&f.id));
+            folders += level.len();
+            let mut next = vec![];
+            for part in self.together(&level, &mut work)? {
+                let want: HashSet<&str> = part.iter().flat_map(|f| f.before.iter().chain([&f.id])).map(String::as_str).collect();
+                let raw = self.repo.objects("tree", &want.into_iter().collect::<Vec<_>>())?;
+                let mut trees: HashMap<&str, Vec<Item>> = HashMap::new();
+                for (id, b) in &raw {
+                    let all = items(b, self.repo.long).ok_or_else(odd)?;
+                    work.entries(all.len())?;
+                    trees.insert(id, all);
                 }
-                if trees.len() > MAX_NEW || files.len() > MAX_NEW {
-                    return Err(failed("too many files changed in these commits to look for keys in them; push with Git"));
+                // By name, as some folders have many thousands.
+                let mut was: HashMap<&str, HashMap<&[u8], (Is, &str)>> = HashMap::new();
+                for b in part.iter().flat_map(|f| &f.before) {
+                    was.entry(b).or_insert_with(|| trees[&b[..]].iter().map(|i| (&i.name[..], (is(i), &i.id[..]))).collect());
                 }
-                let mut next = vec![];
-                for f in &level {
-                    for i in &trees[&f.id] {
-                        let was: Vec<&Item> = f.before.iter().filter_map(|b| trees[b].iter().find(|w| w.name == i.name)).collect();
-                        if i.is_repository() || was.iter().any(|w| w.id == i.id) {
+                for f in part {
+                    let before: Vec<_> = f.before.iter().map(|b| &was[&b[..]]).collect();
+                    work.entries(trees[&f.id[..]].len().saturating_mul(1 + before.len()))?;
+                    for i in &trees[&f.id[..]] {
+                        let was: Vec<(Is, &str)> = before.iter().filter_map(|b| b.get(&i.name[..]).copied()).collect();
+                        if was.contains(&(is(i), &i.id)) {
                             continue;
                         }
                         let path = format!("{}{}", f.path, String::from_utf8_lossy(&i.name));
-                        match i.is_dir() {
-                            true => next.push(Folder { path: path + "/", id: i.id.clone(), before: was.iter().filter(|w| w.is_dir()).map(|w| w.id.clone()).collect() }),
-                            false => _ = files.entry(i.id.clone()).or_insert((path, &c.id)),
+                        work.path(&path)?;
+                        let named = f.named || !was.is_empty();
+                        if !named && !names.contains_key(&path) && mask.holds(&path) {
+                            names.insert(path.clone(), f.commit);
+                        }
+                        match is(i) {
+                            Is::Submodule => {}
+                            // With a key in the name of a folder, its files are not named one by one.
+                            Is::Folder => next.push(Folder { commit: f.commit, named: names.contains_key(&path), path: path + "/", id: i.id.clone(), before: was.iter().filter(|w| w.0 == Is::Folder).map(|w| w.1.to_string()).collect() }),
+                            Is::File => _ = files.entry(i.id.clone()).or_insert((path, f.commit)),
+                        }
+                        if files.len().max(folders + next.len()) > MAX_NEW {
+                            return Err(large());
                         }
                     }
                 }
-                level = next;
             }
+            level = next;
         }
+        out.extend(names.iter().map(|(path, commit)| format!("The name of {} in the commit {} {KEY}", shown(path), short(commit))));
         let about = |id: &str, why: &str| {
             let (path, commit) = &files[id];
-            format!("{} in the commit {} {why}", stewpot_protocol::file_shown(path), short(commit))
+            format!("{} in the commit {} {why}", shown(path), short(commit))
         };
         let mut found = vec![];
         for part in self.portions(files.keys().map(String::as_str).collect(), |id| found.push(about(id, "is too large to look for keys in it.")))? {
             for (id, b) in self.repo.objects("blob", &part)? {
+                work.time()?;
                 if b.starts_with(b"version https://git-lfs.github.com/spec/") {
                     return Err(failed(about(&id, "is kept with Git LFS, which a hook of the repository sends; push with Git")));
                 }
                 if mask.holds(&String::from_utf8_lossy(&b)) {
-                    found.push(about(&id, "holds something that looks like a key or another value that masking hides. Everyone who gets the repository can read it, also if a later commit takes it out."));
+                    found.push(about(&id, &format!("{KEY} Everyone who gets the repository can read it, also if a later commit takes it out.")));
                 }
             }
         }
@@ -226,32 +328,58 @@ impl<'a, 'r> History<'a, 'r> {
         Ok(out)
     }
 
-    /// Files in portions that fit into memory. Those that alone do not are told.
-    fn portions<'i>(&self, ids: Vec<&'i str>, mut large: impl FnMut(&str)) -> Result<Vec<Vec<&'i str>>, RpcError> {
+    fn sizes(&self, ids: &[&str]) -> Result<HashMap<String, u64>, RpcError> {
         if ids.is_empty() {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
         let said = self.repo.run(&["cat-file", "--batch-check=%(objectname) %(objectsize)"], Some((ids.join("\n") + "\n").into_bytes()), &[], &[])?;
-        let said = String::from_utf8_lossy(&said).into_owned();
-        let sizes: HashMap<&str, u64> = said.lines().filter_map(|l| l.split_once(' ').and_then(|(i, n)| Some((i, n.parse().ok()?)))).collect();
-        let (mut out, mut room, mut all) = (vec![], 0, 0);
+        Ok(String::from_utf8_lossy(&said).lines().filter_map(|l| l.split_once(' ').and_then(|(i, n)| Some((i.to_string(), n.parse().ok()?)))).collect())
+    }
+
+    /// Folders in portions that fit into memory with those they are compared with.
+    fn together<'f, 'c>(&self, level: &'f [Folder<'c>], work: &mut Work) -> Result<Vec<&'f [Folder<'c>]>, RpcError> {
+        let ids: HashSet<&str> = level.iter().flat_map(|f| f.before.iter().chain([&f.id])).map(String::as_str).collect();
+        let sizes = self.sizes(&ids.into_iter().collect::<Vec<_>>())?;
+        let (mut out, mut from, mut room, mut with) = (vec![], 0, AT_ONCE, HashSet::new());
+        for (n, f) in level.iter().enumerate() {
+            work.time()?;
+            // One that is not there is asked for all the same, which says so.
+            let size = |with: &HashSet<&str>| f.before.iter().chain([&f.id]).map(String::as_str).filter(|i| !with.contains(i)).collect::<HashSet<_>>().into_iter().map(|i| sizes.get(i).copied().unwrap_or(0)).sum::<u64>();
+            let mut more = size(&with);
+            if more > room && n > from {
+                out.push(&level[from..n]);
+                (from, room) = (n, AT_ONCE);
+                with.clear();
+                more = size(&with);
+            }
+            room = room.checked_sub(more).ok_or_else(large)?;
+            with.extend(f.before.iter().chain([&f.id]).map(String::as_str));
+        }
+        out.extend(Some(&level[from..]).filter(|l| !l.is_empty()));
+        Ok(out)
+    }
+
+    /// Files in portions that fit into memory. Those that alone do not are told.
+    fn portions<'i>(&self, ids: Vec<&'i str>, mut too_large: impl FnMut(&str)) -> Result<Vec<Vec<&'i str>>, RpcError> {
+        let sizes = self.sizes(&ids)?;
+        let (mut out, mut room, mut all): (Vec<Vec<&str>>, _, _) = (vec![], 0, 0);
         for id in ids {
             // One that is not there is asked for all the same, which says so.
             let size = sizes.get(id).copied().unwrap_or(0);
             if size > AT_ONCE {
-                large(id);
+                too_large(id);
                 continue;
             }
             all += size;
             if all > MAX_BYTES {
-                return Err(failed("too much changed in these commits to look for keys in it; push with Git"));
+                return Err(large());
             }
             if out.is_empty() || size > room {
                 out.push(vec![]);
                 room = AT_ONCE;
             }
             room -= size;
-            out.last_mut().into_iter().for_each(|l: &mut Vec<&str>| l.push(id));
+            out.last_mut().into_iter().for_each(|l| l.push(id));
         }
         Ok(out)
     }
@@ -264,6 +392,17 @@ pub(super) fn short(id: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looking_has_an_end() {
+        let mut w = Work { entries: 10, ..Work::new() };
+        assert!(w.entries(10).is_ok() && w.entries(1).unwrap_err().message.contains("too much"));
+        let mut w = Work { until: Instant::now(), ..Work::new() };
+        assert!(w.entries(0).unwrap_err().message.contains("too long"));
+        let mut w = Work { paths: 5, ..Work::new() };
+        assert!(w.path("abcde").is_ok() && w.path("f").is_err());
+        assert!(Work::new().path(&"x".repeat(MAX_PATH + 1)).is_err());
+    }
 
     #[test]
     fn a_commit_says_what_is_before_it() {

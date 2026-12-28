@@ -6,10 +6,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sha1::Digest;
 
+/// An ID as it is written. By hand, as looking through a history does this many million times.
+fn hex(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() * 2);
+    for n in b.iter().flat_map(|b| [b >> 4, b & 15]) {
+        out.push(char::from(b"0123456789abcdef"[usize::from(n)]));
+    }
+    out
+}
+
 /// The ID of an object, as Git makes it.
 pub(in crate::review) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
     let head = format!("{kind} {}\0", bytes.len());
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect();
     match long {
         true => hex(&sha2::Sha256::new().chain_update(head).chain_update(bytes).finalize()),
         false => hex(&sha1::Sha1::new().chain_update(head).chain_update(bytes).finalize()),
@@ -47,7 +55,7 @@ pub(in crate::review) fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
         if mode.is_empty() || !mode.iter().all(u8::is_ascii_digit) || name.is_empty() || name.contains(&b'/') {
             return None;
         }
-        out.push(Item { mode, name, id: id.iter().map(|b| format!("{b:02x}")).collect() });
+        out.push(Item { mode, name, id: hex(id) });
         b = &b[end + 1 + size..];
     }
     Some(out)
