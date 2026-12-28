@@ -229,7 +229,7 @@ impl Run {
         for v in &plan.variants {
             for m in v.model.iter().chain(&v.reviewer_model) {
                 if cfg.providers.resolve(m).is_none() {
-                    return Err(format!("variant {}: no provider for model {m}", v.name));
+                    return Err(format!("variant {}: {}", v.name, cfg.providers.missing(m)));
                 }
             }
         }

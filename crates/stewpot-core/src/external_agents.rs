@@ -120,14 +120,23 @@ pub(crate) fn approved(name: &str) -> Result<(), String> {
     crate::reach::model(PREFIX.trim_end_matches('/'), name).map_err(|_| format!("the administrator of this computer did not approve the external agent {name}; in [approved] it is the model {PREFIX}{name}"))
 }
 
-/// The model that reviews when no other was chosen: that of the session, unless an external agent
-/// works in it. That one cannot judge its own requests.
-pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> String {
-    let own = lock(&s.meta).model.clone();
-    if name_in(&own).is_none() {
-        return own;
+/// The model that reviews: the one the user chose, or that of the session, unless an external agent works in it.
+/// That one cannot judge its own requests, and nor can a model of a plugin. For the latter none takes its
+/// place unasked, as the conversation would go to somebody the user did not choose for it.
+pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> Result<String, String> {
+    if let Some(m) = &s.cfg.reviewer_model {
+        return Ok(m.clone());
     }
-    s.cfg.model.clone().filter(|m| name_in(m).is_none()).or_else(|| rt.cfg.providers.default_model()).unwrap_or(own)
+    let of_plugin = |m: &str| m.starts_with(crate::provider::PLUGIN_PREFIX);
+    let own = lock(&s.meta).model.clone();
+    if of_plugin(&own) {
+        return Err(format!("{own} is a model of a plugin, which does not judge what it does itself; choose a reviewer_model"));
+    }
+    if name_in(&own).is_none() {
+        return Ok(own);
+    }
+    let usual = s.cfg.model.clone().filter(|m| name_in(m).is_none()).or_else(|| rt.cfg.providers.default_model()).unwrap_or(own);
+    if of_plugin(&usual) { Err(format!("{usual} is a model of a plugin; choose a reviewer_model")) } else { Ok(usual) }
 }
 
 // ------------------------------------------------------------------ configuration

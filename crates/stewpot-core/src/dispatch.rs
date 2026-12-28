@@ -58,7 +58,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "session/set_model" => {
             let r: SessionSetModelParams = params(p)?;
             if rt.cfg.providers.resolve(&r.model).is_none_or(|(_, m)| m.trim().is_empty()) || r.model.len() > 200 {
-                return Err(RpcError::invalid_params(format!("no provider for model {}", r.model)));
+                return Err(RpcError::invalid_params(rt.cfg.providers.missing(&r.model)));
             }
             let s = live_session(rt, client, &r.session_id).await?;
             if crate::external_agents::name_in(&lock(&s.meta).model).is_some() {
@@ -634,7 +634,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     p.own_copy = Some(admin.own_copy(p.own_copy).or_else(|e| if asked_copy.is_some() { Err(RpcError::forbidden(e)) } else { Ok(admin.cfg.own_copy) })?);
     if let Some(m) = &p.reviewer_model {
         if rt.cfg.providers.resolve(m).is_none() {
-            return Err(RpcError::invalid_params(format!("no provider for reviewer model {m}")));
+            return Err(RpcError::invalid_params(format!("the reviewer: {}", rt.cfg.providers.missing(m))));
         }
     }
     let mode = p.mode.unwrap_or(Mode::Manual);
@@ -872,7 +872,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
     }
     let model = p.model.clone().unwrap_or_else(|| of.model.clone());
     if rt.cfg.providers.resolve(&model).is_none() {
-        return Err(RpcError::invalid_params(format!("no provider for model {model}")));
+        return Err(RpcError::invalid_params(rt.cfg.providers.missing(&model)));
     }
     if let Some((p, m)) = rt.cfg.providers.resolve(&model) {
         if let Some(a) = rt.config_for(Some(&of.workspace)).attachments.lost(&*p, &m, events.iter().flat_map(crate::attachments::of_event)) {

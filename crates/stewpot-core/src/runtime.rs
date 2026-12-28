@@ -224,7 +224,13 @@ impl Runtime {
 
     /// The provider chain for a model and its fallbacks (MDL-3).
     pub fn chain_for(&self, model: &str, fallbacks: &[String]) -> Option<RetryingProvider> {
-        let mut chain = vec![self.cfg.providers.resolve(model)?];
+        let first = self.cfg.providers.resolve(model).or_else(|| {
+            // A fallback that the user named may still take over, and otherwise this is what the turn ends with.
+            let (id, m) = model.split_once('/').filter(|(id, _)| id.starts_with(crate::provider::PLUGIN_PREFIX))?;
+            let gone = crate::plugin_models::Gone { id: id.into(), why: self.cfg.providers.missing(model) };
+            Some((Arc::new(gone), m.to_string()))
+        });
+        let mut chain = vec![first?];
         for f in fallbacks {
             if let Some(p) = self.cfg.providers.resolve(f) {
                 chain.push(p);

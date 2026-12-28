@@ -1291,6 +1291,10 @@ impl Loader<'_> {
             out.skipped.push(item("sandbox", "network/write/allow", origin, Some("project config cannot widen the sandbox".into())));
         }
         for (name, a) in cfg.agents {
+            if weak && a.model.as_deref().is_some_and(|m| m.starts_with(crate::provider::PLUGIN_PREFIX)) {
+                out.skipped.push(item("subagent", &name, origin, Some("only the user can choose a model of a plugin".into())));
+                continue;
+            }
             out.items.push(item("subagent", &name, origin, None));
             out.agents.insert(name, a);
         }

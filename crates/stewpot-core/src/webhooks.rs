@@ -372,8 +372,8 @@ impl crate::Engine {
                     return Err(RpcError::forbidden("auto and dangerous modes need the change_mode scope"));
                 }
                 unattended_ok(rt, *mode).map_err(RpcError::conflict)?;
-                if model.as_ref().is_some_and(|m| rt.cfg.providers.resolve(m).is_none()) {
-                    return Err(RpcError::invalid_params("no provider for that model"));
+                if let Some(m) = model.as_ref().filter(|m| rt.cfg.providers.resolve(m).is_none()) {
+                    return Err(RpcError::invalid_params(rt.cfg.providers.missing(m)));
                 }
             }
         }

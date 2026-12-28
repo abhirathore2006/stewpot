@@ -92,30 +92,35 @@ impl OpenAiProvider {
     }
 
     pub(crate) fn build_body(&self, req: &ModelRequest) -> Value {
-        let mut body = json!({
-            "model": req.model,
-            "stream": true,
-            "stream_options": {"include_usage": true},
-            "messages": to_wire_messages(req),
-        });
-        let limit_field = if self.max_completion_tokens { "max_completion_tokens" } else { "max_tokens" };
-        body[limit_field] = json!(req.max_tokens);
-        if let Some(t) = req.temperature {
-            body["temperature"] = json!(t);
-        }
-        if !req.tools.is_empty() {
-            body["tools"] = req
-                .tools
-                .iter()
-                .map(|t| {
-                    json!({"type": "function", "function": {
-                        "name": t.name, "description": t.description, "parameters": t.input_schema,
-                    }})
-                })
-                .collect();
-        }
-        body
+        body(req, self.max_completion_tokens)
     }
+}
+
+/// What is asked. OpenAI's own API wants `max_completion_tokens`.
+pub(crate) fn body(req: &ModelRequest, max_completion_tokens: bool) -> Value {
+    let mut body = json!({
+        "model": req.model,
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "messages": to_wire_messages(req),
+    });
+    let limit_field = if max_completion_tokens { "max_completion_tokens" } else { "max_tokens" };
+    body[limit_field] = json!(req.max_tokens);
+    if let Some(t) = req.temperature {
+        body["temperature"] = json!(t);
+    }
+    if !req.tools.is_empty() {
+        body["tools"] = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({"type": "function", "function": {
+                    "name": t.name, "description": t.description, "parameters": t.input_schema,
+                }})
+            })
+            .collect();
+    }
+    body
 }
 
 fn to_wire_messages(req: &ModelRequest) -> Vec<Value> {
@@ -350,10 +355,15 @@ impl ModelProvider for OpenAiProvider {
             builder = builder.bearer_auth(k);
         }
         let resp = http::send(builder, secret).await?;
-        let mut state = ChatStreamState { says_cost: self.base_url.starts_with("https://openrouter.ai/"), ..Default::default() };
-        http::read_sse(resp, self.idle_timeout, |ev| state.handle(&ev.data, deltas, secret)).await?;
-        state.finish(&req.model)
+        read(resp, &req.model, self.idle_timeout, self.base_url.starts_with("https://openrouter.ai/"), deltas, secret).await
     }
+}
+
+/// The answer, as it comes. `says_cost`: what it says it cost is believed.
+pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, says_cost: bool, deltas: &DeltaSink, secret: Option<&str>) -> Result<ModelResponse, ProviderError> {
+    let mut state = ChatStreamState { says_cost, ..Default::default() };
+    http::read_sse(resp, idle, |ev| state.handle(&ev.data, deltas, secret)).await?;
+    state.finish(model)
 }
 
 #[cfg(test)]

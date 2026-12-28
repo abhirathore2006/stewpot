@@ -22,6 +22,7 @@ const MAX_TEXT: usize = 2000;
 /// Most settings, and most hosts, paths or methods of a secret.
 const MAX_SETTINGS: usize = 50;
 const MAX_LIST: usize = 20;
+const MAX_MODELS: usize = 200;
 
 /// What one part may use. Nothing else is allowed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +250,51 @@ pub(crate) struct ManifestV2 {
     #[serde(default)]
     pub lsp_servers: BTreeMap<String, LspV2>,
     #[serde(default)]
+    pub providers: BTreeMap<String, ProviderV2>,
+    #[serde(default)]
     pub deny: Vec<RuleSpec>,
+}
+
+/// An API for models that Stewpot speaks itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Api {
+    /// Chat Completions of OpenAI, as most servers have it.
+    Openai,
+    /// Messages of Anthropic.
+    Anthropic,
+}
+
+impl Api {
+    /// What it adds to the base address.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Api::Openai => "/chat/completions",
+            Api::Anthropic => "/v1/messages",
+        }
+    }
+}
+
+/// `[providers.NAME]`: models at an address, `plugin.PLUGIN/MODEL` in a session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProviderV2 {
+    pub api: Api,
+    pub base_url: String,
+    /// `settings.NAME`, a secret.
+    #[serde(default)]
+    pub key: Option<String>,
+    pub models: Vec<String>,
+    /// Tokens of context of its models.
+    #[serde(default)]
+    pub context: Option<u64>,
+}
+
+impl ProviderV2 {
+    /// The secret that is its key.
+    pub fn setting(&self) -> Option<&str> {
+        self.key.as_deref().and_then(|k| k.strip_prefix("settings."))
+    }
 }
 
 /// What the user set, by name. For a secret: the ID of the stored key, and where it was to go.
@@ -458,6 +503,39 @@ impl ManifestV2 {
             crate::lsp::LspToml { idle_timeout: None, each: [(name.clone(), l.as_toml(l.command.clone(), l.args.clone(), l.env.clone()))].into() }.check().map_err(at)?;
             if !l.permissions.read.iter().chain(&l.permissions.write).any(|f| f == "workspace") {
                 return Err(at("it cannot say anything about a project that it does not read: its permissions need read = [\"workspace\"]".into()));
+            }
+        }
+        let mut models = std::collections::BTreeSet::new();
+        for (name, p) in &self.providers {
+            let at = |e: &str| (format!("model provider {name}"), e.to_string());
+            own_name(name).map_err(|e| at(&e))?;
+            self.fits(&p.base_url, true).map_err(|e| at(&e))?;
+            let internal = named(&p.base_url).iter().any(|n| self.settings.get(*n).is_some_and(|s| s.internal));
+            let sample = self.settings.keys().fold(p.base_url.clone(), |s, k| s.replace(&format!("${{settings.{k}}}"), "host.example"));
+            let rest = sample.strip_prefix("https://").or_else(|| sample.strip_prefix("http://").filter(|_| internal));
+            let (host, path) = rest.map(|r| r.split_once('/').unwrap_or((r, ""))).ok_or_else(|| at("base_url must start with https://; http:// is for a host setting with internal = true"))?;
+            check_host(host, false).map_err(|e| at(&e))?;
+            if !path.is_empty() {
+                check_goes(&[], Some(&format!("/{path}")), "x", None).map_err(|e| at(&e))?;
+            }
+            // The whole of one, so that `https://${settings.a}.example.com` is not another host than the user typed.
+            let whole = p.base_url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
+            if !named(&p.base_url).is_empty() && !(named(whole).len() == 1 && named(&p.base_url).len() == 1 && whole.starts_with("${settings.") && whole.ends_with('}')) {
+                return Err(at("a setting in base_url is the whole host"));
+            }
+            if p.models.is_empty() || p.models.len() > MAX_MODELS {
+                return Err(at(&format!("models must name 1 to {MAX_MODELS}")));
+            }
+            if let Some(m) = p.models.iter().find(|m| m.is_empty() || m.len() > 150 || !m.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/@".contains(&b))) {
+                return Err(at(&format!("{m:?} is not the name of a model")));
+            }
+            if let Some(m) = p.models.iter().find(|m| !models.insert(m.as_str())) {
+                return Err(at(&format!("the model {m} is there twice")));
+            }
+            if let Some(k) = &p.key {
+                if !p.setting().is_some_and(|s| self.settings.get(s).is_some_and(|d| d.kind == Kind::Secret)) {
+                    return Err(at(&format!("key is {k:?}; name a setting of the type secret, such as settings.key")));
+                }
             }
         }
         for (name, a) in &self.agents {
@@ -778,6 +856,20 @@ impl Filled<'_> {
         out
     }
 
+    /// Where a provider is, and whether that may be inside the network.
+    pub fn address(&self, p: &ProviderV2) -> Result<(String, bool), String> {
+        let internal = named(&p.base_url).iter().any(|n| self.m.settings.get(*n).is_some_and(|s| s.internal));
+        Ok((self.text(&p.base_url)?.trim_end_matches('/').to_string(), internal))
+    }
+
+    /// The key of a provider at this address. It goes where the install said, or nowhere.
+    pub fn key(&self, name: &str, base_url: &str, api: Api) -> Result<CredentialRule, String> {
+        let d = self.m.settings.get(name).ok_or("its key is not set")?;
+        let rules = self.secret(name, d).ok_or_else(|| format!("its key {name} is not set; run: stewpot plugin set {} {name}", self.m.name))?;
+        let url = url::Url::parse(&format!("{base_url}{}", api.path())).map_err(|_| "its base_url is not a web address")?;
+        rules.into_iter().find(|r| crate::plugin_models::covers(r, &url)).ok_or_else(|| format!("its key {name} does not go to {url}, so it is not sent there"))
+    }
+
     /// The settings as clients show them.
     pub fn shown(&self) -> Vec<PluginSetting> {
         let one = |(name, d): (&String, &SettingToml)| {
@@ -854,6 +946,10 @@ impl Filled<'_> {
             format!("check {}.{n}, {when}: runs {}; {}", m.name, line(&c.command, &c.args), self.reach(&c.permissions))
         }));
         out.extend(m.lsp_servers.iter().map(|(n, l)| format!("language server {}.{n} for {}: runs {}; {}", m.name, l.extensions.join(", "), line(&l.command, &l.args), self.reach(&l.permissions))));
+        out.extend(m.providers.values().map(|p| {
+            let all = p.models.iter().map(|x| format!("plugin.{}/{x}", m.name)).collect::<Vec<_>>().join(", ");
+            format!("models {all} at {}: they read all of a conversation. Used only where you choose one", self.or_named(&p.base_url))
+        }));
         out.extend(m.deny.iter().map(|r| format!("deny rule {}", r.id)));
         out
     }

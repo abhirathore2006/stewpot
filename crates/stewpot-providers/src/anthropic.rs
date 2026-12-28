@@ -430,10 +430,15 @@ impl ModelProvider for AnthropicProvider {
             .header("accept", "text/event-stream")
             .json(&body);
         let resp = http::send(builder, secret).await?;
-        let mut state = StreamState::default();
-        http::read_sse(resp, self.idle_timeout, |ev| state.handle(ev.event.as_deref(), &ev.data, deltas, secret)).await?;
-        state.finish(&req.model)
+        read(resp, &req.model, self.idle_timeout, deltas, secret).await
     }
+}
+
+/// The answer, as it comes.
+pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, deltas: &DeltaSink, secret: Option<&str>) -> Result<ModelResponse, ProviderError> {
+    let mut state = StreamState::default();
+    http::read_sse(resp, idle, |ev| state.handle(ev.event.as_deref(), &ev.data, deltas, secret)).await?;
+    state.finish(model)
 }
 
 #[cfg(test)]

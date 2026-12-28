@@ -610,7 +610,7 @@ impl Live<'_> {
     async fn question(&self, guards: &Guards, g: &Guard, question: &str, text: &str) -> Result<bool, String> {
         let (rt, s) = (self.rt, self.s);
         let session = lock(&s.meta).clone();
-        let model = guards.model(&g.from).map(String::from).or_else(|| s.cfg.reviewer_model.clone()).unwrap_or_else(|| crate::external_agents::reviewer(rt, s));
+        let model = guards.model(&g.from).map(String::from).map_or_else(|| crate::external_agents::reviewer(rt, s), Ok)?;
         let chain = rt.chain_for(&model, &[]).ok_or_else(|| format!("there is no provider for the model {model}"))?;
         // It sees no more than the agent's own model does.
         let text = s.mask.at(MaskPlace::Model).text(text).into_owned();

@@ -47,6 +47,7 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
 /// Model providers from the environment, or the fake when scripted.
 pub fn providers(common: &Common) -> Result<ProviderRegistry> {
     let mut reg = ProviderRegistry::new();
+    reg.set_more(Arc::new(stewpot_core::plugin_models::PluginModels::new(&engine_config(common)?, Arc::new(stewpot_providers::Apis))));
     if let Some(script) = &common.fake_model {
         let fake = stewpot_providers::FakeProvider::from_file(script)
             .with_context(|| format!("reading fake model script {}", script.display()))?;

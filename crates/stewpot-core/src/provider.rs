@@ -177,8 +177,18 @@ pub trait ModelProvider: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: HashMap<String, Arc<dyn ModelProvider>>,
+    /// Those of plugins, which come and go.
+    more: Option<Arc<dyn MoreProviders>>,
     default_provider: Option<String>,
     default_model: Option<String>,
+}
+
+/// Providers that are looked up each time.
+pub trait MoreProviders: Send + Sync {
+    /// The one with this ID for this model. The error is for the user.
+    fn get(&self, id: &str, model: &str) -> Result<Arc<dyn ModelProvider>, String>;
+    /// The models of all, by provider, or why one cannot be used.
+    fn list(&self) -> Vec<(String, Result<Vec<ModelEntry>, String>)>;
 }
 
 /// What the ID of a plugin's provider begins with: `plugin.NAME`.
@@ -219,25 +229,49 @@ impl ProviderRegistry {
         if spec.starts_with(crate::external_agents::PREFIX) {
             return None;
         }
+        // One of a plugin, which nothing else can be. When it is off or gone, the conversation goes to nobody else.
+        if spec.starts_with(PLUGIN_PREFIX) {
+            return self.of_plugin(spec).ok();
+        }
         if let Some((p, m)) = spec.split_once('/') {
             if let Some(prov) = self.providers.get(p) {
                 return Some((prov.clone(), m.to_string()));
             }
         }
-        // A plugin's provider that is off or gone. The conversation goes to nobody else.
-        if spec.starts_with(PLUGIN_PREFIX) {
-            return None;
-        }
         let p = self.default_provider.as_ref()?;
         Some((self.providers.get(p)?.clone(), spec.to_string()))
     }
 
-    /// The keys the providers hold.
+    fn of_plugin(&self, spec: &str) -> Result<(Arc<dyn ModelProvider>, String), String> {
+        let (id, model) = spec.split_once('/').ok_or("write plugin.NAME/MODEL")?;
+        let p = self.more.as_ref().ok_or("models of plugins cannot be used here")?.get(id, model)?;
+        Ok((p, model.into()))
+    }
+
+    /// Why there is no provider for a model that [`resolve`](Self::resolve) does not know.
+    pub fn missing(&self, spec: &str) -> String {
+        match spec.starts_with(PLUGIN_PREFIX).then(|| self.of_plugin(spec).err()).flatten() {
+            Some(why) => format!("no provider for model {spec}: {why}"),
+            None => format!("no provider for model {spec}"),
+        }
+    }
+
+    /// Look up providers of plugins there.
+    pub fn set_more(&mut self, more: Arc<dyn MoreProviders>) {
+        self.more = Some(more);
+    }
+
+    /// The models of plugins, by provider.
+    pub fn of_plugins(&self) -> Vec<(String, Result<Vec<ModelEntry>, String>)> {
+        self.more.as_ref().map(|m| m.list()).unwrap_or_default()
+    }
+
+    /// The keys the providers hold. Those of plugins are among the stored credentials.
     pub fn secrets(&self) -> Vec<String> {
         self.providers.values().flat_map(|p| p.secrets()).collect()
     }
 
-    /// All providers.
+    /// All providers, without those of plugins.
     pub fn all(&self) -> Vec<Arc<dyn ModelProvider>> {
         self.ids().iter().filter_map(|i| self.providers.get(i).cloned()).collect()
     }

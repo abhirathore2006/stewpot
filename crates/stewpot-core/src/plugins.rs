@@ -396,6 +396,9 @@ pub(crate) fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
     if crate::external_agents::name_in(model).is_some() || model.starts_with("outside/") {
         return Err("only the user can hand work to an external agent".into());
     }
+    if model.starts_with(crate::provider::PLUGIN_PREFIX) {
+        return Err("only the user can choose a model of a plugin".into());
+    }
     Ok(())
 }
 
@@ -971,6 +974,15 @@ fn verified(data_dir: &Path, root: &Path, rec: &PluginRecord) -> Result<Plugin, 
         return Err("what it can do differs from what was approved at install; reinstall it".into());
     }
     Ok(plugin)
+}
+
+/// The folder and manifest of an installed plugin with version 2, if they are what was approved.
+pub(crate) fn approved_v2(data_dir: &Path, rec: &PluginRecord) -> Result<Option<(PathBuf, ManifestV2)>, String> {
+    let root = crate::paths::normalize(&plugins_dir(data_dir).join(&rec.name));
+    Ok(match verified(data_dir, &root, rec)? {
+        Plugin::V2(m) => Some((root, *m)),
+        _ => None,
+    })
 }
 
 /// Load one installed, enabled plugin into `out`.

@@ -34,7 +34,7 @@ pub(crate) async fn list(rt: &Arc<Runtime>) -> ModelListResult {
     let _one = rt.models.1.get_or_init(Default::default).lock().await;
     if let Some((at, l)) = &*lock(&rt.models.0) {
         if at.elapsed() < if l.unlisted.is_empty() { FRESH } else { FRESH_PART } {
-            return l.clone();
+            return with_plugins(rt, l.clone());
         }
     }
     let mut out = ModelListResult { default: rt.cfg.providers.default_model(), models: vec![], unlisted: vec![] };
@@ -53,5 +53,16 @@ pub(crate) async fn list(rt: &Arc<Runtime>) -> ModelListResult {
         }
     }
     *lock(&rt.models.0) = Some((Instant::now(), out.clone()));
+    with_plugins(rt, out)
+}
+
+/// Those of plugins ask nobody, and can be on or off from one moment to the next.
+fn with_plugins(rt: &Runtime, mut out: ModelListResult) -> ModelListResult {
+    for (id, got) in rt.cfg.providers.of_plugins() {
+        match got {
+            Ok(all) => out.models.extend(all.into_iter().map(|m| ModelInfo { model: format!("{id}/{}", m.id), name: m.name, context: m.context })),
+            Err(why) => out.unlisted.push(UnlistedProvider { provider: id, why }),
+        }
+    }
     out
 }

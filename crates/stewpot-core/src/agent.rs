@@ -1551,13 +1551,14 @@ async fn handle_call(
         loop {
             decision = match decision {
                 Decision::NeedsReview(p) => {
-                    let verdict = match &rt.cfg.reviewer {
-                        Some(r) => {
+                    let verdict = match rt.cfg.reviewer.as_ref().map(|r| (r, crate::external_agents::reviewer(rt, s))) {
+                        Some((_, Err(why))) => ReviewerVerdict::Escalate(why),
+                        Some((r, Ok(model))) => {
                             let for_model = s.mask.at(MaskPlace::Model);
                             let mut shown = input.clone();
                             for_model.json(&mut shown);
                             let req = ReviewRequest {
-                                model: s.cfg.reviewer_model.clone().unwrap_or_else(|| crate::external_agents::reviewer(rt, s)),
+                                model,
                                 user_requests: requests_for_review(rt, s).iter().map(|r| for_model.text(r).into_owned()).collect(),
                                 subagent: {
                                     let m = lock(&s.meta);

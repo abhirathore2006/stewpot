@@ -55,10 +55,14 @@ pub(crate) fn network_error(e: reqwest::Error) -> ProviderError {
 
 /// Send it, if the host may be reached.
 pub(crate) async fn reach(req: reqwest::RequestBuilder) -> Result<reqwest::Response, ProviderError> {
-    stewpot_net::send(req).await.map_err(|e| match e {
+    stewpot_net::send(req).await.map_err(failed)
+}
+
+pub(crate) fn failed(e: stewpot_net::Failed) -> ProviderError {
+    match e {
         stewpot_net::Failed::Refused(r) => ProviderError::new(ProviderErrorKind::Other, r.why),
         stewpot_net::Failed::Http(e) => network_error(e),
-    })
+    }
 }
 
 /// Parse a `retry-after` header given in seconds (integer or decimal).
@@ -149,7 +153,11 @@ pub(crate) async fn send(
     req: reqwest::RequestBuilder,
     secret: Option<&str>,
 ) -> Result<reqwest::Response, ProviderError> {
-    let resp = reach(req).await?;
+    checked(reach(req).await?, secret).await
+}
+
+/// The response if it says that the request succeeded, or a classified error.
+pub(crate) async fn checked(resp: reqwest::Response, secret: Option<&str>) -> Result<reqwest::Response, ProviderError> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
