@@ -539,7 +539,7 @@ pub async fn run_turn(
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
         // Budgets (CTX-5).
-        let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_above(&rt, &s));
+        let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_shared(&rt, &s));
         let daily = own.is_none();
         if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
             crate::notifications::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);
@@ -562,7 +562,7 @@ pub async fn run_turn(
             let over = |more| {
                 // Time spent waiting for a person is only taken off once they have answered.
                 let waits = lock(&s.live).waiting_since.is_some();
-                !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::agents::over_today(&rt, &meta).is_some())
+                !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::subagent::over_shared(&rt, &s).is_some() || crate::agents::over_today(&rt, &meta).is_some())
             };
             // What it changes is only known afterwards.
             crate::checks::before_change(&rt, &s, &tmeta, &cancel).await;

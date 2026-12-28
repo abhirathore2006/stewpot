@@ -430,6 +430,8 @@ impl Admin {
             return Err(no("the checks"));
         }
         // Lower budgets are no reason to refuse: what is asked for is only an upper bound.
+        // A subagent has a part of what its lead agent has, which no lock may make more.
+        let part = m.parent.as_ref().filter(|p| p.kind == stewpot_protocol::ParentKind::Subagent).map(|_| m.params.budgets.clone());
         let b = &mut m.params.budgets;
         self.lower(b);
         if let (true, Some(set)) = (self.cfg.admin.as_ref().is_some_and(|a| a.locked.iter().any(|l| within("budgets", l))), &self.cfg.budgets) {
@@ -440,6 +442,9 @@ impl Admin {
             b.max_wall_secs = if self.locked("budgets.max_wall_secs") { set.max_wall_secs } else { b.max_wall_secs };
             b.max_steps_per_turn = if self.locked("budgets.max_steps_per_turn") { set.max_steps_per_turn } else { b.max_steps_per_turn };
             b.max_turns = if self.locked("budgets.max_turns") { set.max_turns } else { b.max_turns };
+        }
+        if let Some(part) = &part {
+            b.tighten(part);
         }
         Ok(())
     }
@@ -871,6 +876,24 @@ mod tests {
 
     fn admin(text: &str) -> Admin {
         Admin::from_text(text, Path::new("system.toml")).unwrap()
+    }
+
+    /// A subagent has a part of its lead agent's budget, and a lock on that gives it no more.
+    #[test]
+    fn a_locked_budget_is_the_most_a_subagent_gets() {
+        let meta = |kind: Option<&str>| -> SessionMeta {
+            let parent = kind.map(|k| serde_json::json!({"session_id": "s", "kind": k}));
+            let params = serde_json::json!({"workspace": "/w", "budgets": {"max_tokens": 30, "max_turns": 9}});
+            serde_json::from_value(serde_json::json!({"session_id": "x", "owner": "o", "workspace": "/w", "created_at": "", "model": "m", "mode": "auto", "parent": parent, "params": params})).unwrap()
+        };
+        for locked in ["budgets", "budgets.max_tokens"] {
+            let a = admin(&format!("[budgets]\nmax_tokens = 100\n[admin]\nlocked = [\"{locked}\"]\n"));
+            for (kind, most) in [(None, 100), (Some("fork"), 100), (Some("subagent"), 30)] {
+                let mut m = meta(kind);
+                a.hold_session(&mut m, false).unwrap();
+                assert_eq!(m.params.budgets.max_tokens, Some(most), "{locked}, {kind:?}");
+            }
+        }
     }
 
     /// What users wrote is left out where it is locked, and brought in line where it is limited.

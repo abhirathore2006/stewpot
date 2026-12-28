@@ -718,6 +718,42 @@ async fn subagents_share_what_their_lead_has_left() {
     h.model.go.notify_one();
 }
 
+/// CTX-5: what subagents used counts for a lead that goes on beside them, before it is charged for it.
+#[tokio::test]
+async fn a_lead_counts_what_its_subagents_use_meanwhile() {
+    let looks = || does("core__glob", json!({"pattern": format!("{}*", next())}));
+    // The subagent makes five calls and then waits for an answer.
+    let sub = vec![looks(), looks(), looks(), looks(), asks()];
+    let h = harness(vec![start_behind(), held(looks()), looks(), looks(), say("all done")], sub);
+    let id = h.create(json!({"budgets": {"max_tokens": 100}})).await;
+    h.send(&id, "go").await;
+    h.model.held().await;
+    let below = h.sub(&id).await;
+    h.question(&below, 1).await;
+    h.model.go.notify_one();
+    // 30 of its own and 75 of the subagent.
+    assert!(h.end(&id, 1).await.contains("the tokens budget was reached"));
+    assert_eq!(h.used(&id).await, 20);
+}
+
+/// CTX-5: so does what the user has two subagents do while their lead is closed.
+#[tokio::test]
+async fn subagents_of_a_closed_lead_share_its_budget() {
+    let looks = || does("core__glob", json!({"pattern": format!("{}*", next())}));
+    let h = harness(vec![start(), start(), say("ok")], vec![say("blue"), say("green"), looks(), say("more"), looks(), looks(), say("too much")]);
+    // 75 of them are used here.
+    let id = h.create(json!({"budgets": {"max_tokens": 135}})).await;
+    h.turn(&id, "go").await;
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    let subs = h.subs(&id).await;
+    for s in &subs {
+        h.call("session/resume", json!({"session_id": s})).await.unwrap();
+    }
+    assert_eq!(h.turn(&subs[0], "more").await, "more");
+    h.call("session/close", json!({"session_id": subs[0]})).await.unwrap();
+    assert!(h.turn(&subs[1], "more").await.contains("the lead agent's tokens budget was reached"));
+}
+
 /// Marks of untrusted content come along when a lead that has read some goes on with a subagent.
 #[tokio::test]
 async fn marks_come_along_when_a_lead_goes_on() {

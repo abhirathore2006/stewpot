@@ -472,6 +472,23 @@ async fn budgets_hold() {
     assert!(began.elapsed() < Duration::from_secs(15));
 }
 
+/// CTX-5: two at work at once share what their lead has, though neither uses it up alone.
+#[tokio::test]
+async fn two_of_one_lead_share_its_budget() {
+    let u = json!({"sessionUpdate": "token_usage", "usage": {"totalTokens": 600, "inputTokens": 500, "outputTokens": 100}});
+    let work = |id: &str| call(id, "core.agent", json!({"agent": "helper", "background": true, "task": task(json!([{"update": u}, {"sleep": 60}]))}));
+    let p = place(Setting { model: vec![work("c1"), work("c2"), Message::assistant_text("They work.")], ..Default::default() });
+    let sid = p.create(json!({"model": "fake/m1", "mode": "auto", "acknowledge_no_sandbox": true, "budgets": {"max_tokens": 1000}, "allow": [{"id": "all", "match": "tool", "tool": "*"}]})).await.unwrap();
+    p.send(&sid, "go").await;
+    let log = p.until(&sid, "two at work", |l| all(l, "subagent.started").len() == 2).await;
+    let began = Instant::now();
+    for s in all(&log, "subagent.started") {
+        let end = p.ended(s["subagent"].as_str().unwrap(), 1).await;
+        assert_eq!(end["reason"], "budget", "{end}");
+    }
+    assert!(began.elapsed() < Duration::from_secs(30));
+}
+
 #[tokio::test]
 async fn one_that_does_not_start_says_why() {
     let driver = AcpDriver { handshake: Duration::from_secs(1), ..Default::default() };

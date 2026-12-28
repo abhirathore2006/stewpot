@@ -3,11 +3,12 @@
 
     site/build.py            build into target/site/book, and check every link inside the site
     site/build.py --serve    then show it on http://127.0.0.1:3000
-    site/build.py --check    only check docs/capabilities.md and links to files, without mdbook
+    site/build.py --check    only check docs/capabilities.md and links to files and headings, without mdbook
 
 Needs mdbook. A new file in docs/ appears by itself; give it a place in PAGES to choose where.
 """
 import collections
+import functools
 import html.parser
 import pathlib
 import re
@@ -188,7 +189,14 @@ def main():
             for h in re.findall(r"^###+ (.+)$", body, re.M):
                 anchors[slug(h)] = f"{page}#{slug(h)}"
 
-    def fix_links(text, base):
+    @functools.cache
+    def headings(src):
+        """What a link may name after its `#`: a second heading of the same name has `-1` after it."""
+        found = []
+        outside_code((ROOT / src).read_text(), lambda l: (found.append(slug(re.sub(r"\]\([^)]*\)", "", l.lstrip("#")))) if re.match(r"#+ ", l) else None, l)[1])
+        return {f"{s}-{found[:n].count(s)}" if s in found[:n] else s for n, s in enumerate(found)}
+
+    def fix_links(text, base, source):
         references = dict(re.findall(r"^\[([^\]]+)\]:\s*(\S+)$", (ROOT / "README.md").read_text(), re.M)) if base == "" else {}
 
         def link(m):
@@ -196,6 +204,9 @@ def main():
             if re.match(r"[a-z]+:", target):
                 return m.group(0)
             path, _, anchor = target.partition("#")
+            here = f"{base}/{path}" if base else path
+            if anchor and (not path or path.endswith(".md")) and (ROOT / here).exists() and anchor not in headings(here if path else source):
+                sys.exit(f"{source}: there is no heading for {target}")
             if not path:
                 return f"[{label}]({anchors.get(anchor, '#' + anchor)})" if base == "" else m.group(0)
             full = str(pathlib.PurePosixPath(base, path)) if base else path
@@ -222,9 +233,9 @@ def main():
         for page, title, src in items:
             if src.startswith("# "):
                 body = outside_code(sections[src[2:]], lambda l: l[1:] if l.startswith("###") else l)
-                text = f"# {title}\n\n" + fix_links(body, "")
+                text = f"# {title}\n\n" + fix_links(body, "", "README.md")
             else:
-                text = fix_links((ROOT / src).read_text(), "docs")
+                text = fix_links((ROOT / src).read_text(), "docs", src)
             (src_dir / page).write_text(text)
             summary.append(f"- [{title}]({page})")
         summary.append("")

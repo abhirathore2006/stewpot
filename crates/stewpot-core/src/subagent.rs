@@ -8,7 +8,6 @@
 //! It is closed when it has answered, and can be gone on with: by its parent, whose answer it then
 //! gives, or by the user, who has the answer to themselves (SUB-8). Its limits are worked out again each time.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -161,32 +160,83 @@ fn tighten(rt: &Runtime, s: &Session) {
 /// Before the user has a subagent do more: what holds above it holds here too.
 pub(crate) fn may_start(rt: &Runtime, s: &Session) -> Result<(), String> {
     tighten(rt, s);
-    let meta = lock(&s.meta).clone();
-    // What it used since its parent was charged last.
-    let open = less(&lock(&s.live).usage, &meta.billed.unwrap_or_default());
-    let above: Vec<SessionMeta> = above(rt, &meta).into_iter().filter(|m| m.params.budgets.max_tokens.is_some() || m.params.budgets.max_cost_usd.is_some()).collect();
-    if above.is_empty() {
+    if above(rt, &lock(&s.meta).clone()).is_empty() {
         return Ok(());
     }
-    let all = rt.all_meta();
-    for m in above {
-        let b = &m.params.budgets;
-        let mut used = crate::agents::usage_of(rt, &m.session_id);
-        used.add(&open);
-        used.add(&owed_below(&all, &m.session_id, &s.id));
-        if b.max_tokens.is_some_and(|max| used.total_tokens() >= max) || b.max_cost_usd.zip(used.cost_usd).is_some_and(|(max, c)| c >= max) {
-            return Err("the budget of the session that started this subagent is used up".into());
+    // Another process may have written some down.
+    *lock(&rt.longrun.owed) = None;
+    match over_shared(rt, s) {
+        Some((LEADS_TOKENS | LEADS_COST, ..)) => Err("the budget of the session that started this subagent is used up".into()),
+        _ => Ok(()),
+    }
+}
+
+/// What subagents that are closed used and nobody was charged with yet, with the sessions above each.
+pub(crate) type Owed = std::collections::HashMap<SessionId, (Vec<SessionId>, Usage)>;
+
+fn ids_above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionId> {
+    above(rt, meta).into_iter().map(|m| m.session_id).collect()
+}
+
+/// Its description was saved: keep what is known of what it owes the same.
+fn note_owed(rt: &Runtime, meta: &SessionMeta) {
+    let of = meta.owes.map(|o| (ids_above(rt, meta), o));
+    if let Some(all) = lock(&rt.longrun.owed).as_mut() {
+        match of {
+            Some(o) => all.insert(meta.session_id.clone(), o),
+            None => all.remove(&meta.session_id),
+        };
+    }
+}
+
+/// What a session used, with all that is below it and was not charged to anybody yet: of subagents that are open,
+/// whoever has them work, and of those that are closed. Looked at in each step, so the store is read only once.
+fn with_all_below(rt: &Runtime, id: &SessionId) -> Usage {
+    let mut used = crate::agents::usage_of(rt, id);
+    let open: Vec<Arc<Session>> = lock(&rt.sessions).values().cloned().collect();
+    for s in open.iter().filter(|s| s.id != *id) {
+        let meta = lock(&s.meta).clone();
+        if meta.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent) && ids_above(rt, &meta).contains(id) {
+            used.add(&less(&lock(&s.live).usage, &meta.billed.unwrap_or_default()));
         }
     }
-    Ok(())
+    if lock(&rt.longrun.owed).is_none() {
+        let all = rt.all_meta().into_iter().filter_map(|m| Some((m.session_id.clone(), (ids_above(rt, &m), m.owes?)))).collect();
+        *lock(&rt.longrun.owed) = Some(all);
+    }
+    for (sub, (above, owes)) in lock(&rt.longrun.owed).iter().flatten() {
+        if above.contains(id) && !open.iter().any(|s| s.id == *sub) {
+            used.add(owes);
+        }
+    }
+    used
+}
+
+const LEADS_TOKENS: &str = "lead agent's tokens";
+const LEADS_COST: &str = "lead agent's cost";
+
+/// The budget of this session, or of one above it, that is used up by it and all below it together, though perhaps by
+/// none of them alone.
+pub(crate) fn over_shared(rt: &Runtime, s: &Session) -> Option<(&'static str, f64, f64)> {
+    let meta = lock(&s.meta).clone();
+    let all = above(rt, &meta);
+    std::iter::once(meta).chain(all).enumerate().find_map(|(n, m)| {
+        let b = &m.params.budgets;
+        if b.max_tokens.is_none() && b.max_cost_usd.is_none() {
+            return None;
+        }
+        let (tokens, cost) = if n == 0 { ("tokens", "cost") } else { (LEADS_TOKENS, LEADS_COST) };
+        let used = with_all_below(rt, &m.session_id);
+        let over = b.max_tokens.filter(|max| used.total_tokens() >= *max).map(|max| (tokens, max as f64, used.total_tokens() as f64));
+        over.or_else(|| b.max_cost_usd.zip(used.cost_usd).filter(|(max, c)| c >= max).map(|(max, c)| (cost, max, c)))
+    })
 }
 
 /// The budget of a subagent: at most what its parent has, and of tokens and cost what is left there now.
 /// `had` is what it used before, which its parent was charged for already.
 fn budgets_below(rt: &Runtime, parent: &Session, mut own: Budgets, had: &Usage) -> Result<Budgets, String> {
     let mut left = lock(&parent.meta).params.budgets.clone();
-    let mut used = open_use(rt, &parent.id, None);
-    used.add(&owed_below(&rt.all_meta(), &parent.id, &parent.id));
+    let used = with_all_below(rt, &parent.id);
     left.max_tokens = left.max_tokens.map(|m| m.saturating_sub(used.total_tokens()));
     left.max_cost_usd = left.max_cost_usd.map(|m| (m - used.cost_usd.unwrap_or(0.0)).max(0.0));
     if left.max_tokens == Some(0) || left.max_cost_usd == Some(0.0) {
@@ -198,34 +248,6 @@ fn budgets_below(rt: &Runtime, parent: &Session, mut own: Budgets, had: &Usage) 
     Ok(own)
 }
 
-/// What a session used, with what its subagents at work used and it was not charged for yet. `also` is at work too.
-fn open_use(rt: &Runtime, id: &SessionId, also: Option<&Session>) -> Usage {
-    let mut used = crate::agents::usage_of(rt, id);
-    let mut at_work: HashSet<SessionId> = lock(&rt.longrun.working).keys().cloned().collect();
-    at_work.extend(also.map(|s| s.id.clone()));
-    for s in at_work.iter().filter_map(|w| rt.live(w)) {
-        let meta = lock(&s.meta).clone();
-        if above(rt, &meta).iter().any(|m| m.session_id == *id) {
-            used.add(&less(&lock(&s.live).usage, &meta.billed.unwrap_or_default()));
-        }
-    }
-    used
-}
-
-/// The budget of a session above that all below it used up together, though none of them alone did.
-pub(crate) fn over_above(rt: &Runtime, s: &Session) -> Option<(&'static str, f64, f64)> {
-    let meta = lock(&s.meta).clone();
-    above(rt, &meta).into_iter().find_map(|m| {
-        let b = &m.params.budgets;
-        if b.max_tokens.is_none() && b.max_cost_usd.is_none() {
-            return None;
-        }
-        let used = open_use(rt, &m.session_id, Some(s));
-        let tokens = b.max_tokens.filter(|max| used.total_tokens() >= *max).map(|max| ("lead agent's tokens", max as f64, used.total_tokens() as f64));
-        tokens.or_else(|| b.max_cost_usd.zip(used.cost_usd).filter(|(max, c)| c >= max).map(|(max, c)| ("lead agent's cost", max, c)))
-    })
-}
-
 /// What a call says about the budget of the subagent it starts.
 fn asked_budgets(input: &Value) -> Result<Budgets, String> {
     let Some(b) = input.get("budgets").filter(|b| !b.is_null()) else { return Ok(Budgets::default()) };
@@ -233,22 +255,6 @@ fn asked_budgets(input: &Value) -> Result<Budgets, String> {
     let fits = b.as_object().is_some_and(|o| o.iter().all(|(k, v)| known.contains(&k.as_str()) && v.as_f64().is_some_and(|v| v > 0.0)));
     let read = serde_json::from_value(b.clone()).ok().filter(|_| fits);
     read.ok_or_else(|| format!("budgets takes numbers above 0 for {}", known.join(", ")))
-}
-
-/// What the subagents below a session, but for one, used and nobody above was charged with yet.
-fn owed_below(all: &[SessionMeta], id: &SessionId, but: &SessionId) -> Usage {
-    let (mut out, mut look, mut seen) = (Usage::default(), vec![id], HashSet::from([id]));
-    while let Some(id) = look.pop() {
-        for m in all.iter().filter(|m| m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == *id)) {
-            if let Some(o) = m.owes.as_ref().filter(|_| m.session_id != *but) {
-                out.add(o);
-            }
-            if seen.insert(&m.session_id) {
-                look.push(&m.session_id);
-            }
-        }
-    }
-    out
 }
 
 fn less(all: &Usage, before: &Usage) -> Usage {
@@ -262,7 +268,7 @@ fn less(all: &Usage, before: &Usage) -> Usage {
 }
 
 /// A subagent's use counts toward its parent's budget, once.
-fn bill(parent: &Session, sub: &Session, meta: EventMeta) {
+fn bill(rt: &Runtime, parent: &Session, sub: &Session, meta: EventMeta) {
     let used = lock(&sub.live).usage;
     let spent = {
         let mut m = lock(&sub.meta);
@@ -271,6 +277,7 @@ fn bill(parent: &Session, sub: &Session, meta: EventMeta) {
     };
     // First, so that a crash does not charge it twice.
     sub.save_meta();
+    note_owed(rt, &lock(&sub.meta).clone());
     add_use(parent, &sub.id, spent, meta);
 }
 
@@ -295,7 +302,7 @@ pub(crate) fn charge(rt: &Runtime, s: &Session) {
     }
     let Some(parent) = lock(&s.meta).parent.clone().filter(|p| p.kind == ParentKind::Subagent) else { return };
     if let Some(parent) = rt.live(&parent.session_id) {
-        return bill(&parent, s, EventMeta::default());
+        return bill(rt, &parent, s, EventMeta::default());
     }
     let used = lock(&s.live).usage;
     {
@@ -303,6 +310,7 @@ pub(crate) fn charge(rt: &Runtime, s: &Session) {
         m.owes = Some(less(&used, &m.billed.unwrap_or_default())).filter(|o| o.total_tokens() > 0);
     }
     s.save_meta();
+    note_owed(rt, &lock(&s.meta).clone());
 }
 
 /// A session is open again: charge it with what its subagents used meanwhile.
@@ -315,12 +323,15 @@ pub(crate) fn collect(rt: &Runtime, s: &Session) {
         let Some(owes) = m.owes.take() else { continue };
         any = true;
         if let Some(sub) = rt.live(&m.session_id) {
-            bill(s, &sub, EventMeta::default());
+            bill(rt, s, &sub, EventMeta::default());
             continue;
         }
         m.billed.get_or_insert_default().add(&owes);
         match m.save(&*rt.store) {
-            Ok(_) => add_use(s, &m.session_id, owes, EventMeta::default()),
+            Ok(_) => {
+                note_owed(rt, &m);
+                add_use(s, &m.session_id, owes, EventMeta::default());
+            }
             Err(e) => tracing::error!(session = %m.session_id, "could not write down what a subagent was charged for: {e}"),
         }
     }
@@ -776,7 +787,7 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: Stri
     parent.heard(c);
     // After a question the call that started it was over, and what it changed since then is in no call.
     let meta = if work.now.borrow().task.is_some() { EventMeta::default() } else { call };
-    bill(parent, c, meta.clone());
+    bill(rt, parent, c, meta.clone());
     parent.emit(EventKind::SubagentFinished { subagent: c.id.clone(), summary: summary.clone(), ok }, meta);
     // Unless the user goes on with it.
     if lock(&c.meta).closed {

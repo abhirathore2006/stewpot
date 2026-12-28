@@ -62,9 +62,8 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
         return Err(why.clone());
     }
     let storage = StorageToml::load(data_dir, admin)?;
-    let project = env.workspace.join(".stewpot").join("config.toml");
     let files = [
-        ("project", if Trust::new(data_dir).is_trusted(&env.workspace) { table(&project) } else { Default::default() }),
+        ("project", if Trust::new(data_dir).is_trusted(&env.workspace) { crate::instructions::text_of(&env.workspace, ".stewpot/config.toml").ok().flatten().and_then(|(t, _)| t.parse().ok()).unwrap_or_default() } else { Default::default() }),
         ("user", table(&crate::user_config::path(data_dir))),
         ("administrator", admin.table.clone()),
     ];

@@ -56,7 +56,7 @@ pub(crate) async fn ask(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionAskPara
     crate::dispatch::taken(&s, &p.question)?;
     crate::subagent::may_start(rt, &s).map_err(|e| RpcError::new(ErrorCode::BudgetExceeded, e))?;
     let budgets = lock(&s.meta).params.budgets.clone();
-    if let Some((name, ..)) = check_budgets(&s, &budgets, 0, 1, Instant::now()).or_else(|| crate::agents::over_today(rt, &meta)) {
+    if let Some((name, ..)) = check_budgets(&s, &budgets, 0, 1, Instant::now()).or_else(|| crate::subagent::over_shared(rt, &s)).or_else(|| crate::agents::over_today(rt, &meta)) {
         return Err(RpcError::new(ErrorCode::BudgetExceeded, format!("the {name} budget was reached")));
     }
     let cancel = rt.stopping.child_token();

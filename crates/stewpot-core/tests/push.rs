@@ -862,7 +862,7 @@ async fn a_socket_of_an_agent_is_not_used_by_another_command() {
         std::fs::write(h.home(".ssh/more"), format!("Host other\n  ControlPath {path}\n")).unwrap();
         std::fs::write(h.home(".ssh/config"), "Include more\n").unwrap();
     };
-    for own in ["corp-ssh", "env A=b ssh -4", "ssh -4 | cat", "A=b corp-ssh"] {
+    for own in ["corp-ssh", "env A=b ssh -4", "ssh -4 | cat", "A=b corp-ssh", "ssh bastion ssh", "ssh -4 -p 22 bastion", "ssh -4p"] {
         for path in [&*open, "~/../ws/%r@%h:%p", "\"%d/../ws/x\"", "~/.ssh/%h/x", "${XDG_RUNTIME_DIR}/x", "~other/x"] {
             set(own, path);
             let e = h.look(&h.params(&id)).await.unwrap_err();
@@ -875,7 +875,7 @@ async fn a_socket_of_an_agent_is_not_used_by_another_command() {
         h.look(&h.params(&id)).await.unwrap();
     }
     // Here they are added.
-    for own in ["A=b ssh -4", "A=b B=\"c d\" ssh"] {
+    for own in ["A=b ssh -4", "A=b B=\"c d\" ssh", "ssh -4 -p 22 -oPort=22 -l git"] {
         set(own, &open);
         h.look(&h.params(&id)).await.unwrap();
         assert!(h.log("ssh.log").contains("\n-oControlPath=none\n-Snone\n"), "{own}: {}", h.log("ssh.log"));

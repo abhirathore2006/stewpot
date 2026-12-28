@@ -180,7 +180,7 @@ they go as [untrusted content](untrusted-content.md), limited and masked, and th
 
 ### Turn it off
 
-`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](settings.md#for-everybody-on-a-computer) it holds for everybody. A project cannot
+`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](settings.md#the-administrators-file) it holds for everybody. A project cannot
 open it again. Commits stay possible.
 
 ### When you do it yourself

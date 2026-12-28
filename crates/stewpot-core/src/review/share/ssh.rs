@@ -25,10 +25,26 @@ pub(super) fn is_ssh(command: &str) -> bool {
     words(command).iter().find(|w| !name(w)).is_some_and(|w| Path::new(w).file_name().is_some_and(|n| n == "ssh"))
 }
 
-/// Whether options at the end of a command are certain to reach ssh: with more for the shell in it, what
-/// is at the end can belong to something else.
+/// Whether options at the end of a command are certain to reach ssh: with more for the shell in it, or with a
+/// host in it already, what is at the end can belong to something else.
 fn sure(command: &str) -> bool {
-    is_ssh(command) && !command.contains([';', '|', '&', '(', ')', '<', '>', '`', '#', '$', '\\', '\n'])
+    let all = words(command);
+    let mut rest = all.iter().skip_while(|w| Path::new(w).file_name().is_none_or(|n| n != "ssh")).skip(1);
+    let mut only_options = true;
+    while let Some(w) = rest.next() {
+        let Some(letters) = w.strip_prefix('-').filter(|l| !l.is_empty()) else {
+            only_options = false;
+            break;
+        };
+        // Of those with a value, it is the rest of the word or else the next one.
+        if let Some(n) = letters.find(|c| "BbcDEeFIiJLlmOoPpQRSWw".contains(c)) {
+            if n + 1 == letters.len() {
+                only_options &= rest.next().is_some();
+            }
+        }
+        only_options &= !letters.starts_with('-');
+    }
+    only_options && is_ssh(command) && !command.contains([';', '|', '&', '(', ')', '<', '>', '`', '#', '$', '\\', '\n'])
 }
 
 /// What is wrong with the settings that ssh reads. `command` is the user's own command for it.

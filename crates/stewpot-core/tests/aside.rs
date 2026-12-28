@@ -436,6 +436,8 @@ async fn skills_and_settings_of_a_project_keep_to_the_rules() {
     assert!(!system.contains("about private") && !system.contains("about shut"), "{system}");
     let said = h.call("config/explain", json!({"session_id": id})).await.unwrap()["skipped"].to_string();
     assert!(said.contains("leads out of the project") && said.contains("a deny rule closes it") && said.contains(".stewpot/config.toml"), "{said}");
+    let list = h.call("settings/list", json!({"workspace": h.ws("")}));
+    tokio::time::timeout(std::time::Duration::from_secs(20), list).await.expect("nor does a look at the settings").unwrap();
 }
 
 /// Changed by the user, they are given once more. Changed by the agent, they are not: what it writes is no
