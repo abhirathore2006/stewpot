@@ -305,10 +305,10 @@ The core exposes twelve interfaces; hooks, plugins and skills are the three pack
 |PLG-4 |Plugins MUST be enabled or disabled per user, project and session. |
 |PLG-5 |The plugin API MUST be versioned. An incompatible plugin is refused with a clear error. |
 |PLG-6 |Every part a plugin brings MUST be data, a program in the sandbox, or a page in a frame of its own. Code of a plugin MUST NOT run inside Stewpot. |
-|PLG-7 |A plugin MUST NOT allow a call, answer an approval, change a mode, widen a sandbox or replace the reviewer, whatever it declares. |
+|PLG-7 |A plugin MUST NOT allow a call, answer an approval, change a mode, widen a sandbox or replace the reviewer, whatever it declares. A session it starts MUST NOT have more than the plugin. Its words MUST NOT count as the user's, also for the reviewer. |
 |PLG-8 |Installing a model provider, external agent, theme or memory MUST change nothing until the user or the administrator chooses it. |
 |PLG-9 |The locks and lists of the administrator MUST hold for every kind of part. The administrator MUST be able to allow, require and forbid plugins, and to turn them off. |
-|PLG-10 |An approval MUST cover the exact content. It MUST be compared when a plugin is loaded and when a program of it starts. An update that wants more MUST ask again, and the old version stays if it is refused. |
+|PLG-10 |An approval MUST cover the exact content. It MUST be compared when a plugin is loaded and when a program of it starts. An update that wants more MUST ask again, and the old version stays if it is refused. A plugin of the same name from elsewhere is another plugin. |
 |PLG-11 |A part that is not there any more MUST NOT be replaced silently. A session whose model came from it stops with an error. |
 |PLG-12 |A plugin MUST be able to bring themes, as colours and not as CSS, for the web app, the desktop app and the terminal. One that cannot be read is refused. |
 |PLG-13 |A plugin, the user and a trusted project MUST be able to bring commands, which work in every client. |

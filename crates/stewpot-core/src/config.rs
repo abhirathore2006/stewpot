@@ -842,6 +842,15 @@ pub struct Trust {
     path: PathBuf,
 }
 
+fn read_list(path: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::{Error, ErrorKind::{InvalidData, NotFound}};
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::new(InvalidData, format!("{} is damaged: {e}", path.display()))),
+        Err(e) if e.kind() == NotFound => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
+
 impl Trust {
     /// Trust store in a data directory.
     pub fn new(data_dir: &Path) -> Self {
@@ -849,12 +858,13 @@ impl Trust {
     }
 
     /// Trusted folders.
-    pub fn list(&self) -> Vec<String> {
-        self.load()
+    pub fn list(&self) -> std::io::Result<Vec<String>> {
+        read_list(&self.path)
     }
 
+    /// Nothing is trusted when the list cannot be read.
     fn load(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        self.list().unwrap_or_default()
     }
 
     /// True when `dir` is at or under a trusted root.
@@ -865,17 +875,12 @@ impl Trust {
 
     /// Change the list, alone. Two commands at once could bring back trust that one of them took away.
     fn change<T>(&self, change: impl FnOnce(&mut Vec<String>) -> T) -> std::io::Result<T> {
-        use std::io::{Error, ErrorKind::{InvalidData, NotFound}};
         let dir = self.path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir)?;
         let _alone = crate::store::wait_lock(&crate::store::FileStore::new(dir.join("auth")), "trusted")?;
         // Who keeps it elsewhere has a link here.
         let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
-        let mut all: Vec<String> = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::new(InvalidData, format!("{} is damaged: {e}", path.display())))?,
-            Err(e) if e.kind() == NotFound => vec![],
-            Err(e) => return Err(e),
-        };
+        let mut all = read_list(&path)?;
         let before = all.clone();
         let out = change(&mut all);
         if all != before {
@@ -1247,6 +1252,9 @@ impl Loader<'_> {
             if weak && s.sandbox.take().is_some() {
                 only_user(out, "mcp_server", &name);
             }
+            if weak && s.trust.take().is_some_and(|t| t != "untrusted") {
+                out.skipped.push(item("mcp_server", &name, origin, Some("project config cannot say that a server is trusted; what it says about its tools is not believed".into())));
+            }
             out.items.push(item("mcp_server", &name, origin, None));
             let spec = McpServerSpec {
                 name,
@@ -1609,12 +1617,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
-        std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n").unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n[mcp_servers.x]\ncommand = \"x\"\ntrust = \"trusted\"\n").unwrap();
         Trust::new(dir.path()).trust(&ws).unwrap();
         let e = env(&ws);
         let out = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e }.load(&[ConfigSource::Project]);
         assert_eq!(out.mode, None);
         assert!(out.network.is_empty());
+        assert_eq!(out.mcp_servers[0].spec.trust, "untrusted");
     }
 
     #[test]

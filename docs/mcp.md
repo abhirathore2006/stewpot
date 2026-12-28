@@ -13,7 +13,8 @@ url = "https://mcp.example.com/mcp"
 ```
 
 Their tools are called `mcp.<server>.<tool>`, and every call goes through the same rules and approvals as any other.
-Only `trust = "trusted"` makes Stewpot believe a server that says a tool changes nothing.
+Only `trust = "trusted"` makes Stewpot believe a server that says a tool changes nothing. It counts in your own file and the
+administrator's. A project or a plugin cannot say it.
 
 ## What a server on this computer may use
 

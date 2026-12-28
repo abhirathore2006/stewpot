@@ -832,7 +832,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             let cfg = setup::engine_config(&common)?;
             let trust = stewpot_core::config::Trust::new(&cfg.data_dir);
             if list {
-                for t in trust.list() {
+                for t in trust.list()? {
                     println!("{t}");
                 }
             } else {
@@ -850,7 +850,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                         println!("was not on the list: {}", p.display());
                     }
                     let shown = stewpot_core::paths::to_policy_path(&p);
-                    for t in trust.list() {
+                    for t in trust.list()? {
                         if stewpot_core::policy::is_under(&t, &shown) {
                             println!("Its config still loads, as a folder above it is trusted: {t}");
                         } else if stewpot_core::policy::is_under(&shown, &t) {

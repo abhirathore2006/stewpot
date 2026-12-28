@@ -180,7 +180,8 @@ A plugin is a local folder with one of two manifests. With both, Stewpot uses it
 
 For both, installing copies the folder and records a hash of it. If the copy changes, or no longer does what you approved,
 the plugin is not loaded. A plugin cannot add allow rules, change the mode or widen the sandbox. Its MCP servers are untrusted,
-so their calls go through the usual checks. Its [hooks](#what-a-hook-may-do) and
+whatever it says, so their calls go through the usual checks. They are called `plugin_<plugin>_<server>`, so that no rule for a server
+of yours fits them. Its [hooks](#what-a-hook-may-do) and
 [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
 server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
 program the plugin names, such as `npx`, can download others. Only install what you trust.
@@ -229,7 +230,6 @@ Where the specification leaves a choice, or Stewpot differs:
 - The old HTTP+SSE transport is not supported; `stdio` and `streamable-http` are.
 - `tool_profile` is sent for shell commands, reading and changing files, and calls to MCP servers, for the last only before the call.
 - Icons and `extensions` are not used.
-- A server whose name is taken is called `<plugin>-<server>`.
 - Sessions of one user share a plugin's MCP servers.
 - A skill's files are copied into the session's scratchpad when the skill is loaded, with the rest of the plugin, because
   agents cannot open Stewpot's own folder.

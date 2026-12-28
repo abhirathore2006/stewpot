@@ -181,6 +181,9 @@ pub struct ProviderRegistry {
     default_model: Option<String>,
 }
 
+/// What the ID of a plugin's provider begins with: `plugin.NAME`.
+pub const PLUGIN_PREFIX: &str = "plugin.";
+
 impl ProviderRegistry {
     /// An empty registry.
     pub fn new() -> Self {
@@ -220,6 +223,10 @@ impl ProviderRegistry {
             if let Some(prov) = self.providers.get(p) {
                 return Some((prov.clone(), m.to_string()));
             }
+        }
+        // A plugin's provider that is off or gone. The conversation goes to nobody else.
+        if spec.starts_with(PLUGIN_PREFIX) {
+            return None;
         }
         let p = self.default_provider.as_ref()?;
         Some((self.providers.get(p)?.clone(), spec.to_string()))
@@ -372,6 +379,14 @@ mod tests {
         async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
             Ok(ModelResponse { message: Message::assistant_text("hi"), stop_reason: stewpot_protocol::StopReason::EndTurn, usage: Default::default(), model: req.model.clone() })
         }
+    }
+
+    #[test]
+    fn what_a_plugins_provider_was_to_get_goes_to_no_other() {
+        let mut r = ProviderRegistry::new();
+        r.add(Arc::new(Works));
+        assert_eq!(r.resolve("other/model").unwrap().1, "other/model", "the default takes any other name");
+        assert!(r.resolve("plugin.acme/large").is_none());
     }
 
     #[tokio::test]

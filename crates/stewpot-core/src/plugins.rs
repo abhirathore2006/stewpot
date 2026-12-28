@@ -323,6 +323,9 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
         if s.sandbox.is_some() {
             return Err(ctx(&what, "only the user can say what the sandbox allows it; list hosts in capabilities.network".into()));
         }
+        if s.trust.as_deref().is_some_and(|t| t != "untrusted") {
+            return Err(ctx(&what, "a plugin cannot say that its own server is trusted".into()));
+        }
         if let Some(c) = &s.command {
             if !exec_within(c, &caps.exec) {
                 return Err(ctx(&what, format!("program {c} is not declared in capabilities.exec")));
@@ -535,7 +538,7 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
             }
             does.extend(m.tools.keys().map(|t| format!("tool plugin.{}.{t}", m.name)));
             does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
-            does.extend(m.mcp_servers.keys().map(|s| format!("MCP server {s}")));
+            does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}", s.command.as_deref().unwrap_or("nothing"))))));
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
             m.skill_dirs(&staged.dir)
         }
@@ -604,6 +607,12 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
     save_registry(data_dir, &reg)
 }
 
+/// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
+/// must not fit one that a plugin gave the same name.
+fn server_name(plugin: &str, server: &str) -> String {
+    format!("plugin_{plugin}_{server}")
+}
+
 fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
 }
@@ -624,8 +633,10 @@ fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, 
         out.add_hook(h, origin);
     }
     for mut s in p.servers {
+        s.name = server_name(&p.name, &s.name);
         if out.mcp_servers.iter().any(|x| x.spec.name == s.name) {
-            s.name = format!("{}-{}", p.name, s.name);
+            out.skipped.push(item("mcp_server", &s.name, origin, Some("a server with this name is already configured".into())));
+            continue;
         }
         out.items.push(item("mcp_server", &s.name, origin, None));
         let own = vec![(root.to_path_buf(), false), (data.to_path_buf(), true)];
@@ -673,6 +684,7 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
         out.add_hook(h, &origin);
     }
     for (name, s) in m.mcp_servers {
+        let name = server_name(&rec.name, &name);
         if out.mcp_servers.iter().any(|x| x.spec.name == name) {
             out.skipped.push(item("mcp_server", &name, &origin, Some("a server with this name is already configured".into())));
             continue;
@@ -688,7 +700,7 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             cwd: None,
             headers: Default::default(),
             enabled_tools: s.enabled_tools,
-            trust: s.trust.unwrap_or_else(|| "untrusted".into()),
+            trust: "untrusted".into(),
             instance: s.instance.unwrap_or_else(|| "shared".into()),
             // The user saw these hosts, and approved them, when installing it.
             sandbox: Some(SandboxGrant { network: m.capabilities.network.clone(), ..Default::default() }),
@@ -943,6 +955,9 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             let e = check_manifest(&parse_manifest(&format!("{MANIFEST_OK}{more}\n")).unwrap()).unwrap_err().0;
             assert!(e.contains("only the user can say"), "{e}");
         }
+        // Nor that what its server says about a tool is to be believed, which would run it unasked.
+        let e = check_manifest(&parse_manifest(&format!("{MANIFEST_OK}[mcp_servers.x]\ncommand = \"rg\"\ntrust = \"trusted\"\n")).unwrap()).unwrap_err().0;
+        assert!(e.contains("its own server is trusted"), "{e}");
     }
 
     const REVIEWER: &str = "[agents.reviewer]\ndescription = \"Finds mistakes\"\nprompt = \"Read the change.\"\ntools = [\"core.read\"]\nmodel = \"fake/small\"\nmode = \"plan\"\nown_copy = true\n";

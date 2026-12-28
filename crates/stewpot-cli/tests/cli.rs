@@ -312,7 +312,7 @@ fn trust_is_taken_back() {
     let file = f.dir.path().join("data/trusted.json");
     std::fs::write(&file, "[\"/half").unwrap();
     let (ok, said) = go(&[rm]);
-    assert!(!ok && said.contains("damaged") && !go(&[]).0 && std::fs::read_to_string(&file).unwrap() == "[\"/half", "{said}");
+    assert!(!ok && said.contains("damaged") && !go(&[]).0 && !go(&[list]).0 && std::fs::read_to_string(&file).unwrap() == "[\"/half", "{said}");
 }
 
 /// Unattended work with a lead agent must wait for the lead instead of refusing at once.
