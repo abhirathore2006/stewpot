@@ -766,9 +766,16 @@ fn plugin_install_shows_what_it_does_and_asks() {
     };
     let (ok, text) = run(&["plugin", "install"]);
     assert!(!ok && text.contains("add --yes"), "{text}");
-    for part in ["MCP server plugin_acme.kit_a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "run in the sandbox"] {
+    for part in ["MCP server plugin_acme.kit_a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J"] {
         assert!(text.contains(part), "{part}: {text}");
     }
+    // What hooks can do is said where there are any.
+    assert!(!text.contains("its hooks run in the sandbox"), "{text}");
+    let hooks = json!({"$schema": id("hooks"), "hooks": {"Stop": [{"command": "true"}]}});
+    std::fs::write(kit.join("hooks.json"), hooks.to_string()).unwrap();
+    let with = run(&["plugin", "install"]).1;
+    assert!(with.contains("its hooks run in the sandbox"), "{with}");
+    std::fs::remove_file(kit.join("hooks.json")).unwrap();
     let list = || String::from_utf8(f.cmd().args(["plugin", "list"]).output().unwrap().stdout).unwrap();
     assert!(list().contains("no plugins"));
     assert!(run(&["plugin", "install", "--yes"]).0);
