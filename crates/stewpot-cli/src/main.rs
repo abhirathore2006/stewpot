@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use stewpot_protocol::{Mode, Scope};
+use stewpot_protocol::{Mode, PluginInfo, PluginSetting, PluginSettingKind, Scope};
 
 /// One pot for every agent.
 #[derive(Parser)]
@@ -658,6 +658,23 @@ enum PluginCmd {
         /// Print JSON, with what each brings and may do.
         #[arg(long)]
         json: bool,
+    },
+    /// Show what a plugin brings and may do, and its settings.
+    Show {
+        /// Plugin name.
+        name: String,
+    },
+    /// Change a setting of a plugin. A secret is asked for, or read from a pipe.
+    Set {
+        /// Plugin name.
+        name: String,
+        /// The setting.
+        setting: String,
+        /// Its value. Not for a secret, which would stay in the history of your shell.
+        value: Option<String>,
+        /// Take back what was set.
+        #[arg(long, conflicts_with = "value")]
+        clear: bool,
     },
     /// Enable a plugin.
     Enable {
@@ -1352,27 +1369,61 @@ fn one_line(s: &str) -> String {
     tui::text::reveal(&s.replace(['\n', '\r'], " "))
 }
 
+fn print_list(title: &str, lines: &[String]) {
+    println!("\n{title}");
+    lines.iter().for_each(|l| println!("  {}", one_line(l)));
+}
+
+/// What a plugin brings and may do, before and after it is installed.
+fn show_plugin(p: &PluginInfo) {
+    println!("{} {}", p.name, one_line(&p.version));
+    if !p.description.is_empty() {
+        println!("{}", one_line(&p.description));
+    }
+    let nothing = ["nothing that Stewpot uses".to_string()];
+    print_list("It brings:", if p.does.is_empty() { &nothing } else { &p.does });
+    if !p.unused.is_empty() {
+        print_list("Not used:", &p.unused);
+    }
+    if !p.settings.is_empty() {
+        let line = |s: &PluginSetting| {
+            let now = match &s.value {
+                Some(serde_json::Value::String(v)) => v.clone(),
+                Some(v) => v.to_string(),
+                None if s.kind == PluginSettingKind::Secret && s.set => "set, not shown".into(),
+                None => "not set".into(),
+            };
+            let choice = if s.options.is_empty() { String::new() } else { format!(" One of {}.", s.options.join(", ")) };
+            format!("{}: {now}. {}{choice}", s.name, s.about)
+        };
+        print_list("Settings:", &p.settings.iter().map(line).collect::<Vec<_>>());
+    }
+    if let Some(w) = &p.warning {
+        println!("\nTake care: {}", one_line(w));
+    }
+    // With version 2 of the manifest, each line says it for itself.
+    if p.does.iter().any(|d| d.starts_with("runs ") || d.contains(": starts ")) {
+        println!("\nIts programs run in the sandbox. Hooks can read your files and change those of the project; servers only have the plugin's own folders. Only install what you trust.");
+    }
+}
+
+/// What has to be set before all of it works.
+fn print_needed(p: &PluginInfo) {
+    let open: Vec<String> = p.settings.iter().filter(|s| s.needed).map(|s| format!("stewpot plugin set {} {}{}", p.name, s.name, if s.kind == PluginSettingKind::Secret { "" } else { " VALUE" })).collect();
+    if !open.is_empty() {
+        print_list("What uses these does not work before you set them:", &open);
+    }
+}
+
 async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
     let engine = setup::engine_for_changes(setup::engine_config(common)?)?;
     match cmd {
         PluginCmd::Install { path, yes } => {
             use std::io::{IsTerminal, Write};
             let path = std::path::absolute(path)?;
-            let nothing = ["nothing that Stewpot uses".to_string()];
             let seen = engine.plugin_compare(&path).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
             let p = &seen.plugin;
-            println!("{} {}", p.name, one_line(&p.version));
-            if !p.description.is_empty() {
-                println!("{}", one_line(&p.description));
-            }
-            let list = |title: &str, lines: &[String]| {
-                println!("\n{title}");
-                lines.iter().for_each(|l| println!("  {}", one_line(l)));
-            };
-            list("It brings:", if p.does.is_empty() { &nothing } else { &p.does });
-            if !p.unused.is_empty() {
-                list("Not used:", &p.unused);
-            }
+            show_plugin(p);
             if let Some(had) = &seen.replaces {
                 let was = format!("It replaces version {}", one_line(&had.version));
                 match () {
@@ -1380,11 +1431,8 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
                     // What the old one could do is not known when its files are not the approved ones.
                     _ if had.problem.is_some() => println!("\n{was}, which does not load: {}", one_line(had.problem.as_deref().unwrap_or_default())),
                     _ if seen.new.is_empty() => println!("\n{was}, and can do nothing more than that. Its files are others."),
-                    _ => list(&format!("{was}. New:"), &seen.new),
+                    _ => print_list(&format!("{was}. New:"), &seen.new),
                 }
-            }
-            if p.does.iter().any(|d| d.contains("runs ") || d.contains(": starts ")) {
-                println!("\nIts programs run in the sandbox. Hooks can read your files and change those of the project; servers only have the plugin's own folders. Only install what you trust.");
             }
             if !yes {
                 if !std::io::stdin().is_terminal() {
@@ -1402,6 +1450,9 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             let r = engine.plugin_install(&path, Some(&p.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
             println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
+            if let Some(p) = engine.plugin_infos().unwrap_or_default().iter().find(|p| p.name == r.name) {
+                print_needed(p);
+            }
         }
         PluginCmd::List { json } => {
             let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1418,6 +1469,43 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
                     println!("    does not load: {}", one_line(why));
                 }
             }
+        }
+        PluginCmd::Show { name } => {
+            let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let p = all.iter().find(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no plugin named {} is installed", one_line(&name)))?;
+            show_plugin(p);
+            println!("\nFrom {}, installed {}. It is {}.", one_line(&p.source), p.installed_at, if p.enabled { "on" } else { "off" });
+            if let Some(why) = &p.problem {
+                println!("It does not load: {}", one_line(why));
+            }
+            print_needed(p);
+        }
+        PluginCmd::Set { name, setting, value, clear } => {
+            let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let p = all.iter().find(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no plugin named {} is installed", one_line(&name)))?;
+            let s = p.settings.iter().find(|s| s.name == setting).ok_or_else(|| {
+                let names: Vec<&str> = p.settings.iter().map(|s| s.name.as_str()).collect();
+                anyhow::anyhow!("{name} has no setting {}. {}", one_line(&setting), if names.is_empty() { "It has none.".into() } else { format!("There are: {}", names.join(", ")) })
+            })?;
+            let new = match (value, s.kind) {
+                _ if clear => None,
+                (Some(_), PluginSettingKind::Secret) => anyhow::bail!("leave the value out: it would stay in the history of your shell. You are asked for it, or give it through a pipe"),
+                (None, PluginSettingKind::Secret) => {
+                    eprintln!("Stewpot adds it to requests to {}. The plugin does not get it.", one_line(&s.goes_to.join(", ")));
+                    Some(credentials::read_value()?.into())
+                }
+                (None, _) => anyhow::bail!("say which value, or --clear to take back what was set"),
+                (Some(v), PluginSettingKind::Number) => Some(serde_json::from_str(&v).ok().filter(serde_json::Value::is_number).ok_or_else(|| anyhow::anyhow!("{} is not a number", one_line(&v)))?),
+                (Some(v), PluginSettingKind::Switch) => Some(match v.as_str() {
+                    "on" | "true" | "yes" => true.into(),
+                    "off" | "false" | "no" => false.into(),
+                    _ => anyhow::bail!("say on or off"),
+                }),
+                (Some(v), _) => Some(v.into()),
+            };
+            let p = engine.plugin_configure(None, &name, &setting, new).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
+            println!("{}. It counts for new sessions.", if clear { "Taken back" } else { "Set" });
+            print_needed(&p);
         }
         PluginCmd::Enable { name } => {
             engine.plugin_set_enabled(&name, true).map_err(|e| anyhow::anyhow!("{e}"))?;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Subcommand};
 use stewpot_auth::{Credential, CredentialForm};
-use stewpot_core::credentials::{CredentialRule, CredentialStore, CredentialValue};
+use stewpot_core::credentials::{check_goes, check_host, check_value, is_token, visible, CredentialRule, CredentialStore, CredentialValue};
 
 use crate::approvals::run_by_an_agent;
 use crate::tui::clean;
@@ -81,6 +81,32 @@ impl CredentialStore for Stored {
         let c = stewpot_auth::credentials(&self.0).ok()?.into_values().find(|c| c.id == id)?;
         Some(CredentialValue { header: c.header_value(), hide: c.forms() })
     }
+
+    fn put(&self, name: &str, r: &CredentialRule, prefix: &str, value: &str) -> Result<String, String> {
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let new = Credential {
+            id: id.clone(),
+            hosts: r.hosts.clone(),
+            methods: r.methods.clone(),
+            path: r.path.clone(),
+            header: r.header.clone(),
+            form: CredentialForm::After(prefix.into()),
+            env: r.env.clone(),
+            allow_internal: r.allow_internal,
+            ca_pem: r.ca_pem.clone(),
+            no_ask: !r.ask,
+            value: value.into(),
+        };
+        self.remove(name)?;
+        match stewpot_auth::add_credential(&self.0, name, new).map_err(|e| e.to_string())? {
+            true => Ok(id),
+            false => Err(format!("another program stored {name} just now")),
+        }
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        stewpot_auth::remove_credential(&self.0, name).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 fn rule(name: String, c: Credential) -> CredentialRule {
@@ -98,55 +124,15 @@ fn rule(name: String, c: Credential) -> CredentialRule {
     }
 }
 
-fn is_token(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-}
-
-/// An exact host and port. An address in numbers has no name to check a certificate against.
-fn host(s: &str, internal: bool) -> Result<(String, u16)> {
-    let bad = || anyhow!("{} is not a host; give its name, such as api.example.com or api.example.com:8443", clean(s));
-    if s.contains(['*', '/', '@', '?', '#', '\\']) || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(bad());
-    }
-    let u = tokio_tungstenite::tungstenite::http::Uri::try_from(format!("https://{s}/")).map_err(|_| bad())?;
-    let name = u.host().unwrap_or_default().to_ascii_lowercase();
-    let label = |l: &str| !l.is_empty() && l.len() < 64 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    // A last part in digits makes the whole an address, in any spelling: 127.1, 0x7f.1.
-    let numbers = name.rsplit('.').next().is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()));
-    if !name.split('.').all(label) || numbers {
-        return Err(bad());
-    }
-    if !name.contains('.') && !internal {
-        bail!("{name} has no domain; use --allow-internal if it is inside your network");
-    }
-    let port = match s.rsplit_once(':') {
-        Some((_, p)) => p.parse().ok().filter(|p| *p != 0).ok_or_else(bad)?,
-        None => 443,
-    };
-    Ok((name, port))
-}
-
 /// Everything but the value, checked.
 fn checked(a: &AddArgs) -> Result<Credential> {
     if !is_token(&a.name) {
         bail!("a name has letters, digits, - and _");
     }
-    let hosts = a.hosts.iter().map(|h| host(h, a.allow_internal)).collect::<Result<Vec<_>>>()?;
+    let hosts = a.hosts.iter().map(|h| check_host(h, a.allow_internal).map_err(|e| anyhow!("{}", clean(&e)))).collect::<Result<Vec<_>>>()?;
     let methods: Vec<String> = a.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
-    if let Some(m) = methods.iter().find(|m| !m.bytes().all(|b| b.is_ascii_uppercase()) || m.is_empty() || matches!(m.as_str(), "CONNECT" | "TRACE")) {
-        bail!("{} is not a method it can be for", clean(m));
-    }
-    if let Some(p) = &a.path {
-        let plain = p.starts_with('/') && !p.contains("//") && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b)) && !p.split('/').any(|s| matches!(s, "." | ".."));
-        if !plain {
-            bail!("a path starts with / and is written plainly, such as /repos/me/project");
-        }
-    }
+    check_goes(&methods, a.path.as_deref(), &a.header, a.env.as_deref()).map_err(|e| anyhow!("{}", clean(&e)))?;
     let lower = a.header.to_ascii_lowercase();
-    let reserved = ["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "upgrade", "te", "trailer", "expect", "range", "proxy-authorization", "cookie"];
-    if !is_token(&a.header) || reserved.contains(&lower.as_str()) {
-        bail!("{} cannot carry a credential", clean(&a.header));
-    }
     let form = match (&a.basic, &a.prefix) {
         (Some(_), _) if lower != "authorization" => bail!("--basic is for the header Authorization"),
         (Some(u), _) if u.contains(':') || !visible(u) => bail!("a user name has no colon and only plain characters"),
@@ -155,13 +141,6 @@ fn checked(a: &AddArgs) -> Result<Credential> {
         (None, Some(p)) => CredentialForm::After(p.clone()),
         (None, None) => CredentialForm::After(if lower == "authorization" { "Bearer ".into() } else { String::new() }),
     };
-    if let Some(e) = &a.env {
-        let upper = e.to_ascii_uppercase();
-        let used = ["PATH", "HOME", "SHELL", "TMPDIR", "TMP", "TEMP", "ENV", "BASH_ENV", "USER", "IFS"].contains(&upper.as_str());
-        if !is_token(e) || e.contains('-') || e.starts_with(|c: char| c.is_ascii_digit()) || used || ["LD_", "DYLD_"].iter().any(|p| upper.starts_with(p)) || ["PROXY", "CA_BUNDLE", "CERT", "CAINFO", "GIT_CONFIG"].iter().any(|p| upper.contains(p)) {
-            bail!("{} cannot hold a placeholder", clean(e));
-        }
-    }
     let ca_pem = match &a.ca_file {
         Some(f) => {
             let pem = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
@@ -185,13 +164,8 @@ fn checked(a: &AddArgs) -> Result<Credential> {
     })
 }
 
-/// Only what a header can carry.
-fn visible(s: &str) -> bool {
-    s.bytes().all(|b| (b' '..=b'~').contains(&b))
-}
-
 /// Typed without showing it, or from a pipe.
-fn read_value() -> Result<String> {
+pub fn read_value() -> Result<String> {
     let v = if std::io::stdin().is_terminal() {
         eprint!("Value (not shown): ");
         let v = crate::hidden_line()?;
@@ -201,13 +175,7 @@ fn read_value() -> Result<String> {
         std::io::read_to_string(std::io::stdin().lock())?
     };
     let v = v.trim().to_string();
-    // A short one would also match harmless text, and could then not be covered in answers.
-    if v.len() < 8 {
-        bail!("the value has fewer than 8 characters");
-    }
-    if v.len() > 8192 || !visible(&v) || v.contains(' ') {
-        bail!("the value has characters that a header cannot carry; it is one line of plain characters without spaces");
-    }
+    check_value(&v).map_err(|e| anyhow!(e))?;
     Ok(v)
 }
 
@@ -283,7 +251,7 @@ pub fn main(common: &Common, cmd: CredentialCmd) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use stewpot_core::credentials::check_host as host;
 
     #[test]
     fn hosts_are_exact_names() {

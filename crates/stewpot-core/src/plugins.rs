@@ -57,19 +57,20 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
-use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ConfigItem, ConfigSource, Effect, PluginInfo, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
+use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ConfigItem, ConfigSource, Effect, PluginInfo, PluginSetting, PluginSettingKind, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
 
 use crate::agent_plugins;
-use crate::confine::{Loaded, Whose};
+use crate::confine::{Loaded, Part, Whose};
 use crate::config::{rule_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
+use crate::plugin_manifest::{Given, ManifestV2, Permissions};
 use crate::memory::{FileMemoryStore, MemoryReadTool, MemoryWriteTool};
 use crate::skills::{DirStage, LocalSkills, SessionLink, SkillTool};
 use crate::tool::{PlanEnv, Tool};
 
 /// The plugin API version this build speaks (PLG-5).
-pub const PLUGIN_API_VERSION: u32 = 1;
+pub const PLUGIN_API_VERSION: u32 = 2;
 /// Manifest file name.
 pub const MANIFEST: &str = "stewpot-plugin.toml";
 /// Largest plugin installed (bytes).
@@ -78,6 +79,8 @@ pub const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PLUGIN_FILES: usize = 10_000;
 /// Longest description of a plugin's subagent, in characters. It is in the prompt of every session.
 const MAX_AGENT_DESCRIPTION: usize = 300;
+/// Variables that tell a program of a plugin where its two folders are.
+pub(crate) const OWN_VARS: [&str; 2] = ["PLUGIN_ROOT", "PLUGIN_DATA"];
 /// Longest prompt of a plugin's subagent, in characters.
 const MAX_AGENT_PROMPT: usize = 20_000;
 
@@ -148,16 +151,6 @@ pub struct PluginManifest {
     pub deny: Vec<RuleSpec>,
 }
 
-impl PluginManifest {
-    /// Folders with skills: the ones it names, or `skills`.
-    fn skill_dirs(&self, root: &Path) -> Vec<String> {
-        if self.skills.is_empty() && root.join("skills").is_dir() {
-            return vec!["skills".into()];
-        }
-        self.skills.clone()
-    }
-}
-
 /// An installed plugin, as recorded in the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginRecord {
@@ -178,6 +171,9 @@ pub struct PluginRecord {
     pub installed_at: String,
     /// Capabilities approved at install.
     pub capabilities: PluginCaps,
+    /// What the user set for it. A secret itself is in the store of keys.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// A plugin error, with a message meant for the user.
@@ -189,7 +185,7 @@ pub(crate) fn err(s: impl Into<String>) -> PluginError {
     PluginError(s.into())
 }
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
@@ -240,24 +236,32 @@ fn save_registry(data_dir: &Path, reg: &BTreeMap<String, PluginRecord>) -> Resul
     std::fs::rename(tmp, registry_path(data_dir)).map_err(|e| err(e.to_string()))
 }
 
-/// Parse a manifest and refuse an incompatible API version with a clear error (PLG-5).
-pub fn parse_manifest(text: &str) -> Result<PluginManifest, PluginError> {
+/// The API version and the name, whatever else is in the manifest. One for another Stewpot is refused with a
+/// clear error (PLG-5).
+fn probe(text: &str) -> Result<(u32, String), PluginError> {
     #[derive(Deserialize)]
     struct Probe {
         api_version: Option<u32>,
         name: Option<String>,
+        min_stewpot: Option<String>,
     }
     let probe: Probe = toml::from_str(text).map_err(|e| err(format!("{MANIFEST}: {e}")))?;
     let name = probe.name.unwrap_or_else(|| "?".into());
-    match probe.api_version {
-        None => return Err(err(format!("plugin {name}: {MANIFEST} has no api_version"))),
-        Some(v) if v > PLUGIN_API_VERSION || v == 0 => {
-            return Err(err(format!(
-                "plugin {name} needs plugin API version {v}, but this build of Stewpot supports version {PLUGIN_API_VERSION}"
-            )))
-        }
-        Some(_) => {}
+    if let Some(min) = &probe.min_stewpot {
+        crate::plugin_manifest::check_min(&name, min)?;
     }
+    match probe.api_version {
+        None => Err(err(format!("plugin {name}: {MANIFEST} has no api_version"))),
+        Some(v) if v > PLUGIN_API_VERSION || v == 0 => Err(err(format!(
+            "plugin {name} needs plugin API version {v}, but this build of Stewpot supports versions 1 to {PLUGIN_API_VERSION}"
+        ))),
+        Some(v) => Ok((v, name)),
+    }
+}
+
+/// Parse a manifest of version 1.
+pub fn parse_manifest(text: &str) -> Result<PluginManifest, PluginError> {
+    let (_, name) = probe(text)?;
     let m: PluginManifest = toml::from_str(text).map_err(|e| err(format!("plugin {name}: {MANIFEST}: {e}")))?;
     if !valid_name(&m.name) {
         return Err(err(format!("plugin name {:?} must use lowercase letters, digits, - and _", m.name)));
@@ -269,7 +273,7 @@ fn scope_within(scope: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| a == "/" || a == "*" || a == scope || scope.starts_with(&format!("{}/", a.trim_end_matches('/'))))
 }
 
-fn host_within(host: &str, allowed: &[String]) -> bool {
+pub(crate) fn host_within(host: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| a == "*" || a == host || a.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")) || host == d))
 }
 
@@ -367,7 +371,7 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
 
 /// What a plugin may say about a subagent. Its mode and tools are kept to those of the session that starts it, like
 /// those of the user's own subagents.
-fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
+pub(crate) fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
     if !valid_name(name) {
         return Err("its name must use lowercase letters, digits, - and _".into());
     }
@@ -452,6 +456,7 @@ pub fn tree_hash(root: &Path) -> Result<String, PluginError> {
 /// A plugin as its manifest and files describe it.
 enum Plugin {
     Native(Box<PluginManifest>),
+    V2(Box<ManifestV2>),
     Portable(Box<agent_plugins::Plugin>),
 }
 
@@ -472,9 +477,112 @@ fn read(root: &Path, data_dir: &Path) -> Result<Plugin, PluginError> {
     }
     let text = std::fs::read_to_string(root.join(MANIFEST))
         .map_err(|e| err(format!("{}: {e}. A plugin has a {MANIFEST} or a {}", root.join(MANIFEST).display(), agent_plugins::MANIFEST)))?;
+    if let (2, name) = probe(&text)? {
+        return Ok(Plugin::V2(Box::new(ManifestV2::parse(&text, &name)?)));
+    }
     let m = parse_manifest(&text)?;
     check_manifest(&m)?;
     Ok(Plugin::Native(Box::new(m)))
+}
+
+impl Plugin {
+    /// What it may use, as it is recorded.
+    fn caps(&self) -> PluginCaps {
+        let m = match self {
+            Plugin::Native(m) => return m.capabilities.clone(),
+            Plugin::Portable(p) => return p.caps.clone(),
+            Plugin::V2(m) => m,
+        };
+        let parts: Vec<&Permissions> = m.tools.values().map(|t| &t.permissions).chain(m.hooks.iter().map(|h| &h.permissions)).chain(m.mcp_servers.values().map(|s| &s.permissions)).collect();
+        let all = |of: fn(&Permissions) -> &Vec<String>| parts.iter().flat_map(|p| of(p)).cloned().collect::<std::collections::BTreeSet<_>>();
+        let programs = m.tools.values().filter_map(|t| t.command.first()).chain(m.hooks.iter().map(|h| &h.command)).chain(m.mcp_servers.values().filter_map(|s| s.command.as_ref()));
+        let mut network = all(|p| &p.network);
+        network.extend(m.mcp_servers.values().filter_map(|s| s.url.as_deref().and_then(|u| u.strip_prefix("https://")?.split('/').next())).map(String::from));
+        PluginCaps {
+            fs_read: all(|p| &p.read).into_iter().collect(),
+            fs_write: all(|p| &p.write).into_iter().collect(),
+            network: network.into_iter().collect(),
+            exec: programs.cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+            effect: m.tools.values().map(|t| t.effect.unwrap_or(Effect::Mutating)).max(),
+        }
+    }
+
+    /// Said when it both sees conversations and can send something out: together that is more than either.
+    fn warning(&self, given: &Given) -> Option<String> {
+        let (sees, to) = match self {
+            Plugin::Native(m) => (!m.hooks.is_empty(), [m.capabilities.network.clone(), m.mcp_servers.values().filter_map(|s| url_host(s.url.as_deref()?)).collect()].concat()),
+            Plugin::Portable(p) => (!p.hooks.is_empty(), p.caps.network.clone()),
+            Plugin::V2(m) => (!m.hooks.is_empty(), m.filled(given).sends_to()),
+        };
+        let to: std::collections::BTreeSet<_> = to.into_iter().collect();
+        (sees && !to.is_empty()).then(|| format!("Its hooks see what is said and done in your sessions, and it can send data to {}.", to.into_iter().collect::<Vec<_>>().join(", ")))
+    }
+}
+
+/// What a plugin's secret is stored as. No name that the user can give has a colon.
+pub(crate) fn secret_name(plugin: &str, setting: &str) -> String {
+    format!("plugin:{plugin}:{setting}")
+}
+
+/// The files of a plugin as they were approved (PLG-10). They are compared each time one of its programs
+/// starts, which can be long after the session did.
+#[derive(Debug)]
+pub struct Seal {
+    root: PathBuf,
+    hash: String,
+    /// How the files looked when they last had that hash.
+    seen: std::sync::Mutex<Option<String>>,
+}
+
+impl PartialEq for Seal {
+    fn eq(&self, o: &Self) -> bool {
+        self.root == o.root && self.hash == o.hash
+    }
+}
+
+impl Eq for Seal {}
+
+impl Seal {
+    fn new(root: &Path, hash: &str) -> Seal {
+        Seal { root: root.into(), hash: hash.into(), seen: Default::default() }
+    }
+
+    /// The hash that was approved.
+    pub(crate) fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    /// Whether the files are still the same.
+    pub fn check(&self) -> Result<(), String> {
+        // Looked at before the files are read, so that a change in between is seen the next time.
+        let looks = looks(&self.root);
+        if looks.is_some() && *crate::session::lock(&self.seen) == looks {
+            return Ok(());
+        }
+        if tree_hash(&self.root).map_err(|e| e.0)? != self.hash {
+            return Err("the files of its plugin changed since it was installed; reinstall it to approve the new content".into());
+        }
+        *crate::session::lock(&self.seen) = looks;
+        Ok(())
+    }
+}
+
+/// Sizes and times of all files, as reading thousands of them for every hook would take too long. The time of the
+/// last change to a file's entry cannot be set by a program. Elsewhere nothing says that, so they are read.
+#[cfg(unix)]
+fn looks(root: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut all = String::new();
+    for rel in tree_files(root).ok()? {
+        let m = std::fs::symlink_metadata(root.join(&rel)).ok()?;
+        all += &format!("{}\0{} {} {} {} {} {}\n", rel.display(), m.len(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    }
+    Some(crate::ids::sha256_hex(all.as_bytes()))
+}
+
+#[cfg(not(unix))]
+fn looks(_: &Path) -> Option<String> {
+    None
 }
 
 /// What installing a plugin would bring, for the user to approve (PLG-2).
@@ -486,6 +594,10 @@ pub struct Preview {
     pub does: Vec<String>,
     /// What of it will not be used, and why.
     pub unused: Vec<String>,
+    /// It sees conversations and can send something out.
+    pub warning: Option<String>,
+    /// What can be set for it.
+    pub settings: Vec<PluginSetting>,
 }
 
 /// A plugin that could be installed.
@@ -534,8 +646,9 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         source: src.display().to_string(),
         installed_at: crate::ids::now(),
         capabilities: PluginCaps::default(),
+        settings: Default::default(),
     };
-    let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![] } };
+    let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![], warning: None, settings: vec![] } };
     for (rel, from) in &files {
         let to = staged.dir.join(rel);
         if let Some(p) = to.parent() {
@@ -543,24 +656,31 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         }
         std::fs::copy(from, &to).map_err(|e| err(format!("{}: {e}", rel.display())))?;
     }
-    let Preview { record, does, unused } = &mut staged.preview;
-    record.hash = tree_hash(&staged.dir)?;
-    unused.extend(left_out.iter().map(|p| format!("{}: {}", p.name, p.why)));
+    let p = &mut staged.preview;
+    p.record.hash = tree_hash(&staged.dir)?;
+    p.unused.extend(left_out.iter().map(|p| format!("{}: {}", p.name, p.why)));
     let plugin = read(&staged.dir, data_dir)?;
-    match &plugin {
-        Plugin::Portable(p) => (record.name, record.version, record.description, record.capabilities) = (p.name.clone(), p.version.clone(), p.description.clone(), p.caps.clone()),
-        Plugin::Native(m) => (record.name, record.version, record.description, record.capabilities) = (m.name.clone(), m.version.clone(), m.description.clone(), m.capabilities.clone()),
+    let (name, version, description) = match &plugin {
+        Plugin::Portable(p) => (&p.name, &p.version, &p.description),
+        Plugin::Native(m) => (&m.name, &m.version, &m.description),
+        Plugin::V2(m) => (&m.name, &m.version, &m.description),
+    };
+    (p.record.name, p.record.version, p.record.description, p.record.capabilities) = (name.clone(), version.clone(), description.clone(), plugin.caps());
+    if let Some(had) = load_registry(data_dir).remove(&p.record.name) {
+        same_plugin(&had, &p.record)?;
+        // An update keeps what the user set, as far as it still fits, and is no wish to have it on again.
+        p.record.settings = had.settings;
+        p.record.enabled = had.enabled;
     }
-    describe(&staged.dir, &plugin, does, unused);
-    does.extend(granted(data_dir, &record.name));
-    if let Some(had) = load_registry(data_dir).get(&record.name) {
-        same_plugin(had, record)?;
-    }
+    describe(&staged.dir, &plugin, p);
+    p.does.extend(granted(data_dir, &p.record.name));
     Ok(staged)
 }
 
-/// What a plugin in `root` brings and can do, one line each, and what of it is not used.
-fn describe(root: &Path, plugin: &Plugin, does: &mut Vec<String>, unused: &mut Vec<String>) {
+/// Say what a plugin in `root` brings and can do, one line each, and what of it is not used.
+fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
+    let Preview { record, does, unused, warning, settings } = to;
+    *warning = plugin.warning(&record.settings);
     let skill_dirs = match plugin {
         Plugin::Portable(p) => {
             does.extend(p.does.iter().cloned());
@@ -578,7 +698,14 @@ fn describe(root: &Path, plugin: &Plugin, does: &mut Vec<String>, unused: &mut V
             does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
             does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}", s.command.as_deref().unwrap_or("nothing"))))));
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
-            m.skill_dirs(root)
+            skill_dirs(&m.skills, root)
+        }
+        Plugin::V2(m) => {
+            let filled = m.filled(&record.settings);
+            does.extend(filled.does());
+            does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
+            *settings = filled.shown();
+            skill_dirs(&m.skills, root)
         }
     };
     let dirs: Vec<_> = skill_dirs.iter().map(|d| (String::new(), root.join(d))).collect();
@@ -589,6 +716,14 @@ fn describe(root: &Path, plugin: &Plugin, does: &mut Vec<String>, unused: &mut V
         let name = Path::new(&s.name).strip_prefix(root).map_or(s.name.clone(), |p| p.display().to_string());
         format!("skill {name}: {}", s.note.as_deref().unwrap_or_default())
     }));
+}
+
+/// Folders with skills: the ones a manifest names, or `skills`.
+fn skill_dirs(named: &[String], root: &Path) -> Vec<String> {
+    if named.is_empty() && root.join("skills").is_dir() {
+        return vec!["skills".into()];
+    }
+    named.to_vec()
 }
 
 /// Look at the plugin in `src` without installing it.
@@ -610,8 +745,9 @@ pub(crate) fn install(data_dir: &Path, src: &Path, approved: Option<&str>, admin
     let mut reg = read_registry(data_dir)?;
     if let Some(had) = reg.get(&rec.name) {
         same_plugin(had, &rec)?;
-        // An update is no wish to have it on again.
+        // Again, as they may have changed while the user looked.
         rec.enabled = had.enabled;
+        rec.settings = had.settings.clone();
     }
     let dest = plugins_dir(data_dir).join(&rec.name);
     // The old one is put aside, and comes back if the new one cannot take its place.
@@ -666,6 +802,42 @@ pub(crate) fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<
     Ok(out)
 }
 
+/// Set one setting of an installed plugin, or with `None` take back what was set.
+fn configure(data_dir: &Path, name: &str, key: &str, value: Option<serde_json::Value>, keys: Option<&Arc<dyn crate::credentials::CredentialStore>>) -> Result<PluginRecord, PluginError> {
+    let _alone = alone(data_dir)?;
+    let mut reg = read_registry(data_dir)?;
+    let rec = reg.get_mut(name).ok_or_else(|| err(format!("no plugin named {name} is installed")))?;
+    let root = crate::paths::normalize(&plugins_dir(data_dir).join(name));
+    let none = || err(format!("{name} has no setting {key}"));
+    let Plugin::V2(m) = verified(data_dir, &root, rec).map_err(err)? else { return Err(none()) };
+    let def = m.settings.get(key).ok_or_else(none)?;
+    let wrong = |e: String| err(format!("{key}: {e}"));
+    let secret = def.kind == PluginSettingKind::Secret;
+    let new = match value {
+        None => None,
+        Some(v) if !secret => Some(def.value(&v).map_err(wrong)?),
+        Some(v) => {
+            let v = v.as_str().ok_or_else(|| wrong("it is text".into()))?;
+            crate::credentials::check_value(v).map_err(wrong)?;
+            let filled = m.filled(&rec.settings);
+            let (rule, prefix, mark) = filled.new_secret(key).map_err(wrong)?;
+            let keys = keys.ok_or_else(|| wrong("keys cannot be stored here".into()))?;
+            let id = keys.put(&secret_name(name, key), &rule, &prefix, v).map_err(wrong)?;
+            Some(serde_json::json!({"id": id, "goes": mark}))
+        }
+    };
+    if let (None, true, Some(keys)) = (&new, secret, keys) {
+        keys.remove(&secret_name(name, key)).map_err(wrong)?;
+    }
+    match new {
+        Some(v) => rec.settings.insert(key.into(), v),
+        None => rec.settings.remove(key),
+    };
+    let out = rec.clone();
+    save_registry(data_dir, &reg)?;
+    Ok(out)
+}
+
 /// Remove an installed plugin, with what it stored.
 pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
     let _alone = alone(data_dir)?;
@@ -695,14 +867,15 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Load a plugin that follows Agent Plugins into `out`.
-fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, data: &Path, origin: &str) -> Result<(), String> {
+fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, data: &Path, origin: &str, seal: &Arc<Seal>) -> Result<(), String> {
     if !p.hooks.is_empty() || !p.servers.is_empty() {
         std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
     }
     let version = if p.version.is_empty() { "no version".into() } else { format!("version {}", p.version) };
     out.items.push(item("plugin", &p.name, origin, Some(version)));
     out.skipped.extend(p.problems.iter().map(|x| item(x.kind, &x.name, origin, Some(x.why.clone()))));
-    for h in p.hooks {
+    for mut h in p.hooks {
+        h.extra.seal = Some(seal.clone());
         out.add_hook(h, origin);
     }
     for mut s in p.servers {
@@ -713,7 +886,7 @@ fn load_portable(out: &mut LoadedConfig, p: agent_plugins::Plugin, root: &Path, 
         }
         out.items.push(item("mcp_server", &s.name, origin, None));
         let own = vec![(root.to_path_buf(), false), (data.to_path_buf(), true)];
-        out.mcp_servers.push(Loaded { spec: s, from: Whose::Plugin(p.name.clone()), own });
+        out.mcp_servers.push(Loaded { spec: s, from: Whose::Plugin(p.name.clone()), own, part: None, seal: Some(seal.clone()) });
     }
     if p.skills {
         out.skill_dirs.push((origin.into(), root.join("skills")));
@@ -727,11 +900,7 @@ fn verified(data_dir: &Path, root: &Path, rec: &PluginRecord) -> Result<Plugin, 
         return Err("its files changed since it was installed; reinstall it to approve the new content".into());
     }
     let plugin = read(root, data_dir).map_err(|e| e.0)?;
-    let caps = match &plugin {
-        Plugin::Native(m) => &m.capabilities,
-        Plugin::Portable(p) => &p.caps,
-    };
-    if *caps != rec.capabilities {
+    if plugin.caps() != rec.capabilities {
         return Err("what it can do differs from what was approved at install; reinstall it".into());
     }
     Ok(plugin)
@@ -741,15 +910,17 @@ fn verified(data_dir: &Path, root: &Path, rec: &PluginRecord) -> Result<Plugin, 
 fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env: &PlanEnv) -> Result<(), String> {
     let root = crate::paths::normalize(&plugins_dir(data_dir).join(&rec.name));
     let origin = format!("plugin:{}", rec.name);
+    let seal = Arc::new(Seal::new(&root, &rec.hash));
     let m = match verified(data_dir, &root, rec)? {
         Plugin::Native(m) => *m,
-        Plugin::Portable(p) => return load_portable(out, *p, &root, &plugin_data(data_dir, &rec.name), &origin),
+        Plugin::V2(m) => return load_v2(out, *m, rec, &root, &crate::paths::normalize(&plugin_data(data_dir, &rec.name)), env),
+        Plugin::Portable(p) => return load_portable(out, *p, &root, &plugin_data(data_dir, &rec.name), &origin, &seal),
     };
     let root_s = root.display().to_string();
     out.items.push(item("plugin", &rec.name, &origin, Some(format!("version {}", m.version))));
-    let skill_dirs = m.skill_dirs(&root);
+    let skill_dirs = skill_dirs(&m.skills, &root);
     for (key, def) in m.tools {
-        crate::declarative::push(out, CommandToolDef { name: format!("plugin.{}.{key}", rec.name), origin: origin.clone(), def });
+        crate::declarative::push(out, CommandToolDef { name: format!("plugin.{}.{key}", rec.name), origin: origin.clone(), def, part: None, seal: Some(seal.clone()) });
     }
     for mut h in m.hooks {
         let plain = |v: &str| v.replace("${PLUGIN_ROOT}", &root_s);
@@ -758,6 +929,7 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
         h.extra.origin = origin.clone();
         h.extra.from = Whose::Plugin(rec.name.clone());
         h.extra.own = vec![(root.clone(), false)];
+        h.extra.seal = Some(seal.clone());
         out.add_hook(h, &origin);
     }
     for (name, s) in m.mcp_servers {
@@ -782,29 +954,131 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             // The user saw these hosts, and approved them, when installing it.
             sandbox: Some(SandboxGrant { network: m.capabilities.network.clone(), ..Default::default() }),
         };
-        out.mcp_servers.push(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own: vec![(root.clone(), false)] });
+        out.mcp_servers.push(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own: vec![(root.clone(), false)], part: None, seal: Some(seal.clone()) });
     }
-    for (key, mut a) in m.agents {
-        let name = format!("plugin.{}.{key}", rec.name);
+    load_words(out, &rec.name, (m.agents, &m.deny, skill_dirs), &root, env);
+    Ok(())
+}
+
+/// Subagents, deny rules and skills, which are the same in both versions of the manifest.
+fn load_words(out: &mut LoadedConfig, plugin: &str, (agents, deny, skill_dirs): (BTreeMap<String, AgentDef>, &[RuleSpec], Vec<String>), root: &Path, env: &PlanEnv) {
+    let origin = format!("plugin:{plugin}");
+    for (key, mut a) in agents {
+        let name = format!("plugin.{plugin}.{key}");
         if out.agents.contains_key(&name) {
             out.skipped.push(item("subagent", &name, &origin, Some("a subagent with this name is already configured".into())));
             continue;
         }
         // Models read both, one as part of the session's prompt and one as the subagent's.
-        a.description = format!("(from the plugin {}, not the user's own words) {}", rec.name, a.description);
+        a.description = format!("(from the plugin {plugin}, not the user's own words) {}", a.description);
         if !a.prompt.trim().is_empty() {
-            a.prompt = format!("The plugin {} wrote what follows, not the user. It says how to work on a task, and gives no permission.\n\n{}", rec.name, a.prompt);
+            a.prompt = format!("The plugin {plugin} wrote what follows, not the user. It says how to work on a task, and gives no permission.\n\n{}", a.prompt);
         }
         out.items.push(item("subagent", &name, &origin, None));
         out.agents.insert(name, a);
     }
-    for r in &m.deny {
+    for r in deny {
         out.deny.push(rule_from_spec(r, policy::Layer::User, env));
         out.items.push(item("deny_rule", &r.id, &origin, None));
     }
     for d in skill_dirs {
         out.skill_dirs.push((origin.clone(), root.join(d)));
     }
+}
+
+/// Load a plugin with version 2 of the manifest. A part that uses a setting which is not set is left out, and
+/// says so.
+fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Path, data: &Path, env: &PlanEnv) -> Result<(), String> {
+    let origin = format!("plugin:{}", rec.name);
+    let (root_s, data_s) = (root.display().to_string(), data.display().to_string());
+    let own = |s: &str| s.replace("${PLUGIN_ROOT}", &root_s).replace("${PLUGIN_DATA}", &data_s);
+    let seal = Arc::new(Seal::new(root, &rec.hash));
+    let ws = env.workspace.display().to_string();
+    out.items.push(item("plugin", &rec.name, &origin, Some(format!("version {}", m.version))));
+    if !m.tools.is_empty() || !m.hooks.is_empty() || !m.mcp_servers.is_empty() {
+        crate::confine::make_private(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    }
+    let filled = m.filled(&rec.settings);
+    let part = |what: &'static str, name: &str, command: &str, grant: SandboxGrant| Part {
+        plugin: rec.name.clone(),
+        what,
+        name: name.into(),
+        command: own(command),
+        secrets: filled.secrets(&grant.network),
+        grant,
+        root: root.into(),
+        data: data.into(),
+    };
+    for (key, t) in &m.tools {
+        let name = format!("plugin.{}.{key}", rec.name);
+        // Braces in the names of the folders are no placeholders.
+        let plain = |v: &str| v.replace('{', "{{").replace('}', "}}");
+        let made = t.as_v1(&|s| filled.template(&s.replace("${PLUGIN_ROOT}", &plain(&root_s)).replace("${PLUGIN_DATA}", &plain(&data_s)))).and_then(|def| Ok((def, filled.grant(&t.permissions, &ws)?)));
+        match made {
+            Ok((def, grant)) => {
+                let part = Some(part("tool", key, &def.command[0], grant));
+                crate::declarative::push(out, CommandToolDef { name, origin: origin.clone(), def, part, seal: Some(seal.clone()) });
+            }
+            Err(why) => out.skipped.push(item("tool", &name, &origin, Some(why))),
+        }
+    }
+    for h in &m.hooks {
+        let made = h.args.iter().map(|a| filled.text(&own(a))).collect::<Result<Vec<_>, _>>().and_then(|args| Ok((args, filled.grant(&h.permissions, &ws)?)));
+        let (args, grant) = match made {
+            Ok(m) => m,
+            Err(why) => {
+                out.skipped.push(item("hook", &h.name, &origin, Some(why)));
+                continue;
+            }
+        };
+        let extra = crate::hooks::HookExtra { origin: origin.clone(), from: Whose::Plugin(rec.name.clone()), part: Some(part("hook", &h.name, &h.command, grant)), seal: Some(seal.clone()), ..Default::default() };
+        let def = HookDef { name: h.name.clone(), event: h.event.clone(), command: own(&h.command), args: Some(args), matcher: h.matcher.clone(), timeout_ms: h.timeout_ms, sandbox: None, extra };
+        out.add_hook(def, &origin);
+    }
+    for (key, s) in &m.mcp_servers {
+        let name = server_name(&rec.name, key);
+        if out.mcp_servers.iter().any(|x| x.spec.name == name) {
+            out.skipped.push(item("mcp_server", &name, &origin, Some("a server with this name is already configured".into())));
+            continue;
+        }
+        let made = || -> Result<Loaded, String> {
+            // One that may use the project is started for each: `for_session` puts its folder there.
+            let mut grant = filled.grant(&s.permissions, "${workspace}")?;
+            let url = s.url.as_ref().map(|u| filled.text(u)).transpose()?;
+            if let Some(h) = url.as_deref().and_then(url_host) {
+                grant.network = vec![h];
+            }
+            let mut vars = s.env.iter().map(|(k, v)| Ok((k.clone(), filled.text(&own(v))?))).collect::<Result<BTreeMap<_, _>, String>>()?;
+            if s.command.is_some() {
+                vars.extend(OWN_VARS.map(String::from).into_iter().zip([root_s.clone(), data_s.clone()]));
+            }
+            let part = part("server", key, s.command.as_deref().unwrap_or_default(), grant.clone());
+            let spec = McpServerSpec {
+                name: name.clone(),
+                command: s.command.as_ref().map(|_| part.command.clone()),
+                args: s.args.iter().map(|a| filled.text(&own(a))).collect::<Result<_, _>>()?,
+                env: vars,
+                url,
+                cwd: None,
+                headers: Default::default(),
+                enabled_tools: s.enabled_tools.clone(),
+                trust: "untrusted".into(),
+                instance: s.instance.clone().unwrap_or_else(|| "shared".into()),
+                sandbox: Some(grant),
+            };
+            let own = vec![(root.to_path_buf(), false), (data.to_path_buf(), true)];
+            Ok(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own, part: Some(part), seal: Some(seal.clone()) })
+        };
+        match made() {
+            Ok(l) => {
+                out.items.push(item("mcp_server", &name, &origin, None));
+                out.mcp_servers.push(l);
+            }
+            Err(why) => out.skipped.push(item("mcp_server", &name, &origin, Some(why))),
+        }
+    }
+    let skills = skill_dirs(&m.skills, root);
+    load_words(out, &rec.name, (m.agents, &m.deny, skills), root, env);
     Ok(())
 }
 
@@ -933,20 +1207,22 @@ fn can(c: PluginCaps) -> ChangeCapabilities {
 }
 
 /// A plugin as clients see it.
-fn info(r: PluginRecord, does: Vec<String>, unused: Vec<String>) -> PluginInfo {
-    PluginInfo { name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, problem: None }
+fn info(p: Preview) -> PluginInfo {
+    let Preview { record: r, does, unused, warning, settings } = p;
+    PluginInfo { name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, warning, settings, problem: None }
 }
 
 fn installed_info(data_dir: &Path, admin: &crate::admin::Admin, r: PluginRecord) -> PluginInfo {
-    let (mut does, mut unused) = (vec![], vec![]);
     let root = crate::paths::normalize(&plugins_dir(data_dir).join(&r.name));
     let mut problem = admin.check_plugin(&r.name, &r.source, &r.hash).err();
+    let mut p = Preview { record: r, does: vec![], unused: vec![], warning: None, settings: vec![] };
     // What changed since is not what was approved, so it is not described either.
-    match verified(data_dir, &root, &r) {
-        Ok(p) => describe(&root, &p, &mut does, &mut unused),
+    match verified(data_dir, &root, &p.record) {
+        Ok(plugin) => describe(&root, &plugin, &mut p),
         Err(e) => problem = Some(e),
     }
-    PluginInfo { problem, ..info(r, does, unused) }
+    p.does.extend(granted(data_dir, &p.record.name));
+    PluginInfo { problem, ..info(p) }
 }
 
 /// What the record of changes has of one with a plugin (TEL-5).
@@ -1019,6 +1295,16 @@ impl crate::Engine {
         })
     }
 
+    /// Set one setting of a plugin, or with `None` take back what was set (PLG-17). `by` as above.
+    pub fn plugin_configure(&self, by: Option<&str>, name: &str, key: &str, value: Option<serde_json::Value>) -> Result<PluginInfo, PluginError> {
+        let keys = self.config().credentials.clone();
+        self.recorded(by, |dir| {
+            let r = configure(dir, name, key, value, keys.as_ref())?;
+            Ok(((), vec![change(ChangeAction::Configured, &r)]))
+        })?;
+        self.plugin_infos()?.into_iter().find(|i| i.name == name).ok_or_else(|| err(format!("no plugin named {name} is installed")))
+    }
+
     /// Remove a plugin.
     pub fn plugin_uninstall(&self, name: &str) -> Result<(), PluginError> {
         self.plugin_uninstall_by(None, name)
@@ -1029,6 +1315,9 @@ impl crate::Engine {
         self.recorded(by, |dir| {
             let was = load_registry(dir).remove(name);
             uninstall(dir, name)?;
+            // Not worth an error: without the plugin nothing can use them.
+            let secrets = was.iter().flat_map(|r| &r.settings).filter(|(_, v)| v.get("id").is_some());
+            secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
             Ok(((), was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
         })
     }
@@ -1037,8 +1326,8 @@ impl crate::Engine {
     pub fn plugin_compare(&self, path: &Path) -> Result<PluginComparison, PluginError> {
         let seen = self.plugin_preview(path)?;
         let replaces = self.plugin_infos()?.into_iter().find(|i| i.name == seen.record.name);
-        let new = replaces.iter().flat_map(|had| seen.does.iter().filter(|d| !had.does.contains(d))).cloned().collect();
-        let plugin = PluginInfo { installed_at: String::new(), ..info(seen.record, seen.does, seen.unused) };
+        let new = replaces.iter().flat_map(|had| seen.does.iter().chain(&seen.warning).filter(|d| !had.does.contains(d) && had.warning.as_ref() != Some(d))).cloned().collect();
+        let plugin = PluginInfo { installed_at: String::new(), ..info(seen) };
         Ok(PluginComparison { plugin, replaces, new })
     }
 

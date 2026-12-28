@@ -37,6 +37,9 @@ pub struct AllowToml {
     /// The setup command of a project, by its name (CPS-3).
     #[serde(default)]
     pub setup: Option<String>,
+    /// A tool of a plugin whose manifest has version 2, by the name it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     /// Hosts.
     #[serde(default)]
     pub network: Vec<String>,
@@ -54,6 +57,13 @@ pub struct AllowToml {
 impl AllowToml {
     /// What is wrong with it, if anything.
     pub(crate) fn problem(&self) -> Option<&'static str> {
+        if self.tool.is_some() {
+            return match () {
+                _ if self.setup.is_some() || self.server.is_some() || self.hook.is_some() => Some("it must name one of a server, a hook, a tool and a setup command"),
+                _ if !self.from.starts_with("plugin:") => Some("it must say which plugin the tool is from"),
+                _ => None,
+            };
+        }
         if self.setup.is_some() && self.server.is_none() && self.hook.is_none() {
             return match () {
                 _ if self.from.is_empty() => Some("it must say which project the setup command is from"),
@@ -106,6 +116,127 @@ pub struct Loaded {
     pub from: Whose,
     /// Its own folders inside Stewpot's, and whether it may write there.
     pub own: Vec<(PathBuf, bool)>,
+    /// What it says itself that it may use, from a plugin that does.
+    pub part: Option<Part>,
+    /// The files it was approved with.
+    pub seal: Option<Arc<crate::plugins::Seal>>,
+}
+
+/// A program of a plugin that says for each what it may use (PLG-6). It gets that, its own folders, and
+/// nothing else: not what the agent's commands may, and nothing at all without a sandbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The plugin.
+    pub plugin: String,
+    /// `server`, `hook` or `tool`.
+    pub what: &'static str,
+    /// Its name in the manifest.
+    pub name: String,
+    /// The program.
+    pub command: String,
+    /// What it may use.
+    pub grant: SandboxGrant,
+    /// Keys that Stewpot adds to its requests.
+    pub secrets: Vec<crate::credentials::CredentialRule>,
+    /// The plugin's folder, and the one it can keep things in.
+    pub root: PathBuf,
+    /// See `root`.
+    pub data: PathBuf,
+}
+
+/// The keys of one part. The user typed them in for it, so nobody is asked again.
+struct Keys {
+    rules: Vec<crate::credentials::CredentialRule>,
+    store: Arc<dyn crate::credentials::CredentialStore>,
+}
+
+#[async_trait::async_trait]
+impl crate::credentials::CredentialGate for Keys {
+    fn rules(&self) -> &[crate::credentials::CredentialRule] {
+        &self.rules
+    }
+    async fn open(&self, id: &str, _: crate::credentials::CredentialUse) -> Result<crate::credentials::CredentialValue, String> {
+        self.store.value(id).ok_or_else(|| "this key was removed".into())
+    }
+    fn waited(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+type Store<'a> = Option<&'a Arc<dyn crate::credentials::CredentialStore>>;
+
+/// How to start a [`Part`]. The error says why it cannot be.
+pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store) -> Result<ServerRun, String> {
+    let from = Whose::Plugin(p.plugin.clone());
+    let place = from.written();
+    let mut grant = p.grant.clone();
+    for a in allow.iter().filter(|a| a.from == place) {
+        let name = match p.what {
+            "server" => a.server.as_deref().map(|n| n.strip_prefix(&crate::plugins::server_name(&p.plugin, "")).unwrap_or(n)),
+            "hook" => a.hook.as_deref(),
+            _ => a.tool.as_deref(),
+        };
+        if name == Some(&p.name) {
+            grant.network.extend(a.network.iter().cloned());
+            grant.read.extend(a.read.iter().cloned());
+            grant.write.extend(a.write.iter().cloned());
+            grant.off |= a.off;
+        }
+    }
+    let setting = format!("[[sandbox.allow]]\nfrom = {}\n{} = {}", quoted(&place), p.what, quoted(&p.name));
+    if !grant.off && outside(&grant, around) {
+        return Err(format!("programs of a plugin only run in a sandbox, and there is none here. To run this one without, if you trust it with everything you can do, write in config.toml:\n\n{setting}\noff = true"));
+    }
+    let called = if p.what == "server" { crate::plugins::server_name(&p.plugin, &p.name) } else { format!("{}_{}_{}", p.what, p.plugin, p.name) };
+    let near = [&grant.read, &grant.write].iter().any(|l| l.iter().any(|f| Path::new(f) == around.workspace));
+    let spec = McpServerSpec {
+        name: called,
+        command: Some(p.command.clone()),
+        args: vec![],
+        env: Default::default(),
+        url: None,
+        cwd: None,
+        headers: Default::default(),
+        enabled_tools: vec![],
+        trust: "untrusted".into(),
+        instance: "shared".into(),
+        sandbox: None,
+    };
+    let own = vec![(p.root.clone(), false), (p.data.clone(), true)];
+    let mut run = confined(around, grant, &Loaded { spec, from, own, part: None, seal: None });
+    if let Some(c) = &mut run.sandbox {
+        c.setting = setting;
+        c.what = p.what;
+        c.vars = vec![("PLUGIN_ROOT", p.root.clone()), ("PLUGIN_DATA", p.data.clone())];
+        if near && p.what != "server" {
+            // Where it may be, it starts there, as the agent's commands do.
+            c.cwd = None;
+        }
+        if let Some(store) = store.filter(|_| !p.secrets.is_empty()) {
+            c.profile.credentials = Some(crate::credentials::CredentialAccess::new(Arc::new(Keys { rules: p.secrets.clone(), store: store.clone() })));
+        }
+    }
+    Ok(run)
+}
+
+/// How to start any server on this computer, also one of a plugin that says itself what it may use.
+pub fn any_server(around: &Around, allow: &[AllowToml], s: &Loaded, store: Store) -> Result<ServerRun, String> {
+    let Some(p) = &s.part else { return Ok(server(around, allow, s)) };
+    let mut p = p.clone();
+    let ws = around.workspace.display().to_string();
+    p.grant.read.iter_mut().chain(&mut p.grant.write).for_each(|f| *f = f.replace("${workspace}", &ws));
+    Ok(ServerRun { seal: s.seal.clone(), ..part(around, allow, &p, store)? })
+}
+
+/// Add the plugin's key to the requests of a server that is elsewhere, if it goes there: Stewpot itself asks it.
+pub(crate) fn sign(spec: &mut McpServerSpec, p: &Part, store: Store) {
+    let Some((host, path)) = spec.url.as_deref().and_then(|u| u.strip_prefix("https://")).map(|r| r.split_once('/').map_or((r, "/".into()), |(h, p)| (h, format!("/{}", p.split(['?', '#']).next().unwrap_or_default())))) else { return };
+    let Ok(at) = crate::credentials::check_host(host, true) else { return };
+    let below = |r: &crate::credentials::CredentialRule| r.path.as_deref().is_none_or(|p| path.strip_prefix(p.trim_end_matches('/')).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && !path.contains(['%', ';']) && !path.split('/').any(|s| s == "..")) ;
+    let all = |r: &crate::credentials::CredentialRule| r.methods.is_empty() || ["GET", "POST", "DELETE"].iter().all(|m| r.methods.iter().any(|x| x == m));
+    if let Some((r, v)) = p.secrets.iter().find(|r| r.hosts.contains(&at) && below(r) && all(r)).and_then(|r| Some((r, store?.value(&r.id)?))) {
+        spec.headers.insert(r.header.clone(), v.header);
+    }
 }
 
 /// Add what `[[sandbox.allow]]` gives to `own`, which came with the server or hook.
@@ -199,12 +330,15 @@ pub struct ServerRun {
     pub sandbox: Option<Confined>,
     /// Memory and processes. A server runs for hours, so its time is not limited.
     pub limits: ResourceLimits,
+    /// The files it was approved with, which are looked at each time it starts (PLG-10).
+    pub seal: Option<Arc<crate::plugins::Seal>>,
 }
 
 impl ServerRun {
     /// Text that differs between two that may do different things, so that they share no process.
     pub fn key(&self) -> String {
-        let l = (self.limits.memory_bytes, self.limits.processes);
+        // An update of its plugin starts a new one too.
+        let l = (self.limits.memory_bytes, self.limits.processes, self.seal.as_ref().map(|s| s.hash()));
         match &self.sandbox {
             Some(c) => format!("{:?} {:?} {:?} {l:?}", SandboxProfile { refused: None, ..c.profile.clone() }, c.home, c.cwd),
             None => format!("{l:?}"),
@@ -494,11 +628,14 @@ pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> 
 
 /// How to start `server`, a program on this computer.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
+    confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server)
+}
+
+fn confined(around: &Around, grant: SandboxGrant, server: &Loaded) -> ServerRun {
     let (spec, from) = (&server.spec, &server.from);
-    let limits = ResourceLimits { cpu_secs: None, ..around.limits.clone() };
-    let grant = granted(allow, from, Some(&spec.name), None, spec.sandbox.as_ref());
+    let (limits, seal) = (ResourceLimits { cpu_secs: None, ..around.limits.clone() }, server.seal.clone());
     if outside(&grant, around) {
-        return ServerRun { sandbox: None, limits };
+        return ServerRun { sandbox: None, limits, seal };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
     // say in `sandbox.read` what it needs; what else it passes on may come from a project.
@@ -565,6 +702,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
             astray,
         }),
         limits,
+        seal,
     }
 }
 
@@ -630,15 +768,21 @@ fn outside(grant: &SandboxGrant, around: &Around) -> bool {
 }
 
 /// How a hook runs, given what a command of the agent may do. `None`: outside the sandbox.
-pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile) -> Option<Confined> {
+pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::HookDef, command: SandboxProfile, store: Store) -> Result<Option<Confined>, String> {
+    if let Some(p) = &h.extra.part {
+        let mut c = part(around, allow, p, store)?.sandbox;
+        // As for all hooks: a proxy for every run would take longer than most of them, unless it adds a key.
+        c.iter_mut().filter(|c| c.profile.credentials.is_none()).for_each(|c| c.profile.refused = None);
+        return Ok(c);
+    }
     let from = &h.extra.from;
     let grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
     if outside(&grant, around) {
-        return None;
+        return Ok(None);
     }
     let (mut p, astray) = widened(around, &grant, h.extra.own.clone(), command);
     p.limits = around.limits.clone();
-    Some(Confined {
+    Ok(Some(Confined {
         backend: around.sandbox.clone(),
         profile: p,
         home: None,
@@ -653,7 +797,7 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
         links: vec![],
         closed: vec![],
         astray,
-    })
+    }))
 }
 
 /// What a command of the agent may do, and what a grant adds to it. The second part names places that
@@ -766,6 +910,11 @@ impl Confined {
     /// Its own folder.
     pub(crate) fn home(&self) -> Option<&PathBuf> {
         self.home.as_ref()
+    }
+
+    /// Write down the hosts that it reaches there, from now on.
+    pub(crate) fn watch(&mut self, reached: Option<crate::sandbox::Reached>) {
+        self.profile.reached = reached;
     }
 
     /// The network that it has.
@@ -1094,7 +1243,7 @@ mod tests {
         let grant = SandboxGrant { write: vec!["~/notes".into()], read: vec!["~/notes/sub".into()], ..Default::default() };
         let mut spec: McpServerSpec = serde_json::from_value(serde_json::json!({"name": "a", "command": "true"})).unwrap();
         spec.sandbox = Some(grant);
-        let s = Loaded { spec, from: Whose::User, own: vec![] };
+        let s = Loaded { spec, from: Whose::User, own: vec![], part: None, seal: None };
         let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
         let (data, proj) = (h.root.join("data"), h.root.join("proj"));
         let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &data, owner: "me", workspace: &proj, deny: &[], limits: ResourceLimits::default() };

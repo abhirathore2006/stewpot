@@ -72,6 +72,82 @@ pub trait CredentialStore: Send + Sync {
     fn rules(&self) -> Result<Vec<CredentialRule>, String>;
     /// The value of the one with this ID.
     fn value(&self, id: &str) -> Option<CredentialValue>;
+    /// Store one under a name, in place of the one it has, and give its new ID. The header is `prefix` and the value.
+    fn put(&self, _name: &str, _rule: &CredentialRule, _prefix: &str, _value: &str) -> Result<String, String> {
+        Err("keys cannot be stored here".into())
+    }
+    /// Forget one, if it is there.
+    fn remove(&self, _name: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Letters, digits, `-` and `_`.
+pub fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// Only what a header can carry.
+pub fn visible(s: &str) -> bool {
+    s.bytes().all(|b| (b' '..=b'~').contains(&b))
+}
+
+/// An exact host and port. An address in numbers has no name to check a certificate against.
+pub fn check_host(s: &str, internal: bool) -> Result<(String, u16), String> {
+    let bad = || format!("{s} is not a host; give its name, such as api.example.com or api.example.com:8443");
+    let (name, port) = match s.split_once(':') {
+        Some((n, p)) => (n, p.parse().ok().filter(|n| *n != 0 && p.bytes().all(|b| b.is_ascii_digit())).ok_or_else(bad)?),
+        None => (s, 443),
+    };
+    let name = name.to_ascii_lowercase();
+    let label = |l: &str| !l.is_empty() && l.len() < 64 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    // A last part in digits makes the whole an address, in any spelling: 127.1, 0x7f.1.
+    let numbers = name.rsplit('.').next().is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()));
+    if name.len() > 253 || !name.split('.').all(label) || numbers {
+        return Err(bad());
+    }
+    if !name.contains('.') && !internal {
+        return Err(format!("{name} has no domain; use --allow-internal if it is inside your network"));
+    }
+    Ok((name, port))
+}
+
+/// Whether a credential can be for these: methods in capitals, a path with all below it, the header that carries
+/// it, and the variable for a placeholder.
+pub fn check_goes(methods: &[String], path: Option<&str>, header: &str, env: Option<&str>) -> Result<(), String> {
+    if let Some(m) = methods.iter().find(|m| !m.bytes().all(|b| b.is_ascii_uppercase()) || m.is_empty() || matches!(m.as_str(), "CONNECT" | "TRACE")) {
+        return Err(format!("{m} is not a method it can be for"));
+    }
+    if let Some(p) = path {
+        let plain = p.starts_with('/') && !p.contains("//") && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b)) && !p.split('/').any(|s| matches!(s, "." | ".."));
+        if !plain {
+            return Err("a path starts with / and is written plainly, such as /repos/me/project".into());
+        }
+    }
+    let reserved = ["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "upgrade", "te", "trailer", "expect", "range", "proxy-authorization", "cookie"];
+    if !is_token(header) || reserved.contains(&header.to_ascii_lowercase().as_str()) {
+        return Err(format!("{header} cannot carry a credential"));
+    }
+    if let Some(e) = env {
+        let upper = e.to_ascii_uppercase();
+        let used = ["PATH", "HOME", "SHELL", "TMPDIR", "TMP", "TEMP", "ENV", "BASH_ENV", "USER", "IFS"].contains(&upper.as_str());
+        if !is_token(e) || e.contains('-') || e.starts_with(|c: char| c.is_ascii_digit()) || used || ["LD_", "DYLD_"].iter().any(|p| upper.starts_with(p)) || ["PROXY", "CA_BUNDLE", "CERT", "CAINFO", "GIT_CONFIG"].iter().any(|p| upper.contains(p)) {
+            return Err(format!("{e} cannot hold a placeholder"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a value can be one.
+pub fn check_value(v: &str) -> Result<(), String> {
+    // A short one would also match harmless text, and could then not be covered in answers.
+    if v.len() < 8 {
+        return Err("the value has fewer than 8 characters".into());
+    }
+    if v.len() > 8192 || !visible(v) || v.contains(' ') {
+        return Err("the value has characters that a header cannot carry; it is one line of plain characters without spaces".into());
+    }
+    Ok(())
 }
 
 /// One request that a credential fits.
@@ -118,7 +194,7 @@ impl CredentialAccess {
 
 impl std::fmt::Debug for CredentialAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.gate.rules().iter().map(|r| &r.name)).finish()
+        f.debug_list().entries(self.gate.rules().iter().map(|r| (&r.name, &r.id, &r.path))).finish()
     }
 }
 

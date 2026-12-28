@@ -42,7 +42,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 /// Default output cap for a command tool.
 pub const DEFAULT_MAX_OUTPUT: u64 = 64 * 1024;
 
-fn default_schema() -> Value {
+pub(crate) fn default_schema() -> Value {
     serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
@@ -114,6 +114,10 @@ pub struct CommandToolDef {
     pub origin: String,
     /// The definition.
     pub def: CommandToolToml,
+    /// What it says itself that it may use, from a plugin that does.
+    pub part: Option<crate::confine::Part>,
+    /// The files of the plugin it is from, as approved.
+    pub seal: Option<std::sync::Arc<crate::plugins::Seal>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,7 +249,7 @@ pub fn collect(out: &mut LoadedConfig, tools: BTreeMap<String, CommandToolToml>,
                 continue;
             }
         }
-        push(out, CommandToolDef { name, origin: origin.into(), def });
+        push(out, CommandToolDef { name, origin: origin.into(), def, part: None, seal: None });
     }
 }
 
@@ -269,6 +273,7 @@ pub struct CommandTool {
     name: String,
     def: CommandToolToml,
     template: Vec<Vec<Seg>>,
+    seal: Option<std::sync::Arc<crate::plugins::Seal>>,
 }
 
 impl CommandTool {
@@ -277,7 +282,7 @@ impl CommandTool {
         let key = d.name.rsplit('.').next().unwrap_or_default();
         validate(key, &d.def)?;
         let template = d.def.command[1..].iter().map(|a| parse_arg(a)).collect::<Result<Vec<_>, _>>()?;
-        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template })
+        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template, seal: d.seal.clone() })
     }
 
     fn scalar(v: &Value) -> Option<String> {
@@ -405,6 +410,9 @@ impl Tool for CommandTool {
     }
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        if let Some(s) = &self.seal {
+            s.check().map_err(ToolError::Denied)?;
+        }
         let mut argv = self.argv(&input)?;
         let program = argv.remove(0);
         let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None };
@@ -449,7 +457,7 @@ mod tests {
     }
 
     fn tool(d: CommandToolToml) -> CommandTool {
-        CommandTool::new(&CommandToolDef { name: "cmd.t".into(), origin: "user".into(), def: d }).unwrap()
+        CommandTool::new(&CommandToolDef { name: "cmd.t".into(), origin: "user".into(), def: d, part: None, seal: None }).unwrap()
     }
 
     #[test]

@@ -174,6 +174,8 @@ pub struct ToolContext {
     /// Which file, and what in it, the user saw when they allowed the call ([`crate::masking::Masker::state`]).
     /// It comes with the input of the call.
     pub shown: Option<(String, Value)>,
+    /// How its programs start, for a part of a plugin that says what it may use, or why they cannot.
+    pub confined: Option<Result<crate::confine::Confined, String>>,
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.
@@ -297,7 +299,12 @@ impl ToolContext {
         for k in ["TMPDIR", "TMP", "TEMP"] {
             cmd.env.insert(k.into(), tmp_s.clone());
         }
-        let wrapped = self.sandbox.wrap(cmd, &self.profile).map_err(|e| ToolError::Failed(e.to_string()))?;
+        let wrapped = match &self.confined {
+            Some(Err(why)) => return Err(ToolError::Denied(why.clone())),
+            Some(Ok(c)) => c.wrap(cmd, &Default::default()),
+            None => self.sandbox.wrap(cmd, &self.profile),
+        };
+        let wrapped = wrapped.map_err(|e| ToolError::Failed(e.to_string()))?;
         let waited = || self.profile.credentials.as_ref().map_or(Duration::ZERO, |c| c.gate.waited());
         let mut out = run_command_waiting(&wrapped, &self.profile.limits, &self.cancel, self.output.clone(), &waited)
             .await

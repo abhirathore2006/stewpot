@@ -54,6 +54,7 @@ pub mod path_rules;
 pub mod paths;
 pub mod patterns;
 pub mod plugins;
+mod plugin_manifest;
 pub mod provider;
 pub mod reach;
 pub mod reviewer;

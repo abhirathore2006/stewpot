@@ -1971,7 +1971,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     let door = door(rt, s);
     // Only its own, so that the agent of another session cannot come in here.
     let own = if gets_tools(a) { make_door(&door)?; vec![(door.clone(), true)] } else { vec![] };
-    let run = crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own }, more);
+    let run = crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own, part: None, seal: None }, more);
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(env.clone());
     let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };

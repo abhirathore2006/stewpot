@@ -1944,6 +1944,19 @@ async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stre
     from.recv().await
 }
 
+/// How a tool of a plugin starts that says what it may use, or why it cannot. `None` for all others.
+fn confined(rt: &Runtime, s: &Session, spec: &ToolSpec, profile: &crate::sandbox::SandboxProfile) -> Option<Result<crate::confine::Confined, String>> {
+    let p = s.cfg.command_tools.iter().find(|d| d.name == spec.name)?.part.as_ref()?;
+    let deny = lock(&s.live).deny_rules.clone();
+    let owner = lock(&s.meta).owner.clone();
+    let around = crate::confine::Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: profile.limits.clone() };
+    match crate::confine::part(&around, &s.cfg.sandbox_allow, p, rt.cfg.credentials.as_ref()) {
+        // Without one the user let it out, and it runs as other tools do.
+        Ok(run) => run.sandbox.map(Ok),
+        Err(why) => Some(Err(why)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute(
     rt: &Arc<Runtime>,
@@ -1978,8 +1991,17 @@ async fn execute(
     });
     let call_cancel = cancel.child_token();
     let clock = Arc::<crate::questions::Clock>::default();
+    let mut confined = confined(rt, s, spec, &profile);
+    match &confined {
+        Some(Ok(c)) => profile.network = c.network().clone(),
+        Some(Err(_)) => profile.network = crate::sandbox::NetworkAccess::None,
+        None => {}
+    }
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
     profile.reached = crate::untrusted::watch(rt, Some(s), spec, &action, &profile);
+    if let Some(Ok(c)) = &mut confined {
+        c.watch(profile.reached.clone());
+    }
     let (reached, network) = (profile.reached.clone(), profile.network.clone());
     let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: meta.clone(), cancel: call_cancel.clone(), clock: clock.clone() };
     let mut ctx = ToolContext {
@@ -1997,6 +2019,7 @@ async fn execute(
         ask: Some(Arc::new(asker)),
         mask: Some(s.mask.clone()),
         shown: shown.map(|s| (s, input.clone())),
+        confined,
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));

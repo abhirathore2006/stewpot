@@ -94,7 +94,7 @@ impl Place {
 }
 
 fn loaded(spec: McpServerSpec) -> Loaded {
-    Loaded { spec, from: Whose::User, own: vec![] }
+    Loaded { spec, from: Whose::User, own: vec![], part: None, seal: None }
 }
 
 /// Have the server do something. `Err` is what a failure says.
@@ -265,7 +265,7 @@ async fn a_plugins_server_has_its_two_folders_and_no_others() {
     let kit = p.at("data/plugins/kit");
     let spec = McpServerSpec { command: Some(bring(Path::new(&kit))), cwd: Some(kit), ..fake_spec("kit", &[]) };
     let own = vec![(p.root.join("data/plugins/kit"), false), (p.root.join("data/plugin-data/kit"), true)];
-    let tools = p.start("s", &Default::default(), &Loaded { spec, from: Whose::Plugin("kit".into()), own }).await.unwrap();
+    let tools = p.start("s", &Default::default(), &Loaded { spec, from: Whose::Plugin("kit".into()), own, part: None, seal: None }).await.unwrap();
     assert_eq!(sh(&tools, "kit", "cat f").await.unwrap(), "data/plugins/kit");
     assert!(sh(&tools, "kit", "echo x > f").await.is_err());
     sh(&tools, "kit", &format!("echo new > '{}'", p.at("data/plugin-data/kit/f"))).await.unwrap();
@@ -329,7 +329,7 @@ async fn what_a_project_or_plugin_names_itself_opens_nothing() {
         for (who, from) in [("project", Whose::Folder(ws.clone())), ("plugin", plugin.clone()), ("client", Whose::Client)] {
             spec.cwd = spec.cwd.or(Some(ws.display().to_string()));
             let own = if who == "project" { vec![] } else { vec![(ws.clone(), false)] };
-            let started = p.start(&format!("{n}{who}"), &Default::default(), &Loaded { spec: spec.clone(), from, own }).await;
+            let started = p.start(&format!("{n}{who}"), &Default::default(), &Loaded { spec: spec.clone(), from, own, part: None, seal: None }).await;
             // Most cannot start, which is fine. One that does must not read.
             let tools = match started {
                 Ok(t) => t,
@@ -360,7 +360,7 @@ async fn arguments_open_folders_only_for_the_users_own_servers() {
     let tools = p.start("a", &Default::default(), &loaded(spec.clone())).await.unwrap();
     assert_eq!(sh(&tools, "files", &format!("cat '{notes}/a.txt'")).await.unwrap(), "NOTE");
     let spec = McpServerSpec { command: Some(bring(&p.root.join("ws/bin"))), ..spec };
-    let theirs = Loaded { spec, from: Whose::Folder(p.root.join("ws")), own: vec![] };
+    let theirs = Loaded { spec, from: Whose::Folder(p.root.join("ws")), own: vec![], part: None, seal: None };
     let tools = p.start("b", &Default::default(), &theirs).await.unwrap();
     assert!(sh(&tools, "files", &format!("cat '{notes}/a.txt'")).await.is_err());
 }

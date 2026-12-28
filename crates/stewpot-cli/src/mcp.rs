@@ -114,7 +114,11 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
         if let Err(why) = admin.check_server(&s.spec) {
             return (s.spec.clone(), format!("Not used: {why}."));
         }
-        let reach = match confine::server(&around, &loaded.sandbox_allow, s).sandbox {
+        let run = match confine::any_server(&around, &loaded.sandbox_allow, s, None) {
+            Ok(run) => run,
+            Err(why) => return (s.spec.clone(), format!("Not used: {why}")),
+        };
+        let reach = match run.sandbox {
             Some(c) => format!("In the sandbox. {}", c.reach()),
             None => "Outside the sandbox: it can do what you can.".into(),
         };

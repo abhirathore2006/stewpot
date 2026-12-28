@@ -999,7 +999,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if meta.replay.is_none() && stewpot_protocol::flags::is_on(&flags, "mcp.client") {
         if let Some(mcp) = &rt.cfg.mcp {
             let mut servers = cfg.mcp_servers.clone();
-            servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![] }));
+            servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![], part: None, seal: None }));
             let around = Around {
                 sandbox: &rt.cfg.sandbox,
                 home: &env.home,
@@ -1029,9 +1029,20 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                     Some(_) => s.spec.env.insert(crate::external_agents::DEPTH_VAR.into(), depth),
                     None => s.spec.headers.insert(crate::external_agents::DEPTH_HEADER.into(), depth),
                 };
+                let store = rt.cfg.credentials.as_ref();
                 let run = match s.spec.command {
-                    Some(_) => crate::confine::server(&around, &cfg.sandbox_allow, &s),
-                    None => Default::default(),
+                    Some(_) => crate::confine::any_server(&around, &cfg.sandbox_allow, &s, store),
+                    None => {
+                        s.part.iter().for_each(|p| crate::confine::sign(&mut s.spec, p, store));
+                        Ok(Default::default())
+                    }
+                };
+                let run = match run {
+                    Ok(r) => r,
+                    Err(why) => {
+                        cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.spec.name.clone(), origin: "session".into(), note: Some(why) });
+                        continue;
+                    }
                 };
                 let s = s.spec;
                 match mcp.connect(&s, &run, &meta.session_id, &meta.owner).await {

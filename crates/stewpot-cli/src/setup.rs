@@ -40,6 +40,7 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     if let Some(d) = &common.copies_dir {
         cfg.copies_dir = std::path::absolute(d)?;
     }
+    cfg.credentials = Some(Arc::new(crate::credentials::Stored(cfg.data_dir.clone())));
     Ok(cfg)
 }
 
@@ -186,7 +187,6 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
     }
     let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
     cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins: sign_ins.clone(), credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
-    cfg.credentials = Some(Arc::new(crate::credentials::Stored(cfg.data_dir.clone())));
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
     for to in stewpot_server::OtlpSettings::all(&cfg.data_dir, &admin, &cfg.admin).context("telemetry")? {
         cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), [keys(&cfg.data_dir), cfg.open_store().secrets()].concat()));

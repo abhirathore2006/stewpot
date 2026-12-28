@@ -32,6 +32,12 @@ pub struct PluginInfo {
     /// What of it is not used, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unused: Vec<String>,
+    /// It sees what is said in sessions, and can send something out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// What can be set for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<PluginSetting>,
     /// Why it does not load, although it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -42,4 +48,46 @@ pub struct PluginInfo {
 pub struct PluginListResult {
     /// By name.
     pub plugins: Vec<PluginInfo>,
+}
+
+/// Kind of a plugin's setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSettingKind {
+    /// One line of text.
+    Text,
+    /// A number.
+    Number,
+    /// On or off.
+    Switch,
+    /// One of some words.
+    Choice,
+    /// Name of a server. Who sets it lets the plugin contact it.
+    Host,
+    /// A key. Stewpot adds it to requests to certain hosts, and the plugin does not get it.
+    Secret,
+}
+
+/// A setting that a plugin has (PLG-17).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginSetting {
+    /// Its name.
+    pub name: String,
+    /// Its kind.
+    pub kind: PluginSettingKind,
+    /// What it is for, in the plugin's words.
+    pub about: String,
+    /// What counts now. Never there for a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    /// Whether the user set it. A secret is not set any more when it would now go elsewhere.
+    pub set: bool,
+    /// What uses it does not load before it is set.
+    pub needed: bool,
+    /// For a choice: the words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// For a secret: where it goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goes_to: Vec<String>,
 }

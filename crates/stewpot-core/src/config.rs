@@ -1270,7 +1270,7 @@ impl Loader<'_> {
                 instance: s.instance.unwrap_or_else(|| "shared".into()),
                 sandbox: s.sandbox,
             };
-            out.mcp_servers.push(Loaded { spec, from: from.clone(), own: vec![] });
+            out.mcp_servers.push(Loaded { spec, from: from.clone(), own: vec![], part: None, seal: None });
         }
         if !weak {
             out.network.extend(cfg.sandbox.network);
@@ -1723,8 +1723,8 @@ mod tests {
             out.hooks.push(HookDef { name: "plugin".into(), event: "post_tool".into(), command: "true".into(), sandbox: grant(), extra, ..Default::default() });
             let mut spec = McpServerSpec { sandbox: grant(), ..out.mcp_servers[0].spec.clone() };
             spec.name = "plugin".into();
-            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), spec, own: vec![] });
-            let def = crate::declarative::CommandToolDef { name: "plugin.p.t".into(), origin: "plugin:p".into(), def: out.command_tools[0].def.clone() };
+            out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), spec, own: vec![], part: None, seal: None });
+            let def = crate::declarative::CommandToolDef { name: "plugin.p.t".into(), origin: "plugin:p".into(), def: out.command_tools[0].def.clone(), part: None, seal: None };
             out.command_tools.push(def);
             admin.hold_loaded(&mut out);
 

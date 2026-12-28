@@ -487,6 +487,7 @@ impl Place<'_> {
             ask: None,
             mask: Some(self.mask.clone()),
             shown: None,
+            confined: None,
         };
         let (program, args) = if cfg!(windows) { ("cmd", ["/C", &c.def.run]) } else { ("/bin/sh", ["-c", &c.def.run]) };
         let mut vars = if self.vars.is_empty() { BTreeMap::new() } else { crate::sandbox::allowlisted_env(&[]) };

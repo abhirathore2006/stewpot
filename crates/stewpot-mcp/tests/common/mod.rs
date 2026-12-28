@@ -78,6 +78,7 @@ pub fn ctx() -> ToolContext {
         ask: None,
         mask: None,
         shown: None,
+        confined: None,
     }
 }
 

@@ -101,6 +101,10 @@ pub struct HookExtra {
     pub from: Whose,
     /// Its own folders inside Stewpot's, and whether it may write there.
     pub own: Vec<(PathBuf, bool)>,
+    /// What it says itself that it may use, from a plugin that does.
+    pub part: Option<crate::confine::Part>,
+    /// The files of the plugin it is from, as approved.
+    pub seal: Option<std::sync::Arc<crate::plugins::Seal>>,
 }
 
 /// The result of running one hook.
@@ -270,6 +274,8 @@ struct How {
     limits: ResourceLimits,
     /// The sandbox, and the folder for temporary files.
     sandbox: Option<(Confined, PathBuf)>,
+    /// Why it cannot run here.
+    refused: Option<String>,
 }
 
 fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
@@ -279,7 +285,10 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
     let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };
     let command = s.profile_for(&crate::tools::ShellTool.spec());
     let tmp = s.env.scratch.join("tmp");
-    How { limits, sandbox: crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command).map(|c| (c, tmp)) }
+    match crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command, rt.cfg.credentials.as_ref()) {
+        Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None },
+        Err(why) => How { limits, sandbox: None, refused: Some(why) },
+    }
 }
 
 /// Run the program of a guardrail (GRD-2), which works like a hook: whether it found something, and
@@ -374,6 +383,9 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
         if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
             return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
         }
+    }
+    if let Some(why) = how.refused.clone().or_else(|| hook.extra.seal.as_ref().and_then(|s| s.check().err())) {
+        return Err(why);
     }
     let project = cwd.display().to_string();
     let fill = |s: &str| s.replace("${CLAUDE_PROJECT_DIR}", &project);

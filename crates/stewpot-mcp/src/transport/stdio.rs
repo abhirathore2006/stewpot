@@ -79,6 +79,9 @@ impl StdioTransport {
             env,
             stdin: None,
         };
+        if let Some(seal) = &run.seal {
+            seal.check().map_err(McpError::Spawn)?;
+        }
         if let Some(sandbox) = run.sandbox.clone() {
             let own = spec.env.clone();
             start = on_lasting_thread(move || sandbox.wrap(start, &own)).map_err(McpError::Spawn)?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;

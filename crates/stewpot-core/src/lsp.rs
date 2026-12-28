@@ -303,7 +303,7 @@ impl Site<'_> {
         let lent = self.copy.iter().flat_map(InCopy::lent).collect();
         // What a project names in its arguments or its `PATH` opens nothing.
         let from = if server.origin == "project" { Whose::Folder(ws.clone()) } else { Whose::User };
-        let run = crate::confine::lsp_server(&around, &Loaded { spec, from, own: vec![] }, &server.name, lent);
+        let run = crate::confine::lsp_server(&around, &Loaded { spec, from, own: vec![], part: None, seal: None }, &server.name, lent);
         if closed && (run.sandbox.is_none() || !rt.cfg.sandbox.is_enforcing()) {
             return Err("untrusted content is in the session or its folder, and no sandbox holds the server".into());
         }

@@ -477,7 +477,7 @@ async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound,
 
     let around = Around { sandbox: &rt.cfg.sandbox, home, data_dir: &rt.cfg.data_dir, owner: &client.owner, workspace: &own, deny: &deny, limits: loaded.command_limits() };
     let args = spec.args.clone();
-    let run = crate::confine::server(&around, &[], &Loaded { spec, from: Whose::User, own: vec![] });
+    let run = crate::confine::server(&around, &[], &Loaded { spec, from: Whose::User, own: vec![], part: None, seal: None });
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(own_env.clone());
     let mut cmd = CommandSpec { program: command, args, cwd: own.clone(), env: all, stdin: None };

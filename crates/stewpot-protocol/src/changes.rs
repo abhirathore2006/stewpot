@@ -27,6 +27,8 @@ pub enum ChangeAction {
     Enabled,
     /// Turned off.
     Disabled,
+    /// A setting of it was changed.
+    Configured,
     /// Removed.
     Removed,
     /// Approved.
