@@ -62,7 +62,7 @@ earlier versions have no start time for model calls, and the list says so.
 
 ## Themes
 
-Under **Settings**, **Appearance and keys**, with a small preview. The choice stays in this browser. The terminal has
+Under **Settings**, **Appearance and keys**, with a small preview. You can add [your own](themes.md). The choice stays in this browser. The terminal has
 the same names with `/theme` and `/vision`, chosen there on its own.
 
 | Theme | |
@@ -70,6 +70,7 @@ the same names with `/theme` and `/vision`, chosen there on its own.
 | As the system has it (`auto`) | Light or dark, and high contrast when the system asks for it |
 | Light, Dark | |
 | Light, high contrast and Dark, high contrast | Text at 7:1 or more, borders and focus at 3:1 or more |
+| Your own, and those of others | [A file with colours](themes.md). The settings for contrast and colour vision count more |
 
 | Colour vision | Added and removed |
 | --- | --- |

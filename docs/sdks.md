@@ -186,7 +186,7 @@ Closed on purpose:
 | Sign in, see signed-in browsers, sign them out | A token from `stewpot token issue`, taken back with `stewpot token revoke` | Whoever holds a token cannot make another or see who else has one |
 | Have a browser notified | Sees notifications, and sets where they are sent: `client.notifications` | The subscription belongs to a browser |
 
-The microphone, themes, the start page of a phone, and the desktop app's list of places belong to the apps and have no part in the
+The microphone, the choice of a theme, the start page of a phone, and the desktop app's list of places belong to the apps and have no part in the
 protocol.
 
 The three SDKs differ in this:

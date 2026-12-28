@@ -45,6 +45,7 @@ Other files are not settings but records or sign-ins, with commands of their own
 | `auth/webhooks.json`, `auth/credentials.json`, `auth/model-keys.json`, `auth/remotes.json`, `auth/mcp/` | Each entry is a key with what belongs to it |
 | `auth/push.json`, `auth/web-devices.json`, `auth/tokens.json` | Browsers and programs that are signed in |
 | Agents, schedules and tasks | Made and changed while Stewpot runs, also from other computers. They are in the [storage](storage.md) you chose |
+| `themes/` | [Themes of your own](themes.md), one file for each |
 | `terminal.json` | The [theme](web.md#themes) of the terminal. The web app keeps its own in each browser |
 | `plugins/` | What is installed, with its version and checksum |
 
