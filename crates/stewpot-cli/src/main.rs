@@ -462,14 +462,16 @@ enum Cmd {
     },
     /// Choose the colors of the terminal: light, dark, high contrast, and for color blindness.
     ///
-    /// Without anything to change, it shows what is chosen. Under `NO_COLOR` there are none.
+    /// Without anything to change, it shows what is chosen and what there is. Under `NO_COLOR` there are none.
+    #[command(args_conflicts_with_subcommands = true)]
     Theme {
-        /// Theme
-        #[arg(value_enum)]
-        theme: Option<look::ThemeName>,
+        /// Theme: auto, light, dark, light-high-contrast, dark-high-contrast, or one of your own
+        theme: Option<String>,
         /// What the colors have to work for
         #[arg(long, value_enum)]
         color_vision: Option<look::ColorVision>,
+        #[command(subcommand)]
+        cmd: Option<look::ThemeCmd>,
     },
     /// Check the installation: sandbox, providers, config.
     Doctor,
@@ -1050,8 +1052,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Replay(a) => replay::replay(&common, a).await,
         Cmd::Eval { cmd } => eval::main(&common, cmd).await,
-        Cmd::Theme { theme, color_vision } => {
-            look::main(&common, theme, color_vision)?;
+        Cmd::Theme { theme, color_vision, cmd } => {
+            look::main(&common, cmd, theme, color_vision)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Doctor => doctor(&common),

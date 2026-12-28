@@ -1,5 +1,6 @@
 //! How the terminal looks: a theme, and a choice for people who see colours differently. The web app has the
-//! same names. Kept in `terminal.json` in the state folder, for this computer only.
+//! same names. Kept in `terminal.json` in the state folder, for this computer only. Besides these there are the
+//! user's own themes, which are files that `stewpot_core::themes` reads and checks.
 //!
 //! No colour carries a meaning alone: steps have signs, changed lines + and -, modes their names. The
 //! tests hold all colours to a contrast, and those that must not be mixed up to a distance as they are
@@ -8,8 +9,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::ValueEnum;
+use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
+use stewpot_core::themes;
+use stewpot_protocol::{ThemeBase, ThemeFrom, ThemeInfo, ThemeVision};
 
 use crate::tui::text::{bold, colored, plain, span, Color, Line, Style, Theme};
 use crate::Common;
@@ -31,6 +34,42 @@ pub enum ThemeName {
     DarkHighContrast,
 }
 
+/// The theme that was chosen: one of Stewpot, or one of the user's own by its ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Chosen {
+    Named(ThemeName),
+    Own(String),
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Chosen::Named(ThemeName::Auto)
+    }
+}
+
+impl TryFrom<String> for Chosen {
+    type Error = String;
+    /// Whether an own one is there is seen when it is used.
+    fn try_from(s: String) -> Result<Self, String> {
+        match ThemeName::from_str(&s, true) {
+            Ok(n) => Ok(Chosen::Named(n)),
+            // The point is for one of a plugin.
+            Err(_) if !s.is_empty() && s.len() <= 120 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')) => Ok(Chosen::Own(s)),
+            Err(_) => Err("that is no name of a theme".into()),
+        }
+    }
+}
+
+impl From<Chosen> for String {
+    fn from(c: Chosen) -> String {
+        match c {
+            Chosen::Named(n) => name(n),
+            Chosen::Own(id) => id,
+        }
+    }
+}
+
 /// What the colours have to work for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
@@ -47,10 +86,10 @@ pub enum ColorVision {
 }
 
 /// Both choices.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
-    pub theme: ThemeName,
+    pub theme: Chosen,
     pub color_vision: ColorVision,
 }
 
@@ -79,29 +118,32 @@ impl Look {
     pub fn load(data_dir: &Path) -> Look {
         let mut l: Look = std::fs::read(path(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let var = |n: &str| std::env::var(n).unwrap_or_default();
-        l.theme = ThemeName::from_str(&var("STEWPOT_THEME"), true).unwrap_or(l.theme);
+        l.theme = Chosen::try_from(var("STEWPOT_THEME")).unwrap_or(l.theme);
         l.color_vision = ColorVision::from_str(&var("STEWPOT_COLOR_VISION"), true).unwrap_or(l.color_vision);
         l
     }
 
-    pub fn save(self, data_dir: &Path) -> Result<()> {
+    pub fn save(&self, data_dir: &Path) -> Result<()> {
         let p = path(data_dir);
         std::fs::create_dir_all(data_dir)?;
-        std::fs::write(&p, serde_json::to_string_pretty(&self)? + "\n").with_context(|| p.display().to_string())
+        std::fs::write(&p, serde_json::to_string_pretty(self)? + "\n").with_context(|| p.display().to_string())
     }
 
-    /// The colours: `light` is what the terminal has, for a theme that follows it.
-    pub fn theme(self, light: bool) -> Theme {
-        let var = |n: &str| std::env::var(n).unwrap_or_default();
-        let light = match self.theme {
-            ThemeName::Auto => light,
-            t => matches!(t, ThemeName::Light | ThemeName::LightHighContrast),
+    /// The colours: `light` is what the terminal has, for a theme that follows it. Also what to tell the user, when the
+    /// chosen theme cannot be used and the built-in ones are shown instead.
+    pub fn theme(&self, data_dir: &Path, light: bool) -> (Theme, Option<String>) {
+        let (light, high, own, notice) = match &self.theme {
+            Chosen::Named(ThemeName::Auto) => (light, false, None, None),
+            Chosen::Named(t) => (matches!(t, ThemeName::Light | ThemeName::LightHighContrast), matches!(t, ThemeName::LightHighContrast | ThemeName::DarkHighContrast), None, None),
+            Chosen::Own(id) => match themes::get(&themes::folder(data_dir), id) {
+                // Colours for who sees fewer of them are made with care, so all of them stay.
+                Ok(t) => (t.info.base == ThemeBase::Light, t.info.high_contrast, (self.color_vision == ColorVision::Default).then(|| t.terminal()), None),
+                Err(e) if e.gone() => (light, false, None, Some(format!("Your theme {id} is not there any more, so the usual colors are shown. Choose another one with /theme or `stewpot theme`."))),
+                Err(e) => (light, false, None, Some(format!("Your theme {id} cannot be used, so the usual colors are shown: {e}"))),
+            },
         };
-        Theme { color: var("NO_COLOR").is_empty(), truecolor: matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"), light, high: self.high(), vision: self.color_vision }
-    }
-
-    fn high(self) -> bool {
-        matches!(self.theme, ThemeName::LightHighContrast | ThemeName::DarkHighContrast)
+        let var = |n: &str| std::env::var(n).unwrap_or_default();
+        (Theme { color: var("NO_COLOR").is_empty(), truecolor: matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"), light, high, vision: self.color_vision, own }, notice)
     }
 }
 
@@ -151,24 +193,130 @@ pub fn sample() -> Vec<Line> {
     ]
 }
 
+/// What `stewpot theme` can do besides choosing.
+#[derive(Subcommand)]
+pub enum ThemeCmd {
+    /// Check a theme file, without choosing it
+    Check {
+        /// The file, such as dusk.toml
+        file: PathBuf,
+    },
+    /// Make a theme of your own from a base16 or base24 file
+    Import {
+        /// The YAML file
+        file: PathBuf,
+        /// What to call it, with small letters, digits and hyphens. Without it, its name says that
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+/// Light or dark, and for whom it cannot be used.
+pub fn about(t: &ThemeInfo) -> String {
+    let base = if t.base == ThemeBase::Light { "light" } else { "dark" };
+    format!("{}, {base}{}{}", t.name, if t.high_contrast { ", high contrast" } else { "" }, t.plugin.as_ref().map(|p| format!(", from the plugin {p}")).unwrap_or_default())
+}
+
+/// The one that was typed, if it can be used.
+pub fn find(typed: &str, data_dir: &Path) -> Result<Chosen> {
+    let folder = themes::folder(data_dir);
+    if let Ok(n) = ThemeName::from_str(typed, true) {
+        return Ok(Chosen::Named(n));
+    }
+    themes::get(&folder, typed).map(|t| Chosen::Own(t.info.id)).map_err(|e| {
+        let all: Vec<String> = ThemeName::value_variants().iter().map(|v| name(*v)).chain(own(data_dir).0.into_iter().map(|t| t.id)).collect();
+        if e.gone() { anyhow::anyhow!("{e}. There are {}.", all.join(", ")) } else { anyhow::anyhow!("{} cannot be used: {e}", crate::tui::clean(typed)) }
+    })
+}
+
+/// The user's own themes, and what is wrong with the others in the folder.
+pub fn own(data_dir: &Path) -> (Vec<ThemeInfo>, Vec<String>) {
+    let l = themes::list(&themes::folder(data_dir));
+    (l.themes.into_iter().filter(|t| t.from != ThemeFrom::BuiltIn).collect(), l.refused.into_iter().map(|r| format!("{}: {}", r.file, r.why)).collect())
+}
+
+fn show(theme: Theme) {
+    let t = Theme { color: theme.color && std::io::IsTerminal::is_terminal(&std::io::stdout()), ..theme };
+    sample().iter().for_each(|s| println!("{}", t.paint(s)));
+}
+
 /// `stewpot theme`.
-pub fn main(common: &Common, theme: Option<ThemeName>, vision: Option<ColorVision>) -> Result<()> {
+pub fn main(common: &Common, cmd: Option<ThemeCmd>, theme: Option<String>, vision: Option<ColorVision>) -> Result<()> {
     let dir = folder(common);
+    match cmd {
+        Some(ThemeCmd::Check { file }) => return check(&dir, &file),
+        Some(ThemeCmd::Import { file, name }) => return import(&dir, &file, name),
+        None => {}
+    }
     let changed = theme.is_some() || vision.is_some();
     let mut l = Look::load(&dir);
-    (l.theme, l.color_vision) = (theme.unwrap_or(l.theme), vision.unwrap_or(l.color_vision));
+    if let Some(t) = theme {
+        l.theme = find(&t, &dir)?;
+    }
+    l.color_vision = vision.unwrap_or(l.color_vision);
     if changed {
         l.save(&dir)?;
     }
-    println!("Theme {}, color vision {}", name(l.theme), name(l.color_vision));
-    let mut t = l.theme(crate::tui::is_light_terminal());
-    t.color &= std::io::IsTerminal::is_terminal(&std::io::stdout());
-    sample().iter().for_each(|s| println!("{}", t.paint(s)));
+    println!("Theme {}, color vision {}", String::from(l.theme.clone()), name(l.color_vision));
+    let (t, notice) = l.theme(&dir, crate::tui::is_light_terminal());
+    if let Some(n) = notice {
+        eprintln!("{}", crate::tui::clean(&n));
+    }
+    show(t);
     if !changed {
         println!("\nThemes: {}", ThemeName::value_variants().iter().map(|v| name(*v)).collect::<Vec<_>>().join(", "));
+        let (own, refused) = own(&dir);
+        let at = themes::folder(&dir);
+        if own.is_empty() {
+            println!("Your own go to {}: see https://github.com/abhirathore2006/stewpot/blob/main/docs/themes.md", at.display());
+        } else {
+            println!("Your own, in {}:", at.display());
+            own.iter().for_each(|t| println!("  {}: {}", t.id, about(t)));
+        }
+        refused.iter().for_each(|r| println!("  Not used: {}", crate::tui::clean(r)));
         println!("Color vision: {}", ColorVision::value_variants().iter().map(|v| name(*v)).collect::<Vec<_>>().join(", "));
         println!("Change it with `stewpot theme dark --color-vision red-green`, or /theme and /vision in a session.");
     }
+    Ok(())
+}
+
+fn check(dir: &Path, file: &Path) -> Result<()> {
+    let t = themes::load(file, &themes::Origin::User).map_err(|e| if e.gone() { anyhow::anyhow!("there is no file {}", file.display()) } else { anyhow::anyhow!("{}: {e}", file.display()) })?;
+    println!("{} can be used: {}", t.info.id, about(&t.info));
+    for (v, set) in [(ThemeVision::RedGreen, ColorVision::RedGreen), (ThemeVision::BlueYellow, ColorVision::BlueYellow), (ThemeVision::Monochrome, ColorVision::Monochrome)] {
+        if let Some(p) = t.problems(v).first() {
+            println!("With color vision {} the web app shows the built-in {} theme instead: {p}", name(set), t.based_on());
+        }
+    }
+    let theme = Look::default().theme(dir, false).0;
+    show(Theme { light: t.info.base == ThemeBase::Light, high: t.info.high_contrast, vision: ColorVision::Default, own: Some(t.terminal()), ..theme });
+    let at = themes::folder(dir);
+    let there = file.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| at.canonicalize().is_ok_and(|a| a == p));
+    println!("{}", if there { format!("Choose it with `stewpot theme {}`.", t.info.id) } else { format!("To choose it, put it in {}.", at.display()) });
+    Ok(())
+}
+
+fn import(dir: &Path, file: &Path, id: Option<String>) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut text = String::new();
+    std::fs::File::open(file).with_context(|| file.display().to_string())?.take(themes::MAX_BYTES + 1).read_to_string(&mut text).with_context(|| file.display().to_string())?;
+    let made = themes::import(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+    let id = id.unwrap_or(made.id);
+    anyhow::ensure!(themes::free_id(&id), "{} cannot be the name of the file: give one with --name, such as --name dusk", if id.is_empty() { "Its name".into() } else { crate::tui::clean(&id) });
+    let folder = themes::folder(dir);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.recursive(true).create(&folder).with_context(|| folder.display().to_string())?;
+    let to = folder.join(format!("{id}.toml"));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { anyhow::anyhow!("you have a theme {id} already: give this one another name with --name") } else { anyhow::anyhow!("{}: {e}", to.display()) })?;
+    f.write_all(made.toml.as_bytes())?;
+    println!("Wrote {}", to.display());
+    if !made.changed.is_empty() {
+        println!("Colors that were too close to what is behind them:");
+        made.changed.iter().for_each(|c| println!("  {c}"));
+    }
+    println!("Choose it with `stewpot theme {id}`. In the web app it is under Settings, Appearance and keys.");
     Ok(())
 }
 
@@ -256,14 +404,38 @@ mod tests {
     #[test]
     fn a_choice_is_kept_and_a_broken_file_is_no_trouble() {
         let t = tempfile::tempdir().unwrap();
-        let l = Look { theme: ThemeName::DarkHighContrast, color_vision: ColorVision::RedGreen };
+        let l = Look { theme: Chosen::Named(ThemeName::DarkHighContrast), color_vision: ColorVision::RedGreen };
         l.save(t.path()).unwrap();
         assert_eq!(std::fs::read_to_string(path(t.path())).unwrap(), "{\n  \"theme\": \"dark-high-contrast\",\n  \"color_vision\": \"red-green\"\n}\n");
         assert_eq!(Look::load(t.path()), l);
-        std::fs::write(path(t.path()), "{\"theme\": \"pink\"}").unwrap();
+        std::fs::write(path(t.path()), "{\"theme\": \"\\u001b[31m\"}").unwrap();
         assert_eq!(Look::load(t.path()), Look::default());
         // A theme that says which it is does not follow the terminal.
-        assert!(!l.theme(true).light && Look::default().theme(true).light);
+        assert!(!l.theme(t.path(), true).0.light && Look::default().theme(t.path(), true).0.light);
+    }
+
+    /// The user's own colours count, unless a setting for colour vision does, and one that is gone is said.
+    #[test]
+    fn an_own_theme_is_used_and_missed() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = themes::folder(t.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dusk.toml"), "name = \"Dusk\"\nbase = \"dark\"\n[colors]\nsuccess = \"#aaffcc\"\n").unwrap();
+        let l = Look { theme: find("dusk", t.path()).unwrap(), color_vision: ColorVision::Default };
+        l.save(t.path()).unwrap();
+        assert_eq!(Look::load(t.path()), l);
+        // Its base says that it is dark, whatever the terminal is.
+        let (theme, notice) = l.theme(t.path(), true);
+        assert_eq!((theme.light, theme.colors()[1], notice), (false, 0xaaffcc, None));
+        let seen = Look { color_vision: ColorVision::RedGreen, ..l.clone() }.theme(t.path(), true).0;
+        assert_eq!(seen.colors(), palette(false, false, ColorVision::RedGreen));
+        std::fs::write(dir.join("dusk.toml"), "name = \"Dusk\"\nbase = \"dark\"\n[colors]\nsuccess = \"#002200\"\n").unwrap();
+        let (theme, notice) = l.theme(t.path(), true);
+        assert!(theme.light && theme.own.is_none() && notice.unwrap().contains("success on ground"));
+        std::fs::remove_file(dir.join("dusk.toml")).unwrap();
+        let (theme, notice) = l.theme(t.path(), true);
+        assert!(theme.light && theme.own.is_none() && notice.unwrap().contains("not there any more"));
+        assert!(find("dusk", t.path()).unwrap_err().to_string().contains("There are auto, light"));
     }
 
     #[test]

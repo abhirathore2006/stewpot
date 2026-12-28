@@ -79,11 +79,17 @@ pub struct Theme {
     /// With more contrast.
     pub high: bool,
     pub vision: ColorVision,
+    /// Those of the user's own theme, in the order of [`palette`].
+    pub own: Option<[u32; 10]>,
 }
 
 impl Theme {
+    pub fn colors(self) -> [u32; 10] {
+        self.own.unwrap_or_else(|| palette(self.light, self.high, self.vision))
+    }
+
     fn code(self, c: usize, bg: bool) -> String {
-        let rgb = palette(self.light, self.high, self.vision)[c];
+        let rgb = self.colors()[c];
         let base = if bg { 48 } else { 38 };
         if self.truecolor {
             format!("{base};2;{};{};{}", rgb >> 16, (rgb >> 8) & 255, rgb & 255)

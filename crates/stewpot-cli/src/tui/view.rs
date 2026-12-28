@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use clap::ValueEnum;
 use serde_json::Value;
 use stewpot_protocol::{Attachment, ContentBlock, CopyInfo, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
 
@@ -35,7 +36,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("copies", "Own copies of this project: look, bring back, delete"),
     ("fork", "Go on in a new session from here; /fork copy: in an own copy"),
     ("usage", "Tokens, cost, and how full the context is"),
-    ("theme", "Choose light, dark or high contrast"),
+    ("theme", "Choose light, dark, high contrast or a theme of your own"),
     ("vision", "Choose colors for color blindness"),
     ("sessions", "Switch to another session in this folder, or to a subagent"),
     ("status", "Session, model, sandbox and spending"),
@@ -65,6 +66,8 @@ pub enum Action {
     SetModel(String),
     /// How the terminal looks from now on.
     SetLook(Look),
+    /// Choose among the themes with the user's own, whose files have to be read. With what was typed.
+    Themes(String),
     Resume(String),
     Approve { session: String, request: String, decision: &'static str },
     Answer { session: String, request: String, reply: Reply },
@@ -316,6 +319,8 @@ pub struct App {
     /// Why the last side question has no answer. It is said by the log and by the call.
     unanswered: Option<String>,
     pub look: Look,
+    /// The colours have to be read again. Also when the same theme is chosen: its file may have changed.
+    pub repaint: bool,
     palette: usize,
     /// The other sessions whose requests are shown here, with the call that shows what each does, if there
     /// is one, and its name.
@@ -463,6 +468,7 @@ impl App {
             pick: None,
             unanswered: None,
             look: Look::default(),
+            repaint: false,
             palette: 0,
             subagents: HashMap::new(),
             ended: false,
@@ -1716,7 +1722,7 @@ impl App {
     fn choose<T: clap::ValueEnum + Copy + PartialEq>(&mut self, title: &'static str, typed: &str, now: T, with: impl Fn(T, Look) -> Look) -> Option<Action> {
         let all = T::value_variants();
         if typed.is_empty() {
-            let items = all.iter().map(|v| (look::name(*v), look::help(*v), Action::SetLook(with(*v, self.look)))).collect();
+            let items = all.iter().map(|v| (look::name(*v), look::help(*v), Action::SetLook(with(*v, self.look.clone())))).collect();
             self.pick(title, items, all.iter().position(|v| *v == now).unwrap_or(0));
             return None;
         }
@@ -1724,7 +1730,16 @@ impl App {
         if found.is_none() {
             self.error(&format!("There are {}.", all.iter().map(|v| look::name(*v)).collect::<Vec<_>>().join(", ")));
         }
-        found.map(|v| Action::SetLook(with(v, self.look)))
+        found.map(|v| Action::SetLook(with(v, self.look.clone())))
+    }
+
+    /// A list of themes, with those of the user below the others.
+    pub fn choose_theme(&mut self, own: &[stewpot_protocol::ThemeInfo]) {
+        let named = look::ThemeName::value_variants().iter().map(|v| (look::Chosen::Named(*v), look::help(*v)));
+        let all: Vec<_> = named.chain(own.iter().map(|t| (look::Chosen::Own(t.id.clone()), look::about(t)))).collect();
+        let now = all.iter().position(|(c, _)| *c == self.look.theme).unwrap_or(0);
+        let items = all.into_iter().map(|(theme, about)| (String::from(theme.clone()), about, Action::SetLook(Look { theme, ..self.look.clone() }))).collect();
+        self.pick("Theme", items, now);
     }
 
     fn command(&mut self, name: &'static str, arg: &str) -> Option<Action> {
@@ -1760,7 +1775,7 @@ impl App {
                 let sel = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
                 self.pick("How much may Stewpot do without asking?", items, sel);
             }
-            "theme" => return self.choose("Theme", arg, self.look.theme, |theme, l| Look { theme, ..l }),
+            "theme" => return Some(Action::Themes(arg.into())),
             "vision" => return self.choose("Colors for", arg, self.look.color_vision, |color_vision, l| Look { color_vision, ..l }),
             "model" if !arg.is_empty() => return Some(Action::SetModel(arg.to_string())),
             // The rest of the line is missing.
