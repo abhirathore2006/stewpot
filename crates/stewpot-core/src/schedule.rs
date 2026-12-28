@@ -327,7 +327,12 @@ pub struct SchedulerState {
     lock: Mutex<Option<Box<dyn store::StoreLock>>>,
     /// Session of each schedule's latest run, for the overlap policy.
     running: Mutex<HashMap<(String, String), SessionId>>,
+    /// Held for a schedule from the look at its latest run until the next one has begun. Two that waited for the
+    /// same run would else start together.
+    starting: Mutex<HashMap<(String, String), Turnstile>>,
 }
+
+type Turnstile = Arc<tokio::sync::Mutex<()>>;
 
 const KEY: &str = "schedules.json";
 pub(crate) const LOCK: &str = "scheduler";
@@ -637,6 +642,12 @@ async fn fire(rt: &Arc<Runtime>, st: &Stored, asked: bool) -> Result<SessionInfo
         if paused { Err(RpcError::conflict("skipped: the schedule was paused")) } else { Ok(()) }
     };
     let client = crate::extras::system_client(&st.owner, &format!("schedule:{}", spec.name), st.scopes.clone());
+    let starting = lock(&rt.longrun.scheduler.starting).entry(key.clone()).or_default().clone();
+    let _one = match (starting.try_lock(), spec.overlap.as_str()) {
+        (Ok(g), _) => g,
+        (Err(_), "queue" | "replace") => starting.lock().await,
+        _ => return Err(RpcError::conflict("skipped: the previous run is still going")),
+    };
     let previous = lock(&rt.longrun.scheduler.running).get(&key).cloned().and_then(|id| rt.live(&id));
     if let Some(prev) = previous.filter(|p| lock(&p.turn).is_some()) {
         match spec.overlap.as_str() {

@@ -23,7 +23,7 @@ code and its tests on 27 December 2026.
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 16 | 1 | 5 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 20 | 1 | 6 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 509** | **380** | **16** | **82** | **31** |
+| **All 509** | **381** | **16** | **81** | **31** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -446,7 +446,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | AON-11 | Missing |  |
 | SCH-1 | Built | `schedule::cron_basics`, `schedule::when_and_intervals`, `schedule::named_zones_keep_the_local_time_when_clocks_change` |
 | SCH-2 | Built | `longrun::missed_runs_fire_once_after_a_restart` |
-| SCH-3 | Partial | Missed runs: `schedule::missed_run_policies`. Overlap: skip and queue can be chosen (`tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`), but no test has two runs overlap |
+| SCH-3 | Built | Missed runs: `schedule::missed_run_policies`. Overlap: `longrun::runs_of_a_schedule_do_not_overlap` |
 | SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `untrusted::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
 | SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |

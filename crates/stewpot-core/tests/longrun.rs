@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelRespon
 use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 type Reply = dyn Fn(&ModelRequest) -> Message + Send + Sync;
 
@@ -695,6 +696,95 @@ async fn one_shot_schedule_fires() {
     assert_eq!(n, 1);
     let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
     assert!(list.schedules[0].next_fire.is_none());
+}
+
+/// A model that answers when the test lets it, and knows how many calls it had at once.
+#[derive(Default)]
+struct Slow {
+    now: AtomicUsize,
+    most: AtomicUsize,
+    go: Notify,
+}
+
+#[async_trait]
+impl ModelProvider for Slow {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    async fn complete(&self, req: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        struct Ends<'a>(&'a AtomicUsize);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ends = Ends(&self.now);
+        self.most.fetch_max(now, Ordering::SeqCst);
+        self.go.notified().await;
+        Ok(ModelResponse { message: Message::assistant_text("done"), stop_reason: StopReason::EndTurn, usage: Usage::default(), model: req.model.clone() })
+    }
+}
+
+/// SCH-3: what happens when a run is due while one is still going: it is left out, waits, or takes its place.
+#[tokio::test]
+async fn runs_of_a_schedule_do_not_overlap() {
+    for overlap in ["skip", "queue", "replace"] {
+        let dir = tempfile::tempdir().unwrap();
+        let model = Arc::new(Slow::default());
+        let h = harness_at(dir.path(), model.clone(), true);
+        let mut s = spec(&h, "nightly", "every:1h");
+        s["overlap"] = json!(overlap);
+        h.call("schedule/create", s).await.unwrap();
+        let run = || h.call("schedule/run", json!({"name": "nightly"}));
+        let busy = || async {
+            for _ in 0..200 {
+                if model.now.load(Ordering::SeqCst) == 1 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("{overlap}: no run at work");
+        };
+        let first: SessionInfo = serde_json::from_value(run().await.unwrap()).unwrap();
+        busy().await;
+        let all = || h.sessions_of_agent("schedule:nightly");
+        let started = match overlap {
+            "skip" => {
+                let e = run().await.unwrap_err();
+                assert!(e.message.contains("skipped"), "{e:?}");
+                model.go.notify_one();
+                1
+            }
+            "queue" => {
+                // Two that wait for the same one start one after the other.
+                let release = async {
+                    for n in 1..=3 {
+                        busy().await;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        assert_eq!(all().await.len(), n);
+                        model.go.notify_one();
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                };
+                let (a, b, _) = tokio::join!(run(), run(), release);
+                a.and(b).unwrap();
+                3
+            }
+            _ => {
+                run().await.unwrap();
+                busy().await;
+                let ended = h.events(&first.session_id.0).await.into_iter().find_map(|e| if let EventKind::TurnFinished { reason, .. } = e.kind { Some(reason) } else { None });
+                assert_eq!(ended.as_deref(), Some("interrupted"));
+                model.go.notify_one();
+                2
+            }
+        };
+        assert_eq!((all().await.len(), model.most.load(Ordering::SeqCst)), (started, 1), "{overlap}");
+        let list = h.call("schedule/list", json!({})).await.unwrap();
+        let skipped = list["schedules"][0]["history"].as_array().unwrap().iter().filter(|r| r["outcome"] == "skipped").count();
+        assert_eq!(skipped, usize::from(overlap == "skip"), "{list}");
+    }
 }
 
 /// M5 exit criterion: a scheduled agent survives a service restart and fires its missed run once.
