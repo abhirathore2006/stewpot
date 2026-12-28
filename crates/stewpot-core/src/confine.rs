@@ -117,7 +117,8 @@ pub(crate) fn granted(allow: &[AllowToml], from: &Whose, server: Option<&str>, h
             (_, _, Whose::User) => false,
             // The ID covers the content of the hook, so it says enough.
             (None, Some(_), Whose::Approved(id)) => a.hook.as_deref().is_some_and(|h| h.len() >= 12 && id.starts_with(h)),
-            (Some(s), _, _) => a.from == place && a.server.as_deref() == Some(s),
+            // A plugin's server may also be named as the plugin does.
+            (Some(s), _, _) => a.from == place && a.server.as_deref().is_some_and(|n| n == s || matches!(from, Whose::Plugin(p) if crate::plugins::server_name(p, n) == s)),
             (None, Some(h), _) => a.from == place && !h.is_empty() && a.hook.as_deref() == Some(h),
             (None, None, _) => false,
         };
@@ -1128,6 +1129,8 @@ mod tests {
         ];
         let server = |from: Whose, name: &str| granted(&allow, &from, Some(name), None, None);
         assert_eq!(server(Whose::Plugin("kit".into()), "docs").network, ["a.test"]);
+        assert_eq!(server(Whose::Plugin("kit".into()), "plugin_kit_docs").network, ["a.test"], "as sessions call it");
+        assert!(server(Whose::Plugin("kit".into()), "plugin_other_docs").network.is_empty());
         assert!(server(Whose::Folder("/work/x".into()), "docs").off);
         for (from, name) in [(Whose::Plugin("other".into()), "docs"), (Whose::Folder("/work/y".into()), "docs"), (Whose::User, "docs"), (Whose::Client, "docs"), (Whose::Plugin("kit".into()), "other")] {
             assert_eq!(server(from.clone(), name), SandboxGrant::default(), "{from:?} {name}");

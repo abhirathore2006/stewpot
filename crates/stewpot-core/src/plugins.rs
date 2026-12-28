@@ -212,8 +212,24 @@ fn registry_path(data_dir: &Path) -> PathBuf {
     plugins_dir(data_dir).join("registry.json")
 }
 
+/// None are loaded when the registry cannot be read.
 fn load_registry(data_dir: &Path) -> BTreeMap<String, PluginRecord> {
-    std::fs::read_to_string(registry_path(data_dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    read_registry(data_dir).unwrap_or_default()
+}
+
+/// The registry, to change it. One that is damaged is an error, or the change would forget every plugin in it.
+fn read_registry(data_dir: &Path) -> Result<BTreeMap<String, PluginRecord>, PluginError> {
+    let path = registry_path(data_dir);
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| err(format!("{} is damaged: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(err(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Held while plugins are changed: two commands at once would lose what one of them did.
+fn alone(data_dir: &Path) -> Result<Box<dyn crate::store::StoreLock>, PluginError> {
+    crate::store::wait_lock(&crate::store::FileStore::new(data_dir.join("auth")), "plugins").map_err(|e| err(e.to_string()))
 }
 
 fn save_registry(data_dir: &Path, reg: &BTreeMap<String, PluginRecord>) -> Result<(), PluginError> {
@@ -543,6 +559,10 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
             m.skill_dirs(&staged.dir)
         }
     };
+    does.extend(granted(data_dir, &record.name));
+    if let Some(had) = load_registry(data_dir).get(&record.name) {
+        same_plugin(had, record)?;
+    }
     let dirs: Vec<_> = skill_dirs.iter().map(|d| (String::new(), staged.dir.join(d))).collect();
     let (mut found, mut skipped) = (vec![], vec![]);
     crate::skills::discover(&dirs, &[], &mut found, &mut skipped, &|_, _, _| None);
@@ -564,19 +584,52 @@ pub fn preview(data_dir: &Path, src: &Path) -> Result<Preview, PluginError> {
 /// (PLG-2). With `approved`, the hash of a [`preview`], it must still be what the user saw.
 pub(crate) fn install(data_dir: &Path, src: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
     let staged = stage(data_dir, src)?;
-    let rec = staged.preview.record.clone();
+    let mut rec = staged.preview.record.clone();
     if approved.is_some_and(|h| h != rec.hash) {
         return Err(err("the plugin changed since it was shown"));
     }
-    let dest = plugins_dir(data_dir).join(&rec.name);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| err(e.to_string()))?;
+    let _alone = alone(data_dir)?;
+    let mut reg = read_registry(data_dir)?;
+    if let Some(had) = reg.get(&rec.name) {
+        same_plugin(had, &rec)?;
+        // An update is no wish to have it on again.
+        rec.enabled = had.enabled;
     }
-    std::fs::rename(&staged.dir, &dest).map_err(|e| err(e.to_string()))?;
-    let mut reg = load_registry(data_dir);
+    let dest = plugins_dir(data_dir).join(&rec.name);
+    // The old one is put aside, and comes back if the new one cannot take its place.
+    let old = plugins_dir(data_dir).join(format!(".replaced-{}", crate::ids::new_id("p")));
+    let had = dest.exists();
+    if had {
+        std::fs::rename(&dest, &old).map_err(|e| err(e.to_string()))?;
+    }
     reg.insert(rec.name.clone(), rec.clone());
-    save_registry(data_dir, &reg)?;
+    if let Err(e) = std::fs::rename(&staged.dir, &dest).map_err(|e| err(e.to_string())).and_then(|_| save_registry(data_dir, &reg)) {
+        let _ = std::fs::remove_dir_all(&dest);
+        if had {
+            std::fs::rename(&old, &dest).map_err(|again| err(format!("{e}, and the version before is now in {}: {again}", old.display())))?;
+        }
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(&old);
     Ok(rec)
+}
+
+/// A plugin is its name and where it comes from. Another one of the same name would get the data of the first
+/// and what the user allowed it.
+fn same_plugin(had: &PluginRecord, new: &PluginRecord) -> Result<(), PluginError> {
+    if had.source == new.source {
+        return Ok(());
+    }
+    Err(err(format!("a plugin named {} is installed from {}, and this one is from {}. To replace it with its data, first run: stewpot plugin uninstall {0}", had.name, had.source, new.source)))
+}
+
+/// What the user's own file allows a plugin of this name. It was written for the one that had the name then.
+fn granted(data_dir: &Path, name: &str) -> Vec<String> {
+    let from = format!("plugin:{name}");
+    let text = std::fs::read_to_string(crate::user_config::path(data_dir)).unwrap_or_default();
+    let Ok(cfg) = crate::config::parse_config(&text, "config.toml") else { return vec![] };
+    let of = cfg.sandbox.allow.iter().filter(|a| a.from == from);
+    of.map(|a| format!("your config.toml already allows it more: {}", serde_json::to_string(a).unwrap_or_default())).collect()
 }
 
 /// Installed plugins.
@@ -586,7 +639,8 @@ pub fn list(data_dir: &Path) -> Vec<PluginRecord> {
 
 /// Enable or disable an installed plugin for the user (PLG-4).
 pub(crate) fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
-    let mut reg = load_registry(data_dir);
+    let _alone = alone(data_dir)?;
+    let mut reg = read_registry(data_dir)?;
     let rec = reg.get_mut(name).ok_or_else(|| err(format!("no plugin named {name} is installed")))?;
     rec.enabled = enabled;
     let out = rec.clone();
@@ -596,7 +650,8 @@ pub(crate) fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<
 
 /// Remove an installed plugin, with what it stored.
 pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
-    let mut reg = load_registry(data_dir);
+    let _alone = alone(data_dir)?;
+    let mut reg = read_registry(data_dir)?;
     if reg.remove(name).is_none() {
         return Err(err(format!("no plugin named {name} is installed")));
     }
@@ -609,7 +664,7 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
 
 /// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
 /// must not fit one that a plugin gave the same name.
-fn server_name(plugin: &str, server: &str) -> String {
+pub(crate) fn server_name(plugin: &str, server: &str) -> String {
     format!("plugin_{plugin}_{server}")
 }
 
@@ -1053,5 +1108,56 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         uninstall(&data, "kit").unwrap();
         assert!(list(&data).is_empty());
         assert!(!plugins_dir(&data).join("kit").exists());
+    }
+
+    /// An update takes the place of the old version whole or not at all, and only one from the same place does.
+    #[test]
+    fn an_update_is_whole_and_from_the_same_place() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, src, other) = (t.path().join("data"), t.path().join("src"), t.path().join("other"));
+        make_plugin(&src, MANIFEST_OK);
+        make_plugin(&other, MANIFEST_OK);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(crate::user_config::path(&data), "[[sandbox.allow]]\nfrom = \"plugin:kit\"\nhook = \"h\"\noff = true\n").unwrap();
+        assert!(preview(&data, &src).unwrap().does.iter().any(|d| d.contains("already allows it more") && d.contains("\"off\":true")));
+        install(&data, &src, None).unwrap();
+        set_enabled(&data, "kit", false).unwrap();
+        std::fs::create_dir_all(plugin_data(&data, "kit")).unwrap();
+        std::fs::write(plugin_data(&data, "kit").join("own"), "x").unwrap();
+
+        for e in [preview(&data, &other).unwrap_err(), install(&data, &other, None).unwrap_err()] {
+            assert!(e.0.contains("stewpot plugin uninstall kit"), "{e}");
+        }
+        std::fs::write(src.join("hook.sh"), "#!/bin/sh\nexit 1\n").unwrap();
+        // The registry cannot be written, so what was there comes back.
+        let tmp = plugins_dir(&data).join("registry.json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let hook = || std::fs::read_to_string(plugins_dir(&data).join("kit/hook.sh")).unwrap();
+        assert!(install(&data, &src, None).is_err() && hook().contains("exit 0"));
+        std::fs::remove_dir(&tmp).unwrap();
+        assert!(!install(&data, &src, None).unwrap().enabled, "it was off, and an update does not turn it on");
+        assert!(hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists());
+        assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
+
+        uninstall(&data, "kit").unwrap();
+        install(&data, &other, None).unwrap();
+        assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
+        std::fs::write(registry_path(&data), "{").unwrap();
+        assert!(set_enabled(&data, "kit", false).unwrap_err().0.contains("damaged") && install(&data, &other, None).is_err());
+        assert_eq!(std::fs::read_to_string(registry_path(&data)).unwrap(), "{");
+    }
+
+    #[test]
+    fn installs_at_once_lose_none() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (src, data) = (t.path().join(format!("p{n}")), &data);
+                make_plugin(&src, &MANIFEST_OK.replace("name = \"kit\"", &format!("name = \"kit{n}\"")));
+                s.spawn(move || install(data, &src, None).unwrap());
+            }
+        });
+        assert_eq!(list(&data).len(), 8);
     }
 }

@@ -1390,7 +1390,7 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             }
             let r = engine.plugin_install(&path, Some(&p.record.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
-            println!("It loads in new sessions that use user config.");
+            println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
         }
         PluginCmd::List => {
             let all = engine.plugin_list();
