@@ -151,7 +151,7 @@ fn a_part_gets_what_it_declares_and_nothing_else() {
     for (tool, hook, who) in [("read = [\"workspace\"]", "", "tool"), ("", "write = [\"workspace\"]", "hook")] {
         let Some(p) = Place::new(tool, hook) else { return };
         let said = p.install();
-        assert!(said.contains("tool plugin.acme.look, which says that it only reads and so runs without asking you: runs ${PLUGIN_ROOT}/bin/probe tool ${settings.place}"), "{said}");
+        assert!(said.contains("tool plugin.acme.look, which says that it only reads and so runs without asking you in auto mode: runs ${PLUGIN_ROOT}/bin/probe tool ${settings.place}"), "{said}");
         let log = p.session();
         let (with, without) = if who == "tool" { ("tool", "hook") } else { ("hook", "tool") };
         let (a, b) = (p.saw(with), p.saw(without));

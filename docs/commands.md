@@ -52,7 +52,7 @@ Your message is what you typed, `/release 1.4`. The text of the command goes aft
 | In | How |
 | --- | --- |
 | The terminal | Type `/` and choose. Enter puts the name into the box, and once more sends it |
-| The web and desktop app | The same in the message box |
+| The web and desktop app | The same in the message box. For the first message of a new session, type the whole name |
 | A script | `stewpot run --command release "1.4"`, also with `resume` |
 | An editor | `stewpot acp --config`: the editor lists them. Without `--config` its sessions load only your limits |
 | A program | `command/list`, then `turn/send` with `command` and the `text` after the name: see the [SDK reference](sdk-reference.md#commands) |

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>Days</title>
 <style>
-  body { margin: 0; font: 14px system-ui, sans-serif; color: var(--color-text-primary, CanvasText); }
+  body { margin: 0; font: 14px system-ui, sans-serif; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); }
   #days { display: flex; align-items: flex-end; gap: 6px; height: 120px; padding: 12px; }
   #days div { flex: 1; min-height: 2px; background: var(--color-text-primary, CanvasText); }
   button { margin: 0 12px 12px; font: inherit; }
@@ -26,15 +26,23 @@
     send({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } });
   }
 
+  // The colours of the app around it, also when the user chooses others.
+  function look(here) {
+    const root = document.documentElement.style;
+    if (here?.theme) root.colorScheme = here.theme;
+    for (const [k, v] of Object.entries(here?.styles?.variables ?? {})) root.setProperty(k, v);
+  }
+
   addEventListener('message', ({ source, data: m }) => {
     if (source !== parent || m?.jsonrpc !== '2.0') return;
     if (m.method === 'ui/notifications/tool-result') draw(m.params.structuredContent);
+    else if (m.method === 'ui/notifications/host-context-changed') look(m.params);
     else if (waiting.has(m.id)) { waiting.get(m.id)(m.result); waiting.delete(m.id); }
   });
   document.querySelector('button').onclick = async () => draw((await ask('tools/call', { name: 'add', arguments: {} }))?.structuredContent);
   ask('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: '{{name}}', version: '0.1.0' }, appCapabilities: {} })
     .then((here) => {
-      for (const [k, v] of Object.entries(here?.hostContext?.styles?.variables ?? {})) document.documentElement.style.setProperty(k, v);
+      look(here?.hostContext);
       send({ method: 'ui/notifications/initialized' });
     });
 </script>

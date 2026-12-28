@@ -575,7 +575,7 @@ fn a_program_does_the_work_of_a_tool() {
     let page = |t: &str| ("plugin.acme.page", json!({"text": t}));
     p.calls(&[page("soup"), page("fails"), ("plugin.acme.page", json!({})), page("sleep"), ("plugin.acme.send", json!({})), page("quit"), page("again")]);
     let said = p.install();
-    assert!(said.contains("tool plugin.acme.page, which says that it only reads and so runs without asking you: its program does that"), "{said}");
+    assert!(said.contains("tool plugin.acme.page, which says that it only reads and so runs without asking you in auto mode: its program does that"), "{said}");
     assert!(said.contains("hook careful on pre_tool: its program does that") && said.contains("guardrail acme.words on requests: asks its program"), "{said}");
     let mut c = p.serve();
     let id = c.session(&p, plugins());

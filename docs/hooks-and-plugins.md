@@ -265,7 +265,8 @@ permissions = { write = ["workspace/notes"] }
   `permissions` it sees neither the project nor your files, and reaches no host. This holds for hooks and tools too, which with version 1 see
   what the agent's own commands do.
 - `read` and `write` name `workspace`, a folder in it, or a folder in your home that starts with `~/`. Not all of the home folder.
-- A tool with `effect = "read_only"` runs without asking you, so it cannot have `write`, and the install says that it does not ask. What a tool
+- A tool with `effect = "read_only"` runs in auto mode without asking you, so it cannot have `write`, and the install says so. In manual mode it
+  asks like the others, until you allow it. What a tool
   has in `paths` it gets as a full path, and one that starts with `-` is refused unless the tool has `allow_dash_values`. If you give such a tool
   `write` or `off` yourself, it asks like the others.
 - **Without a sandbox**, as on Windows or on Linux without Bubblewrap, such a part does not run. You can let one run all the same, in your own

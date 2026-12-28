@@ -1007,7 +1007,7 @@ pub(crate) fn about_matcher(m: Option<&str>) -> String {
 /// What the effect of a tool means to the user.
 pub(crate) fn about_effect(e: Option<Effect>) -> &'static str {
     match e.unwrap_or(Effect::Mutating) {
-        Effect::ReadOnly => ", which says that it only reads and so runs without asking you",
+        Effect::ReadOnly => ", which says that it only reads and so runs without asking you in auto mode",
         Effect::Mutating => ", can change things",
         Effect::Destructive => ", can delete or publish things",
     }

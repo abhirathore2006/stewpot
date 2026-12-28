@@ -118,7 +118,7 @@ fn part(kind: Kind) -> Part {
         },
         Kind::Theme => Part { toml: "# Chosen as {{name}}.dusk.\n[themes.dusk]\nfile = \"themes/dusk.toml\"\n", files: &[("themes/dusk.toml", include_str!("../templates/dusk.toml"))], ..DATA },
         Kind::Tool => Part {
-            toml: "# plugin.{{name}}.count for the agent. It only reads, so it runs without asking.\n[tools.count]\ndescription = \"Counts the lines and words of a file\"\ncommand = [\"${PLUGIN_ROOT}/bin/count\", \"{path}\"]\neffect = \"read_only\"\npaths = { path = \"read\" }\npermissions = { read = [\"workspace\"] }\ninput_schema = { type = \"object\", properties = { path = { type = \"string\", description = \"The file\" } }, required = [\"path\"] }\n",
+            toml: "# plugin.{{name}}.count for the agent. It only reads, so auto mode runs it without asking.\n[tools.count]\ndescription = \"Counts the lines and words of a file\"\ncommand = [\"${PLUGIN_ROOT}/bin/count\", \"{path}\"]\neffect = \"read_only\"\npaths = { path = \"read\" }\npermissions = { read = [\"workspace\"] }\ninput_schema = { type = \"object\", properties = { path = { type = \"string\", description = \"The file\" } }, required = [\"path\"] }\n",
             files: &[("bin/count", include_str!("../templates/bin/count"))],
             ..DATA
         },
