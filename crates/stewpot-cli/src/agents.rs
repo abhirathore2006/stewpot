@@ -39,6 +39,9 @@ pub enum AgentCmd {
         /// Most tokens per day (UTC), subagents included.
         #[arg(long)]
         daily_tokens: Option<u64>,
+        /// Most tool calls per day (UTC), subagents included.
+        #[arg(long)]
+        daily_actions: Option<u64>,
         /// An agent it may write to or give tasks to (repeatable). Without any, all of yours.
         #[arg(long = "peer")]
         peers: Vec<String>,
@@ -188,8 +191,8 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Lead { name, lead, destructive } => {
             ("agent/set_lead", json!({"name": name, "lead": lead.map(|l| json!({"agent": l, "destructive": destructive}))}))
         }
-        AgentCmd::Limits { name, daily_cost, daily_tokens, peers } => {
-            let daily = (daily_cost.is_some() || daily_tokens.is_some()).then(|| json!({"max_cost_usd": daily_cost, "max_tokens": daily_tokens}));
+        AgentCmd::Limits { name, daily_cost, daily_tokens, daily_actions, peers } => {
+            let daily = (daily_cost.is_some() || daily_tokens.is_some() || daily_actions.is_some()).then(|| json!({"max_cost_usd": daily_cost, "max_tokens": daily_tokens, "max_actions": daily_actions}));
             ("agent/set_limits", json!({"name": name, "daily": daily, "peers": (!peers.is_empty()).then_some(peers)}))
         }
         AgentCmd::Team { json } => {

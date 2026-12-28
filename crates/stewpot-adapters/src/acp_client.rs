@@ -835,7 +835,9 @@ impl ExternalDriver for AcpDriver {
         #[cfg(unix)]
         if let Some(pid) = pid {
             let (over, limits, mut closed) = (over.clone(), run.limits.clone(), peer.closed.subscribe());
+            let note = stewpot_core::left_over::note(Some(pid));
             tokio::spawn(async move {
+                let _note = note;
                 let gone = async {
                     while !ended(pid) {
                         tokio::time::sleep(Duration::from_millis(500)).await;

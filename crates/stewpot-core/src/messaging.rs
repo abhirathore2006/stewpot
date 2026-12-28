@@ -117,7 +117,7 @@ pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &
 }
 
 /// Move the messages kept for this session into its inbox.
-pub(crate) fn collect(rt: &Runtime, s: &Session) {
+pub(crate) fn collect(rt: &Arc<Runtime>, s: &Arc<Session>) {
     let mine = |m: &Mail| m.to == s.id;
     if !store::get_json::<Vec<Mail>>(&*rt.store, MAIL).is_some_and(|all| all.iter().any(mine)) {
         return;
@@ -126,7 +126,7 @@ pub(crate) fn collect(rt: &Runtime, s: &Session) {
     let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return };
     // Into the log first: after a crash in between, the message ID stops a second delivery.
     for m in all.iter().filter(|m| mine(m)) {
-        crate::extras::deliver_message(s, &m.id, &m.from, &m.text, m.hops, m.untrusted);
+        crate::extras::deliver_message(rt, s, &m.id, &m.from, &m.text, m.hops, m.untrusted);
     }
     let _ = s.log.sync();
     all.retain(|m| !mine(m));

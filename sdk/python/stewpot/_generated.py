@@ -852,8 +852,15 @@ class BoardSummary(_BoardSummaryOptional):
 class Budgets(TypedDict, total=False):
     """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
 
+    #: Seconds after its creation when the session ends its work, time spent waiting included.
+    max_age_secs: Optional[int]
+
     #: Estimated cost in US dollars.
     max_cost_usd: Optional[float]
+
+    #: Seconds without any work after which the session is closed. It can be resumed. Not for subagents and
+    #: sessions of named agents.
+    max_idle_secs: Optional[int]
 
     #: Model steps (one model call each) per turn.
     max_steps_per_turn: Optional[int]
@@ -864,7 +871,7 @@ class Budgets(TypedDict, total=False):
     #: Turns in the session.
     max_turns: Optional[int]
 
-    #: Wall-clock time in seconds.
+    #: Wall-clock time of one turn in seconds, without the time spent waiting for a person.
     max_wall_secs: Optional[int]
 
 
@@ -918,7 +925,7 @@ class _ChangeOptional(TypedDict, total=False):
 
 
 class Change(_ChangeOptional):
-    """One change to a plugin or hook."""
+    """One change to a plugin, or to the approval of a hook or MCP server."""
 
     #: When, RFC 3339.
     ts: str
@@ -984,6 +991,7 @@ class ChangeCapabilities(TypedDict, total=False):
 ChangeKind = Literal[
     "plugin",  # A plugin.
     "hook",  # A hook of Claude Code or Codex that a project or the user has.
+    "mcp_server",  # An MCP server that a project or the user has for Claude Code, Codex or Cursor.
 ]
 
 
@@ -1561,6 +1569,9 @@ class CopyRef(TypedDict):
 
 class DailyBudget(TypedDict, total=False):
     """Limits per UTC day."""
+
+    #: Tool calls. They are counted while this is set, and looked at between two steps.
+    max_actions: Optional[int]
 
     #: Estimated cost in US dollars. An agent whose model has no known price stops at once.
     max_cost_usd: Optional[float]
@@ -4712,6 +4723,31 @@ class OwnHookInputStop(OwnHookInputBase):
     reason: str
 
 
+class OwnHookInputTaskUpdated(OwnHookInputBase):
+    """A background task started or ended."""
+
+    event: Literal["task_updated"]
+
+    #: The task.
+    task: TaskInfo
+
+
+_OwnHookInputMessageReceivedRequired = TypedDict(
+    "_OwnHookInputMessageReceivedRequired",
+    {
+        "event": "Literal[\"message_received\"]",
+        # Who sent it.
+        "from": "str",
+        # The text. The user did not write it.
+        "text": "str",
+    },
+)
+
+
+class OwnHookInputMessageReceived(OwnHookInputBase, _OwnHookInputMessageReceivedRequired):
+    """A message or an event from outside came in."""
+
+
 # What a hook of Stewpot's own events gets on stdin.
 OwnHookInput = Union[
     "OwnHookInputSessionStart",
@@ -4725,6 +4761,8 @@ OwnHookInput = Union[
     "OwnHookInputSubagentStart",
     "OwnHookInputSubagentStop",
     "OwnHookInputStop",
+    "OwnHookInputTaskUpdated",
+    "OwnHookInputMessageReceived",
 ]
 
 

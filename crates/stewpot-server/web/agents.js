@@ -27,10 +27,11 @@ const limitFields = (daily) => {
   return [
     el('label', null, 'Most US dollars a day', el('input', { type: 'number', name: 'cost', min: '0.01', step: '0.01', value: daily?.max_cost_usd ?? '' })),
     el('label', null, 'Most tokens a day', el('input', { type: 'number', name: 'tokens', min: '1', step: '1', value: daily?.max_tokens ?? '' })),
+    el('label', null, 'Most tool calls a day', el('input', { type: 'number', name: 'actions', min: '1', step: '1', value: daily?.max_actions ?? '' })),
     el('p', { class: 'small quiet' }, `Leave empty for no limit. Its subagents count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
   ];
 };
-const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) }; return d.max_cost_usd || d.max_tokens ? d : undefined; };
+const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens), max_actions: numberOr(f.actions) }; return d.max_cost_usd || d.max_tokens || d.max_actions ? d : undefined; };
 
 async function newAgent() {
   const external = await externalAgents();
@@ -99,7 +100,7 @@ const team = {
   draw: ({ members, daily, external }) => {
     const limit = (m) => {
       const d = daily[m.name] || {};
-      const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })].filter(Boolean);
+      const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }), d.max_actions && `${d.max_actions} tool calls`].filter(Boolean);
       return parts.length > 0 && el('span', { class: 'quiet' }, `limit ${parts.join(' or ')} a day`);
     };
     const set = (m, method, withTeam) => async () => {

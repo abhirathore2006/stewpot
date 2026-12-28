@@ -2118,6 +2118,9 @@ pub struct DailyBudget {
     /// Estimated cost in US dollars. An agent whose model has no known price stops at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Tool calls. They are counted while this is set, and looked at between two steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_actions: Option<u64>,
 }
 
 /// `agent/set_limits` parameters. Both settings are replaced.

@@ -97,13 +97,17 @@ pub fn restore(common: &Common, file: &Path, replace: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn export(common: &Common, session: &str, output: Option<&Path>, json: bool) -> Result<()> {
+pub fn export(common: &Common, session: &str, output: Option<&Path>, json: bool, masked: bool) -> Result<()> {
     let store = setup::engine_config(common)?.open_store();
     let meta = backup::find_session(&store, session)?;
     let id = &meta.session_id;
     let events = stewpot_core::eventlog::read_events(&*store, id)
         .with_context(|| format!("session {id} is damaged; continue from the part before it with: stewpot resume {id} --salvage"))?;
-    let text = if json {
+    // To read or to pass on. The log as it is stored stays as it is, so that its hashes fit.
+    let events = if masked || !json { setup::engine(common)?.masked(&meta.workspace, events) } else { events };
+    let text = if json && masked {
+        events.iter().map(|e| Ok(serde_json::to_string(e)? + "\n")).collect::<Result<String>>()?
+    } else if json {
         store.read_log(id)?.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
     } else {
         clean(&backup::transcript(meta.agent.as_deref().or(meta.name.as_deref()).unwrap_or(&id.0), &events))

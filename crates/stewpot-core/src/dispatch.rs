@@ -35,7 +35,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
     match method {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
         // What comes out of these is not among the sessions this client may see.
-        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "mcp/list" | "attempt/start" if client.sessions.is_some() => {
+        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "attempt/start" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
         "session/create" => ok(session_create(rt, client, params(p)?, None).await?),
@@ -537,7 +537,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(Empty {})
         }
         "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
-        "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
+        "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner, client.sessions.as_deref().or(client.agent.as_ref().map(|_| &[][..])))).unwrap_or_default() }),
         "mcp/page" => ok(Box::pin(crate::mcp_pages::page(rt, client, params(p)?)).await?),
         "mcp/page_call" => ok(Box::pin(crate::mcp_pages::call(rt, client, params(p)?)).await?),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
@@ -1148,7 +1148,7 @@ fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> 
     SessionListResult { sessions }
 }
 
-async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
+pub(crate) async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
     let by_lead = crate::subagent::is_lead(client);
     // Nobody opens it, or charges it to one that opens, while its description is changed.
@@ -1208,14 +1208,7 @@ pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &S
     if let Some(agent) = crate::agents::name_of_session(rt, id) {
         return Err(RpcError::conflict(format!("this session belongs to the agent {agent}; delete the agent first")));
     }
-    let all = rt.all_meta();
-    let mut found = vec![id.clone()];
-    let mut at = 0;
-    while let Some(parent) = found.get(at).cloned() {
-        let below = |m: &&SessionMeta| m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent);
-        found.extend(all.iter().filter(below).map(|m| m.session_id.clone()).filter(|c| !found.contains(c)).collect::<Vec<_>>());
-        at += 1;
-    }
+    let found = with_subagents(&rt.all_meta(), id);
     for s in found.iter().filter_map(|i| rt.live(i)) {
         if s.at_work().await {
             return Err(RpcError::conflict("the session is working; stop it first"));
@@ -1243,17 +1236,35 @@ pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &S
         if !gone {
             return Err(RpcError::conflict("the session is in use, perhaps by another Stewpot process; try again when it is not"));
         }
-        // Only a folder made for this session: older records may name any path.
-        let scratch = rt.scratch_of(&meta);
-        if scratch == rt.cfg.scratch_dir.join(&i.0) {
-            let _ = std::fs::remove_dir_all(scratch);
-        }
-        if let Some(place) = meta.copy {
-            crate::copies::left(rt, place).await;
-        }
+        drop(_g);
+        clear_after(rt, meta).await;
     }
     tracing::info!(session = %id, client = %client.client_id, "deleted a session");
     Ok(())
+}
+
+/// A session and all subagents below it, each after the one that started it.
+pub(crate) fn with_subagents(all: &[SessionMeta], id: &SessionId) -> Vec<SessionId> {
+    let mut found = vec![id.clone()];
+    let mut at = 0;
+    while let Some(parent) = found.get(at).cloned() {
+        let below = |m: &&SessionMeta| m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent);
+        found.extend(all.iter().filter(below).map(|m| m.session_id.clone()).filter(|c| !found.contains(c)).collect::<Vec<_>>());
+        at += 1;
+    }
+    found
+}
+
+/// Remove the folders of a session that is deleted.
+pub(crate) async fn clear_after(rt: &Arc<Runtime>, meta: SessionMeta) {
+    // Only a folder made for this session: older records may name any path.
+    let scratch = rt.scratch_of(&meta);
+    if scratch == rt.cfg.scratch_dir.join(&meta.session_id.0) {
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+    if let Some(place) = meta.copy {
+        crate::copies::left(rt, place).await;
+    }
 }
 
 fn remembered(e: crate::interfaces::MemoryEntry) -> MemoryItem {
@@ -1366,7 +1377,7 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, mut p: Tur
             lock(&s.idempotency).insert(key.clone(), turn_id.clone());
         }
         if let Some(e) = &event {
-            crate::extras::deliver_event(&s, e);
+            crate::extras::deliver_event(rt, &s, e);
         }
         if let (Some(c), Some((text, whose))) = (&command, said) {
             c.mark(&s);

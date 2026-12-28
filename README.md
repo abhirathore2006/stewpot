@@ -55,7 +55,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot service install [options]` / `status` / `restart` / `uninstall` | Start the service when you sign in and after a crash, with launchd or systemd and without root. See [docs/install.md](docs/install.md). |
 | `stewpot acp [--offer-model m] [--config] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--config` loads your plugins, commands, skills and hooks, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <from>` | Install a plugin from a folder, a git repository or a catalogue, with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
-| `stewpot changes` | What was done to plugins and hooks, when and by whom. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#what-was-changed-and-by-whom). |
+| `stewpot changes` | What was done to plugins, hooks and approved MCP servers, when and by whom. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#what-was-changed-and-by-whom). |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
 | `stewpot config show` | Every setting that counts, where it comes from, and what an administrator locked: [settings](docs/settings.md). |
 | `stewpot network check <address>` | Say whether an address may be reached, and which [setting](docs/network.md) decides. |
@@ -237,7 +237,7 @@ of the tasks it waited for. Agents write to each other by name with `core.messag
 an agent that is stopped, paused or open in another process are kept for it.
 
 Daily limits count in UTC and include the agent's subagents. A limit is checked before each model call, so the last call can
-go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `limits` replaces all of an
+go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `--daily-actions` counts tool calls. `limits` replaces all of an
 agent's limits, so repeat the ones you want to keep.
 
 `stewpot agents team`, or `/team` in the terminal interface, shows who is doing what, who waits for whom, and what it costs,
@@ -247,7 +247,7 @@ sign of life tells you. `stewpot agents pause planner --team` pauses an agent an
 
 For work inside one session, the `core.team` tool runs subagents in three ready-made ways: `fan_out` (at the same time, with
 an optional merge), `pipeline` (each gets the result before it) and `review` (a second subagent that cannot change anything
-checks the work and sends it back). A session can start up to 16 subagents in total. Subagents that change files at the same
+checks the work and sends it back). A session can start up to 16 subagents in total, or [as many as you set](#what-one-command-may-use). Subagents that change files at the same
 time can each work in their [own copy](docs/copies.md) of the project, and the agent brings back what it wants.
 
 ### Subagents
@@ -427,7 +427,7 @@ still get a sandbox of their own inside it. Where the host does not allow that, 
 more step. See [docs/deploy.md](docs/deploy.md).
 
 `stewpot backup <file>` works while the service runs, `stewpot restore <file>` checks everything before it writes and never
-overwrites, and `stewpot export <session>` writes one session as Markdown. Access tokens, signed-in browsers, model keys and the
+overwrites, and `stewpot export <session>` writes one session as Markdown, without what [masking](docs/masking.md) hides (`--json`: the log as it is; `--json --masked`: without that). Access tokens, signed-in browsers, model keys and the
 ChatGPT sign-in are left out of a backup unless you ask for them.
 
 ## What it remembers
@@ -506,10 +506,14 @@ If you use the XDG folders, [Stewpot can too](docs/settings.md#where-the-folders
 sessions = "/mnt/big-disk/stewpot"
 scratch = "temporary"        # the system's temporary folder
 scratch_retention_days = 7   # after a session is closed; default 14. Also for folders of language servers
+sessions_retention_days = 90 # delete sessions not used for so long. Without this line none is deleted
 scratch_max = "5 GB"         # in one scratchpad; this and the next two are the defaults
 scratch_max_files = 200000   # files, folders and links in one
 scratch_total_max = "20 GB"  # in all of them
 ```
+
+Sessions of named agents, those with a timer, those that a schedule goes on with and those of a task that is not done stay, whatever `sessions_retention_days` says.
+A copy of a project with changes that were not brought back stays as well.
 
 **A full scratchpad** stops what fills it, and nothing is deleted for that. File tools are refused, and a command that goes over a
 limit is ended with everything it started; you and the agent are told which limit it was. A command that only removes files still
@@ -598,8 +602,15 @@ hook or local MCP server does, whether or not the command names the file or host
 | Memory | Three quarters of the computer's (or the container's); below about 10 GB all of it, up to 8 GB | `memory = "6 GB"` |
 | Processor time | Two hours for each core | `cpu = "90m"` |
 | Processes at once | 1024, or 16 for each core if that is more; never over half of what the system lets you have | `processes = 300` |
+| The longest time it may ask for | Ten minutes; two if it asks for nothing. Commands in the background have up to four hours | `time = "30m"` |
 
-The settings go under `[limits]` in `~/.stewpot/config.toml`; `"off"` lifts one. A project's configuration can lower a limit,
+A whole session has limits of its own under `[budgets]`: `max_tokens`, `max_cost_usd`, `max_turns`, and `max_steps_per_turn` and
+`max_wall_secs` for one message. `max_age_secs` ends its work that long after it was created, and `max_idle_secs` closes it when
+nothing was done in it for so long; it can be resumed. Named agents stay open, as they wait for messages.
+
+And for subagents: `subagents = 16` is how many a session may start, and `subagent_depth = 3` how deep they may nest, up to 8.
+
+The settings go under `[limits]` in `~/.stewpot/config.toml`; `"off"` lifts one, except the time and the depth. A project's configuration can lower a limit,
 never raise it, and one in `/etc/stewpot/config.toml` holds for everybody. The defaults are far above what a build needs. A
 command that goes over one is ended with everything it started, and you and the agent are told which limit it was.
 
@@ -664,6 +675,9 @@ and processes, but none on processor time, as they run for long. On Windows only
 Code mode (TOOL-13) is experimental and off by default. Turn it on with
 `stewpot run --enable tools.code_mode`: the model can then write a JavaScript program that calls
 its tools, and each call passes the same policy checks as a direct one.
+
+`STEWPOT_FLAGS="tools.code_mode, skills=off"` does the same for a shell or a container. It goes before the files and after
+options, and an administrator's lock holds against it. `stewpot config show` lists what is set, and where.
 
 Tool search (TOOL-12) is experimental too: with `--enable tools.search` and more than 20 outside
 tools, the model sees a search tool instead of the whole catalogue.

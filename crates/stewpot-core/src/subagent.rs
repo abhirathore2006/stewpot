@@ -30,10 +30,13 @@ use crate::runtime::Runtime;
 use crate::session::{lock, mode_to_policy, open_session, IntoProtocol, OpenKind, Session, SessionMeta, TurnHandle};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
-/// Deepest nesting of subagents below a top-level session (SUB-4).
-pub const MAX_DEPTH: usize = 3;
-/// Most subagents one session may start while it is open (SUB-4).
-pub const MAX_SUBAGENTS: u32 = 16;
+/// Deepest nesting of subagents below a top-level session that a setting can allow (SUB-4). What walks up or down a tree
+/// stops there.
+pub const MAX_DEPTH: usize = 8;
+/// How deep they may nest without a setting.
+pub const USUAL_DEPTH: usize = 3;
+/// How many of them a session may start while it is open, without a setting.
+pub const USUAL: u32 = 16;
 
 /// The `core.agent` tool.
 pub struct AgentTool;
@@ -295,11 +298,14 @@ pub(crate) fn over_shared(rt: &Runtime, s: &Session) -> Option<(&'static str, f6
 }
 
 /// The budget of a subagent: at most what its parent has, and of tokens and cost what is left there now.
-/// `had` is what it used before, which its parent was charged for already.
-fn budgets_below(rt: &Runtime, parent: &Session, mut own: Budgets, had: &Usage) -> Result<Budgets, String> {
+/// `had` is what it used before, which its parent was charged for already, and `age` how many seconds it exists.
+fn budgets_below(rt: &Runtime, parent: &Session, mut own: Budgets, had: &Usage, age: u64) -> Result<Budgets, String> {
     let mut left = lock(&parent.meta).params.budgets.clone();
     let used = with_all_below(rt, &parent.id);
     left.max_tokens = left.max_tokens.map(|m| m.saturating_sub(used.total_tokens()));
+    // It ends with its lead agent, and its own time counts from when it was created. Its lead agent closes it.
+    left.max_age_secs = parent.age_left().map(|(t, _)| t.as_secs().saturating_add(age));
+    left.max_idle_secs = None;
     left.max_cost_usd = left.max_cost_usd.map(|m| (m - used.cost_usd.unwrap_or(0.0)).max(0.0));
     if left.max_tokens == Some(0) || left.max_cost_usd == Some(0.0) {
         return Err("The budget of this session is used up, so no subagent can work.".into());
@@ -504,7 +510,7 @@ impl Work {
         let info = TaskInfo { task_id: task_id.clone(), kind: TaskKind::Subagent, state, title: self.title(), progress: None, result_ref: None, summary: Some(short) };
         if followed {
             lock(&rt.longrun.tasks).remove(&task_id);
-            crate::tasks::update(parent, info);
+            crate::tasks::update(rt, parent, info);
         } else {
             crate::tasks::finish(rt, parent, info, format!("Background subagent task {task_id} (session {}) finished:\n{summary}", self.id.0));
         }
@@ -616,8 +622,9 @@ pub(crate) fn new_copy(rt: &Runtime, s: &Session) -> InCopy {
 /// `shared`: a copy that several subagents work in, one after the other.
 async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: Option<&InCopy>) -> Result<Started, String> {
     let pmeta = lock(&parent.meta).clone();
-    if depth(rt, &pmeta) >= MAX_DEPTH {
-        return Err(format!("Subagents may nest at most {MAX_DEPTH} deep; do this task yourself."));
+    let (most, deepest) = parent.cfg.subagent_limits();
+    if depth(rt, &pmeta) >= deepest {
+        return Err(format!("Subagents may nest at most {deepest} deep; do this task yourself."));
     }
     let agent = input.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty());
     let def = match agent {
@@ -629,12 +636,12 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
     };
     let mut budgets = def.as_ref().map(|d| d.budgets.clone()).unwrap_or_default();
     budgets.tighten(&asked_budgets(input)?);
-    let budgets = budgets_below(rt, parent, budgets, &Usage::default())?;
+    let budgets = budgets_below(rt, parent, budgets, &Usage::default(), 0)?;
     {
         let mut started = lock(&rt.longrun.subagents);
         let n = started.entry(parent.id.clone()).or_insert(0);
-        if *n >= MAX_SUBAGENTS {
-            return Err(format!("This session has already started {MAX_SUBAGENTS} subagents."));
+        if u64::from(*n) >= most {
+            return Err(format!("This session has already started {most} subagents."));
         }
         *n += 1;
     }
@@ -774,7 +781,7 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
             return Err(JUST.into());
         }
         crate::messaging::count(rt, parent)?;
-        crate::extras::deliver_message(&sub, &new_id("msg"), &parent.id.0, task, hops, parent.has_untrusted());
+        crate::extras::deliver_message(rt, &sub, &new_id("msg"), &parent.id.0, task, hops, parent.has_untrusted());
         return Ok(More::Reads(format!("Subagent {} still works and reads this at its next step. Its answer comes as it would have.", work.name)));
     }
     // What the user closed stays closed, until they open it. Before it was written down, only the log said so.
@@ -783,7 +790,8 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
         return Err("The user closed this subagent. Do not go on with it, unless they ask for that.".into());
     }
     let had = crate::agents::usage_of(rt, &meta.session_id);
-    let (own, first) = (meta.params.budgets.clone(), budgets_below(rt, parent, meta.params.budgets.clone(), &had)?);
+    let age = crate::session::age(&meta).unwrap_or(0);
+    let (own, first) = (meta.params.budgets.clone(), budgets_below(rt, parent, meta.params.budgets.clone(), &had, age)?);
     // The user confirmed that mode for this session, and what it starts may have it.
     let dangerous = lock(&parent.live).policy.mode() == stewpot_policy::Mode::Dangerous;
     let name = meta.agent.clone().unwrap_or_else(|| "subagent".into());
@@ -791,7 +799,7 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     tighten(rt, &sub);
     // It was charged just now with what those below it owed, so that is a part of what it had.
     let had = lock(&sub.live).usage;
-    let budgets = budgets_below(rt, parent, own, &had).unwrap_or(first);
+    let budgets = budgets_below(rt, parent, own, &had, age).unwrap_or(first);
     lock(&sub.meta).params.budgets = budgets;
     // The new task can be what untrusted content wants, like the first one.
     sub.inherit(parent);
@@ -851,6 +859,10 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: Stri
         Some(l) => format!("{summary}\n\n[Stewpot: {l}]"),
         None => summary,
     };
+    let summary = match left_in(&c.env.scratch) {
+        Some(l) => format!("{summary}\n\n[Stewpot: {l}]"),
+        None => summary,
+    };
     // Its answer is about to enter the parent's context.
     parent.heard(c);
     // After a question the call that started it was over, and what it changed since then is in no call.
@@ -867,6 +879,17 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, task: Stri
         Some(place) => (ok, format!("{summary}\n\n{}", crate::copies::report(rt, place).await)),
         None => (ok, summary),
     }
+}
+
+/// Where the files are that a subagent left in its scratchpad, which its parent may read (SCR-7).
+fn left_in(scratch: &std::path::Path) -> Option<String> {
+    const SHOWN: usize = 5;
+    let files: Vec<String> = crate::scratch::list(scratch).into_iter().filter(|f| f != crate::scratch::NOTES_FILE && !f.starts_with("tmp/")).collect();
+    // The subagent chose the names.
+    let name = |f: &String| f.chars().map(|c| if c.is_control() { ' ' } else { c }).take(100).collect::<String>();
+    let more = files.len().saturating_sub(SHOWN);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    (!files.is_empty()).then(|| format!("it left files in its scratchpad {}: {}{more}", scratch.display(), files.iter().take(SHOWN).map(name).collect::<Vec<_>>().join(", ")))
 }
 
 /// Answers a subagent had ready when more was written to it. The last one alone could be about that only.

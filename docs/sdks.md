@@ -222,9 +222,10 @@ Closed on purpose:
 The microphone, the choice of a theme, the start page of a phone, and the desktop app's list of places belong to the apps and have no part in the
 protocol.
 
+For your own tests each SDK has a stand-in for Stewpot, scripts for a model, and recorded sessions that play again:
+`@stewpot/sdk/testing`, `stewpot.testing` and `stewpot::testing`. A recording is the same file in all three.
+
 The three SDKs differ in this:
 
 - Only Rust can run the engine in its own process.
-- TypeScript and Python have a stand-in for Stewpot and can replay a recorded session in tests (`@stewpot/sdk/testing`,
-  `stewpot.testing`). In Rust, connect to an engine in the process with a scripted model.
 - In TypeScript, `ca` needs the `ws` package.

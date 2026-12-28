@@ -463,6 +463,18 @@ pub enum OwnHookEvent {
         /// Why, such as `end_turn` or `interrupted`.
         reason: String,
     },
+    /// A background task started or ended.
+    TaskUpdated {
+        /// The task.
+        task: crate::TaskInfo,
+    },
+    /// A message or an event from outside came in.
+    MessageReceived {
+        /// Who sent it.
+        from: String,
+        /// The text. The user did not write it.
+        text: String,
+    },
 }
 
 impl OwnHookEvent {
@@ -480,6 +492,8 @@ impl OwnHookEvent {
             OwnHookEvent::SubagentStart { .. } => "subagent_start",
             OwnHookEvent::SubagentStop { .. } => "subagent_stop",
             OwnHookEvent::Stop { .. } => "stop",
+            OwnHookEvent::TaskUpdated { .. } => "task_updated",
+            OwnHookEvent::MessageReceived { .. } => "message_received",
         }
     }
 
@@ -568,6 +582,10 @@ mod tests {
             OwnHookEvent::SubagentStart { agent: agent.clone() },
             OwnHookEvent::SubagentStop { agent },
             OwnHookEvent::Stop { reason },
+            OwnHookEvent::TaskUpdated {
+                task: crate::TaskInfo { task_id: String::new(), kind: crate::TaskKind::Shell, state: crate::TaskState::Working, title: String::new(), progress: None, result_ref: None, summary: None },
+            },
+            OwnHookEvent::MessageReceived { from: String::new(), text: String::new() },
         ];
         assert!(own.iter().all(|e| json!(e)["event"] == e.name()));
         assert_eq!(own.iter().map(|e| e.name().to_string()).collect::<BTreeSet<_>>(), listed("OwnHookInput", "event"));

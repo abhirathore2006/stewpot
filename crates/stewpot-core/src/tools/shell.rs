@@ -342,8 +342,7 @@ impl Tool for ShellTool {
         let command = str_arg(&input, "command").unwrap_or_default().to_string();
         let mut ctx = ctx;
         if let Some(ms) = u64_arg(&input, "timeout_ms") {
-            let max = std::time::Duration::from_secs(600);
-            ctx.profile.limits.wall = std::time::Duration::from_millis(ms).min(max);
+            ctx.profile.limits.wall = std::time::Duration::from_millis(ms).min(ctx.profile.limits.longest);
         }
         let (program, args) = if cfg!(windows) {
             ("cmd".to_string(), vec!["/C".to_string(), command.clone()])

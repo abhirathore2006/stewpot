@@ -93,7 +93,19 @@ pub struct LimitsToml {
     /// Processes at once, or `"off"`.
     #[serde(default, deserialize_with = "count", serialize_with = "off", skip_serializing_if = "Option::is_none")]
     pub processes: Option<u64>,
+    /// The longest time a command may ask for, such as `"30m"`. Nothing lifts it.
+    #[serde(default, deserialize_with = "longest", serialize_with = "off", skip_serializing_if = "Option::is_none")]
+    pub time: Option<u64>,
+    /// Subagents that a session may start while it is open, or `"off"`.
+    #[serde(default, deserialize_with = "count", serialize_with = "off", skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<u64>,
+    /// How deep subagents may nest, up to 8.
+    #[serde(default, deserialize_with = "depth", serialize_with = "off", skip_serializing_if = "Option::is_none")]
+    pub subagent_depth: Option<u64>,
 }
+
+/// The longest a command may ask for when nothing is set, in seconds.
+const TIME: u64 = 600;
 
 /// Stands for `"off"`.
 pub(crate) const OFF: u64 = u64::MAX;
@@ -143,20 +155,40 @@ pub(crate) fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64
     read(d, |t| t.parse().ok(), "a number, or \"off\"")
 }
 
+/// A command that nothing ends would hold its turn for good, so this has no `"off"`.
+fn longest<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let hint = "a time up to a day, such as \"30m\" or \"2h\"";
+    let n = read(d, |t| crate::schedule::parse_duration(t).ok().map(|t| t.whole_seconds() as u64), hint)?;
+    n.filter(|n| *n <= 86_400).map(Some).ok_or_else(|| serde::de::Error::custom(format!("write {hint}")))
+}
+
+fn depth<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let hint = "a number from 1 to 8";
+    let n = read(d, |t| t.parse().ok(), hint)?;
+    n.filter(|n| *n <= crate::subagent::MAX_DEPTH as u64).map(Some).ok_or_else(|| serde::de::Error::custom(format!("write {hint}")))
+}
+
 impl LimitsToml {
     /// The lower of each limit.
     pub fn tighten(&mut self, o: &LimitsToml) {
         let min = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
-        *self = LimitsToml { memory: min(self.memory, o.memory), cpu: min(self.cpu, o.cpu), processes: min(self.processes, o.processes) };
+        *self = LimitsToml { memory: min(self.memory, o.memory), cpu: min(self.cpu, o.cpu), processes: min(self.processes, o.processes), time: min(self.time, o.time), subagents: min(self.subagents, o.subagents), subagent_depth: min(self.subagent_depth, o.subagent_depth) };
+    }
+
+    /// How many subagents a session may start, and how deep they may nest (SUB-4).
+    pub fn for_subagents(&self, caps: &LimitsToml) -> (u64, usize) {
+        let mut l = LimitsToml { subagents: self.subagents.or(Some(crate::subagent::USUAL.into())), subagent_depth: self.subagent_depth.or(Some(crate::subagent::USUAL_DEPTH as u64)), ..Default::default() };
+        l.tighten(caps);
+        (l.subagents.unwrap_or(OFF), l.subagent_depth.map_or(crate::subagent::USUAL_DEPTH, |d| d as usize))
     }
 
     /// What the user wrote over the defaults, but nothing above `caps`.
     pub fn for_commands(&self, caps: &LimitsToml) -> ResourceLimits {
         let d = default();
-        let mut l = LimitsToml { memory: self.memory.or(d.memory), cpu: self.cpu.or(d.cpu), processes: self.processes.or(d.processes) };
+        let mut l = LimitsToml { memory: self.memory.or(d.memory), cpu: self.cpu.or(d.cpu), processes: self.processes.or(d.processes), time: self.time.or(Some(TIME)), ..Default::default() };
         l.tighten(caps);
         let on = |n: Option<u64>| n.filter(|n| *n != OFF);
-        ResourceLimits { memory_bytes: on(l.memory), cpu_secs: on(l.cpu), processes: on(l.processes), ..Default::default() }
+        ResourceLimits { memory_bytes: on(l.memory), cpu_secs: on(l.cpu), processes: on(l.processes), longest: Duration::from_secs(l.time.unwrap_or(TIME)), ..Default::default() }.within()
     }
 }
 
@@ -171,6 +203,7 @@ fn default() -> LimitsToml {
             cpu: Some(cores * 2 * 3600),
             // Half of what the system lets the user have, so that one command never takes it all.
             processes: Some((cores * 16).max(1024).min(sys::user_processes().map_or(OFF, |n| (n / 2).max(64)))),
+            ..Default::default()
         }
     })
 }
@@ -528,10 +561,10 @@ mod tests {
     #[test]
     fn limits_are_read_as_people_write_them() {
         let l = written("memory = \"6 GB\"\ncpu = \"90m\"\nprocesses = 300").unwrap();
-        assert_eq!(l, LimitsToml { memory: Some(6 * GB), cpu: Some(5400), processes: Some(300) });
+        assert_eq!(l, LimitsToml { memory: Some(6 * GB), cpu: Some(5400), processes: Some(300), ..Default::default() });
         assert_eq!(written("memory = \"500MB\"").unwrap().memory, Some(500 << 20));
         assert_eq!(written("memory = \"off\"").unwrap().for_commands(&LimitsToml::default()).memory_bytes, None);
-        for bad in ["memory = \"6\"", "memory = \"lots\"", "memory = 0", "memory = -1", "cpu = \"soon\"", "processes = \"many\"", "disk = 1"] {
+        for bad in ["memory = \"6\"", "memory = \"lots\"", "memory = 0", "memory = -1", "cpu = \"soon\"", "processes = \"many\"", "disk = 1", "time = \"off\"", "time = \"2d\"", "subagent_depth = 9", "subagent_depth = \"off\""] {
             assert!(written(bad).is_err(), "{bad}");
         }
         assert!(written("memory = \"lots\"").unwrap_err().contains("6 GB"));
@@ -545,6 +578,14 @@ mod tests {
         assert_eq!(user.for_commands(&cap(OFF)).memory_bytes, Some(100 * GB), "a cap does not raise");
         assert_eq!(user.for_commands(&cap(GB)).memory_bytes, Some(GB));
         assert_eq!(cap(OFF).for_commands(&cap(GB)).memory_bytes, Some(GB), "nor does \"off\" get past it");
+        // The same for the time a command may ask for, and for subagents.
+        let of = |t: &str| written(t).unwrap();
+        let none = LimitsToml::default();
+        let secs = |l: LimitsToml, cap: &LimitsToml| (l.for_commands(cap).longest.as_secs(), l.for_commands(cap).wall.as_secs());
+        assert_eq!((secs(none, &none), secs(of("time = \"2h\""), &none)), ((600, 120), (7200, 120)));
+        assert_eq!((secs(of("time = \"2h\""), &of("time = \"20m\"")), secs(none, &of("time = 30"))), ((1200, 120), (30, 30)));
+        assert_eq!((none.for_subagents(&none), of("subagents = \"off\"\nsubagent_depth = 5").for_subagents(&none)), ((16, 3), (OFF, 5)));
+        assert_eq!((of("subagents = 40").for_subagents(&of("subagents = 20\nsubagent_depth = 1")), none.for_subagents(&of("subagents = 99"))), ((20, 1), (16, 3)));
     }
 
     #[test]

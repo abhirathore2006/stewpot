@@ -16,7 +16,7 @@ pub async fn main(common: &Common, limit: u32, as_json: bool) -> Result<()> {
     }
     let r: ChangeListResult = serde_json::from_value(r)?;
     if r.changes.is_empty() {
-        println!("no plugin or hook was changed yet");
+        println!("no plugin, hook or MCP server was changed yet");
     }
     r.changes.iter().flat_map(told).for_each(|l| println!("{}", clean(&l)));
     if r.more {
@@ -28,7 +28,11 @@ pub async fn main(common: &Common, limit: u32, as_json: bool) -> Result<()> {
 fn told(c: &Change) -> Vec<String> {
     let word = |v: serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let who = if c.by == "user" { c.user.clone() } else { format!("client {}", c.by) };
-    let what = if c.kind == ChangeKind::Hook { format!("hook on {}", c.name) } else { format!("plugin {} {}", c.name, c.version.as_deref().unwrap_or_default()) };
+    let what = match c.kind {
+        ChangeKind::Hook => format!("hook on {}", c.name),
+        ChangeKind::McpServer => format!("MCP server {}", c.name),
+        ChangeKind::Plugin => format!("plugin {} {}", c.name, c.version.as_deref().unwrap_or_default()),
+    };
     let can = &c.capabilities;
     let effect = can.effect.map(|e| word(json!(e)).replace('_', " "));
     let lists = [("runs", &can.exec), ("contacts", &can.network), ("reads files in", &can.fs_read), ("changes files in", &can.fs_write)];

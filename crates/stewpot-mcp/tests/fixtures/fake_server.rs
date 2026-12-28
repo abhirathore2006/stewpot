@@ -253,6 +253,12 @@ fn main() {
                     std::thread::sleep(t);
                     continue;
                 }
+                if let Some(n) = arguments.get("steps").and_then(Value::as_u64) {
+                    let token = &params["_meta"]["progressToken"];
+                    for i in 1..=n {
+                        send(&out, &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": i, "total": n}}));
+                    }
+                }
                 // Calls run concurrently, so replies can arrive out of order.
                 std::thread::spawn(move || {
                     let result = call(&name, &arguments, &state);

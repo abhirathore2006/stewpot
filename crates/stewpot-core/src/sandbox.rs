@@ -37,6 +37,8 @@ pub struct ResourceLimits {
     pub scratch: Option<crate::scratch::Pad>,
     /// Wall-clock timeout.
     pub wall: Duration,
+    /// The longest time that a call may ask for.
+    pub longest: Duration,
     /// Bytes of output kept.
     pub max_output: usize,
 }
@@ -49,8 +51,17 @@ impl Default for ResourceLimits {
             processes: None,
             scratch: None,
             wall: Duration::from_secs(120),
+            longest: Duration::from_secs(600),
             max_output: 256 * 1024,
         }
+    }
+}
+
+impl ResourceLimits {
+    /// Without a time of its own a command does not get more than it may ask for.
+    pub(crate) fn within(mut self) -> Self {
+        self.wall = self.wall.min(self.longest);
+        self
     }
 }
 
@@ -376,7 +387,7 @@ pub async fn gone(pid: u32) {
 pub async fn gone(_: u32) {}
 
 /// Kills a process and all it started when dropped.
-struct Group(u32);
+struct Group(u32, #[allow(dead_code)] crate::left_over::Note);
 
 impl Drop for Group {
     fn drop(&mut self) {
@@ -438,7 +449,7 @@ pub(crate) async fn run_streams(
     let pid = child.id().unwrap_or(0);
     // What the command started goes with it, however this ends (STB-11). An interrupted call is
     // dropped in the middle, and then only the command itself would be killed.
-    let _group = Group(pid);
+    let _group = Group(pid, crate::left_over::note(child.id()));
 
     if let (Some(input), Some(mut stdin)) = (cmd.stdin.clone(), child.stdin.take()) {
         tokio::spawn(async move {

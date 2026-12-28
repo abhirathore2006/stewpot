@@ -332,6 +332,21 @@ async fn subagent_nesting_is_limited() {
     let events = h.turn(&id, "go").await;
     assert_eq!(turn_result(&events).as_deref(), Some("top"));
     assert!(model.saw("nest at most 3 deep"));
+
+    // Fewer, and less deep, by configuration.
+    std::fs::write(dir.path().join("data/config.toml"), "[limits]\nsubagents = 1\nsubagent_depth = 1\n").unwrap();
+    let model = Model::scripted(vec![
+        call("b0", "core__agent", json!({"task": "level 1"})),
+        call("b1", "core__agent", json!({"task": "level 2"})),
+        Message::assistant_text("l1"),
+        call("b2", "core__agent", json!({"task": "one more"})),
+        Message::assistant_text("top"),
+    ]);
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    let events = h.turn(&id, "go").await;
+    assert_eq!(turn_result(&events).as_deref(), Some("top"));
+    assert!(model.saw("nest at most 1 deep") && model.saw("already started 1 subagents"));
 }
 
 #[tokio::test]
@@ -1143,6 +1158,18 @@ async fn a_scratchpad_follows_its_session() {
     assert_eq!(log.matches("scratchpad was deleted").count(), 1);
 }
 
+#[tokio::test]
+async fn a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let write = json!({"task": "do core__shell {\"command\": \"echo plums > \\\"$TMPDIR/../list.txt\\\"\"}"});
+    let said = h.order(&id, "core__agent", write).await;
+    let folder = said.split_once("in its scratchpad ").and_then(|(_, r)| r.split_once(": list.txt]")).unwrap_or_else(|| panic!("{said}")).0.to_string();
+    assert!(h.order(&id, "core__read", json!({"path": format!("{folder}/list.txt")})).await.contains("plums"));
+    assert!(!h.order(&id, "core__agent", json!({"task": "nothing"})).await.contains("scratchpad"));
+}
+
 /// Wherever the state is kept, tools cannot read or change it, in any mode.
 #[tokio::test]
 async fn moved_state_folders_are_still_off_limits() {
@@ -1190,7 +1217,8 @@ async fn a_crashed_turn_is_continued_a_few_times() {
         }
         let running = |log: &str| log.matches("\"tool.started\"").count() == start + 1;
         let mut log = String::new();
-        for _ in 0..if start < 3 { 100 } else { 15 } {
+        // The second try waits some seconds first.
+        for _ in 0..if start < 3 { 240 } else { 15 } {
             tokio::time::sleep(Duration::from_millis(50)).await;
             log = stewpot_core::store::Store::read_log(&store, &SessionId(id.clone())).unwrap().join("\n");
             if running(&log) {
@@ -1767,6 +1795,69 @@ async fn a_daily_budget_covers_subagents_and_restarts() {
         });
         assert_eq!(reason.as_deref(), Some(want));
     }
+}
+
+#[tokio::test]
+async fn an_agent_has_so_many_tool_calls_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.order(&a, "core__shell", json!({"command": "true"})).await;
+    // Counted from here on, with those of her subagent.
+    h.call("agent/set_limits", json!({"name": "ann", "daily": {"max_actions": 3}})).await.unwrap();
+    h.order(&a, "core__shell", json!({"command": "true"})).await;
+    h.order(&a, "core__agent", json!({"task": "do core__shell {\"command\": \"true\"}"})).await;
+    h.until_idle(&a).await;
+    h.call("turn/send", json!({"session_id": a, "text": "more"})).await.unwrap();
+    let id = a.clone();
+    let events = h.until(20, move |e| e.session_id.0 == id && matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "budget")).await;
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, limit, value } if budget == "daily actions" && (*limit, *value) == (3.0, 3.0))), "{events:?}");
+
+    // One of a turn that was stopped counts as well.
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    h.call("agent/set_limits", json!({"name": "ben", "daily": {"max_actions": 3}})).await.unwrap();
+    h.call("turn/send", json!({"session_id": b, "text": "do core__shell {\"command\": \"sleep 20\"}"})).await.unwrap();
+    let id = b.clone();
+    h.until(20, move |e| e.session_id.0 == id && matches!(&e.kind, EventKind::ToolStarted { .. })).await;
+    h.call("turn/interrupt", json!({"session_id": b})).await.unwrap();
+    h.until_idle(&b).await;
+    let spent: Value = serde_json::from_slice(&std::fs::read(dir.path().join("data/spend.json")).unwrap()).unwrap();
+    assert_eq!(spent[&b]["actions"], 1, "{spent}");
+}
+
+#[tokio::test]
+async fn a_session_ends_its_work_in_time_and_closes_when_nobody_uses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    // Long commands are cut off as well, and those in the background.
+    let id = h.create(json!({"mode": "dangerous", "budgets": {"max_age_secs": 2}})).await;
+    let begun = std::time::Instant::now();
+    let events = h.turn(&id, "do core__shell {\"command\": \"sleep 20\"}").await;
+    assert!(begun.elapsed() < Duration::from_secs(15));
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, .. } if budget == "session time")), "{events:?}");
+    let late = h.turn(&id, "go on").await;
+    assert!(!late.iter().any(|e| matches!(e.kind, EventKind::ModelMessage { .. })) && late.iter().any(|e| matches!(e.kind, EventKind::BudgetExceeded { .. })));
+
+    // A subagent that its lead agent goes on with has what is left of the lead's time, and not less for its own age.
+    let id = h.create(json!({"mode": "dangerous", "budgets": {"max_age_secs": 9}})).await;
+    h.order(&id, "core__agent", json!({"task": "one"})).await;
+    let list = h.call("session/list", json!({})).await.unwrap();
+    let sub = list["sessions"].as_array().unwrap().iter().find(|s| s["parent"]["session_id"] == *id).unwrap()["session_id"].clone();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let said = h.order(&id, "core__agent", json!({"task": "two", "resume": sub})).await;
+    assert!(said.contains("ok") && !said.contains("budget"), "{said}");
+
+    let state = |v: Value, id: &str| v["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == id).unwrap()["state"].clone();
+    let idle = json!({"mode": "dangerous", "budgets": {"max_idle_secs": 1}});
+    let (used, unused, agent) = (h.create(idle.clone()).await, h.create(idle.clone()).await, h.agent("ann", idle, Value::Null).await.unwrap());
+    // Work in the background is work.
+    h.order(&used, "core__shell", json!({"command": "sleep 4", "background": true})).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let list = h.call("session/list", json!({})).await.unwrap();
+    assert_eq!((state(list.clone(), &used), state(list.clone(), &unused), state(list, &agent)), (json!("idle"), json!("closed"), json!("idle")));
+    let id = used.clone();
+    h.until(20, move |e| e.session_id.0 == id && matches!(e.kind, EventKind::SessionClosed {})).await;
+    h.call("session/resume", json!({"session_id": used})).await.unwrap();
 }
 
 // ------------------------------------------------------------------ memory
@@ -2693,6 +2784,33 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
 }
 
 #[tokio::test]
+async fn hooks_hear_of_background_tasks_and_of_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| match () {
+        _ if req.system.contains("subagent working on one task") => Message::assistant_text("done"),
+        _ if last_text(req).contains("start it") && !answering_tool(req) => call("c1", "core__agent", json!({"task": "do it", "background": true})),
+        _ => Message::assistant_text("fine"),
+    });
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    // What it answers holds nothing up.
+    let hook = |event: &str| format!("[[hooks]]\nevent = \"{event}\"\ncommand = \"cat > {event}.$$.json; exit 2\"\n");
+    std::fs::write(dir.path().join("data/config.toml"), hook("task_updated") + &hook("message_received")).unwrap();
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    let ran = |e: &Event, name: &str| matches!(&e.kind, EventKind::HookRan { event, .. } if event == name);
+    h.call("message/send", json!({"to": id, "text": "the milk", "message_id": "m1"})).await.unwrap();
+    h.until(20, |e| ran(e, "message_received")).await;
+    h.call("turn/send", json!({"session_id": id, "text": "start it"})).await.unwrap();
+    h.until(20, |e| ran(e, "task_updated")).await;
+    h.until(20, |e| ran(e, "task_updated")).await;
+    let mut got: Vec<Value> = std::fs::read_dir(&h.ws).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")).map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()).collect();
+    got.sort_by_key(|g| format!("{}{}", g["event"], g["task"]["state"]));
+    assert!(got.iter().all(|g| g["session_id"] == id.as_str()), "{got:?}");
+    assert_eq!((&got[0]["event"], &got[0]["text"]), (&json!("message_received"), &json!("the milk")));
+    assert_eq!((&got[1]["task"]["state"], &got[2]["task"]["state"], &got[2]["task"]["kind"]), (&json!("completed"), &json!("working"), &json!("subagent")));
+}
+
+#[tokio::test]
 async fn deleting_a_session_takes_its_subagents_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let model = Model::scripted(vec![call("c1", "core__agent", json!({"task": "count"})), Message::assistant_text("2"), Message::assistant_text("two")]);
@@ -3023,6 +3141,101 @@ async fn old_scratchpads_go_when_stewpot_starts() {
     }
 }
 
+/// Change the stored description of a session.
+fn edit_meta(dir: &std::path::Path, id: &str, set: Value) {
+    let f = dir.join("data/sessions").join(id).join("meta.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+    m.as_object_mut().unwrap().extend(set.as_object().unwrap().clone());
+    std::fs::write(&f, m.to_string()).unwrap();
+}
+
+/// TEL-9: sessions not used for the time that is set go. What is still needed stays, and without a setting everything.
+#[tokio::test]
+async fn old_sessions_are_deleted_only_when_the_configuration_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), true);
+    let mut ids = vec![];
+    for _ in 0..5 {
+        ids.push(h.create(free()).await);
+    }
+    let [old, timer, unfinished, lead, opened] = &ids[..] else { unreachable!() };
+    let report = h.create(json!({"name": "report"})).await;
+    let agent = h.agent("ann", free(), Value::Null).await.unwrap();
+    let mut monthly = spec(&h, "monthly", "cron:0 3 1 1 *");
+    monthly["resume"] = json!("report");
+    h.call("schedule/create", monthly).await.unwrap();
+    h.order(old, "core__agent", json!({"task": "help"})).await;
+    h.order(lead, "core__agent", json!({"task": "help"})).await;
+    h.order(timer, "core__timer", json!({"delay_seconds": 3000, "note": "x"})).await;
+    let below = h.call("session/list", json!({})).await.unwrap()["sessions"].as_array().unwrap().iter().find(|s| s["parent"]["session_id"] == **lead).unwrap()["session_id"].as_str().unwrap().to_string();
+    h.engine.shutdown().await;
+    drop(h);
+    let all: Vec<String> = std::fs::read_dir(dir.path().join("data/sessions")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(all.len(), 9);
+    for id in all.iter().filter(|id| **id != below) {
+        edit_meta(dir.path(), id, json!({"created_at": "2020-01-01T00:00:00.000Z", "active_at": "2020-01-01T00:00:00.000Z", "unfinished": *id == *unfinished}));
+    }
+    let records = ["agents.json", "schedules.json", "shared_tasks.json"].map(|f| dir.path().join("data").join(f));
+    let day = Duration::from_secs(24 * 3600);
+    // Nothing goes while it is not known what is needed.
+    let cases = [(None, None, 9), (Some(day * 36500), None, 9), (Some(day), Some(0), 9), (Some(day), Some(1), 9), (Some(day), Some(2), 9), (Some(day), None, 7)];
+    for (keep, broken, left) in cases {
+        let had = broken.map(|i: usize| std::fs::read(&records[i]).ok());
+        broken.into_iter().for_each(|i| std::fs::write(&records[i], "{").unwrap());
+        let mut cfg = engine_cfg(dir.path(), obedient("ok"), false);
+        cfg.sessions_retention = keep;
+        cfg.sessions_retention_wait = Duration::from_millis(300);
+        let mut h = harness_at(dir.path(), obedient("ok"), false);
+        h.engine = Engine::new(cfg).unwrap();
+        // Whoever opens one first keeps it.
+        h.call("session/resume", json!({"session_id": opened})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let all = h.call("session/list", json!({})).await.unwrap()["sessions"].clone();
+        let there: Vec<&str> = all.as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap()).collect();
+        assert_eq!(there.len(), left, "{keep:?} {broken:?}");
+        assert!([timer, unfinished, lead, opened, &report, &agent, &below].iter().all(|id| there.contains(&id.as_str())), "{there:?}");
+        h.engine.shutdown().await;
+        if let Some((i, had)) = broken.zip(had) {
+            had.map_or_else(|| std::fs::remove_file(&records[i]).unwrap(), |b| std::fs::write(&records[i], b).unwrap());
+        }
+    }
+}
+
+/// AON-2: also when a scheduled run goes on only after a pause, how it ends is what the schedule says.
+#[tokio::test]
+async fn a_scheduled_run_that_fails_after_a_second_crash_is_told_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), obedient("ok"), true);
+    h.call("schedule/create", spec(&h, "nightly", "cron:0 3 1 1 *")).await.unwrap();
+    h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+    let last = |v: Value| v["schedules"][0]["history"].as_array().and_then(|l| l.last().cloned()).unwrap_or_default();
+    let mut run = Value::Null;
+    for _ in 0..200 {
+        run = last(h.call("schedule/list", json!({})).await.unwrap());
+        if run["session_id"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    h.engine.shutdown().await;
+    drop(h);
+    let id = run["session_id"].as_str().unwrap();
+    let mut params: Value = serde_json::from_slice::<Value>(&std::fs::read(dir.path().join("data/sessions").join(id).join("meta.json")).unwrap()).unwrap()["params"].clone();
+    params["budgets"] = json!({"max_age_secs": 5});
+    edit_meta(dir.path(), id, json!({"unfinished": true, "crashes": 1, "params": params}));
+    // It goes on after five seconds, and then its time is up.
+    let h = harness_at(dir.path(), obedient("ok"), true);
+    for _ in 0..300 {
+        run = last(h.call("schedule/list", json!({})).await.unwrap());
+        if run["outcome"] == "failed" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{run}");
+}
+
 /// TASK-3: a background task that a crash cut off is reported as lost.
 #[tokio::test]
 async fn a_task_cut_off_by_a_crash_is_reported_as_lost() {
@@ -3197,6 +3410,21 @@ async fn an_agent_proposes_a_schedule_and_only_the_user_makes_it() {
     assert!(schedules(&h).await.is_empty());
 }
 
+/// Names a server for each session it is asked about.
+struct Servers;
+
+#[async_trait]
+impl stewpot_core::interfaces::McpConnector for Servers {
+    async fn connect(&self, _: &McpServerSpec, _: &stewpot_core::confine::ServerRun, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        Ok(vec![])
+    }
+    async fn detach(&self, _: &SessionId) {}
+    fn list(&self, owner: &str, only: Option<&[SessionId]>) -> Vec<McpServerInfo> {
+        let names = only.map_or_else(|| vec![format!("all of {owner}")], |o| o.iter().map(|s| s.0.clone()).collect());
+        names.into_iter().map(|name| McpServerInfo { name, scope: "user".into(), instance: "shared".into(), state: "running".into(), sessions: 1 }).collect()
+    }
+}
+
 #[tokio::test]
 async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
     let dir = tempfile::tempdir().unwrap();
@@ -3208,6 +3436,7 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
     // What bob asks has to be open until every method was tried, also on a slow machine.
     let mut cfg = engine_cfg(dir.path(), model.clone(), true);
     cfg.approval_timeout = Duration::from_secs(120);
+    cfg.mcp = Some(Arc::new(Servers));
     let mut h = with_engine(dir.path(), model, cfg);
     let session = json!({"workspace": h.ws.display().to_string(), "mode": "manual"});
     let mut ids = vec![];
@@ -3283,6 +3512,9 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         let e = go(m, p).await.unwrap_err();
         assert_eq!(e.kind(), ErrorCode::NotFound, "{m}: {e}");
     }
+    let servers = go("mcp/list", json!({})).await.unwrap().to_string();
+    assert!(servers.contains(&ann) && !servers.contains(&bob) && !servers.contains("all of"), "{servers}");
+    assert!(h.call("mcp/list", json!({})).await.unwrap().to_string().contains("all of tester"));
     // What belongs to the user as a whole is refused.
     for (m, p) in [
         ("session/create", json!({"workspace": folder})),
@@ -3294,7 +3526,6 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         ("artifact/list", json!({})),
         ("shared_task/list", json!({})),
         ("memory/list", json!({"workspace": folder})),
-        ("mcp/list", json!({})),
     ] {
         let e = go(m, p).await.unwrap_err();
         assert_eq!(e.kind(), ErrorCode::Forbidden, "{m}: {e}");

@@ -362,6 +362,8 @@ pub(crate) fn budgets(asked: &Budgets, recorded: &Budgets, took: &RunFigures) ->
         max_wall_secs: recorded.max_wall_secs,
         max_steps_per_turn: recorded.max_steps_per_turn,
         max_turns: None,
+        max_age_secs: None,
+        max_idle_secs: None,
     };
     b.fill_from(&from_record);
     b

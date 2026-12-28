@@ -84,6 +84,8 @@ pub struct CallOptions {
     /// Puts the server's questions to the user (MCP-5). Without it, the server is told that nobody
     /// can be asked. The time the user takes does not count against `timeout`.
     pub ask: Option<Arc<dyn AskUser>>,
+    /// Gets a line whenever the server says how far a tool call is (MCP-24).
+    pub progress: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 /// A connected, negotiated MCP client.
@@ -196,7 +198,11 @@ impl McpClient {
         cancellable: bool,
     ) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let msg = jsonrpc::request(id, method, params);
+        let mut msg = jsonrpc::request(id, method, params);
+        let _listening = opts.progress.clone().filter(|_| method == "tools/call").map(|to| {
+            msg["params"]["_meta"]["progressToken"] = json!(id);
+            self.transport.told().listen(id, to)
+        });
         let timeout = opts.timeout.unwrap_or(self.opts.request_timeout);
         let cancel = opts.cancel.clone().unwrap_or_default();
         let outcome = tokio::select! {

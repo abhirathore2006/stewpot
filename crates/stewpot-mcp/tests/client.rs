@@ -276,6 +276,32 @@ async fn http_sse_replies() {
     let answers: Vec<_> = mock.requests().into_iter().filter(|r| r.body.get("id") == Some(&json!("srv-ping"))).collect();
     assert!(!answers.is_empty());
     assert_eq!(answers[0].body["result"], json!({}));
+    // What it says while it works on a call goes to that call.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    client.call_tool("echo", json!({"text": "x"}), &CallOptions { progress: Some(tx), ..Default::default() }).await.unwrap();
+    assert_eq!((rx.recv().await.as_deref(), rx.recv().await), (Some("1: half way\n"), None));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn progress_is_shown_with_the_call_it_belongs_to() {
+    let client = Arc::new(connect(&[]).await);
+    let tools = wrap_tools(&fake_spec("fake", &[]), &client.list_tools().await.unwrap(), client.clone(), &WrapOptions::default());
+    let echo = find(&tools, "mcp.fake.echo").clone();
+    let run = |steps: u64| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let echo = echo.clone();
+        async move {
+            let r = echo.run(json!({"text": "done", "steps": steps}), ToolContext { output: Some(tx), ..ctx() }).await.unwrap();
+            let mut said = String::new();
+            while let Some(t) = rx.recv().await {
+                said += &t;
+            }
+            (r.output, said)
+        }
+    };
+    let (two, none) = tokio::join!(run(2), run(0));
+    assert_eq!((two, none), (("done".into(), "1 of 2\n2 of 2\n".into()), ("done".into(), String::new())));
     client.shutdown().await;
 }
 

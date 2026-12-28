@@ -8,7 +8,7 @@ use futures::future::join_all;
 use serde_json::{json, Value};
 use stewpot_protocol::{CapabilityDecl, Effect, ToolKind, ToolSpec};
 
-use crate::subagent::{run_to_end, MAX_SUBAGENTS};
+use crate::subagent::{run_to_end, USUAL};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 const PATTERNS: [&str; 3] = ["fan_out", "pipeline", "review"];
@@ -53,7 +53,7 @@ impl Tool for TeamTool {
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "enum": PATTERNS},
-                    "tasks": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_SUBAGENTS},
+                    "tasks": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": USUAL},
                     "agent": {"type": "string", "description": "Name of a configured subagent to do the tasks. Leave out for a general one"},
                     "combine": {"type": "string", "description": "fan_out: how to merge the results"},
                     "criteria": {"type": "string", "description": "review: what the result must meet"},

@@ -195,6 +195,11 @@ async fn owners_and_configurations_are_isolated() {
     assert_eq!(broker.list("alice")[0].sessions, 1);
     assert_eq!(broker.list("bob").len(), 1);
     assert!(broker.list("mallory").is_empty());
+    // For a client that is limited to some sessions there are no others.
+    assert!(broker.list_of("alice", Some(&[sid("other")])).is_empty() && broker.list_of("alice", Some(&[])).is_empty());
+    let again = broker.connect(&spec, &Default::default(), &sid("a3"), "alice").await.unwrap();
+    assert_eq!((again.is_empty(), broker.list("alice")[0].sessions, broker.list_of("alice", Some(&[sid("a")]))[0].sessions), (false, 2, 1));
+    broker.detach_session(&sid("a3")).await;
 
     // Different credentials (env) for the same owner: a separate instance.
     let mut other = spec.clone();

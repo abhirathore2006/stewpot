@@ -136,6 +136,7 @@ impl Runtime {
             tracing::error!("nothing outside this computer can be reached, and no session starts: {e}");
         }
         crate::notifications::take_over(&rt.cfg.data_dir);
+        crate::left_over::start(&rt.cfg.data_dir);
         rt.cleanup_scratch();
         rt.cleanup_private();
         // It can be a lot, and nobody has to wait for it.
@@ -149,6 +150,7 @@ impl Runtime {
         let weak = Arc::downgrade(&rt);
         std::thread::spawn(move || crate::copies::clean(&weak));
         crate::repeat::clean(&rt);
+        crate::retention::start(&rt);
         crate::schedule::start(&rt);
         crate::servers::watch(&rt);
         Ok(rt)
@@ -227,7 +229,12 @@ impl Runtime {
 
     /// Masking for what is shown outside a session.
     pub(crate) fn mask(&self) -> crate::masking::Masker {
-        let mut cfg = self.config_for(None);
+        self.mask_in(None)
+    }
+
+    /// The same, with what the project says too.
+    pub(crate) fn mask_in(&self, workspace: Option<&str>) -> crate::masking::Masker {
+        let mut cfg = self.config_for(workspace);
         if cfg.broken.is_some() || cfg.unsafe_config.is_some() {
             // What it should be is not known, so it is no less than without any file.
             cfg.masking.join(&Default::default());

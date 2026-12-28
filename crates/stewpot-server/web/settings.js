@@ -99,7 +99,7 @@ write = ["~/logs"]` },
 from = "plugin:acme.kit"
 server = "docs"
 network = ["docs.example.com"]` },
-    { key: 'limits', name: 'Limits of one command', about: 'Memory, processor time and the number of processes.', words: 'cpu ram', line: `[limits]
+    { key: 'limits', name: 'Limits of commands and subagents', about: 'Memory, processor time, processes and the longest time of a command; how many subagents, and how deep.', words: 'cpu ram timeout nesting', line: `[limits]
 memory = "4 GB"` },
   ],
   masking: [{ key: 'masking.patterns', of: 'masking', name: 'Words and patterns of your own', about: 'Such as customer numbers or names of projects.', line: `[[masking.patterns]]
@@ -134,8 +134,12 @@ memory = false` }],
 max_cost_usd = 5.0` },
     { key: 'budgets.max_tokens', name: 'Most tokens for a session', about: 'For models without a known price.', line: `[budgets]
 max_tokens = 2000000` },
-    { key: 'budgets.max_wall_secs', name: 'Longest time for a session, in seconds', line: `[budgets]
+    { key: 'budgets.max_wall_secs', name: 'Longest time for one message, in seconds', about: 'Waiting for you does not count.', line: `[budgets]
 max_wall_secs = 3600` },
+    { key: 'budgets.max_age_secs', name: 'Longest life of a session, in seconds', about: 'After it, the session does no more work.', words: 'deadline', line: `[budgets]
+max_age_secs = 86400` },
+    { key: 'budgets.max_idle_secs', name: 'Close a session after, in seconds without work', about: 'You can open it again.', words: 'idle timeout', line: `[budgets]
+max_idle_secs = 7200` },
     { key: 'budgets.max_steps_per_turn', name: 'Most steps for one message', line: `[budgets]
 max_steps_per_turn = 100` },
     { key: 'budgets.max_turns', name: 'Most messages for a session', line: `[budgets]
@@ -148,6 +152,8 @@ max_turns = 50` },
   ],
   telemetry: [{ key: 'telemetry', name: 'Where telemetry goes', about: 'To a collector of yours, over OpenTelemetry. The values of headers are kept apart from the file.', words: 'otel opentelemetry otlp traces', cmd: `stewpot telemetry send-to https://otel.example.com:4318` }],
   storage: [
+    { key: 'storage.sessions_retention_days', name: 'Delete sessions after, in days without use', about: 'Without it they stay until you delete them. Named agents and open tasks keep theirs.', words: 'retention history', on: 'Never', line: `[storage]
+sessions_retention_days = 90` },
     { key: 'storage.scratch_max', name: 'Most room for one scratch folder', words: 'disk', line: `[storage]
 scratch_max = "2 GB"` },
     { key: 'storage', name: 'Where sessions are kept', about: 'In files on this computer unless the file names a database or a bucket.', words: 'postgres s3 disk', on: 'Files on this computer', line: `[storage]
@@ -225,7 +231,7 @@ const settings = {
         action: !stuck && el('button', { type: 'button', 'data-key': c.key, 'aria-label': `${word}: ${setName(c.key)}`, on: { click: press(changing(c)) } }, word) };
     };
     const inFile = (x) => {
-      const of = x.of || x.key, hits = s.settings.filter((y) => y.key === of || y.key.startsWith(`${of}.`)).filter((y) => x.key !== 'storage' || !y.key.startsWith('storage.scratch')).filter((y) => x.key !== 'flags' || y.key !== 'flags.memory');
+      const of = x.of || x.key, hits = s.settings.filter((y) => y.key === of || y.key.startsWith(`${of}.`)).filter((y) => x.key !== 'storage' || !/^storage\.(scratch|sessions_retention)/.test(y.key)).filter((y) => x.key !== 'flags' || y.key !== 'flags.memory');
       const value = hits.map((y) => (y.key === of ? y.value : `${y.key.slice(of.length + 1)}: ${y.value}`)).join(', ');
       return { ...x, value: x.of && !value ? 'None' : value || x.on || 'Not set', from: (value || x.on) && fromText(hits[0]?.from), held: HELD[hits.find((y) => y.held)?.held],
         more: el('details', { class: 'setting-line', 'data-key': `line-${x.key}` }, el('summary', null, x.cmd ? 'How to change it' : 'How to set it in the file'),

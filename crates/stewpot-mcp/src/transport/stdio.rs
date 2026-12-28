@@ -23,6 +23,7 @@ use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
 use stewpot_core::sandbox::CommandSpec;
 use stewpot_protocol::McpServerSpec;
 
+use super::progress::Told;
 use super::{CloseReason, Transport};
 use crate::error::McpError;
 use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES};
@@ -42,6 +43,7 @@ pub(crate) struct StdioTransport {
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
     pid: Option<u32>,
     shutting_down: Arc<AtomicBool>,
+    told: Told,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -111,6 +113,7 @@ impl StdioTransport {
         let closed_tx = Arc::new(closed_tx);
         let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
         let shutting_down = Arc::new(AtomicBool::new(false));
+        let told = Told::default();
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         // Set before the server is ended, as its end may be noticed first.
         let over: Arc<OnceLock<Over>> = Arc::default();
@@ -120,7 +123,9 @@ impl StdioTransport {
         #[cfg(unix)]
         if let Some(pid) = pid {
             let (over, limits, mut done) = (over.clone(), run.limits.clone(), closed_tx.subscribe());
+            let note = stewpot_core::left_over::note(Some(pid));
             tokio::spawn(async move {
+                let _note = note;
                 let gone = async {
                     while !ended(pid) {
                         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -163,6 +168,7 @@ impl StdioTransport {
             let closed_tx = closed_tx.clone();
             let child = child.clone();
             let shutting_down = shutting_down.clone();
+            let told = told.clone();
             let replies = Arc::new(tokio::sync::Semaphore::new(MAX_REPLIES));
             tokio::spawn(async move {
                 let mut lines = FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_MESSAGE_BYTES));
@@ -204,7 +210,7 @@ impl StdioTransport {
                                     let _ = write_line(&stdin, &reply).await;
                                 });
                             }
-                            Incoming::Notification { method } => tracing::trace!("MCP notification {method}"),
+                            Incoming::Notification { method, params } => told.notified(&method, &params),
                             Incoming::Unknown => tracing::debug!("MCP server sent an unrecognised message"),
                         }
                     }
@@ -264,7 +270,7 @@ impl StdioTransport {
             });
         }
 
-        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down })
+        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down, told })
     }
 
     fn close_message(&self) -> String {
@@ -283,6 +289,10 @@ impl StdioTransport {
 
 #[async_trait]
 impl Transport for StdioTransport {
+    fn told(&self) -> &Told {
+        &self.told
+    }
+
     async fn request(&self, id: u64, msg: Value) -> Result<Value, McpError> {
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);

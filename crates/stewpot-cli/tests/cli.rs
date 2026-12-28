@@ -250,6 +250,43 @@ fn service_answers_health_checks_and_stops_on_sigterm() {
     assert!(status.success(), "{status}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_command_of_a_killed_stewpot_ends_with_the_next_start() {
+    let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": "echo $$ > pid; sleep 300; true"}}]}, {"text": "hi"}]}));
+    let mut first = f.cmd().args(["run", "--approve-all", "wait"]).current_dir(f.ws()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut pid = String::new();
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        pid = std::fs::read_to_string(f.ws().join("pid")).unwrap_or_default().trim().into();
+        if !pid.is_empty() {
+            break;
+        }
+    }
+    // No chance to clean up.
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let runs = || Command::new("ps").args(["-p", &pid, "-o", "command="]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("sleep 300"));
+    // Inside Bubblewrap it has another number, and ends with Stewpot at once.
+    assert!(cfg!(target_os = "linux") || runs(), "{pid}");
+    std::fs::write(f.dir.path().join("script.json"), json!({"steps": [{"text": "hi"}]}).to_string()).unwrap();
+    assert!(f.cmd().args(["run", "hello"]).current_dir(f.ws()).output().unwrap().status.success());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!runs());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_scratchpad_can_be_written_in_the_default_sandbox() {
+    let command = "echo plums > \"$TMPDIR/../list.txt\" && cat \"$TMPDIR/../list.txt\"; echo no > \"$TMPDIR/../../list.txt\" || echo refused";
+    let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": command}}]}, {"text": "hi"}]}));
+    let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("plums"), "{said}");
+    // CI has a job without Bubblewrap.
+    assert!(said.contains("refused") || cfg!(target_os = "linux"), "{said}");
+}
+
 #[test]
 fn resume_picks_the_latest_session_in_this_folder() {
     let f = Fixture::new(json!({"steps": [{"text": "answer"}]}));
@@ -571,6 +608,16 @@ fn a_backup_of_a_running_service_continues_elsewhere() {
     let out = f.dir.path().join("fruit.jsonl").display().to_string();
     assert!(run("new", &["export", "fruit", "--json", "-o", &out]).0);
     assert!(std::fs::read_to_string(&out).unwrap().lines().all(|l| l.contains("\"hash\"")));
+    // A masking rule that is newer than the log holds for what is passed on.
+    std::fs::write(f.dir.path().join("new/config.toml"), "[[masking.patterns]]\nname = \"fruit\"\npattern = \"plum\"\n").unwrap();
+    let (ok, masked, _) = run("new", &["export", "fruit", "--json", "--masked"]);
+    assert!(ok && !masked.contains("plum") && masked.lines().all(|l| serde_json::from_str::<Value>(l).is_ok_and(|e| e["type"].is_string())), "{masked}");
+    let of_project = f.ws().join(".stewpot");
+    std::fs::create_dir_all(&of_project).unwrap();
+    std::fs::write(of_project.join("config.toml"), "[[masking.patterns]]\nname = \"question\"\npattern = \"what was it\"\n").unwrap();
+    assert!(run("new", &["export", "fruit"]).1.contains("what was it"), "not trusted");
+    assert!(run("new", &["trust", f.ws().to_str().unwrap()]).0 && !run("new", &["export", "fruit"]).1.contains("what was it"));
+    assert!(!run("new", &["export", "fruit"]).1.contains("plum") && run("new", &["export", "fruit", "--json"]).1.contains("plum"));
 }
 
 #[test]
@@ -745,6 +792,47 @@ fn hooks_of_a_project_are_approved_by_hand() {
     assert!(out.contains("blocked by the hook"), "{out}");
     std::fs::write(ws.join(".claude/settings.json"), hooks.to_string().replace("exit 2", "exit 2 ")).unwrap();
     assert!(!run().contains("blocked by the hook"));
+}
+
+/// XH-9: the same for the MCP servers a project has for Claude Code.
+#[cfg(unix)]
+#[test]
+fn servers_of_other_harnesses_start_only_once_approved() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "mcp.fruit.name", "input": {}}]}, {"text": "ok"}]}));
+    let ws = f.ws();
+    let server = r#"while read -r m; do
+id=$(printf '%s' "$m" | sed 's/.*"id":\([0-9]*\).*/\1/')
+case "$m" in
+*'"initialize"'*) r='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fruit","version":"1"}}';;
+*'"tools/list"'*) r='{"tools":[{"name":"name","inputSchema":{"type":"object"}}]}';;
+*'"tools/call"'*) r='{"content":[{"type":"text","text":"it is a plum"}]}';;
+*'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}\n' "$id"; continue;;
+*) continue;;
+esac
+printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+done
+"#;
+    std::fs::write(ws.join("server.sh"), server).unwrap();
+    std::fs::write(ws.join(".mcp.json"), r#"{"mcpServers":{"fruit":{"command":"sh","args":["server.sh"],"env":{"KEY":"walnut","NODE_OPTIONS":"--inspect"}},"far":{"url":"https://a.test/${KEY}"}}}"#).unwrap();
+    let text = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let run = || text(&["run", "--approve-all", "--json", "--import", "claude", "go"]).1;
+    assert!(!text(&["mcp", "approve", "--all"]).0, "the folder is not trusted");
+    assert!(text(&["trust"]).0);
+    assert!(!run().contains("plum"));
+    let list = text(&["mcp", "list"]).1;
+    assert!(list.contains("(not approved)") && list.contains("server.sh") && list.contains("KEY, NODE_OPTIONS=--inspect") && !list.contains("walnut"), "{list}");
+    assert!(list.contains("not usable: far: it takes a value from your environment"), "{list}");
+    let id = list.lines().find(|l| l.contains("(not approved)")).unwrap().split_whitespace().next().unwrap();
+    assert!(text(&["mcp", "approve", id]).1.contains("(approved)"));
+    let out = run();
+    assert!(out.contains("it is a plum"), "{out}");
+    assert!(text(&["changes"]).1.contains("approved MCP server fruit"));
+    // Another script needs another approval.
+    std::fs::write(ws.join("server.sh"), format!("{server}\n")).unwrap();
+    assert!(!run().contains("plum"));
 }
 
 /// Hooks run in the sandbox. The user can open it, a project cannot, and what was refused is told.

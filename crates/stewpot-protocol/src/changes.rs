@@ -13,6 +13,8 @@ pub enum ChangeKind {
     Plugin,
     /// A hook of Claude Code or Codex that a project or the user has.
     Hook,
+    /// An MCP server that a project or the user has for Claude Code, Codex or Cursor.
+    McpServer,
 }
 
 /// What was done.
@@ -57,7 +59,7 @@ pub struct ChangeCapabilities {
     pub effect: Option<Effect>,
 }
 
-/// One change to a plugin or hook.
+/// One change to a plugin, or to the approval of a hook or MCP server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Change {
     /// When, RFC 3339.

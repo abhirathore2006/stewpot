@@ -487,14 +487,15 @@ pub async fn run_turn(
         lock(&s.meta).answerable = true;
         s.save_meta();
     }
-    let wall = lock(&s.meta).params.budgets.max_wall_secs;
+    let wall = lock(&s.meta).params.budgets.max_wall_secs.map(Duration::from_secs);
+    let wall = [wall, s.age_left().map(|(left, _)| left)].into_iter().flatten().min();
     {
         let mut live = lock(&s.live);
         live.state = SessionState::Running;
         live.turns += 1;
         live.rejection_count = 0;
         live.waited = Default::default();
-        live.time = wall.map(|n| (Instant::now(), Duration::from_secs(n)));
+        live.time = wall.map(|n| (Instant::now(), n));
         live.hook_stop = None;
     }
     for c in said {
@@ -541,6 +542,7 @@ pub async fn run_turn(
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
         // Budgets (CTX-5).
+        crate::agents::count_actions(&rt, &s, &meta);
         let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_shared(&rt, &s));
         let daily = own.is_none();
         if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
@@ -564,6 +566,7 @@ pub async fn run_turn(
             let over = |more| {
                 // Time spent waiting for a person is only taken off once they have answered.
                 let waits = lock(&s.live).waiting_since.is_some();
+                crate::agents::count_actions(&rt, &s, &meta);
                 !waits && (check_budgets(&s, &budgets, steps + more, max_steps, started).is_some() || crate::subagent::over_shared(&rt, &s).is_some() || crate::agents::over_today(&rt, &meta).is_some())
             };
             // What it changes is only known afterwards.
@@ -1102,6 +1105,9 @@ async fn read_inbox(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cance
 
 /// Record the end of a turn. With `go_on`, input that came too late for it starts the next one.
 fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, result: Option<String>, structured: Option<Value>, go_on: bool) {
+    // Also those of a step that was cut short.
+    let of = lock(&s.meta).clone();
+    crate::agents::count_actions(rt, s, &of);
     if let Some(t) = lock(&s.turn).as_mut() {
         t.over = true;
     }
@@ -1141,6 +1147,9 @@ pub(crate) fn check_budgets(
     max_steps: u32,
     started: Instant,
 ) -> Option<(&'static str, f64, f64)> {
+    if let Some((_, max)) = s.age_left().filter(|(left, _)| left.is_zero()) {
+        return Some(("session time", max as f64, max as f64));
+    }
     let live = lock(&s.live);
     if steps >= max_steps {
         return Some(("steps per turn", max_steps as f64, steps as f64));
@@ -1980,6 +1989,12 @@ fn confined(rt: &Runtime, s: &Session, spec: &ToolSpec, profile: &crate::sandbox
     }))
 }
 
+/// How long a call may take. A command can ask for more or less than is usual.
+fn most_time(spec: &ToolSpec, input: &Value, limits: &crate::sandbox::ResourceLimits) -> Duration {
+    let asked = input["timeout_ms"].as_u64().filter(|_| spec.name == "core.shell");
+    asked.map_or(limits.wall, |ms| Duration::from_millis(ms).min(limits.longest))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute(
     rt: &Arc<Runtime>,
@@ -1995,7 +2010,12 @@ async fn execute(
     crate::untrusted::before(s, spec, &action, &input);
     crate::lsp::before(rt, s, &action).await;
     let mut profile = s.profile_for(spec);
-    let wall = profile.limits.wall;
+    if let Some(left) = crate::checks::left(s) {
+        // The turn, or the session, ends before.
+        let l = &mut profile.limits;
+        (l.longest, l.wall) = (l.longest.min(left), l.wall.min(left));
+    }
+    let wall = most_time(spec, &input, &profile.limits);
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
     let s2 = s.clone();
     let m2 = meta.clone();
@@ -2147,4 +2167,24 @@ fn truncate_output(s: &Session, text: &str, cap: usize, call_id: &str) -> (Strin
         format!("\n… output truncated at {cap} of {} bytes", text.len())
     };
     (format!("{}{note}", &text[..cut]), stored.then_some(pointer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_gets_the_time_it_asks_for() {
+        let limits = crate::sandbox::ResourceLimits::default();
+        let spec = crate::tools::shell::ShellTool.spec();
+        let of = |spec: &ToolSpec, input: Value| most_time(spec, &input, &limits).as_secs();
+        assert_eq!((of(&spec, json!({})), of(&spec, json!({"timeout_ms": 500_000})), of(&spec, json!({"timeout_ms": 5_000_000}))), (120, 500, 600));
+        // A subagent takes as long as it says, whatever a command may.
+        let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: "/h".into(), project: None };
+        let wall = |spec: &ToolSpec| crate::session::profile(&Default::default(), &env, &[], None, spec).limits.wall.as_secs();
+        let long = |mut s: ToolSpec| { s.capabilities.timeout_ms = Some(3_600_000); s };
+        assert_eq!((wall(&crate::subagent::AgentTool.spec()), wall(&long(spec.clone()))), (3600, 600));
+        // Another tool may mean something else by the word.
+        assert_eq!(of(&ToolSpec { name: "acme.wait".into(), ..spec }, json!({"timeout_ms": 500_000})), 120);
+    }
 }

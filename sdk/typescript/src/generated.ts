@@ -612,15 +612,22 @@ export interface BoardSummary {
 
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
 export interface Budgets {
+  /** Seconds after its creation when the session ends its work, time spent waiting included. */
+  max_age_secs?: number | null;
   /** Estimated cost in US dollars. */
   max_cost_usd?: number | null;
+  /**
+   * Seconds without any work after which the session is closed. It can be resumed. Not for subagents and
+   * sessions of named agents.
+   */
+  max_idle_secs?: number | null;
   /** Model steps (one model call each) per turn. */
   max_steps_per_turn?: number | null;
   /** Total input plus output tokens. */
   max_tokens?: number | null;
   /** Turns in the session. */
   max_turns?: number | null;
-  /** Wall-clock time in seconds. */
+  /** Wall-clock time of one turn in seconds, without the time spent waiting for a person. */
   max_wall_secs?: number | null;
 }
 
@@ -656,7 +663,7 @@ export interface CapabilityDecl {
   timeout_ms?: number | null;
 }
 
-/** One change to a plugin or hook. */
+/** One change to a plugin, or to the approval of a hook or MCP server. */
 export interface Change {
   /** When, RFC 3339. */
   ts: string;
@@ -708,7 +715,8 @@ export interface ChangeCapabilities {
 /** What was changed. */
 export type ChangeKind =
   | "plugin" // A plugin.
-  | "hook"; // A hook of Claude Code or Codex that a project or the user has.
+  | "hook" // A hook of Claude Code or Codex that a project or the user has.
+  | "mcp_server"; // An MCP server that a project or the user has for Claude Code, Codex or Cursor.
 
 /** `change/list` parameters. */
 export interface ChangeListParams {
@@ -1144,6 +1152,8 @@ export interface CopyRef {
 
 /** Limits per UTC day. */
 export interface DailyBudget {
+  /** Tool calls. They are counted while this is set, and looked at between two steps. */
+  max_actions?: number | null;
   /** Estimated cost in US dollars. An agent whose model has no known price stops at once. */
   max_cost_usd?: number | null;
   /** Tokens. */
@@ -3482,6 +3492,22 @@ export interface OwnHookInputStop extends OwnHookInputBase {
   reason: string;
 }
 
+/** A background task started or ended. */
+export interface OwnHookInputTaskUpdated extends OwnHookInputBase {
+  event: "task_updated";
+  /** The task. */
+  task: TaskInfo;
+}
+
+/** A message or an event from outside came in. */
+export interface OwnHookInputMessageReceived extends OwnHookInputBase {
+  event: "message_received";
+  /** Who sent it. */
+  from: string;
+  /** The text. The user did not write it. */
+  text: string;
+}
+
 /** What a hook of Stewpot's own events gets on stdin. */
 export type OwnHookInput =
   | OwnHookInputSessionStart
@@ -3494,7 +3520,9 @@ export type OwnHookInput =
   | OwnHookInputPreCompact
   | OwnHookInputSubagentStart
   | OwnHookInputSubagentStop
-  | OwnHookInputStop;
+  | OwnHookInputStop
+  | OwnHookInputTaskUpdated
+  | OwnHookInputMessageReceived;
 
 /**
  * What a hook of Stewpot's own events may print, as one JSON object. Every field may be absent, and unknown ones

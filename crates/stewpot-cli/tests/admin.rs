@@ -56,6 +56,8 @@ struct Client {
     child: Child,
     lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
     id: u64,
+    /// What `initialize` answered.
+    start: Value,
 }
 
 impl Client {
@@ -65,9 +67,13 @@ impl Client {
     fn start(cmd: &mut Command) -> Self {
         let mut child = cmd.args(["serve", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut c = Client { child, lines, id: 0 };
-        c.call("initialize", json!({"protocol_version": "0.1", "client": {"name": "test", "version": "0"}})).unwrap();
+        let mut c = Client { child, lines, id: 0, start: Value::Null };
+        c.start = c.call("initialize", json!({"protocol_version": "0.1", "client": {"name": "test", "version": "0"}})).unwrap();
         c
+    }
+    /// Whether a feature is on, as `initialize` says it.
+    fn has(&self, flag: &str) -> bool {
+        self.start["flags"].as_array().unwrap().iter().any(|f| f["name"] == flag && f["enabled"] == true)
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.id += 1;
@@ -921,4 +927,20 @@ fn changes_to_plugins_and_hooks_are_shown_and_sent() {
     let (_, one) = c.say(&["changes", "--limit", "1", "--json"]);
     let one: Value = serde_json::from_str(&one).unwrap();
     assert!(one["changes"].as_array().unwrap().len() == 1 && one["changes"][0]["action"] == "disabled" && one["more"] == true, "{one}");
+}
+
+#[test]
+fn features_are_set_by_the_environment_and_told_at_the_start() {
+    let c = Computer::new("[flags]\nskills = true\n[admin]\nlocked = [\"flags.skills\"]\n");
+    c.user("[flags]\n\"tools.search\" = true\nmemory = false\n");
+    let plain = Client::new(&c);
+    assert!(plain.has("tools.search") && !plain.has("memory") && plain.has("lsp"));
+    let set = Client::start(c.cmd().env("STEWPOT_FLAGS", "tools.search=off,memory,lsp=off,skills=off"));
+    assert!(!set.has("tools.search") && set.has("memory") && !set.has("lsp"));
+    assert!(set.has("skills"), "the administrator's stays");
+    let show = c.cmd().env("STEWPOT_FLAGS", "lsp=off").args(["config", "show"]).output().unwrap();
+    let show = String::from_utf8_lossy(&show.stdout).into_owned();
+    assert!(show.lines().any(|l| l.contains("flags.lsp") && l.contains("false") && l.contains("environment")), "{show}");
+    let o = c.cmd().env("STEWPOT_FLAGS", "skils=off").args(["config", "show"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("there is no feature"));
 }

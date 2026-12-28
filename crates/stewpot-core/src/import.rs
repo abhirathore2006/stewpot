@@ -2,17 +2,18 @@
 //!
 //! Text (instructions, rules) loads once the project is trusted, labelled with its
 //! origin. Anything executable (hooks, MCP servers) arrives as a skipped proposal
-//! awaiting approval (XH-9). Hooks of Claude Code and Codex run once the user has approved them
-//! with `stewpot hooks approve`; the approval holds for exactly what was shown. Imported permissions can only add deny rules (XH-10).
+//! awaiting approval (XH-9). Hooks run once the user has approved them with `stewpot hooks approve`, and
+//! servers with `stewpot mcp approve`; the approval holds for exactly what was shown. Imported permissions can only add deny rules (XH-10).
 //! Nothing is ever written into another harness's folders (XH-2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 use stewpot_policy as policy;
-use stewpot_protocol::ConfigItem;
+use stewpot_protocol::{ConfigItem, McpServerSpec};
 
+use crate::confine::{Loaded, Whose};
 use crate::config::{add_instructions, load_instructions, HookDef, LoadedConfig};
 use crate::hooks::{HookExtra, SHARED_EVENTS};
 use crate::ids::sha256_hex;
@@ -95,17 +96,139 @@ fn settings_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn json_mcp_proposals(out: &mut LoadedConfig, path: &Path, origin: &str) {
-    let Some(text) = settings_text(path) else { return };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        skipped(out, "mcp_server", &path.display().to_string(), origin, "could not parse");
-        return;
-    };
-    if let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) {
-        for name in servers.keys() {
-            skipped(out, "mcp_server", name, origin, "imported MCP servers arrive disabled; approve to enable (XH-9)");
+/// An MCP server found in another harness's files.
+#[derive(Clone, Debug)]
+pub struct FoundServer {
+    /// The server.
+    pub spec: McpServerSpec,
+    /// The file that declares it.
+    pub file: PathBuf,
+    /// The files in the project or the user's folder that its command names, with their hashes.
+    pub pinned: Vec<(PathBuf, String)>,
+    /// Hash of the project, the declaration and those files. Any change gives another one.
+    pub id: String,
+}
+
+fn imported_servers(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv, approvals: &Approvals) {
+    let origin = format!("import:{ecosystem}");
+    let approved = approvals.list();
+    let (found, not) = find_servers(ecosystem, ws, &env.home);
+    for s in found {
+        let name = s.spec.name.clone();
+        let same = |x: &Loaded| crate::tool::name_segment(&x.spec.name) == crate::tool::name_segment(&name);
+        if !approved.contains(&s.id) {
+            skipped(out, "mcp_server", &name, &origin, "not approved; look at it with `stewpot mcp list` and approve it to use it (XH-9)");
+        } else if out.mcp_servers.iter().any(same) {
+            skipped(out, "mcp_server", &name, &origin, "there is another server of that name");
+        } else {
+            // What it may use is as if it stood in Stewpot's own file at the same place.
+            let from = if s.file.starts_with(ws) { Whose::Folder(ws.into()) } else { Whose::User };
+            out.items.push(ConfigItem { kind: "mcp_server".into(), name, origin: origin.clone(), note: None });
+            let seal = std::sync::Arc::new(crate::plugins::Seal::of_files(&s.id, s.pinned));
+            out.mcp_servers.push(Loaded { spec: s.spec, from, own: vec![], part: None, seal: Some(seal) });
         }
     }
+    for (name, why) in not {
+        skipped(out, "mcp_server", &name, &origin, &why);
+    }
+}
+
+/// The MCP servers another harness has for a project and for the user, and what cannot be used and why.
+/// Reading them approves nothing.
+pub fn find_servers(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundServer>, Vec<(String, String)>) {
+    let (mut found, mut not): (Vec<FoundServer>, Vec<_>) = (vec![], vec![]);
+    let files = match ecosystem {
+        "claude" => vec![ws.join(".mcp.json")],
+        "cursor" => vec![ws.join(".cursor/mcp.json"), home.join(".cursor/mcp.json")],
+        "codex" => vec![ws.join(".codex/config.toml"), home.join(".codex/config.toml")],
+        _ => vec![],
+    };
+    // The home folder can be the project itself.
+    for (_, file) in files.iter().enumerate().filter(|(i, f)| !files[..*i].contains(f)) {
+        let Some(text) = settings_text(file) else { continue };
+        let toml = file.extension().is_some_and(|x| x == "toml");
+        let parsed = if toml { toml::from_str::<Value>(&text).map_err(|e| e.to_string()) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) };
+        let v = match parsed {
+            Ok(v) => v,
+            Err(e) => {
+                not.push((file.display().to_string(), format!("could not be read: {}", e.lines().next().unwrap_or_default())));
+                continue;
+            }
+        };
+        for (name, s) in v.get(if toml { "mcp_servers" } else { "mcpServers" }).and_then(Value::as_object).into_iter().flatten() {
+            match server(name, s, ws) {
+                Ok(spec) => {
+                    // Also what stands inside an argument or a variable, such as `--require ./x.js`.
+                    let words = spec.command.iter().chain(&spec.args).chain(spec.env.values()).flat_map(|w| std::iter::once(w.clone()).chain(words_in(w)));
+                    let pinned = if spec.command.is_some() { files_of(words.collect(), &ws.join(spec.cwd.as_deref().unwrap_or_default()), ws, home) } else { vec![] };
+                    let id = sha256_hex(json!(["mcp_server", ws, file, spec, pinned]).to_string().as_bytes());
+                    found.push(FoundServer { spec, file: file.clone(), pinned, id });
+                }
+                Err(why) => not.push((name.clone(), why)),
+            }
+        }
+    }
+    (found, not)
+}
+
+/// One server as Claude Code, Codex and Cursor write it. What Stewpot would do otherwise than they is refused.
+fn server(name: &str, v: &Value, ws: &Path) -> Result<McpServerSpec, String> {
+    const KNOWN: [&str; 18] = [
+        "type", "command", "args", "env", "cwd", "url", "headers", "http_headers", "enabled", "disabled", "enabled_tools", "description",
+        // How long they wait, and whether they go on without it.
+        "timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "required", "alwaysLoad",
+    ];
+    let v = v.as_object().ok_or("is not an object")?;
+    if v.get("enabled") == Some(&json!(false)) || v.get("disabled") == Some(&json!(true)) {
+        return Err("it is turned off there".into());
+    }
+    if let Some(k) = v.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        let k: String = k.chars().take(60).collect();
+        return Err(format!("Stewpot does not know its setting {k}; add the server to config.toml"));
+    }
+    // The values of the environment are the user's, and a project's file is not to send them anywhere.
+    let filled = |t: &str| -> Result<String, String> {
+        let folder = ws.display().to_string();
+        let t = t.replace("${CLAUDE_PROJECT_DIR}", &folder).replace("${workspaceFolder}", &folder);
+        if t.contains("${") { Err("it takes a value from your environment; add the server to config.toml with that value".into()) } else { Ok(t) }
+    };
+    let text = |k: &str| match v.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) => filled(t).map(Some),
+        Some(_) => Err(format!("its {k} is not text")),
+    };
+    let list = |k: &str| match v.get(k) {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(l) => l.as_array().and_then(|l| l.iter().map(Value::as_str).collect::<Option<Vec<_>>>()).ok_or(format!("its {k} is not a list of texts"))?.into_iter().map(filled).collect(),
+    };
+    let map = |k: &str| -> Result<BTreeMap<String, String>, String> {
+        let Some(m) = v.get(k).filter(|m| !m.is_null()) else { return Ok(BTreeMap::new()) };
+        let pair = |(k, x): (&String, &Value)| Some((k.clone(), x.as_str()?.to_string()));
+        let all = m.as_object().and_then(|m| m.iter().map(pair).collect::<Option<Vec<_>>>()).ok_or(format!("its {k} is not a table of texts"))?;
+        all.into_iter().map(|(k, x)| Ok((k, filled(&x)?))).collect()
+    };
+    if !matches!(text("type")?.as_deref(), None | Some("stdio" | "http" | "streamable-http" | "streamableHttp")) {
+        return Err("only programs and Streamable HTTP are supported".into());
+    }
+    let (command, url) = (text("command")?, text("url")?);
+    if command.as_deref().is_some_and(|c| !c.trim().is_empty()) == url.is_some() {
+        return Err("it needs either a command or a url".into());
+    }
+    let mut headers = map("headers")?;
+    headers.extend(map("http_headers")?);
+    Ok(McpServerSpec {
+        name: name.into(),
+        command,
+        args: list("args")?,
+        env: map("env")?,
+        cwd: text("cwd")?,
+        url,
+        headers,
+        enabled_tools: list("enabled_tools")?,
+        trust: "untrusted".into(),
+        instance: "shared".into(),
+        sandbox: None,
+    })
 }
 
 /// Import one ecosystem's files from the workspace.
@@ -138,19 +261,20 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
                 }
             }
             imported_hooks(out, ecosystem, ws, env, approvals);
-            json_mcp_proposals(out, &ws.join(".mcp.json"), &origin);
+            imported_servers(out, ecosystem, ws, env, approvals);
         }
         "codex" => {
             load_instructions(out, ws, "AGENTS.md", &format!("{origin}:AGENTS.md"));
             if ws.join(".codex/config.toml").exists() {
-                skipped(out, "config", ".codex/config.toml", &origin, "only its hooks are read; add its MCP servers to Stewpot's own config");
+                skipped(out, "config", ".codex/config.toml", &origin, "only its hooks and MCP servers are read");
             }
             imported_hooks(out, ecosystem, ws, env, approvals);
+            imported_servers(out, ecosystem, ws, env, approvals);
         }
         "cursor" => {
             load_instructions(out, ws, ".cursorrules", &format!("{origin}:.cursorrules"));
             load_rules(out, ws, ".cursor/rules", &["md", "mdc"], &origin, Dialect::Cursor);
-            json_mcp_proposals(out, &ws.join(".cursor/mcp.json"), &origin);
+            imported_servers(out, ecosystem, ws, env, approvals);
             if ws.join(".cursor/hooks.json").exists() {
                 skipped(out, "hook", ".cursor/hooks.json", &origin, "Cursor's hooks have their own names and input, which Stewpot does not translate");
             }
@@ -170,7 +294,7 @@ pub struct FoundHook {
     pub id: String,
 }
 
-/// Which imported hooks the user has approved, in `<data_dir>/approved-hooks.json`.
+/// Which imported hooks and MCP servers the user has approved, in `<data_dir>/approved-hooks.json`.
 pub struct Approvals {
     path: PathBuf,
 }
@@ -181,12 +305,12 @@ impl Approvals {
         Approvals { path: data_dir.join("approved-hooks.json") }
     }
 
-    /// IDs of approved hooks.
+    /// IDs of what is approved.
     pub fn list(&self) -> BTreeSet<String> {
         std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
-    /// Approve hooks, or with `on` false take the approval back. [`crate::Engine::hooks_approve`] records it too.
+    /// Approve some, or with `on` false take the approval back. [`crate::Engine::hooks_approve`] records it too.
     pub(crate) fn set(&self, ids: &[String], on: bool) -> std::io::Result<()> {
         let mut all = self.list();
         for id in ids {
@@ -212,7 +336,7 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
     for h in found {
         if approved.contains(&h.id) {
             let mut def = h.def;
-            def.extra.from = crate::confine::Whose::Approved(h.id);
+            def.extra.from = Whose::Approved(h.id);
             out.add_hook(def, &origin);
         } else {
             let what = format!("{} {}", h.def.event, h.def.name);
@@ -279,16 +403,28 @@ fn files_run(h: &HookDef, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
     let mut words: Vec<String> = h.args.clone().unwrap_or_default();
     words.push(h.command.clone());
     if h.args.is_none() {
-        words.extend(crate::shellparse::parse(&h.command).pipelines.into_iter().flatten().flatten());
-        words.extend(h.command.split(|c: char| c.is_whitespace() || ";|&()<>=".contains(c)).map(|w| w.replace(['"', '\''], "")));
+        words.extend(words_in(&h.command));
     }
+    files_of(words, ws, ws, home)
+}
+
+/// The words of a command line, as a shell takes it apart and as it looks.
+fn words_in(line: &str) -> Vec<String> {
+    let mut words: Vec<String> = crate::shellparse::parse(line).pipelines.into_iter().flatten().flatten().collect();
+    words.extend(line.split(|c: char| c.is_whitespace() || ";|&()<>=,:".contains(c)).map(|w| w.replace(['"', '\''], "")));
+    words
+}
+
+/// Those of the words that are files in the project or the user's folder, with their hashes. `at` is where the
+/// command starts.
+fn files_of(words: Vec<String>, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
     let (project, user) = (ws.display().to_string(), home.display().to_string());
     let mut out: Vec<(PathBuf, String)> = vec![];
     for w in words {
         let w = w.replace("${CLAUDE_PROJECT_DIR}", &project).replace("$CLAUDE_PROJECT_DIR", &project).replace("${HOME}", &user).replace("$HOME", &user);
         let p = crate::paths::normalize(&match w.strip_prefix("~/") {
             Some(rest) => home.join(rest),
-            None => ws.join(&w),
+            None => at.join(&w),
         });
         if out.iter().any(|(q, _)| *q == p) || !p.is_file() {
             continue;
@@ -468,6 +604,102 @@ mod tests {
         assert_eq!(load().hooks.len(), 1);
         approvals.set(&[found[0].id.clone()], false).unwrap();
         assert!(load().hooks.is_empty());
+    }
+
+    /// XH-9: a server waits for the user, and for the user again once it or its script is another.
+    #[test]
+    fn servers_wait_for_approval_and_for_a_new_one_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ws, home) = (&dir.path().join("ws"), dir.path().join("home"));
+        for d in [ws.join(".codex"), ws.join(".cursor"), home.join(".cursor")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let gh = |args: &str| std::fs::write(ws.join(".mcp.json"), format!(r#"{{"mcpServers":{{"gh":{{"command":"node","args":[{args}],"env":{{"A":"b"}}}}}}}}"#)).unwrap();
+        gh("\"serve.js\"");
+        std::fs::write(ws.join("serve.js"), "1").unwrap();
+        std::fs::write(ws.join(".codex/config.toml"), "[mcp_servers.docs]\nurl = \"https://docs.test/mcp\"\nhttp_headers = { X = \"y\" }\n").unwrap();
+        std::fs::write(ws.join(".cursor/mcp.json"), r#"{"mcpServers":{"g h":{"command":"${workspaceFolder}/x"}}}"#).unwrap();
+        std::fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"mine":{"url":"https://a.test"}}}"#).unwrap();
+        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), home: home.clone(), project: None };
+        let approvals = Approvals::new(&dir.path().join("data"));
+        let load = |eco: &str| {
+            let mut out = LoadedConfig::default();
+            import(&mut out, eco, ws, &env, &approvals);
+            out.mcp_servers
+        };
+        let all: Vec<_> = ["claude", "codex", "cursor"].iter().map(|e| find_servers(e, ws, &home)).collect();
+        assert!(all.iter().all(|(_, not)| not.is_empty()), "{all:?}");
+        assert!(["claude", "codex", "cursor"].iter().all(|e| load(e).is_empty()));
+        approvals.set(&all.iter().flat_map(|(f, _)| f).map(|s| s.id.clone()).collect::<Vec<_>>(), true).unwrap();
+        let (claude, codex, cursor) = (load("claude"), load("codex"), load("cursor"));
+        assert_eq!((claude[0].from.clone(), &*claude[0].spec.trust, claude[0].spec.env.len()), (Whose::Folder(ws.into()), "untrusted", 1));
+        assert_eq!((codex[0].spec.url.as_deref(), codex[0].spec.headers.len()), (Some("https://docs.test/mcp"), 1));
+        assert_eq!(cursor.iter().map(|s| s.from.clone()).collect::<Vec<_>>(), [Whose::Folder(ws.into()), Whose::User]);
+        assert_eq!(cursor[0].spec.command, Some(ws.join("x").display().to_string()));
+
+        gh("\"serve.js\", \"--all\"");
+        assert!(load("claude").is_empty());
+        gh("\"serve.js\"");
+        std::fs::write(ws.join("serve.js"), "2").unwrap();
+        assert!(load("claude").is_empty());
+        std::fs::write(ws.join("serve.js"), "1").unwrap();
+        assert_eq!(load("claude").len(), 1);
+
+        // It is looked at again each time the server starts, which can be long after the session did.
+        let seal = load("claude")[0].seal.clone().unwrap();
+        assert!(seal.check().is_ok());
+        std::fs::write(ws.join("serve.js"), "2").unwrap();
+        assert!(seal.check().unwrap_err().contains("serve.js changed"));
+        std::fs::write(ws.join("serve.js"), "1").unwrap();
+
+        // A server of the user's own with that name stays the only one.
+        let mut out = LoadedConfig { mcp_servers: load("claude"), ..Default::default() };
+        import(&mut out, "claude", ws, &env, &approvals);
+        assert!(out.mcp_servers.len() == 1 && out.skipped.iter().any(|i| i.name == "gh"));
+        approvals.set(&[all[0].0[0].id.clone()], false).unwrap();
+        assert!(load("claude").is_empty());
+    }
+
+    #[test]
+    fn the_files_a_server_starts_are_shown_wherever_it_names_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap().join("ws");
+        std::fs::create_dir_all(ws.join("tools")).unwrap();
+        for f in ["tools/a.sh", "b.js", "c.js"] {
+            std::fs::write(ws.join(f), "x").unwrap();
+        }
+        for (server, file) in [
+            (json!({"command": "sh", "args": ["a.sh"], "cwd": "tools"}), "tools/a.sh"),
+            (json!({"command": "./a.sh", "cwd": "${workspaceFolder}/tools"}), "tools/a.sh"),
+            (json!({"command": "sh", "args": ["-c", "exec node 'b.js' --all"]}), "b.js"),
+            (json!({"command": "node", "args": ["--require=./b.js"]}), "b.js"),
+            (json!({"command": "node", "env": {"NODE_OPTIONS": "--require ./c.js"}}), "c.js"),
+        ] {
+            std::fs::write(ws.join(".mcp.json"), json!({"mcpServers": {"x": server}}).to_string()).unwrap();
+            let (found, _) = find_servers("claude", &ws, dir.path());
+            assert_eq!(found[0].pinned.iter().map(|p| p.0.clone()).collect::<Vec<_>>(), [ws.join(file)], "{server}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_would_work_otherwise_than_there_is_not_offered() {
+        let of = |v: Value| server("x", &v, Path::new("/ws"));
+        for (bad, why) in [
+            (json!({"command": "a", "env": {"KEY": "${GITHUB_TOKEN}"}}), "environment"),
+            (json!({"url": "https://a.test", "headers": {"Authorization": "Bearer ${env:KEY}"}}), "environment"),
+            (json!({"url": "https://a.test", "bearer_token_env_var": "KEY"}), "bearer_token_env_var"),
+            (json!({"command": "a", "disabled_tools": ["rm"]}), "disabled_tools"),
+            (json!({"command": "a", "enabled": false}), "turned off"),
+            (json!({"type": "sse", "url": "https://a.test"}), "Streamable HTTP"),
+            (json!({"command": "a", "url": "https://a.test"}), "either"),
+            (json!({}), "either"),
+            (json!({"command": "a", "args": [1]}), "args"),
+            (json!("a"), "object"),
+        ] {
+            let e = of(bad.clone()).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        assert_eq!(of(json!({"type": "stdio", "command": "a", "timeout": 5})).unwrap().command.as_deref(), Some("a"));
     }
 
     #[test]

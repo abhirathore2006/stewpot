@@ -125,6 +125,27 @@ pub struct FlagSetting {
     pub source: FlagSource,
 }
 
+/// The environment variable that sets flags, such as `skills=off, tools.search`.
+pub const ENV: &str = "STEWPOT_FLAGS";
+
+/// Read what [`ENV`] holds: names with `on` or `off`, and a name alone is on.
+pub fn from_env(text: &str) -> Result<Vec<FlagSetting>, String> {
+    let known = registry();
+    let one = |t: &str| {
+        let (name, value) = t.split_once('=').map_or((t, "on"), |(n, v)| (n.trim(), v.trim()));
+        let enabled = match value {
+            "on" | "true" | "1" => true,
+            "off" | "false" | "0" => false,
+            v => return Err(format!("{ENV}: {name} can be on or off, not {v:?}")),
+        };
+        if !known.iter().any(|d| d.name == name) {
+            return Err(format!("{ENV}: there is no feature {name:?}"));
+        }
+        Ok(FlagSetting { name: name.into(), enabled, source: FlagSource::Env })
+    };
+    text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(one).collect()
+}
+
 /// Resolve flag values. `locked` names flags an administrator pinned to their
 /// system value. Unknown names are returned in the second list (FLG-7).
 pub fn resolve(settings: &[FlagSetting], locked: &[String]) -> (Vec<FlagState>, Vec<String>) {
@@ -190,6 +211,16 @@ mod tests {
         assert!(!is_on(&s, "adapters.acp"));
         let (s, _) = resolve(&[set("adapters.acp", true, FlagSource::User)], &[]);
         assert!(is_on(&s, "adapters.acp"));
+    }
+
+    #[test]
+    fn the_environment_goes_before_files_and_after_options() {
+        let env = from_env(" skills=off, tools.search ,, lsp = 0").unwrap();
+        let on = |more: &[FlagSetting], locked: &[&str], name: &str| is_on(&resolve(&[&env[..], more].concat(), &locked.iter().map(|l| l.to_string()).collect::<Vec<_>>()).0, name);
+        assert!(!on(&[set("skills", true, FlagSource::User)], &[], "skills") && !on(&[], &[], "lsp") && on(&[], &[], "tools.search"));
+        assert!(on(&[set("skills", true, FlagSource::Cli)], &[], "skills") && on(&[], &["skills"], "skills"));
+        assert!(from_env("skils=off").unwrap_err().contains("no feature") && from_env("skills=no thanks").unwrap_err().contains("on or off"));
+        assert_eq!(from_env(""), Ok(vec![]));
     }
 
     #[test]

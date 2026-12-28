@@ -430,7 +430,7 @@ impl stewpot_core::interfaces::McpConnector for Servers {
         Ok(vec![])
     }
     async fn detach(&self, _: &SessionId) {}
-    fn list(&self, _: &str) -> Vec<McpServerInfo> {
+    fn list(&self, _: &str, _: Option<&[SessionId]>) -> Vec<McpServerInfo> {
         vec![]
     }
 }

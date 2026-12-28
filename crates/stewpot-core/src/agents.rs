@@ -44,6 +44,11 @@ fn load(rt: &Runtime) -> Vec<Record> {
     store::get_json(&*rt.store, KEY).unwrap_or_default()
 }
 
+/// The sessions of all named agents. An error if the records cannot be read.
+pub(crate) fn sessions(rt: &Runtime) -> std::io::Result<Vec<stewpot_protocol::SessionId>> {
+    Ok(store::json_if_there::<Vec<Record>>(&*rt.store, KEY)?.unwrap_or_default().into_iter().map(|r| r.session_id).collect())
+}
+
 /// Change the records under the lock.
 fn change<T>(rt: &Runtime, f: impl FnOnce(&mut Vec<Record>) -> Result<T, RpcError>) -> Result<T, RpcError> {
     let _g = store::wait_lock(&*rt.store, "agents").map_err(|e| RpcError::internal(e.to_string()))?;
@@ -280,6 +285,9 @@ struct Spend {
     /// A call whose cost is not known.
     #[serde(default)]
     unpriced: bool,
+    /// Tool calls.
+    #[serde(default)]
+    actions: u64,
 }
 
 type Ledger = std::collections::BTreeMap<String, Spend>;
@@ -309,14 +317,35 @@ pub(crate) fn unpriced(call: &Usage) -> bool {
 
 /// Add one model call to today's use of the session's agent. `unpriced`: nobody knows what it cost.
 pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage, unpriced: bool) {
-    let Some(r) = agent_of(rt, meta) else { return };
+    if let Some(r) = agent_of(rt, meta) {
+        add(rt, &r, |s| {
+            s.usage.add(call);
+            s.unpriced |= unpriced;
+        });
+    }
+}
+
+/// Add the tool calls since the last time to today's count, if the session's agent has a limit on them.
+pub(crate) fn count_actions(rt: &Runtime, s: &crate::session::Session, meta: &SessionMeta) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if s.actions.load(Relaxed) == 0 {
+        return;
+    }
+    let limited = agent_of(rt, meta).filter(|r| r.spec.daily.as_ref().is_some_and(|d| d.max_actions.is_some()));
+    // Without a limit nothing is counted, so that not every step waits for a file.
+    let new = s.actions.swap(0, Relaxed);
+    if let Some(r) = limited {
+        add(rt, &r, |s| s.actions += new);
+    }
+}
+
+fn add(rt: &Runtime, r: &Record, change: impl FnOnce(&mut Spend)) {
     let saved = store::wait_lock(&*rt.store, "spend").and_then(|_g| {
         let mut l: Ledger = store::read_json(&*rt.store, SPEND)?;
         let day = today();
         l.retain(|_, s| s.day == day);
-        let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false });
-        s.usage.add(call);
-        s.unpriced |= unpriced;
+        let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false, actions: 0 });
+        change(s);
         store::put_json(&*rt.store, SPEND, &l)
     });
     if let Err(e) = saved {
@@ -331,6 +360,9 @@ pub(crate) fn over_today(rt: &Runtime, meta: &SessionMeta) -> Option<(&'static s
     let s = spend(rt, &r)?;
     if let Some(m) = b.max_tokens.filter(|m| s.usage.total_tokens() >= *m) {
         return Some(("daily tokens", m as f64, s.usage.total_tokens() as f64));
+    }
+    if let Some(m) = b.max_actions.filter(|m| s.actions >= *m) {
+        return Some(("daily actions", m as f64, s.actions as f64));
     }
     let cost = s.usage.cost_usd.unwrap_or(0.0);
     match b.max_cost_usd {

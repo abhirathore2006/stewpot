@@ -16,7 +16,7 @@ pub(crate) enum Incoming {
     /// A request from the server to us.
     Request { id: Value, method: String },
     /// A notification from the server.
-    Notification { method: String },
+    Notification { method: String, params: Value },
     /// Anything else, including responses with IDs we never issued.
     Unknown,
 }
@@ -61,7 +61,7 @@ pub(crate) fn classify(v: Value) -> Incoming {
         let method = method.to_string();
         return match m.get("id") {
             Some(id) if !id.is_null() => Incoming::Request { id: id.clone(), method },
-            _ => Incoming::Notification { method },
+            _ => Incoming::Notification { method, params: m.get("params").cloned().unwrap_or_default() },
         };
     }
     let id = match m.get("id") {

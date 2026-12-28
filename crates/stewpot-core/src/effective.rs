@@ -117,7 +117,15 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     let limits = loaded.command_limits();
     let limit = |t: &toml::Table| at(t, "limits").and_then(|v| v.clone().try_into::<crate::limits::LimitsToml>().ok()).unwrap_or_default();
     type Pick = fn(&crate::limits::LimitsToml) -> Option<u64>;
-    let picks: [(&str, Option<u64>, Pick); 3] = [("limits.memory", limits.memory_bytes, |l| l.memory), ("limits.cpu", limits.cpu_secs, |l| l.cpu), ("limits.processes", limits.processes, |l| l.processes)];
+    let (subagents, depth) = loaded.subagent_limits();
+    let picks: [(&str, Option<u64>, Pick); 6] = [
+        ("limits.time", Some(limits.longest.as_secs()), |l| l.time),
+        ("limits.subagents", Some(subagents).filter(|n| *n != crate::limits::OFF), |l| l.subagents),
+        ("limits.subagent_depth", Some(depth as u64), |l| l.subagent_depth),
+        ("limits.memory", limits.memory_bytes, |l| l.memory),
+        ("limits.cpu", limits.cpu_secs, |l| l.cpu),
+        ("limits.processes", limits.processes, |l| l.processes),
+    ];
     for (key, now, pick) in picks {
         // Written as "6 GB" and kept as a number.
         if let Some((from, _)) = files.iter().find(|(_, t)| pick(&limit(t)).is_some_and(|n| n == now.unwrap_or(crate::limits::OFF))) {
@@ -178,6 +186,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             let from = match set.map(|f| f.source) {
                 Some(stewpot_protocol::FlagSource::System) => "administrator",
                 Some(stewpot_protocol::FlagSource::User) => "user",
+                Some(stewpot_protocol::FlagSource::Env) => "environment",
                 Some(_) => "project",
                 None => "built-in",
             };

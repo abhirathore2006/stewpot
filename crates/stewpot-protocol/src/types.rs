@@ -221,7 +221,7 @@ pub struct Budgets {
     /// Estimated cost in US dollars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
-    /// Wall-clock time in seconds.
+    /// Wall-clock time of one turn in seconds, without the time spent waiting for a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_wall_secs: Option<u64>,
     /// Model steps (one model call each) per turn.
@@ -230,6 +230,13 @@ pub struct Budgets {
     /// Turns in the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u32>,
+    /// Seconds after its creation when the session ends its work, time spent waiting included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_secs: Option<u64>,
+    /// Seconds without any work after which the session is closed. It can be resumed. Not for subagents and
+    /// sessions of named agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_idle_secs: Option<u64>,
 }
 
 impl Budgets {
@@ -240,6 +247,8 @@ impl Budgets {
         self.max_wall_secs = self.max_wall_secs.or(other.max_wall_secs);
         self.max_steps_per_turn = self.max_steps_per_turn.or(other.max_steps_per_turn);
         self.max_turns = self.max_turns.or(other.max_turns);
+        self.max_age_secs = self.max_age_secs.or(other.max_age_secs);
+        self.max_idle_secs = self.max_idle_secs.or(other.max_idle_secs);
     }
 
     /// Lower every limit to `other`'s where that is stricter.
@@ -255,6 +264,8 @@ impl Budgets {
         self.max_wall_secs = low(self.max_wall_secs, other.max_wall_secs);
         self.max_steps_per_turn = low(self.max_steps_per_turn, other.max_steps_per_turn);
         self.max_turns = low(self.max_turns, other.max_turns);
+        self.max_age_secs = low(self.max_age_secs, other.max_age_secs);
+        self.max_idle_secs = low(self.max_idle_secs, other.max_idle_secs);
     }
 }
 

@@ -27,7 +27,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | MCP servers | **Untrusted** by default | `trust = "untrusted"` unless the user marks them trusted. |
 | Client-side tool results, hook output | **Untrusted data** (CSEC-13) | Labelled before the model sees them. |
 | Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
-| Imported config from other harnesses | Instructions and deny rules; hooks once approved | Their allow rules and MCP servers are reported, never applied. Each hook waits for the user's approval. |
+| Imported config from other harnesses | Instructions and deny rules; hooks and MCP servers once approved | Their allow rules are reported, never applied. Each hook and server waits for the user's approval, and for a new one when it or a file it names changes. A server gets nothing from the environment. |
 | Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
 | External agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
 | Remote agents (A2A) | **Untrusted** | On computers the user chose to send tasks to. Nothing holds them; they can do nothing here, and all they say, their card included, is data. |

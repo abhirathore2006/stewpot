@@ -69,6 +69,8 @@ pub const OWN_EVENTS: &[&str] = &[
     "subagent_start",
     "subagent_stop",
     "stop",
+    "task_updated",
+    "message_received",
 ];
 
 /// Longest text taken from a hook, in characters: the limit Claude Code has.
@@ -730,6 +732,14 @@ fn shared_input(rt: &Runtime, s: &Session, meta: &EventMeta, event: HookEvent) -
 /// Whether the session has a hook for one of `events`.
 pub(crate) fn any(s: &Session, events: &[&str]) -> bool {
     s.cfg.hooks.iter().any(|h| events.contains(&h.event.as_str()))
+}
+
+/// Tell the hooks of something that happened. Nothing waits for them, and they cannot change it.
+pub(crate) fn told(rt: &Arc<Runtime>, s: &Arc<Session>, event: OwnHookEvent) {
+    if any(s, &[event.name()]) {
+        let (rt, s) = (rt.clone(), s.clone());
+        tokio::spawn(async move { fire(&rt, &s, &EventMeta::default(), &Default::default(), Moment { own: Some(event), ..Default::default() }).await });
+    }
 }
 
 /// Run every hook that fits a moment, in the order they were declared, and log each.

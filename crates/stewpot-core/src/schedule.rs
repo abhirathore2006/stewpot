@@ -341,6 +341,12 @@ fn load(rt: &Runtime) -> StoreFile {
     store::get_json(&*rt.store, KEY).unwrap_or_default()
 }
 
+/// The sessions that schedules go on with, by owner and name. An error if that cannot be known.
+pub(crate) fn go_on_with(rt: &Runtime) -> std::io::Result<Vec<(String, String)>> {
+    let f: StoreFile = store::json_if_there(&*rt.store, KEY)?.unwrap_or_default();
+    Ok(f.schedules.into_iter().filter_map(|s| Some((s.owner, s.info.spec.resume?))).collect())
+}
+
 fn save(rt: &Runtime, f: &StoreFile) -> Result<(), RpcError> {
     store::put_json(&*rt.store, KEY, f).map_err(|e| RpcError::internal(format!("could not save schedules: {e}")))
 }
@@ -445,7 +451,8 @@ pub(crate) fn preview(p: &stewpot_protocol::SchedulePreviewParams) -> Result<ste
 /// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the untrusted content that may be
 /// behind it. What a schedule already has of that stays, whoever changes it (SEC-5).
 pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<UntrustedSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
-    let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
+    let cfg = rt.config_for(None);
+    let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
     if !stewpot_protocol::flags::is_on(&flags, "schedules") {
         return Err(RpcError::new(ErrorCode::Unavailable, "schedules are turned off"));
     }
@@ -749,7 +756,13 @@ fn watch_outcome(rt: &Arc<Runtime>, owner: String, name: String, session: Sessio
         // Let the turn register before watching it.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let Some(s) = weak.upgrade().and_then(|rt| rt.live(&session)) else { return };
-        wait_idle(&s, Duration::from_secs(30 * 24 * 3600)).await;
+        // After a crash the turn goes on a little later.
+        while lock(&s.turn).is_some() || { let m = lock(&s.meta); m.unfinished && !m.closed } {
+            if weak.upgrade().is_none_or(|rt| rt.stopping.is_cancelled() && lock(&s.turn).is_none()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let reason = s.log.read_from(1).unwrap_or_default().into_iter().rev().find_map(|e| match e.kind {
             EventKind::TurnFinished { reason, .. } => Some(reason),
             _ => None,
@@ -837,6 +850,11 @@ fn unfinished_runs(rt: &Runtime) -> Vec<(String, String, SessionId)> {
 /// Crashes in a row after which a turn is given up on.
 const MAX_CRASHES: u32 = 3;
 
+/// How long a turn waits before it is tried again: not at all after one stop, which may have been meant.
+fn crash_pause(crashes: u32) -> Duration {
+    Duration::from_secs(if crashes < 2 { 0 } else { 5 << (crashes - 2).min(6) })
+}
+
 /// Continue turns this service was running when it stopped or crashed. Subagents are left
 /// alone: their parent continues and starts new ones if it still needs them.
 async fn continue_turns(rt: &Arc<Runtime>) {
@@ -871,14 +889,31 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             crate::extras::wake(rt, &s, crate::context::WAITED.into(), String::new());
             continue;
         }
-        crate::extras::wake(
+        let go_on = |rt: &Arc<Runtime>, s: &Arc<Session>| crate::extras::wake(
             rt,
-            &s,
+            s,
             "restart".into(),
             "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
              whose outcome is unknown may have run: check before you repeat anything that has side effects.]"
                 .into(),
         );
+        // Whatever took the service down may need a moment to go away (AON-2).
+        let pause = crash_pause(crashes);
+        if pause.is_zero() {
+            go_on(rt, &s);
+            continue;
+        }
+        let rt = rt.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(pause) => {}
+                _ = rt.stopping.cancelled() => return,
+            }
+            // Unless somebody had it go on, or closed it, meanwhile.
+            if lock(&s.turn).is_none() && lock(&s.meta).unfinished {
+                go_on(&rt, &s);
+            }
+        });
     }
 }
 
@@ -1127,6 +1162,11 @@ mod tests {
     }
 
     /// What people see before they save is what the schedule would do, in its time zone.
+    #[test]
+    fn each_try_after_a_crash_waits_longer() {
+        assert_eq!([1, 2, 3, 4, 40].map(|n| crash_pause(n).as_secs()), [0, 5, 10, 20, 320]);
+    }
+
     #[test]
     fn a_time_that_is_not_saved_yet_can_be_looked_at() {
         let see = |when: &str, tz: &str| preview(&stewpot_protocol::SchedulePreviewParams { when: when.into(), time_zone: tz.into() });

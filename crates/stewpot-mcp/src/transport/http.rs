@@ -17,6 +17,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION,
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::progress::Told;
 use super::{CloseReason, Transport};
 use crate::error::McpError;
 use crate::headers::{self, ParamHeader};
@@ -64,6 +65,7 @@ pub(crate) struct HttpTransport {
     /// By tool, the parameters that are repeated in headers.
     params: Mutex<HashMap<String, Vec<ParamHeader>>>,
     closed_tx: watch::Sender<Option<CloseReason>>,
+    told: Told,
 }
 
 impl HttpTransport {
@@ -103,6 +105,7 @@ impl HttpTransport {
             protocol_version: Mutex::new(None),
             params: Mutex::default(),
             closed_tx,
+            told: Told::default(),
         })
     }
 
@@ -294,7 +297,7 @@ impl HttpTransport {
             match jsonrpc::classify(m) {
                 Incoming::Response { id: rid, body } if rid == id => return Some(body),
                 Incoming::Request { id: rid, method } => self.answer(&rid, &method).await,
-                Incoming::Notification { method } => tracing::trace!("MCP notification {method}"),
+                Incoming::Notification { method, params } => self.told.notified(&method, &params),
                 _ => {}
             }
         }
@@ -372,6 +375,10 @@ impl SseParser {
 
 #[async_trait]
 impl Transport for HttpTransport {
+    fn told(&self) -> &Told {
+        &self.told
+    }
+
     async fn request(&self, id: u64, msg: Value) -> Result<Value, McpError> {
         let resp = self.post(&msg).await?;
         let ct = resp

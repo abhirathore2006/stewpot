@@ -8,7 +8,7 @@ use std::path::Path;
 
 use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ChangeListParams, ChangeListResult};
 
-use crate::import::{Approvals, FoundHook};
+use crate::import::{Approvals, FoundHook, FoundServer};
 use crate::plugins::{err, PluginError};
 
 const FILE: &str = "changes.jsonl";
@@ -113,15 +113,35 @@ impl crate::Engine {
 
     /// Approve hooks as they are now, or with `on` false take the approval back (XH-9).
     pub fn hooks_approve(&self, hooks: &[FoundHook], on: bool) -> Result<(), PluginError> {
+        self.approve(hooks.iter().map(|h| (&h.id, new_hook(action(on), h))).collect(), on)
+    }
+
+    /// The same for MCP servers of other harnesses.
+    pub fn servers_approve(&self, servers: &[FoundServer], on: bool) -> Result<(), PluginError> {
+        self.approve(servers.iter().map(|s| (&s.id, new_server(action(on), s))).collect(), on)
+    }
+
+    fn approve(&self, all: Vec<(&String, Change)>, on: bool) -> Result<(), PluginError> {
         self.recorded(None, |dir| {
             let approvals = Approvals::new(dir);
             let had = approvals.list();
-            let new: Vec<&FoundHook> = hooks.iter().filter(|h| had.contains(&h.id) != on).collect();
-            approvals.set(&new.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), on).map_err(|e| err(e.to_string()))?;
-            let action = if on { ChangeAction::Approved } else { ChangeAction::Revoked };
-            Ok(((), new.into_iter().map(|h| new_hook(action, h)).collect()))
+            let new: Vec<_> = all.into_iter().filter(|(id, _)| had.contains(*id) != on).collect();
+            approvals.set(&new.iter().map(|(id, _)| (*id).clone()).collect::<Vec<_>>(), on).map_err(|e| err(e.to_string()))?;
+            Ok(((), new.into_iter().map(|(_, c)| c).collect()))
         })
     }
+}
+
+fn action(on: bool) -> ChangeAction {
+    if on { ChangeAction::Approved } else { ChangeAction::Revoked }
+}
+
+/// No arguments, and of an address only the host: the rest can hold a key.
+fn new_server(action: ChangeAction, s: &FoundServer) -> Change {
+    let files = s.pinned.iter().map(|(f, _)| f.display().to_string());
+    let exec = s.spec.command.iter().map(|c| program(&format!("'{c}'"))).chain(files).collect();
+    let network = s.spec.url.iter().map(|u| url::Url::parse(u).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "(an address)".into())).collect();
+    new(ChangeKind::McpServer, action, &s.spec.name, &s.id, &s.file.display().to_string(), ChangeCapabilities { exec, network, ..Default::default() })
 }
 
 fn new_hook(action: ChangeAction, h: &FoundHook) -> Change {

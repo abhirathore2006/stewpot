@@ -1652,11 +1652,29 @@
     "Budgets": {
       "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
       "properties": {
+        "max_age_secs": {
+          "description": "Seconds after its creation when the session ends its work, time spent waiting included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_cost_usd": {
           "description": "Estimated cost in US dollars.",
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "max_idle_secs": {
+          "description": "Seconds without any work after which the session is closed. It can be resumed. Not for subagents and\nsessions of named agents.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -1688,7 +1706,7 @@
           ]
         },
         "max_wall_secs": {
-          "description": "Wall-clock time in seconds.",
+          "description": "Wall-clock time of one turn in seconds, without the time spent waiting for a person.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1784,7 +1802,7 @@
       "type": "object"
     },
     "Change": {
-      "description": "One change to a plugin or hook.",
+      "description": "One change to a plugin, or to the approval of a hook or MCP server.",
       "properties": {
         "action": {
           "$ref": "#/$defs/ChangeAction",
@@ -1944,6 +1962,11 @@
         {
           "const": "hook",
           "description": "A hook of Claude Code or Codex that a project or the user has.",
+          "type": "string"
+        },
+        {
+          "const": "mcp_server",
+          "description": "An MCP server that a project or the user has for Claude Code, Codex or Cursor.",
           "type": "string"
         }
       ]
@@ -3018,6 +3041,15 @@
     "DailyBudget": {
       "description": "Limits per UTC day.",
       "properties": {
+        "max_actions": {
+          "description": "Tool calls. They are counted while this is set, and looked at between two steps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_cost_usd": {
           "description": "Estimated cost in US dollars. An agent whose model has no known price stops at once.",
           "format": "double",
@@ -9135,6 +9167,47 @@
           "required": [
             "event",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A background task started or ended.",
+          "properties": {
+            "event": {
+              "const": "task_updated",
+              "type": "string"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskInfo",
+              "description": "The task."
+            }
+          },
+          "required": [
+            "event",
+            "task"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message or an event from outside came in.",
+          "properties": {
+            "event": {
+              "const": "message_received",
+              "type": "string"
+            },
+            "from": {
+              "description": "Who sent it.",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text. The user did not write it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "from",
+            "text"
           ],
           "type": "object"
         }

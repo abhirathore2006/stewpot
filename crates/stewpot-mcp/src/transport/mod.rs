@@ -8,7 +8,10 @@ use tokio::sync::watch;
 use crate::error::McpError;
 
 pub(crate) mod http;
+pub(crate) mod progress;
 pub(crate) mod stdio;
+
+use progress::Told;
 
 /// Why a connection closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +35,9 @@ pub(crate) trait Transport: Send + Sync {
 
     /// Watch for the connection closing. `None` while open.
     fn closed(&self) -> watch::Receiver<Option<CloseReason>>;
+
+    /// The calls that want to hear how far the server is.
+    fn told(&self) -> &Told;
 
     /// Set (or clear) the negotiated protocol version, sent as the
     /// `MCP-Protocol-Version` header by HTTP. Ignored by stdio.

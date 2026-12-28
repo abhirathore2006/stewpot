@@ -91,6 +91,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("storage.memory", Kind::Plain),
     ("storage.copies", Kind::Plain),
     ("storage.scratch_retention_days", Kind::Plain),
+    ("storage.sessions_retention_days", Kind::Plain),
     ("storage.scratch_max", Kind::Ordered),
     ("storage.scratch_max_files", Kind::Ordered),
     ("storage.scratch_total_max", Kind::Ordered),
@@ -155,8 +156,8 @@ impl Admin {
                 // Users choose these names.
                 || ["mcp_servers", "agents", "external_agents", "tools", "checks", "setup", "lsp_servers"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
                 || flags.iter().any(|f| within(&format!("flags.{}", f.name), key))
-                || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns"])
-                || one_of("limits", &["memory", "cpu", "processes"])
+                || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns", "max_age_secs", "max_idle_secs"])
+                || one_of("limits", &["memory", "cpu", "processes", "time", "subagents", "subagent_depth"])
         };
         let a = cfg.admin.clone().unwrap_or_default();
         // A name with a mistake in it would leave open what was meant to be closed.
@@ -327,6 +328,8 @@ impl Admin {
         most.max_wall_secs = most.max_wall_secs.filter(|_| self.limited("budgets.max_wall_secs"));
         most.max_steps_per_turn = most.max_steps_per_turn.filter(|_| self.limited("budgets.max_steps_per_turn"));
         most.max_turns = most.max_turns.filter(|_| self.limited("budgets.max_turns"));
+        most.max_age_secs = most.max_age_secs.filter(|_| self.limited("budgets.max_age_secs"));
+        most.max_idle_secs = most.max_idle_secs.filter(|_| self.limited("budgets.max_idle_secs"));
         b.tighten(&most);
     }
 
@@ -509,6 +512,8 @@ impl Admin {
             b.max_wall_secs = if self.locked("budgets.max_wall_secs") { set.max_wall_secs } else { b.max_wall_secs };
             b.max_steps_per_turn = if self.locked("budgets.max_steps_per_turn") { set.max_steps_per_turn } else { b.max_steps_per_turn };
             b.max_turns = if self.locked("budgets.max_turns") { set.max_turns } else { b.max_turns };
+            b.max_age_secs = if self.locked("budgets.max_age_secs") { set.max_age_secs } else { b.max_age_secs };
+            b.max_idle_secs = if self.locked("budgets.max_idle_secs") { set.max_idle_secs } else { b.max_idle_secs };
         }
         if let Some(part) = &part {
             b.tighten(part);

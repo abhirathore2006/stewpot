@@ -33,6 +33,10 @@ pub struct EngineConfig {
     pub scratch_dir: PathBuf,
     /// How long the scratchpad of a closed session is kept (SCR-9).
     pub scratch_retention: std::time::Duration,
+    /// How long a session without work is kept; for good without it.
+    pub sessions_retention: Option<std::time::Duration>,
+    /// How long after the start old ones go. Whoever starts Stewpot to go on with one does so first.
+    pub sessions_retention_wait: std::time::Duration,
     /// The most that scratchpads may hold.
     pub scratch_limits: crate::scratch::Limits,
     /// Where the own copies of projects go that sessions and subagents work in (SUB-5). Outside any
@@ -134,6 +138,8 @@ impl EngineConfig {
             copies_dir: scratch.with_file_name("copies"),
             scratch_dir: scratch,
             scratch_retention: std::time::Duration::from_secs(14 * 24 * 3600),
+            sessions_retention: None,
+            sessions_retention_wait: std::time::Duration::from_secs(60),
             scratch_limits: Default::default(),
             memory_dir: None,
             home,
@@ -260,7 +266,9 @@ impl Engine {
                 format!("client speaks {}, core speaks {}", params.protocol_version, stewpot_protocol::PROTOCOL_VERSION),
             )
         })?;
-        let (flags, _) = stewpot_protocol::flags::resolve(&[], &[]);
+        // As a session gets them that names the user's configuration and no project.
+        let cfg = self.inner.config_for(None);
+        let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
         Ok(InitializeResult {
             protocol_version: version,
             server: ServerInfo {
@@ -381,6 +389,14 @@ impl Engine {
     pub async fn store_ok(&self) -> bool {
         let store = self.inner.store.clone();
         tokio::task::spawn_blocking(move || store.get("schedules.json").is_ok()).await.unwrap_or(false)
+    }
+
+    /// Take out of the events of a session in `workspace` what masking hides by today's rules, which may be newer
+    /// than the log (TEL-9).
+    pub fn masked(&self, workspace: &str, mut events: Vec<stewpot_protocol::Event>) -> Vec<stewpot_protocol::Event> {
+        let mask = self.inner.mask_in(Some(workspace));
+        events.iter_mut().for_each(|e| mask.event(&mut e.kind, stewpot_protocol::MaskPlace::Stored));
+        events
     }
 
     /// Stop every session cleanly: refuse new turns, let running ones finish their current step

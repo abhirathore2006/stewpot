@@ -53,7 +53,7 @@ class GeneratedTests(unittest.TestCase):
             schema = json.load(f)
         defs = schema["$defs"]
         name = lambda ref: ref["$ref"].rsplit("/", 1)[1]
-        for kind, tag, events in (("shared", "hook_event_name", 13), ("own", "event", 11)):
+        for kind, tag, events in (("shared", "hook_event_name", 13), ("own", "event", 13)):
             made, printed = (name(schema["hooks"][kind][way]) for way in ("input", "output"))
             types = {}
             for t in typing.get_args(getattr(g, made)):

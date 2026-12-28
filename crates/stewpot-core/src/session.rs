@@ -356,6 +356,8 @@ pub struct Session {
     pub mask: Arc<crate::masking::Masker>,
     /// What was found and is not in the log yet.
     pub(crate) found: Mutex<crate::masking::Counts>,
+    /// Tool calls that are not in the agent's count for the day yet.
+    pub(crate) actions: std::sync::atomic::AtomicU64,
     /// What questions of guardrails to a model took so far.
     pub(crate) guard_usage: Mutex<stewpot_protocol::Usage>,
     /// Planning environment.
@@ -511,7 +513,19 @@ pub fn select_tools(
     by_name
 }
 
+/// Seconds since a session was created. A time that cannot be read is no reason to go on without end.
+pub(crate) fn age(meta: &SessionMeta) -> Option<u64> {
+    crate::ids::parse_time(&meta.created_at).map(|t| (time::OffsetDateTime::now_utc() - t).whole_seconds().max(0) as u64)
+}
+
 impl Session {
+    /// What is left of the time the whole session has, and that time in seconds (TMR-3).
+    pub(crate) fn age_left(&self) -> Option<(std::time::Duration, u64)> {
+        let meta = lock(&self.meta);
+        let max = meta.params.budgets.max_age_secs?;
+        Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
+    }
+
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4).
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
         profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, Some(self.pad.clone()), spec)
@@ -531,6 +545,9 @@ impl Session {
         // The other texts were counted where they came in.
         if matches!(kind, EventKind::ModelMessage { .. } | EventKind::SideQuestionAnswered { .. }) {
             self.mask.count_event(&kind, &mut lock(&self.found));
+        }
+        if matches!(kind, EventKind::ToolRequested { .. }) {
+            self.actions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.mask.event(&mut kind, MaskPlace::Stored);
         match self.log.append(kind, meta.clone()) {
@@ -801,6 +818,16 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     } else {
         NetworkAccess::Hosts(allowed_hosts)
     };
+    let mut limits = ResourceLimits {
+        wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
+        max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
+        scratch: pad,
+        ..cfg.command_limits()
+    };
+    // The setting is about commands. A subagent or a script may take longer.
+    if decl.exec.allowed {
+        limits = limits.within();
+    }
     let mut profile = SandboxProfile {
         read_roots: vec![],
         write_roots,
@@ -811,12 +838,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         exceptions: vec![],
         refused: None,
         reached: None,
-        limits: ResourceLimits {
-            wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
-            max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
-            scratch: pad,
-            ..cfg.command_limits()
-        },
+        limits,
     };
     crate::copies::protect(&mut profile, deny_rules);
     profile
@@ -1157,6 +1179,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         secrets: rt.cfg.secrets.clone(),
         mask,
         found: Default::default(),
+        actions: Default::default(),
         guard_usage: Default::default(),
         page_calls: tokio::sync::Semaphore::new(crate::mcp_pages::MAX_CALLS),
         page_stop: Mutex::new(rt.stopping.child_token()),

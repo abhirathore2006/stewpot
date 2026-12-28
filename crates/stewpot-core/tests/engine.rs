@@ -158,7 +158,7 @@ impl stewpot_core::interfaces::McpConnector for EchoMcp {
         anyhow::bail!("instance={} depth={:?}", spec.instance, spec.env.get("STEWPOT_DEPTH").or(spec.headers.get("stewpot-depth")))
     }
     async fn detach(&self, _: &SessionId) {}
-    fn list(&self, _: &str) -> Vec<McpServerInfo> {
+    fn list(&self, _: &str, _: Option<&[SessionId]>) -> Vec<McpServerInfo> {
         vec![]
     }
     fn watch(&self, watch: stewpot_core::interfaces::ServerWatch) {

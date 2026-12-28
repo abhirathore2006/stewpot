@@ -83,6 +83,10 @@ struct H {
 }
 
 fn at(dir: Arc<tempfile::TempDir>, service: bool) -> H {
+    with(dir, service, |_| {})
+}
+
+fn with(dir: Arc<tempfile::TempDir>, service: bool, more: impl FnOnce(&mut EngineConfig)) -> H {
     let (root, crew) = (dir.path(), Arc::new(Crew { gate: Semaphore::new(0), asked: Mutex::default() }));
     let mut cfg = EngineConfig::from_home();
     (cfg.data_dir, cfg.scratch_dir, cfg.copies_dir, cfg.home) = (root.join("data"), root.join("scratch"), root.join("copies"), root.join("home"));
@@ -90,6 +94,7 @@ fn at(dir: Arc<tempfile::TempDir>, service: bool) -> H {
     reg.add(crew.clone());
     reg.set_default("fake", "usual");
     (cfg.providers, cfg.sandbox, cfg.service) = (reg, Arc::new(Open), service);
+    more(&mut cfg);
     let (tx, rx) = mpsc::unbounded_channel();
     let client = ClientCtx {
         client_id: "c_test".into(), owner: "tester".into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None,
@@ -712,4 +717,28 @@ async fn it_is_the_list_that_agents_share() {
     // Given back, it is where the person put it.
     h.call("shared_task/release", json!({"id": mine})).await.unwrap();
     assert_eq!(of(&h.board().await, &mine).column, Queue);
+}
+
+/// TEL-9: a session stays for as long as somebody has to look at what it did.
+#[tokio::test]
+async fn the_session_of_a_task_in_review_is_not_deleted_for_its_age() {
+    let h = harness("");
+    let a = h.task("a", "do: touch new", json!({})).await;
+    h.set(json!({"on": true})).await;
+    h.stands(&a, Review).await;
+    let old = |c: &mut EngineConfig| (c.sessions_retention, c.sessions_retention_wait) = (Some(std::time::Duration::ZERO), std::time::Duration::ZERO);
+    let dir = h.dir.clone();
+    h.engine.shutdown().await;
+    drop(h);
+    let mut left = vec![];
+    for accept in [true, false] {
+        let h = with(dir.clone(), false, old);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        left.push(h.call("session/list", json!({})).await.unwrap()["sessions"].as_array().unwrap().len());
+        if accept {
+            h.go(&a, "done", json!({"unmerged": true})).await.unwrap();
+        }
+        h.engine.shutdown().await;
+    }
+    assert_eq!(left, [1, 0]);
 }

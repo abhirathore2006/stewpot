@@ -130,7 +130,7 @@ const MAX_OWN: usize = 4;
 /// Longest message to a session, in bytes.
 const MAX_TEXT: usize = 64 << 10;
 /// The most that a session of its own may use.
-const MOST: stewpot_protocol::Budgets = stewpot_protocol::Budgets { max_tokens: Some(1_000_000), max_cost_usd: Some(5.0), max_wall_secs: Some(3600), max_steps_per_turn: Some(50), max_turns: Some(50) };
+const MOST: stewpot_protocol::Budgets = stewpot_protocol::Budgets { max_tokens: Some(1_000_000), max_cost_usd: Some(5.0), max_wall_secs: Some(3600), max_steps_per_turn: Some(50), max_turns: Some(50), max_age_secs: None, max_idle_secs: None };
 
 /// The program of a plugin as a session has it.
 #[derive(Clone, Debug)]
@@ -956,6 +956,7 @@ impl Running {
     }
 
     async fn keep(self: Arc<Self>, rt: Arc<Runtime>, mut child: tokio::process::Child, (read, words): (tokio::task::JoinHandle<Option<&'static str>>, tokio::task::JoinHandle<()>), run: crate::confine::ServerRun, (hash, key, at): (String, String, SettingsAt)) {
+        let _note = crate::left_over::note(child.id());
         let pid = child.id().unwrap_or(0);
         let told = Arc::new(OnceLock::new());
         let off = async {

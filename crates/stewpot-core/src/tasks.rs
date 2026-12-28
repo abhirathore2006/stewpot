@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use stewpot_protocol::{EventKind, Provenance, TaskInfo, TaskKind, TaskState};
+use stewpot_protocol::{EventKind, OwnHookEvent, Provenance, TaskInfo, TaskKind, TaskState};
 use tokio_util::sync::CancellationToken;
 
 use crate::eventlog::EventMeta;
@@ -27,15 +27,16 @@ const NOTICE_TAIL: usize = 4000;
 pub(crate) fn register(rt: &Arc<Runtime>, s: &Arc<Session>, kind: TaskKind, title: String, token: CancellationToken) -> String {
     let task_id = new_id("task");
     lock(&rt.longrun.tasks).insert(task_id.clone(), (s.id.clone(), token));
-    update(s, TaskInfo { task_id: task_id.clone(), kind, state: TaskState::Working, title, progress: None, result_ref: None, summary: None });
+    update(rt, s, TaskInfo { task_id: task_id.clone(), kind, state: TaskState::Working, title, progress: None, result_ref: None, summary: None });
     task_id
 }
 
 /// Store a task's new state and emit `task.updated`.
-pub(crate) fn update(s: &Session, info: TaskInfo) {
+pub(crate) fn update(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo) {
     lock(&s.tasks).insert(info.task_id.clone(), info.clone());
-    s.emit(EventKind::TaskUpdated { task: info }, EventMeta::default());
+    s.emit(EventKind::TaskUpdated { task: info.clone() }, EventMeta::default());
     let _ = s.log.sync();
+    crate::hooks::told(rt, s, OwnHookEvent::TaskUpdated { task: info });
 }
 
 /// Finish a task: record its final state, queue the notice for the next step
@@ -43,7 +44,7 @@ pub(crate) fn update(s: &Session, info: TaskInfo) {
 pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice: String) {
     lock(&rt.longrun.tasks).remove(&info.task_id);
     let id = info.task_id.clone();
-    update(s, info);
+    update(rt, s, info);
     s.queue(notice, Provenance::Tool, None);
     let (rt2, s2, task) = (rt.clone(), s.clone(), id.clone());
     tokio::spawn(async move { crate::checkpoint::task_over(&rt2, &s2, &task).await });
@@ -76,7 +77,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
     // streamed output, and the background time limit.
     ctx.output = None;
     ctx.cancel = token;
-    ctx.profile.limits.wall = timeout_ms.map(Duration::from_millis).unwrap_or(BACKGROUND_DEFAULT).min(BACKGROUND_MAX);
+    ctx.profile.limits.wall = timeout_ms.map(Duration::from_millis).unwrap_or(BACKGROUND_DEFAULT).min(BACKGROUND_MAX).min(s.age_left().map_or(BACKGROUND_MAX, |(left, _)| left));
     let tid = task_id.clone();
     let title = format!("$ {short}");
     tokio::spawn(async move {

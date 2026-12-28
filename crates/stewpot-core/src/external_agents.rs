@@ -55,7 +55,8 @@ pub const PREFIX: &str = "external/";
 /// How deep Stewpot is below other Stewpots that started it, for programs that start one again.
 pub const DEPTH_VAR: &str = "STEWPOT_DEPTH";
 /// Deepest that agents may start each other.
-pub use crate::subagent::MAX_DEPTH;
+/// How deep agents that start each other may nest, also across programs. No setting changes this.
+pub const MAX_DEPTH: usize = crate::subagent::USUAL_DEPTH;
 /// The same as a header, for servers.
 pub const DEPTH_HEADER: &str = "stewpot-depth";
 /// The most text one turn may bring. A program that says more is stopped.
@@ -2331,8 +2332,8 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
     }
     let agent = &s.cfg.external_agents.agents[name];
     let depth = crate::subagent::depth(rt, &lock(&s.meta).clone());
-    if depth > crate::subagent::MAX_DEPTH {
-        return fail(ErrorCode::Conflict, format!("agents that start each other may nest at most {} deep", crate::subagent::MAX_DEPTH));
+    if depth > MAX_DEPTH {
+        return fail(ErrorCode::Conflict, format!("agents that start each other may nest at most {} deep", MAX_DEPTH));
     }
     let to = match &agent.remote {
         Some(r) => agent.there(rt, r, depth + 1).map(|(to, key)| (To::Remote(to), key)),

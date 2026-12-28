@@ -16,6 +16,25 @@ Their tools are called `mcp.<server>.<tool>`, and every call goes through the sa
 Only `trust = "trusted"` makes Stewpot believe a server that says a tool changes nothing. It counts in your own file and the
 administrator's. A project or a plugin cannot say it.
 
+## Servers you have in Claude Code, Codex or Cursor
+
+```sh
+stewpot trust                      # once per project
+stewpot mcp list                   # yours, and below them what the others have here
+stewpot mcp approve 651a4c54e7a8   # or --all
+stewpot run --import claude "…"    # or --import codex, --import cursor
+```
+
+Stewpot reads `.mcp.json`, and `.codex/config.toml` and `.cursor/mcp.json` in the project and in your home folder. No server in them
+starts before you approve it. An approval is for the server as you saw it, with the content of the files in the project or your
+home folder that its command names: change either, and new sessions leave it out until you approve it again. The files are also compared each time the server starts. Files
+that a script loads itself, or that lie in a folder it is given, are not checked. `stewpot mcp revoke` takes an approval back, and `stewpot changes` lists them.
+
+An approved server runs like one in Stewpot's own file at the same place: in the sandbox, without a network until you
+[allow it one](#what-a-server-on-this-computer-may-use), and never trusted. One that takes a value from your environment, such as
+`${GITHUB_TOKEN}`, or has a setting that Stewpot does not know, is listed with the reason and cannot be approved; name it in your own
+`config.toml`.
+
 ## What a server on this computer may use
 
 A server you name with `command` is a program, and often `npx` or `uvx` downloads it at the start. On macOS and Linux it runs in

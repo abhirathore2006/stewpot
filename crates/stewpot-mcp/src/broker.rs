@@ -640,7 +640,7 @@ impl SessionHandle {
         let place = Arc::new(Mutex::new(Some(permit)));
         let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
         let mut busy = Busy::new(inst);
-        let opts = CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask };
+        let opts = CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask, progress: opts.progress };
         let r = match what {
             What::Tool(tool, arguments) => client.call_tool(tool, arguments, &opts).await,
             What::Resource(uri) => client.read_resource(uri, &opts).await,
@@ -906,8 +906,17 @@ impl McpBroker {
 
     /// Servers visible to `owner` (MCP-33).
     pub fn list(&self, owner: &str) -> Vec<McpServerInfo> {
-        let mut out: Vec<McpServerInfo> =
-            lock(&self.inner.instances).values().filter(|i| i.owner == owner).map(|i| i.info()).collect();
+        self.list_of(owner, None)
+    }
+
+    /// The same for some sessions only: neither the servers of others nor how many others use one.
+    pub fn list_of(&self, owner: &str, only: Option<&[SessionId]>) -> Vec<McpServerInfo> {
+        let shown = |i: &Arc<Instance>| {
+            let Some(only) = only else { return Some(i.info()) };
+            let theirs = lock(&i.st).sessions.keys().filter(|s| only.contains(s)).count() as u32;
+            (theirs > 0).then(|| McpServerInfo { sessions: theirs, ..i.info() })
+        };
+        let mut out: Vec<McpServerInfo> = lock(&self.inner.instances).values().filter(|i| i.owner == owner).filter_map(shown).collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.instance.cmp(&b.instance)));
         out
     }
@@ -933,8 +942,8 @@ impl McpConnector for McpBroker {
         McpBroker::shutdown(self).await;
     }
 
-    fn list(&self, owner: &str) -> Vec<McpServerInfo> {
-        McpBroker::list(self, owner)
+    fn list(&self, owner: &str, only: Option<&[SessionId]>) -> Vec<McpServerInfo> {
+        self.list_of(owner, only)
     }
 
     fn watch(&self, watch: ServerWatch) {

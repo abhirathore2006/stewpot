@@ -420,7 +420,7 @@ Every adapter translates into seven internal types: instructions, path-scoped ru
 |XH-6 |Vendor-specific fields MUST be preserved and reported. Examples: Cursor’s paths, Claude Code’s disable-model-invocation, Codex’s agents/openai.yaml. |
 |XH-7 |Path-scoped rules MUST load when the agent touches a matching path, honouring each dialect’s glob field. |
 |XH-8 |Instructions, rules and skills MUST load only after the project is trusted, each labelled with its origin. |
-|XH-9 |Imported hooks and MCP servers MUST arrive as disabled proposals. The user approves each once; a changed hash needs re-approval. Built for hooks; MCP servers are only reported. |
+|XH-9 |Imported hooks and MCP servers MUST arrive as disabled proposals. The user approves each once; a changed hash needs re-approval. |
 |XH-10 |Imported permissions MUST only tighten. A foreign file MUST NOT add an allow rule or change the mode. |
 |XH-11 |Claude Code and Codex hooks SHOULD map directly. Cursor hooks need event-name and input translation. Unsupported events MUST produce a warning. Built for Claude Code and Codex; Cursor hooks are only reported. |
 |XH-12 |config/explain MUST list every imported item, its origin, and every item skipped with the reason. |

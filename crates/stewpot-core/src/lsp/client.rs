@@ -938,6 +938,7 @@ impl Client {
 
     /// Watch over the process until it ends, and clean up behind it.
     async fn keep(self: Arc<Self>, mut child: Child, (read, errors): (tokio::task::JoinHandle<Option<String>>, tokio::task::JoinHandle<()>), run: ServerRun, held: Option<InUse>) {
+        let _note = crate::left_over::note(child.id());
         let pid = child.id().unwrap_or(0);
         let mut said = None;
         let idle = async {

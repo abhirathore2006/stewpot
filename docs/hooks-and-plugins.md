@@ -163,6 +163,10 @@ still run as you, without a sandbox. Approve only what you have read.
 `{"decision": "reject", "reason": "…", "add_context": "…"}` or exit code 2, their matchers are globs on Stewpot's tool names,
 and they have 10 seconds unless `timeout_ms` says otherwise. For something new, use the shared names.
 
+Two have no shared name: `task_updated`, when a background task starts or ends (`task`), and `message_received`, when a message
+from another session or an event from outside comes in (`from`, `text`). They only hear of it: nothing waits for them, and what
+they answer changes nothing. Two of them can run at the same time, so go by the `state` of the task and not by which came first.
+
 ## Plugins
 
 ```sh
@@ -613,9 +617,9 @@ Where the specification leaves a choice, or Stewpot differs:
 stewpot changes                    # the newest first; --limit 1000 and --json
 ```
 
-Each time a plugin is installed, updated, configured, enabled, disabled or removed, and each time a hook is approved or an approval is
+Each time a plugin is installed, updated, configured, enabled, disabled or removed, and each time a hook or an MCP server is approved or an approval is
 taken back, Stewpot adds a line to `changes.jsonl` in its data folder: when, which user of the computer, the hash, where it came
-from, and what it may do. Of a hook it has the program and the files that were approved, not the arguments, because those can hold
+from, and what it may do. Of a hook or server it has the program and the files that were approved, not the arguments, because those can hold
 a key. If the record cannot be written, nothing is changed. Agents cannot write there, in any mode, and hooks and servers in the
 sandbox cannot either. You can, so it is no proof against yourself: an organisation has it sent to its
 [collector](telemetry.md) with the audit log.

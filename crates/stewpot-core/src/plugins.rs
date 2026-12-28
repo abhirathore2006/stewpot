@@ -686,6 +686,8 @@ pub struct Seal {
     hash: String,
     /// How the files looked when they last had that hash.
     seen: std::sync::Mutex<Option<String>>,
+    /// Only these files instead, each with its hash: what an approved server of another harness names (XH-9).
+    files: Option<Vec<(PathBuf, String)>>,
 }
 
 impl PartialEq for Seal {
@@ -698,7 +700,12 @@ impl Eq for Seal {}
 
 impl Seal {
     pub(crate) fn new(root: &Path, hash: &str) -> Seal {
-        Seal { root: root.into(), hash: hash.into(), seen: Default::default() }
+        Seal { root: root.into(), hash: hash.into(), seen: Default::default(), files: None }
+    }
+
+    /// For single files, approved together as `id`.
+    pub(crate) fn of_files(id: &str, files: Vec<(PathBuf, String)>) -> Seal {
+        Seal { files: Some(files), ..Seal::new(Path::new(""), id) }
     }
 
     /// The hash that was approved.
@@ -708,6 +715,11 @@ impl Seal {
 
     /// Whether the files are still the same.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(files) = &self.files {
+            let other = |(f, hash): &&(PathBuf, String)| std::fs::read(f).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash);
+            let changed = files.iter().find(other);
+            return changed.map_or(Ok(()), |(f, _)| Err(format!("{} changed since you approved this server; run `stewpot mcp list` to look at it again", f.display())));
+        }
         // Looked at before the files are read, so that a change in between is seen the next time.
         let looks = looks(&self.root);
         if looks.is_some() && *crate::session::lock(&self.seen) == looks {

@@ -34,6 +34,11 @@ fn load(rt: &Runtime, id: &SessionId) -> Vec<TimerInfo> {
     store::get_json(&*rt.store, &record_key(id, "timers.json")).unwrap_or_default()
 }
 
+/// Whether the session has a timer, or may have one.
+pub(crate) fn any(rt: &Runtime, id: &SessionId) -> bool {
+    crate::store::json_if_there::<Vec<TimerInfo>>(&*rt.store, &record_key(id, "timers.json")).map_or(true, |t| t.is_some_and(|t| !t.is_empty()))
+}
+
 fn save(rt: &Runtime, id: &SessionId, timers: &[TimerInfo]) {
     let key = record_key(id, "timers.json");
     let done = if timers.is_empty() { rt.store.delete(&key).map(|_| ()) } else { store::put_json(&*rt.store, &key, timers) };

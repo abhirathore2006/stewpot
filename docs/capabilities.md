@@ -13,17 +13,17 @@ code and its tests on 27 December 2026.
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 11 | 0 | 1 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 14 | 0 | 5 | 1 |
+| [SDKs](#sdks) | 16 | 0 | 3 | 1 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 26 | 2 | 5 | 0 |
-| [MCP](#mcp) | 19 | 0 | 5 | 9 |
-| [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 16 | 1 | 5 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 20 | 1 | 6 | 1 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
+| [MCP](#mcp) | 21 | 0 | 3 | 9 |
+| [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 24 | 2 | 3 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 17 | 1 | 4 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 23 | 1 | 3 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
@@ -41,9 +41,9 @@ code and its tests on 27 December 2026.
 | [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 11 | 0 | 1 | 0 |
-| [Stability](#stability) | 8 | 0 | 4 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
+| [Stability](#stability) | 9 | 0 | 3 | 0 |
+| [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 3 | 0 | 4 | 0 |
@@ -54,7 +54,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 536** | **414** | **16** | **77** | **29** |
+| **All 536** | **428** | **16** | **63** | **29** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -168,14 +168,14 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-6 | Built | `rust-framing::run_folds_deltas_and_waits_for_turn_finished`, `ts-fold::deltas fold into the partial text and complete at model.message`, `py-fold::test_deltas_fold_and_complete` |
 | SDK-7 | Built | `engine::output_schema_is_enforced_with_retry` |
 | SDK-8 | Missing |  |
-| SDK-9 | Partial | TypeScript and Python have a stand-in core and replay: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`. The Rust SDK has only the scripted model |
+| SDK-9 | Built | A stand-in core and replay in each: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`, `rs-testing::a_recording_plays_the_same_each_time` |
 | SDK-10 | Built | `rust-framing::initialize_result_is_kept`, `py-session::test_version_mismatch`, `ts-session::a major-version mismatch fails the connection` |
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
 | SDK-12 | Partial | All three work, from source only: `ts-integration::a scripted turn runs end to end against the real core`. The packages are built and tried from outside the repository (`scripts/packages.sh`), but none is published to npm, PyPI or crates.io |
 | SDK-13 | Built | `rust-in-process::missing_scope_is_forbidden`, `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract` |
 | SDK-14 | Built | The same scenarios, from one file, against the engine with a scripted model: `ts-conformance::the scenarios use every function`, `py-conformance::test_scenarios`, `sdk-conformance::the_shared_scenarios_pass`. Hooks and what is worked out from events have a shared file each: `ts-activity::events come to the same as in the other SDKs`, `py-activity::test_events_come_to_the_same_as_in_the_other_sdks`, `rust-activity::events_come_to_the_same_as_in_the_other_sdks`. Lost connections are tested in each language by itself |
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
-| SDK-16 | Partial | `config/get` and `config/explain` show the session's own: `config::sdk_sessions_load_nothing_by_default`. `mcp/list` shows all servers of the same owner, also to a client limited to one session |
+| SDK-16 | Built | `config::sdk_sessions_load_nothing_by_default`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `broker::owners_and_configurations_are_isolated` |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
 | SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
@@ -283,7 +283,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| HOOK-1 | Partial | `ecosystem::prompts_start_and_stop`, `ecosystem::subagents_have_their_own_events`, `longrun::a_notification_hook_runs_with_the_shared_fields`. None for task updates and received messages |
+| HOOK-1 | Built | `ecosystem::prompts_start_and_stop`, `ecosystem::subagents_have_their_own_events`, `longrun::a_notification_hook_runs_with_the_shared_fields`, `longrun::hooks_hear_of_background_tasks_and_of_messages` |
 | HOOK-2 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_changed_input_is_checked_again` |
 | HOOK-3 | Partial | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. No HTTP, WASM or built-in Rust hooks |
 | HOOK-4 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` |
@@ -346,7 +346,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-21 | Built | `longrun::only_an_administrator_brings_mcp_servers_and_only_who_answers_brings_allow_rules`, `config::parses_full_file` |
 | MCP-22 | Built | `broker::two_sessions_share_one_instance_and_get_their_own_results`, `engine::mcp_sharing_flag_controls_instances` |
 | MCP-23 | Built | `broker::refcount_and_idle_shutdown`, `broker::crashed_server_is_marked_and_restarted` |
-| MCP-24 | Partial | Results and questions reach their own session: `broker::two_sessions_share_one_instance_and_get_their_own_results`. Progress messages are ignored |
+| MCP-24 | Built | Results and questions reach their own session: `broker::two_sessions_share_one_instance_and_get_their_own_results`. Progress goes to its call: `mcp-client::progress_is_shown_with_the_call_it_belongs_to`, `mcp-client::http_sse_replies` |
 | MCP-25 | Missing | No handles exist yet |
 | MCP-26 | Built | `broker::owners_and_configurations_are_isolated`, `broker-keys::hash_covers_process_config_only` |
 | MCP-27 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `invariants::rules_match_mcp_servers_and_tools` |
@@ -355,7 +355,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-30 | Built | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`, `broker::sessions_hear_of_a_crash_and_when_it_runs_again`, `broker::a_server_that_does_not_answer_is_ended_and_started_again`, `broker::a_server_elsewhere_that_is_gone_is_told_after_a_call`, `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`. A server elsewhere that goes away between calls is noticed by the next one: [mcp.md](mcp.md#when-a-server-ends) |
 | MCP-31 | Partial | Every Stewpot process has a broker of its own. Servers are not shared between processes |
 | MCP-32 | Built | `config::sdk_sessions_load_nothing_by_default` |
-| MCP-33 | Partial | `broker::failed_start_is_listed`. The list covers the owner, not only the sessions of the token |
+| MCP-33 | Built | `broker::failed_start_is_listed`, `broker::owners_and_configurations_are_isolated`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others` |
 
 ## Other harnesses' files
 
@@ -371,7 +371,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-6 | Partial | For skills: `skills::discovery_precedence_dedupe_and_extras`. Not for rules files |
 | XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
-| XH-9 | Partial | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers are only reported |
+| XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
 | XH-10 | Built | `import::claude_patterns`, `invariants::imported_config_cannot_add_allow_rules` |
 | XH-11 | Partial | Claude Code and Codex: `import::reads_the_shared_hook_format`. Cursor's hooks are only reported |
 | XH-12 | Built | `ecosystem::skills_respect_trust_imports_and_flags`, `import::imports_claude_files_read_only` |
@@ -402,12 +402,12 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MEM-5 | Built | `ecosystem::memory_round_trips_with_labels_and_redaction` |
 | MEM-6 | Built | `memory::secrets_are_scrubbed` |
 | SCR-1 | Built | `longrun::a_scratchpad_follows_its_session` |
-| SCR-2 | Partial | It can be written in the default sandbox, without a test for that. Commands start in the workspace, and code mode has no files at all |
+| SCR-2 | Partial | `cli::the_scratchpad_can_be_written_in_the_default_sandbox`. Commands start in the workspace, and code mode has no files at all |
 | SCR-3 | Built | `allow-covers::every_command_needs_a_rule` |
 | SCR-4 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes` |
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |
 | SCR-6 | Built, not tested | It lies outside the workspace |
-| SCR-7 | Partial | A subagent has its own, but its parent is not told where it is |
+| SCR-7 | Built | A subagent has its own, and its lead agent is told of files in it: `longrun::a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad` |
 | SCR-8 | Missing |  |
 | SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
 | SCR-10 | Built, not tested |  |
@@ -422,7 +422,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-1 | Built | `longrun::subagent_returns_its_answer_to_the_parent`, `longrun::a_subagent_can_be_described_in_the_configuration`, `subagents::a_subagent_has_a_budget_of_its_own` |
 | SUB-2 | Built | `invariants::subagent_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
-| SUB-4 | Partial | `longrun::subagent_nesting_is_limited`. The limits (3 deep, 16 in a session) are fixed |
+| SUB-4 | Built | `longrun::subagent_nesting_is_limited`, `command-limits::only_the_user_raises_a_limit` |
 | SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
 | SUB-6 | Built | `longrun::subagent_returns_its_answer_to_the_parent` |
 | SUB-7 | Built | In the terminal, on the command line and in the web app. `tui::a_subagent_is_opened_followed_and_gone_on_with`, `cli-sessions::subagents_are_listed_below_their_session`, `tui-words::a_subagent_is_opened_while_its_lead_works` |
@@ -450,12 +450,12 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | AON-1 | Partial | `remote::a_restarted_service_goes_on_with_the_turn_and_its_question`, `service::install_status_update_restart_and_uninstall`, `service::files_of_others_and_changed_ones_are_left_alone`, and with the real launchd and systemd `real-service::the system starts it with exactly these options`, `real-service::it comes back after a crash`. Not on Windows |
-| AON-2 | Partial | `longrun::a_crashed_turn_is_continued_a_few_times`, `cli::service_answers_health_checks_and_stops_on_sigterm`. No growing pause between tries; restarting the process is left to Docker or the system |
+| AON-2 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `schedule::each_try_after_a_crash_waits_longer`, `cli::service_answers_health_checks_and_stops_on_sigterm`. The process itself is started again by launchd, systemd or Docker, as `stewpot service install` and the image set it up |
 | AON-3 | Built | `longrun::one_shot_schedule_fires`, `longrun::timer_fires_and_wakes_the_session`, `longrun::message_wakes_the_recipient`, `incoming::an_event_is_taken_once_also_after_a_restart` |
 | AON-4 | Built | `incoming::an_event_is_data_and_cannot_loosen_approve_or_choose` |
 | AON-5 | Built | `longrun::an_unanswered_request_ends_as_a_no`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log` |
 | AON-6 | Built | `longrun::schedule_crud_and_run_now`, `incoming::limits_hold_and_unwatched_auto_runs_need_a_sandbox` |
-| AON-7 | Partial | Tokens and cost in a day: `longrun::a_daily_budget_covers_subagents_and_restarts`. No limit on the number of actions |
+| AON-7 | Built | Tokens and cost in a day: `longrun::a_daily_budget_covers_subagents_and_restarts`. Tool calls: `longrun::an_agent_has_so_many_tool_calls_a_day` |
 | AON-8 | Partial | Own rules, and the cause of each turn is logged: `longrun::turns_no_client_sent_name_their_cause`. No credentials of its own |
 | AON-9 | Built | `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | AON-10 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it` |
@@ -469,9 +469,9 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
 | SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notification_an_hour` |
-| TMR-1 | Partial | Every tool has one: `sandbox::timeout_kills_tree`. Only shell commands can ask for another, up to a fixed ten minutes |
+| TMR-1 | Partial | Every tool has one: `sandbox::timeout_kills_tree`. Only shell commands can ask for another, up to the configured longest: `command-limits::only_the_user_raises_a_limit`, `agent::a_command_gets_the_time_it_asks_for` |
 | TMR-2 | Built | `sandbox::timeout_kills_tree`, `seatbelt::timeout_still_kills_a_sandboxed_sleep`, `bubblewrap::timeout_still_kills_a_sandboxed_sleep` |
-| TMR-3 | Partial | For a turn: `engine::every_kind_of_budget_ends_the_turn`. No deadline for a session or a background task, and no idle timeout |
+| TMR-3 | Built | For a turn: `engine::every_kind_of_budget_ends_the_turn`. For a session, and closing it when it is not used: `longrun::a_session_ends_its_work_in_time_and_closes_when_nobody_uses_it`. A task in the background has `timeout_ms`, a subagent `max_wall_secs` |
 | TMR-4 | Built | `longrun::timer_fires_and_wakes_the_session` |
 | TMR-5 | Built | `longrun::timer_fires_and_wakes_the_session` |
 | TMR-6 | Built | `longrun::timers_survive_a_service_restart` |
@@ -763,7 +763,7 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-6 | Built | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. A2A: `a2a-client::it_gets_a_task_and_answers` |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
-| TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets and recognised ones are taken out when the log is written; there is no step for it at export, and logs have no retention period |
+| TEL-9 | Built | Export, with today's masking on request: `cli::a_backup_of_a_running_service_continues_elsewhere`. Deleting old sessions: `longrun::old_sessions_are_deleted_only_when_the_configuration_says_so`, `board::the_session_of_a_task_in_review_is_not_deleted_for_its_age` |
 | TEL-10 | Built | `admin::the_administrators_telemetry_cannot_be_changed_and_people_are_told`, `cli::telemetry_goes_where_the_user_says_and_without_content` |
 | TEL-11 | Built | `admin::the_administrator_can_forbid_telemetry_addresses_and_content` |
 | TEL-12 | Built | `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`, `protobuf::requests_are_what_the_official_definitions_say`. Plugins and hooks: `otlp::changes_outside_of_sessions_are_sent_with_the_audit_trail` |
@@ -784,7 +784,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-8 | Built | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. One that dies later: `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`, `broker::a_server_that_cannot_be_started_again_is_told_and_so_is_its_return` |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open`, `events::events_with_the_old_names_are_read`, `store::a_record_with_an_old_name_is_read_until_the_new_one_is_there`, `untrusted::an_older_session_keeps_its_rules_and_its_external_agent` |
-| STB-11 | Partial | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs left by a Stewpot that was killed are not looked for |
+| STB-11 | Built | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs of a Stewpot that was killed: `left-over::only_programs_of_a_stewpot_that_is_gone_are_ended`, `cli::a_command_of_a_killed_stewpot_ends_with_the_next_start` |
 | STB-12 | Partial | `schema::document_has_every_method_and_event` and all others run on Linux and macOS. On Windows a failure is only reported |
 
 ## Feature flags and releases
@@ -795,12 +795,12 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | --- | --- | --- |
 | FLG-1 | Built | `flags::experimental_defaults_off`, `schema::document_has_every_method_and_event` |
 | FLG-2 | Built | `flags::experimental_defaults_off`, `engine::code_mode_is_off_by_default` |
-| FLG-3 | Partial | In files, with `--enable` and by session: `flags::locked_flags_ignore_users`, `config::the_administrators_limits_hold_for_every_session`. Not by an environment variable |
+| FLG-3 | Built | `flags::locked_flags_ignore_users`, `flags::the_environment_goes_before_files_and_after_options`, `admin::features_are_set_by_the_environment_and_told_at_the_start` |
 | FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable` |
 | FLG-5 | Built, not tested | There is no such flag |
 | FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
 | FLG-7 | Partial | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. A resumed session works them out again |
-| FLG-8 | Partial | `rust-in-process::initialize_reports_version_and_all_scopes`. `initialize` gives the defaults, not what is on, and methods behind a flag are not marked |
+| FLG-8 | Partial | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. Methods behind a flag are not marked |
 | FLG-9 | Built | `flags::project_may_disable` |
 | FLG-10 | Partial | Both states are tested for three of thirteen: `engine::parallel_safe_calls_run_together`, `engine::mcp_sharing_flag_controls_instances`, `ecosystem::skills_respect_trust_imports_and_flags` |
 | FLG-11 | Partial | The version is reported, and the channel is always "nightly". There are no releases |
@@ -1031,6 +1031,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | reviewer | [crates/stewpot-core/src/reviewer.rs](../crates/stewpot-core/src/reviewer.rs) |
 | sandbox | [crates/stewpot-core/src/sandbox.rs](../crates/stewpot-core/src/sandbox.rs) |
 | command-limits | [crates/stewpot-core/src/limits.rs](../crates/stewpot-core/src/limits.rs) |
+| left-over | [crates/stewpot-core/src/left_over.rs](../crates/stewpot-core/src/left_over.rs) |
+| agent | [crates/stewpot-core/src/agent.rs](../crates/stewpot-core/src/agent.rs) |
+| schedule | [crates/stewpot-core/src/schedule.rs](../crates/stewpot-core/src/schedule.rs) |
 | loops | [crates/stewpot-core/src/loops.rs](../crates/stewpot-core/src/loops.rs) |
 | schedule | [crates/stewpot-core/src/schedule.rs](../crates/stewpot-core/src/schedule.rs) |
 | secrets | [crates/stewpot-core/src/secrets.rs](../crates/stewpot-core/src/secrets.rs) |
@@ -1105,6 +1108,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | tui-input | [crates/stewpot-cli/src/tui/input.rs](../crates/stewpot-cli/src/tui/input.rs) |
 | tui | [crates/stewpot-cli/tests/tui.rs](../crates/stewpot-cli/tests/tui.rs) |
 | real-storage | [crates/stewpot-storage/tests/real.rs](../crates/stewpot-storage/tests/real.rs) |
+| rs-testing | [crates/stewpot/tests/testing.rs](../crates/stewpot/tests/testing.rs) |
 | rust-framing | [crates/stewpot/tests/framing.rs](../crates/stewpot/tests/framing.rs) |
 | rust-in-process | [crates/stewpot/tests/in_process.rs](../crates/stewpot/tests/in_process.rs) |
 | rust-transports | [crates/stewpot/tests/transports.rs](../crates/stewpot/tests/transports.rs) |

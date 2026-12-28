@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
 use stewpot_core::config::Loader;
 use stewpot_core::confine::{self, Around};
+use stewpot_core::import::{find_servers, Approvals, FoundServer};
 use stewpot_core::tool::PlanEnv;
 use stewpot_mcp::sign_in::{prepare, sign_out, PrepareError, SignInOptions};
 use stewpot_mcp::{ClientOptions, McpClient, SignIns};
@@ -24,6 +25,11 @@ pub enum McpCmd {
         #[arg(long, short = 'C')]
         workspace: Option<PathBuf>,
     },
+    /// Approve MCP servers that Claude Code, Codex or Cursor have here, as they are now. A change to one, or to a
+    /// file it names, needs a new approval.
+    Approve(ApproveArgs),
+    /// Take an approval back.
+    Revoke(ApproveArgs),
     /// Sign in to an MCP server in your browser, or sign in again to allow more.
     ///
     /// Run it in a terminal on the computer that runs Stewpot. Agents cannot read the sign-in.
@@ -61,6 +67,18 @@ pub struct ServeArgs {
     /// Accept auto mode without a sandbox (SBX-7).
     #[arg(long)]
     acknowledge_no_sandbox: bool,
+}
+
+#[derive(Args)]
+pub struct ApproveArgs {
+    /// IDs from `stewpot mcp list`; the first characters are enough.
+    ids: Vec<String>,
+    /// All that are listed.
+    #[arg(long, conflicts_with = "ids", required_unless_present = "ids")]
+    all: bool,
+    /// Project folder (default: the current directory).
+    #[arg(long, short = 'C')]
+    workspace: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -148,6 +166,7 @@ fn minutes(until: u64) -> String {
 }
 
 fn list(common: &Common, workspace: Option<PathBuf>) -> Result<()> {
+    let (_, theirs, not) = of_others(common, workspace.clone())?;
     let (dir, servers) = with_reach(common, workspace)?;
     if servers.is_empty() {
         println!("No MCP servers are configured for this folder.");
@@ -166,7 +185,78 @@ fn list(common: &Common, workspace: Option<PathBuf>) -> Result<()> {
     for k in kept {
         println!("{:<20} {}\n{:<20} {}", "(not used here)", clean(&k.server), "", state(&k));
     }
+    if !theirs.is_empty() || !not.is_empty() {
+        println!("\nOf Claude Code, Codex and Cursor. None starts before you approve it with `stewpot mcp approve <id>`:\n");
+        show_others(common, &theirs, &not)?;
+    }
     Ok(())
+}
+
+/// The folder, the servers that other harnesses have there, with who has them, and those that cannot be used.
+type OfOthers = (PathBuf, Vec<(&'static str, FoundServer)>, Vec<(String, String)>);
+
+fn of_others(common: &Common, workspace: Option<PathBuf>) -> Result<OfOthers> {
+    let home = setup::engine_config(common)?.home;
+    let ws = stewpot_core::paths::normalize(&std::path::absolute(workspace.unwrap_or_else(|| ".".into()))?);
+    let (mut all, mut not) = (vec![], vec![]);
+    for eco in ["claude", "codex", "cursor"] {
+        let (found, skipped) = find_servers(eco, &ws, &home);
+        all.extend(found.into_iter().map(|s| (eco, s)));
+        not.extend(skipped);
+    }
+    Ok((ws, all, not))
+}
+
+/// Variables with which another program, or other code in it, is started.
+fn decides_what_runs(name: &str) -> bool {
+    const NAMES: [&str; 13] = ["PATH", "ENV", "BASH_ENV", "SHELL", "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "GIT_SSH_COMMAND", "HOME"];
+    let name = name.to_ascii_uppercase();
+    NAMES.contains(&&*name) || ["LD_", "DYLD_", "PYTHON", "NPM_CONFIG_", "UV_", "PIP_"].iter().any(|p| name.starts_with(p))
+}
+
+fn show_others(common: &Common, all: &[(&str, FoundServer)], not: &[(String, String)]) -> Result<()> {
+    let approved = Approvals::new(&setup::engine_config(common)?.data_dir).list();
+    let clean = crate::one_line;
+    for (eco, s) in all {
+        let state = if approved.contains(&s.id) { "approved" } else { "not approved" };
+        println!("{}  {}  ({state})", &s.id[..12], clean(&s.spec.name));
+        match (&s.spec.command, &s.spec.url) {
+            (Some(c), _) => println!("    runs   {}", clean(&[std::slice::from_ref(c), &s.spec.args].concat().join(" "))),
+            (_, url) => println!("    asks   {}", clean(url.as_deref().unwrap_or_default())),
+        }
+        // Not the values, which can be keys, except of those that say what else runs.
+        let set = s.spec.env.iter().map(|(k, v)| if decides_what_runs(k) { format!("{k}={v}") } else { k.clone() });
+        for (what, names) in [("sets ", set.collect::<Vec<_>>()), ("sends", s.spec.headers.keys().cloned().collect())] {
+            if !names.is_empty() {
+                println!("    {what}  {}", clean(&names.join(", ")));
+            }
+        }
+        if let Some(d) = &s.spec.cwd {
+            println!("    in     {}", clean(d));
+        }
+        for (file, _) in &s.pinned {
+            println!("    file   {}", clean(&file.display().to_string()));
+        }
+        println!("    from   {} (use with --import {eco})", clean(&s.file.display().to_string()));
+    }
+    for (name, why) in not {
+        println!("not usable: {}: {}", clean(name), clean(why));
+    }
+    Ok(())
+}
+
+async fn approve(common: &Common, a: ApproveArgs, on: bool) -> Result<()> {
+    let (ws, mut all, _) = of_others(common, a.workspace)?;
+    let cfg = setup::engine_config(common)?;
+    if on && !stewpot_core::config::Trust::new(&cfg.data_dir).is_trusted(&ws) {
+        bail!("{} is not trusted; run `stewpot trust` in it first", ws.display());
+    }
+    let chosen = crate::chosen("server", &a.ids, a.all, all.iter().map(|(_, s)| s.id.clone()).collect())?;
+    all.retain(|(_, s)| chosen.contains(&s.id));
+    let engine = setup::engine_for_changes(cfg)?;
+    engine.servers_approve(&all.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(), on).map_err(|e| anyhow!("{e}"))?;
+    setup::send_changes(&engine).await;
+    show_others(common, &all, &[])
 }
 
 fn state(s: &stewpot_auth::McpSignIn) -> String {
@@ -289,6 +379,8 @@ async fn logout(common: &Common, server: &str, workspace: Option<PathBuf>) -> Re
 pub async fn main(common: &Common, cmd: McpCmd) -> Result<()> {
     match cmd {
         McpCmd::List { workspace } => list(common, workspace),
+        McpCmd::Approve(a) => approve(common, a, true).await,
+        McpCmd::Revoke(a) => approve(common, a, false).await,
         McpCmd::Login(a) => login(common, a).await,
         McpCmd::Logout { server, workspace } => logout(common, &server, workspace).await,
         McpCmd::Serve(a) => serve(common, a).await,

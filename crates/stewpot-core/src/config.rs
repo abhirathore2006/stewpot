@@ -96,6 +96,9 @@ pub struct StorageToml {
     /// Days to keep the scratchpad of a closed session.
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
+    /// Days without work after which a session is deleted. Without it none is.
+    #[serde(default)]
+    pub sessions_retention_days: Option<std::num::NonZeroU32>,
     /// The most one scratchpad may hold, such as `"5 GB"`, or `"off"`.
     #[serde(default, deserialize_with = "crate::limits::memory", serialize_with = "crate::limits::off", skip_serializing_if = "Option::is_none")]
     pub scratch_max: Option<u64>,
@@ -211,6 +214,7 @@ impl StorageToml {
             memory: user.memory.or(system.memory),
             copies: user.copies.or(system.copies),
             scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
+            sessions_retention_days: user.sessions_retention_days.or(system.sessions_retention_days),
             scratch_max: user.scratch_max.or(system.scratch_max),
             scratch_max_files: user.scratch_max_files.or(system.scratch_max_files),
             scratch_total_max: user.scratch_total_max.or(system.scratch_total_max),
@@ -268,6 +272,7 @@ impl StorageToml {
         if let Some(d) = self.scratch_retention_days {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
         }
+        cfg.sessions_retention = self.sessions_retention_days.map(|d| std::time::Duration::from_secs(u64::from(d.get()) * 24 * 3600));
         let l = &mut cfg.scratch_limits;
         for (to, set) in [(&mut l.bytes, self.scratch_max), (&mut l.files, self.scratch_max_files), (&mut l.total, self.scratch_total_max)] {
             if let Some(n) = set {
@@ -829,6 +834,11 @@ impl LoadedConfig {
         self.mcp_servers.iter().filter(|s| on || self.admin.parts.contains(&format!("mcp_servers.{}", s.spec.name))).cloned().collect()
     }
 
+    /// How many subagents a session may start, and how deep they may nest.
+    pub fn subagent_limits(&self) -> (u64, usize) {
+        self.limits.for_subagents(&self.limit_caps)
+    }
+
     /// What one command may use in this session.
     pub fn command_limits(&self) -> crate::sandbox::ResourceLimits {
         self.limits.for_commands(&self.limit_caps)
@@ -970,6 +980,9 @@ impl Loader<'_> {
             self.load_admin(&mut out);
             let user = crate::user_config::path(self.data_dir);
             self.load_file(&mut out, &user, policy::Layer::User, FlagSource::User, "user");
+            // The command line refuses one with a mistake before it gets here.
+            let env = std::env::var(stewpot_protocol::flags::ENV).unwrap_or_default();
+            out.flags.extend(stewpot_protocol::flags::from_env(&env).unwrap_or_default());
         }
         if !wants_user {
             // What the administrator forbids holds for every session (SDK-19), what the user forbids if named.

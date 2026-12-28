@@ -360,6 +360,10 @@ enum Cmd {
         /// The event log as it is stored, with everything the tools returned.
         #[arg(long)]
         json: bool,
+        /// With --json: hide what your masking rules hide today, also where the log is older than the rule. The
+        /// lines then have no hashes. Markdown is always masked.
+        #[arg(long, requires = "json")]
+        masked: bool,
     },
     /// Go back to how the files and the conversation were before a call of the agent.
     ///
@@ -849,6 +853,11 @@ fn start() -> std::process::ExitCode {
         None if full => logs.with_writer(std::io::sink).init(),
         None => logs.with_ansi(own_log.is_none()).with_writer(std::io::stderr).init(),
     }
+    // A feature somebody meant to turn off must not stay on because of a typing mistake.
+    if let Some(why) = std::env::var(stewpot_protocol::flags::ENV).ok().and_then(|v| stewpot_protocol::flags::from_env(&v).err()) {
+        eprintln!("stewpot: {why}");
+        return std::process::ExitCode::from(1);
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     match rt.block_on(real_main(cli.common, cmd)) {
         Ok(code) => code,
@@ -1103,8 +1112,8 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Backup { file, with_secrets } => backup::backup(&common, &file, with_secrets).map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Storage { cmd } => storage::run(&common, cmd),
         Cmd::Restore { file, replace } => backup::restore(&common, &file, replace).map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Export { session, output, json } => {
-            backup::export(&common, &session, output.as_deref(), json).map(|_| std::process::ExitCode::SUCCESS)
+        Cmd::Export { session, output, json, masked } => {
+            backup::export(&common, &session, output.as_deref(), json, masked).map(|_| std::process::ExitCode::SUCCESS)
         }
         Cmd::Replay(a) => replay::replay(&common, a).await,
         Cmd::Eval { cmd } => eval::main(&common, cmd).await,
@@ -1361,18 +1370,7 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
         if on && !stewpot_core::config::Trust::new(&cfg.data_dir).is_trusted(&ws) {
             anyhow::bail!("{} is not trusted; run `stewpot trust` in it first", ws.display());
         }
-        let mut chosen: Vec<String> = vec![];
-        for want in &ids {
-            let fits: Vec<&String> = all.iter().map(|(_, h)| &h.id).filter(|id| id.starts_with(want.as_str())).collect();
-            match fits[..] {
-                [id] if want.len() >= 6 => chosen.push(id.clone()),
-                [] => anyhow::bail!("no hook here has the ID {want}"),
-                _ => anyhow::bail!("{want} is too short; give at least 6 characters that fit one hook"),
-            }
-        }
-        if everything {
-            chosen = all.iter().map(|(_, h)| h.id.clone()).collect();
-        }
+        let chosen = chosen("hook", &ids, everything, all.iter().map(|(_, h)| h.id.clone()).collect())?;
         all.retain(|(_, h)| chosen.contains(&h.id));
         let engine = setup::engine_for_changes(cfg)?;
         engine.hooks_approve(&all.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>(), on).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1400,6 +1398,19 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
         println!("\nHooks run in the sandbox, where they can read your files and change those of the project. Read the files above, then `stewpot hooks approve <id>`.");
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// The IDs somebody means by their first characters.
+fn chosen(what: &str, ids: &[String], everything: bool, all: Vec<String>) -> Result<Vec<String>> {
+    if everything {
+        return Ok(all);
+    }
+    let one = |want: &String| match all.iter().filter(|id| id.starts_with(want.as_str())).collect::<Vec<_>>()[..] {
+        [id] if want.len() >= 6 => Ok(id.clone()),
+        [] => anyhow::bail!("no {what} here has the ID {want}"),
+        _ => anyhow::bail!("{want} is too short; give at least 6 characters that fit one {what}"),
+    };
+    ids.iter().map(one).collect()
 }
 
 /// What a file says, for the user to approve: on one line, with hidden characters shown.

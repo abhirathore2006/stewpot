@@ -508,7 +508,8 @@ const Logic = (() => {
 
   /** A change to a plugin or hook: what was done, and what it can do. */
   function changeText(c) {
-    const did = c.kind === 'hook' ? `Hook on ${c.name} ${c.action === 'revoked' ? 'no longer approved' : c.action}` : `Plugin ${c.name}${c.version ? ` ${c.version}` : ''} ${c.action}`;
+    const approved = { hook: 'Hook on', mcp_server: 'MCP server' }[c.kind];
+    const did = approved ? `${approved} ${c.name} ${c.action === 'revoked' ? 'no longer approved' : c.action}` : `Plugin ${c.name}${c.version ? ` ${c.version}` : ''} ${c.action}`;
     const can = [['Runs', 'exec'], ['Contacts', 'network'], ['Reads files in', 'fs_read'], ['Changes files in', 'fs_write']].filter(([, k]) => c.capabilities[k]?.length).map(([w, k]) => `${w} ${c.capabilities[k].join(', ')}.`);
     return { did, by: c.by === 'user' ? c.user : `client ${c.by}`, can: can.join(' ') };
   }

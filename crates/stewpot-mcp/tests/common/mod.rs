@@ -306,7 +306,7 @@ fn handle(mode: HttpMode, method: &str, headers: &BTreeMap<String, String>, body
         let (a, b) = text.split_at(1);
         let stream = format!(
             ": keep-alive\n\nevent: message\ndata: {}\n\ndata: {}\n\nid: 7\ndata: {a}\ndata: {b}\n\n",
-            json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": body.pointer("/params/_meta/progressToken"), "progress": 1, "message": "half way"}}),
             json!({"jsonrpc": "2.0", "id": "srv-ping", "method": "ping"}),
         );
         ("200 OK", vec![], "text/event-stream", stream)

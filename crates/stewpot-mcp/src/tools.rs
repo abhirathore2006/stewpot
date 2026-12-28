@@ -372,7 +372,7 @@ impl Tool for McpTool {
         let args = if input.is_null() { json!({}) } else { input };
         let ctx_timeout = ctx.timeout();
         let timeout = if ctx_timeout.is_zero() { self.timeout } else { ctx_timeout.min(self.timeout) };
-        let opts = CallOptions { timeout: Some(timeout), cancel: Some(ctx.cancel.clone()), traceparent: ctx.traceparent.clone(), ask: ctx.ask.clone() };
+        let opts = CallOptions { timeout: Some(timeout), cancel: Some(ctx.cancel.clone()), traceparent: ctx.traceparent.clone(), ask: ctx.ask.clone(), progress: ctx.output.clone() };
         match self.target.call_tool(&self.of.name, args, opts).await {
             Ok(v) => Ok(map_call_result(&v)),
             Err(McpError::Timeout) => Err(ToolError::Timeout),

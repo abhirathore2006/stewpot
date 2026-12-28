@@ -178,7 +178,8 @@ pub trait McpConnector: Send + Sync {
     /// End every server on this computer, with all it started. Stewpot is about to end.
     async fn shutdown(&self) {}
     /// Servers visible to an owner.
-    fn list(&self, owner: &str) -> Vec<McpServerInfo>;
+    /// With `only`, those of these sessions, as if there were no others (MCP-33).
+    fn list(&self, owner: &str, only: Option<&[SessionId]>) -> Vec<McpServerInfo>;
     /// Who to tell when a server ends and when it runs again. Set once, before anything connects.
     fn watch(&self, _watch: ServerWatch) {}
 }

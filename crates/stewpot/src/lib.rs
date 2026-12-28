@@ -40,6 +40,8 @@ mod extension;
 mod fold;
 mod link;
 mod session;
+/// For tests of programs that use this SDK.
+pub mod testing;
 
 pub use activity::{fold_activity, Activity, ActivityFolder, CallState, Decided, FoldedCall, FoldedModelCall, FoldedTurn, Lines, Waiting, WaitingKind};
 pub use api::args;
