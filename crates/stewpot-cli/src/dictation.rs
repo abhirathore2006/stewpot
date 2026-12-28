@@ -126,11 +126,14 @@ struct Heard {
 
 /// A recording that goes on. Dropping it ends the recorder and throws the sound away.
 pub struct Recording {
-    #[cfg(not(unix))]
+    /// The recorder. Where there is a guard, that is its child, and ends it also when Stewpot cannot. Never waited
+    /// for here: until it is, the number of its group is given to nobody else.
     child: tokio::process::Child,
-    /// What the guard waits at, which starts the recorder and ends it also when Stewpot cannot.
+    /// To the guard and back.
     #[cfg(unix)]
-    line: Option<std::fs::File>,
+    line: std::os::unix::net::UnixStream,
+    #[cfg(unix)]
+    guard: Guard,
     heard: Arc<Mutex<Heard>>,
     readers: Vec<tokio::task::JoinHandle<()>>,
     /// The folder with its file, for a recorder that needs one. Private, and gone with this.
@@ -140,10 +143,29 @@ pub struct Recording {
     begun: Instant,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum Guard {
+    Watching,
+    /// It said that the recorder is done.
+    Done,
+    /// Somebody ended it, and nobody watches the recorder.
+    Lost,
+}
+
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.signal(true);
+        self.end();
+        // What escaped finds its output closed, instead of somebody who still listens.
+        self.readers.iter().for_each(|r| r.abort());
     }
+}
+
+/// This program, also after an update put another file in its place.
+#[cfg(unix)]
+fn me() -> std::io::Result<PathBuf> {
+    let own = Path::new("/proc/self/exe");
+    if cfg!(target_os = "linux") && own.exists() { Ok(own.into()) } else { std::env::current_exe() }
 }
 
 fn held(h: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
@@ -164,14 +186,16 @@ impl Recording {
         let mut env = stewpot_core::sandbox::allowlisted_env(&SOUND_ENV.map(String::from));
         env.insert("PATH".into(), r.path.clone());
         let args = r.args.iter().map(|a| a.replace("{file}", &at));
+        let cannot = |e: std::io::Error| format!("{name} could not be started: {e}");
         #[cfg(unix)]
-        let mut c = {
-            let me = std::env::current_exe().map_err(|e| format!("{name} could not be started: {e}"))?;
-            let mut c = tokio::process::Command::new(me);
+        let (mut c, line) = {
+            let (line, theirs) = std::os::unix::net::UnixStream::pair().map_err(cannot)?;
+            line.set_nonblocking(true).map_err(cannot)?;
+            let mut c = tokio::process::Command::new(me().map_err(cannot)?);
             // Stewpot ends it before. This is for one that hangs.
             c.arg(crate::guard::NAME).arg((MAX_SECONDS + 5).to_string()).arg(file.as_ref().map_or(Path::new(""), |f| f.0.path())).arg(&r.program);
-            c.stdin(Stdio::piped()).process_group(0);
-            c
+            c.arg0("stewpot").stdin(std::os::fd::OwnedFd::from(theirs)).process_group(0);
+            (c, line)
         };
         #[cfg(not(unix))]
         let mut c = {
@@ -180,9 +204,9 @@ impl Recording {
             c
         };
         c.args(args).env_clear().envs(env).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| format!("{name} could not be started: {e}"))?;
-        #[cfg(unix)]
-        let line = Some(child.stdin.take().and_then(|i| i.into_owned_fd().ok()).map(std::fs::File::from).ok_or_else(|| format!("{name} could not be started"))?);
+        let mut child = c.spawn().map_err(cannot)?;
+        // It holds the other end of the line, which has to close with the guard.
+        drop(c);
         let heard = Arc::new(Mutex::new(Heard::default()));
         let mut readers = vec![];
         if let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
@@ -207,42 +231,69 @@ impl Recording {
                 }
             }));
         }
-        Ok(Recording { #[cfg(not(unix))] child, #[cfg(unix)] line, heard, readers, file, gives: r.gives, name, begun: Instant::now() })
+        Ok(Recording { child, #[cfg(unix)] line, #[cfg(unix)] guard: Guard::Watching, heard, readers, file, gives: r.gives, name, begun: Instant::now() })
     }
 
     /// Whether there will be no more: the longest time is over, there is no more room, or the recorder ended.
-    pub fn over(&self) -> bool {
+    pub fn over(&mut self) -> bool {
+        #[cfg(unix)]
+        if self.watched() == Guard::Lost {
+            self.end();
+            return true;
+        }
         let written = self.file.as_ref().and_then(|f| f.1.metadata().ok()).map_or(0, |m| m.len() as usize);
         let h = held(&self.heard);
         self.begun.elapsed() >= Duration::from_secs(MAX_SECONDS) || h.ended || h.sound.len().max(written) >= ROOM
     }
 
-    /// Tell the recorder, and what it started, to end.
-    fn signal(&mut self, now: bool) {
+    /// What the guard said, or that it is gone.
+    #[cfg(unix)]
+    fn watched(&mut self) -> Guard {
+        use std::io::{ErrorKind, Read};
+        if self.guard == Guard::Watching {
+            self.guard = match self.line.read(&mut [0; 8]) {
+                Ok(1..) => Guard::Done,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Guard::Watching,
+                _ => Guard::Lost,
+            };
+        }
+        self.guard
+    }
+
+    /// End the recorder, and what it started, at once.
+    fn end(&mut self) {
         #[cfg(unix)]
-        {
-            use std::io::Write;
-            let word = if now { crate::guard::DROP } else { crate::guard::STOP };
-            // One byte always fits, and a guard that is gone hears nothing.
-            let _ = self.line.as_mut().map(|l| l.write_all(&[word]));
-            if now {
-                self.line = None;
-            }
+        if let Some(group) = self.child.id().and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
+            // SAFETY: no memory is involved. The guard leads this group and is not waited for, so the number is
+            // still its own, whoever of them is gone already.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
         }
         #[cfg(not(unix))]
-        {
-            let _ = (now, self.child.start_kill());
-        }
+        let _ = self.child.start_kill();
     }
 
     /// End it, and look at what was recorded. The error is for the user.
     pub async fn stop(mut self) -> Result<Sound, String> {
         // Of its own accord before it was stopped: then what it says is why.
         let early = held(&self.heard).ended;
-        self.signal(false);
-        // The output ends when all of them did, and the file is whole then.
-        for r in self.readers.drain(..) {
-            let _ = tokio::time::timeout(2 * PATIENCE, r).await;
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            // One byte always fits, and that nobody hears it is noticed below.
+            let _ = self.line.write_all(&[crate::guard::STOP]);
+            // The file is whole when they are done.
+            let until = Instant::now() + 2 * PATIENCE;
+            while self.watched() == Guard::Watching && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        self.end();
+        for r in &mut self.readers {
+            let _ = tokio::time::timeout(PATIENCE, r).await;
+        }
+        #[cfg(unix)]
+        if self.guard == Guard::Lost {
+            return Err("The process that watches the recorder was ended from outside. So the recorder was stopped too, and what you said was thrown away.".into());
         }
         let (mut sound, why) = {
             let mut h = held(&self.heard);
@@ -490,7 +541,7 @@ mod tests {
 
     const ON: &str = "trap 'exit 0' INT; echo $$ > DESK/pid; while :; do sleep 0.05; done";
 
-    async fn until(what: impl Fn() -> bool) {
+    async fn until(mut what: impl FnMut() -> bool) {
         for _ in 0..400 {
             if what() {
                 return;
@@ -514,7 +565,7 @@ mod tests {
             ("cp DESK/tone.wav \"$1\"; ls -ld \"$(dirname \"$1\")\" > DESK/mode; echo \"$1\" > DESK/where", &["{file}"], Gives::Wav),
         ] {
             let _ = std::fs::remove_file(d.at("pid"));
-            let r = Recording::start(&d.recorder(&format!("{text}\n{ON}"), args, gives), &d.at("data")).unwrap();
+            let mut r = Recording::start(&d.recorder(&format!("{text}\n{ON}"), args, gives), &d.at("data")).unwrap();
             until(|| d.at("pid").exists()).await;
             assert!(!r.over());
             let pid = std::fs::read_to_string(d.at("pid")).unwrap();
@@ -554,6 +605,35 @@ mod tests {
         until(|| !alive(&child)).await;
     }
 
+    /// Somebody can end the guard alone. Then nothing watches the recorder but this.
+    #[tokio::test]
+    async fn a_recorder_ends_with_its_guard() {
+        let d = Desk::new();
+        let text = "trap '' INT TERM; (trap '' INT; while :; do sleep 0.05; done) & echo $! > DESK/child; echo $$ > DESK/pid; while :; do sleep 0.05; done";
+        for seen in [true, false] {
+            let _ = std::fs::remove_file(d.at("pid"));
+            let mut r = Recording::start(&d.recorder(text, &["{file}"], Gives::Wav), &d.at("data")).unwrap();
+            until(|| d.at("pid").exists()).await;
+            let all = [d.at("pid"), d.at("child")].map(|p| std::fs::read_to_string(p).unwrap());
+            assert!(!r.over());
+            // SAFETY: the guard is ours and not waited for.
+            unsafe { libc::kill(r.child.id().unwrap() as i32, libc::SIGKILL) };
+            if seen {
+                until(|| r.over()).await;
+                for p in &all {
+                    until(|| !alive(p)).await;
+                }
+                let e = r.stop().await.unwrap_err();
+                assert!(e.contains("ended from outside"), "{e}");
+            } else {
+                drop(r);
+                for p in &all {
+                    until(|| !alive(p)).await;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn it_is_said_why_nothing_was_recorded() {
         let d = Desk::new();
@@ -563,7 +643,7 @@ mod tests {
             ("echo 'device refused\u{1b}[31m' >&2; exit 1", "rec ended without recording anything: device refused"),
             ("head -c 100 DESK/tone.raw", "too short"),
         ] {
-            let r = Recording::start(&d.recorder(text, &[], Gives::Samples), &d.at("data")).unwrap();
+            let mut r = Recording::start(&d.recorder(text, &[], Gives::Samples), &d.at("data")).unwrap();
             // It ended by itself, and that is noticed.
             until(|| r.over()).await;
             let e = r.stop().await.unwrap_err();
@@ -575,7 +655,7 @@ mod tests {
     async fn a_recorder_gets_no_keys_and_no_more_room_than_there_is() {
         let d = Desk::new();
         std::env::set_var("STEWPOT_TEST_SOME_KEY", "k");
-        let r = Recording::start(&d.recorder("env > DESK/env; yes | tr 'y\\n' '\\100\\100' | head -c 30000000", &[], Gives::Samples), &d.at("data")).unwrap();
+        let mut r = Recording::start(&d.recorder("env > DESK/env; yes | tr 'y\\n' '\\100\\100' | head -c 30000000", &[], Gives::Samples), &d.at("data")).unwrap();
         until(|| r.over()).await;
         assert!(held(&r.heard).sound.len() <= ROOM);
         assert!(!std::fs::read_to_string(d.at("env")).unwrap().contains("STEWPOT_TEST_SOME_KEY"));

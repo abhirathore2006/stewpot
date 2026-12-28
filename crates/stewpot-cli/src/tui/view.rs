@@ -104,15 +104,19 @@ pub enum Speaking {
     /// The microphone is on.
     Listening { since: Instant, to: String },
     /// What was said becomes text.
-    Writing { since: Instant },
+    /// `alone`: the recording ended by itself, and the user did not touch a key since.
+    Writing { since: Instant, alone: bool },
+    /// It ended by itself, and who still speaks may be about to press the key for "done".
+    Ended,
 }
 
 impl Speaking {
     /// What a key means now: nothing special, or this, which can be nothing at all.
     pub fn key(&self, k: &Key) -> Option<Option<Action>> {
         match (k, self) {
-            (Key::Esc | Key::Ctrl('c'), _) => Some(Some(Action::Hush)),
-            (Key::Enter | Key::Ctrl('t'), Speaking::Listening { .. }) => Some(Some(Action::HeardOut)),
+            (Key::Esc | Key::Ctrl('c'), Speaking::Listening { .. } | Speaking::Writing { .. }) => Some(Some(Action::Hush)),
+            // It means "done" also a moment after the end that nobody saw: it approves and sends nothing.
+            (Key::Enter | Key::Ctrl('t'), Speaking::Listening { .. } | Speaking::Writing { alone: true, .. } | Speaking::Ended) => Some(Some(Action::HeardOut)),
             // The message would leave without the words that are on their way.
             (Key::Enter | Key::Ctrl('t'), _) => Some(None),
             _ => None,
@@ -123,19 +127,21 @@ impl Speaking {
         let clock = |t: &Instant| format!("{}:{:02}", t.elapsed().as_secs() / 60, t.elapsed().as_secs() % 60);
         let (what, more) = match self {
             Speaking::Listening { since, to } => (format!("{LISTENING} {}", clock(since)), format!("  to {}  ctrl+t: done  esc: throw away", fit(to, 30))),
-            Speaking::Writing { since } => (format!("{WRITING} {}", clock(since)), "  esc: throw away".into()),
+            Speaking::Ended => (ENDED.into(), "  enter: go on".into()),
+            Speaking::Writing { since, .. } => (format!("{WRITING} {}", clock(since)), "  esc: throw away".into()),
         };
         vec![colored(what.clone(), Color::Ember), dim(fit(&more, w.saturating_sub(what.chars().count())))]
     }
 
     /// Whether a line on the screen is one of these.
     pub fn is_line(l: &Line) -> bool {
-        l.first().is_some_and(|s| s.text.starts_with(LISTENING) || s.text.starts_with(WRITING))
+        l.first().is_some_and(|s| [LISTENING, WRITING, ENDED].iter().any(|t| s.text.starts_with(t)))
     }
 }
 
 const LISTENING: &str = "  ● Listening";
 const WRITING: &str = "  ○ Writing it down";
+const ENDED: &str = "  ○ The recording ended by itself";
 
 /// A message with its files. Those that its text does not name are named after it.
 fn with_files(text: &str, files: &[Attachment]) -> String {
@@ -1529,6 +1535,8 @@ impl App {
     /// Handle a key.
     pub fn key(&mut self, k: Key, now: Instant) -> Option<Action> {
         if let Some(does) = self.speaking.as_ref().and_then(|s| s.key(&k)) {
+            // A second press right after is not for a request either.
+            self.typed();
             return does;
         }
         if k == Key::Ctrl('c') {

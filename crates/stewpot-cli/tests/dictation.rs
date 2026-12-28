@@ -153,31 +153,37 @@ fn a_blocked_server_is_not_reached() {
 }
 
 /// DIC-6: what ends a recorder does so also after its longest time, and when it is asked to end itself. It removes
-/// the recording only when Stewpot is done with it.
+/// the recording only when Stewpot is gone.
 #[test]
 fn the_guard_of_a_recorder_does_not_wait_forever() {
-    for (most, ask) in [("4", false), ("60", true)] {
+    for (most, how) in [("4", "late"), ("60", "asked"), ("60", "gone")] {
         let c = Computer::new("");
         std::fs::create_dir_all(c.at("made")).unwrap();
         std::fs::write(c.at("made.lock"), "").unwrap();
         c.script("trap '' INT TERM; echo $$; while :; do sleep 0.05; done");
         let mut g = Command::new(env!("CARGO_BIN_EXE_stewpot")).args(["recorder-guard", most]).arg(c.at("made")).arg(c.at("bin/whisper")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let (mut out, mut pid) = (g.stdout.take().unwrap(), [0; 1]);
-        out.read_exact(&mut pid).unwrap();
+        let mut out = std::io::BufReader::new(g.stdout.take().unwrap());
+        let mut pid = String::new();
+        std::io::BufRead::read_line(&mut out, &mut pid).unwrap();
         let begun = std::time::Instant::now();
-        if ask {
+        // Waiting would close it.
+        let mut line = g.stdin.take();
+        match how {
             // SAFETY: the process is ours and not waited for yet.
-            unsafe { libc::kill(g.id() as i32, libc::SIGTERM) };
+            "asked" => drop(unsafe { libc::kill(g.id() as i32, libc::SIGTERM) }),
+            "gone" => drop(line.take()),
+            _ => {}
         }
-        let mut rest = String::new();
-        out.read_to_string(&mut rest).unwrap();
+        g.wait().unwrap();
         assert!(begun.elapsed() < std::time::Duration::from_secs(10));
-        let pid: i32 = format!("{}{}", pid[0] as char, rest.trim()).parse().unwrap();
+        // The end of its output comes with the end of the recorder.
+        out.read_to_end(&mut vec![]).unwrap();
+        // The system collects it a moment later.
         // SAFETY: signal 0 only asks.
-        assert!(unsafe { libc::kill(pid, 0) } != 0, "the recorder is gone");
-        assert!(c.at("made").exists() && g.try_wait().unwrap().is_none(), "Stewpot may still read the file");
-        drop(g.stdin.take());
-        assert!(g.wait().unwrap().success());
-        assert!(!c.at("made").exists() && !c.at("made.lock").exists());
+        while unsafe { libc::kill(pid.trim().parse().unwrap(), 0) } == 0 {
+            assert!(begun.elapsed() < std::time::Duration::from_secs(20), "the recorder still runs");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(c.at("made").exists() == (how != "gone") && c.at("made.lock").exists() == (how != "gone"), "{how}: Stewpot still reads the file");
     }
 }

@@ -279,6 +279,9 @@ async fn what_cannot_work_is_told_before_somebody_speaks() {
     let h = harness("[dictation]\ncommand = \"no-such-program\"\nargs = [\"{file}\"]\n");
     let d = h.get().await;
     assert!(d.by == DictationBy::Program && d.why.as_deref().unwrap_or_default().contains("no-such-program is not installed"), "{d:?}");
+    // PROGRAM names a whole path, and nothing is there.
+    let d = harness(PROGRAM).get().await;
+    assert!(d.by == DictationBy::Program && d.why.as_deref().unwrap_or_default().contains("bin/whisper is not there"), "{d:?}");
     let h = harness(&SERVER.replace("\"K\"", "\"NONE\""));
     let d = h.get().await;
     assert!(d.by == DictationBy::Server && d.why.as_deref().unwrap_or_default().contains("NONE is not set"), "{d:?}");

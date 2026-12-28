@@ -100,7 +100,7 @@ function composer(of) {
     e?.preventDefault();
     if (sending) return;
     // Nobody has read these words yet, so they are not sent along: they go into the box first.
-    if (Dictation.late) { Dictation.stop(); return; }
+    if (Dictation.done()) return;
     if (!box.value.trim() && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
     let text = box.value.trim();
     const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1));
@@ -154,7 +154,8 @@ function composer(of) {
   }
   function changed() { grow(); keep.set(kept, box.value || null); draw(); }
 
-  box.addEventListener('input', () => { changed(); look(); });
+  // Not for what the page itself puts there.
+  box.addEventListener('input', (e) => { if (e.isTrusted) Dictation.seen(); changed(); look(); });
   box.addEventListener('blur', shut);
   box.addEventListener('keydown', (e) => {
     if (e.isComposing) return;

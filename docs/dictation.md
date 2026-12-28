@@ -60,7 +60,8 @@ terminal, the page and `stewpot dictation` say so before you speak. Nothing else
 ## In the terminal
 
 `ctrl+t` or `/dictate` starts, and `ctrl+t` or enter ends it. The text goes where the cursor is. `esc` throws the recording away. It ends by
-itself after five minutes. These keys and that limit also work while Stewpot waits for another computer. While it listens a line says so, with the time and where the sound goes, also below a request that
+itself after five minutes. These keys and that limit also work while Stewpot waits for another computer. When a recording ended by itself, the next
+`ctrl+t` or enter only confirms that, unless you pressed another key before: it approves nothing and sends no words that you did not read. While it listens a line says so, with the time and where the sound goes, also below a request that
 waits for your answer.
 
 Recording needs a program too: `rec` or `sox` (SoX), or `ffmpeg`, and on Linux also `arecord` or `pw-record`. Stewpot takes the first it finds
@@ -76,7 +77,8 @@ With `{file}` it writes WAV into a private file, which is deleted right after. W
 the disk. It has to end when it is interrupted, as with ctrl+c. After two seconds it is ended, with all that it started.
 
 **The microphone goes off however Stewpot ends** on macOS and Linux, also when its window is closed or it is killed. A second small process of
-`stewpot`, `recorder-guard`, sees to that and deletes the file. Two things escape it: a recorder that puts itself into a process group of its
+`stewpot`, `recorder-guard`, sees to that and deletes the file. When only that one is killed, Stewpot ends the recorder itself and says so.
+Two things escape them: a recorder that puts itself into a process group of its
 own, and on a Mac, somebody who kills both processes at once, as `killall -9 stewpot` does. On Windows a recorder can go on when
 Stewpot is killed.
 
@@ -88,7 +90,7 @@ With `stewpot --remote`, the terminal records on the computer you sit at, and th
 ## In the browser and the desktop app
 
 The microphone button uses your program or server when you have set one up. The page records, and the service of your Stewpot does
-the rest. Press the button again when you are done. **Throw away** or Escape drops it. Leaving the session throws it away as well. When the page is hidden it
+the rest. Press the button again when you are done. When a recording ended by itself, the next press on it or on Send only confirms that. **Throw away** or Escape drops it. Leaving the session throws it away as well. When the page is hidden it
 stops listening and writes down what it has.
 
 The page asks once before it sends sound to your Stewpot, with the name of the computer that it runs on. It asks at a `localhost` address

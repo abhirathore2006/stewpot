@@ -715,8 +715,16 @@ pub async fn run(start: Start) -> Result<ExitCode> {
             k = async { match ready { Some(k) => Some(k), None => keys.recv().await } } => {
                 let Some(k) = k else { break ExitCode::from(1) };
                 let action = match k {
-                    TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(k).and_then(|k| ui.app.key(k, Instant::now())),
-                    TermEvent::Paste(s) => ui.paste(&s),
+                    TermEvent::Key(k) if k.kind != KeyEventKind::Release => key(k).and_then(|k| {
+                        if ui.app.speaking.as_ref().is_some_and(|s| s.key(&k).is_none()) {
+                            speak::lock(&ui.speech).seen();
+                        }
+                        ui.app.key(k, Instant::now())
+                    }),
+                    TermEvent::Paste(s) => {
+                        speak::lock(&ui.speech).seen();
+                        ui.paste(&s)
+                    }
                     _ => None,
                 };
                 if let Some(a) = action {

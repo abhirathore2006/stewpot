@@ -340,7 +340,7 @@ impl Folder {
                 Ok(()) => {}
             }
             // Whoever clears up can be faster than the lock.
-            if at.exists() {
+            if still(&f, &at) {
                 crate::confine::make_private(&path)?;
                 return Ok(Folder { path, lock: Some(f) });
             }
@@ -357,9 +357,24 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
-        // Some systems remove no file that is open.
-        self.lock = None;
+        // While it is held: otherwise somebody else could take it just before it goes, and would have none.
         let _ = std::fs::remove_file(self.path.with_extension(LOCK));
+        self.lock = None;
+    }
+}
+
+/// Whether the open file is the one at `at`. It can be deleted between opening and locking, and another one made.
+fn still(f: &std::fs::File, at: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((f.metadata(), at.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        // There a name is not free while somebody has the file open.
+        let _ = f;
+        at.exists()
     }
 }
 
@@ -376,7 +391,7 @@ pub(crate) fn sweep(servers: &Path) {
         if !name.strip_suffix(".lock").is_some_and(|n| n.starts_with(NAME) && !n.contains('.')) {
             continue;
         }
-        if let Some(f) = std::fs::File::options().write(true).open(&at).ok().filter(|f| f.try_lock().is_ok()) {
+        if let Some(f) = std::fs::File::options().write(true).open(&at).ok().filter(|f| f.try_lock().is_ok() && still(f, &at)) {
             drop(Folder { path: at.with_extension(""), lock: Some(f) });
         }
     }
@@ -403,7 +418,11 @@ pub fn installed(command: &str, path: Option<&String>, home: &Path, mut theirs: 
     theirs.retain(|t| !home.starts_with(t));
     let path = crate::confine::path_without(path, &theirs)?;
     if command.contains(['/', '\\']) {
-        return if Path::new(&command).is_absolute() { Ok((command, path)) } else { Err(format!("{command} is neither a name nor a whole path")) };
+        return match Path::new(&command) {
+            p if !p.is_absolute() => Err(format!("{command} is neither a name nor a whole path")),
+            p if !p.is_file() => Err(format!("{command} is not there")),
+            _ => Ok((command, path)),
+        };
     }
     let found = crate::confine::on_path(&command, &path).or_else(|| cfg!(windows).then(|| crate::confine::on_path(&format!("{command}.exe"), &path))?);
     let found = found.ok_or_else(|| format!("{command} is not installed, or not on the PATH"))?;
@@ -629,6 +648,27 @@ mod tests {
         for no in ["", "e", "--help", "en --file x", "en-", "../x", "english"] {
             assert_eq!(spoken(no), None, "{no}");
         }
+    }
+
+    /// Somebody clears up at the very moment when a folder begins.
+    #[test]
+    fn a_folder_in_use_always_has_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    sweep(dir.path());
+                });
+            }
+            let bad = (0..4000).filter(|n| {
+                let path = dir.path().join(format!("dictation-{n}"));
+                let held = Folder::hold(path.clone());
+                held.is_ok() && { std::thread::yield_now(); !path.with_extension(LOCK).exists() }
+            }).count();
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(bad, 0);
+        });
     }
 
     #[test]

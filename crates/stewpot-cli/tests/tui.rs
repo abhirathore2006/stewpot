@@ -43,7 +43,8 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
         assert_eq!(libc::openpty(&mut main, &mut side, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size), 0);
         (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
     };
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    let own = p.join("own/stewpot");
+    let mut cmd = Command::new(if own.exists() { own.as_os_str() } else { env!("CARGO_BIN_EXE_stewpot").as_ref() });
     cmd.arg("--data-dir").arg(p.join("data")).arg("--scratch-dir").arg(p.join("scratch")).arg("--fake-model").arg(p.join("script.json"));
     cmd.args(args).current_dir(p.join("ws")).env("TERM", "xterm-256color").env_remove("NO_COLOR").env_remove("COLORTERM").env_remove("STEWPOT_THEME").env_remove("STEWPOT_COLOR_VISION");
     cmd.stdin(side.try_clone().unwrap()).stdout(side.try_clone().unwrap()).stderr(side);
@@ -1088,7 +1089,58 @@ fn it_says_why_nobody_can_listen() {
     let mut t = start_in(dir, json!({"steps": []}), &[]);
     t.wait("What should Stewpot do?");
     t.press("\x14");
-    t.wait("could not be started");
+    t.wait("recorder is not there");
+}
+
+/// DIC-5: who still speaks when the recorder ends presses enter for "done". It sends nothing.
+#[test]
+fn enter_sends_no_words_that_nobody_read() {
+    let mut t = start_in(with_dictation("[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n"), json!({"steps": [{"text": "Fixed."}]}), &[]);
+    t.wait("What should Stewpot do?");
+    for (n, key) in ["\r", "\x14"].into_iter().enumerate() {
+        t.press("\x14");
+        t.wait("● Listening");
+        records(&t, n + 1);
+        // SAFETY: a stand-in that this test started, and that still runs.
+        unsafe { libc::kill(recorders(&t)[n], libc::SIGKILL) };
+        t.wait("The recording ended by itself");
+        t.press(key);
+        t.wait("shift+tab changes mode");
+        std::thread::sleep(Duration::from_millis(500));
+        let shown = t.text();
+        assert!(shown.contains("❯ quit the parser is broken") && !shown.contains("Fixed.") && !shown.contains("Listening"), "{shown}");
+        if n == 0 {
+            t.press("\x15");
+        }
+    }
+    assert_eq!(recorders(&t).len(), 2);
+    // Another key says that somebody looks.
+    t.press("\x15\x14");
+    t.wait("● Listening");
+    records(&t, 3);
+    // SAFETY: as above.
+    unsafe { libc::kill(recorders(&t)[2], libc::SIGKILL) };
+    t.wait("The recording ended by itself");
+    t.press("!\r");
+    t.wait("Fixed.");
+}
+
+/// DIC-6: an update puts another file in the place of the program that runs. Linux then calls the old one deleted.
+#[test]
+fn a_recorder_starts_also_after_an_update() {
+    let dir = with_dictation("[dictation]\ncommand = \"AT/whisper\"\nargs = [\"{file}\"]\n");
+    let own = dir.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let own = own.join("stewpot");
+    let put = || std::fs::hard_link(env!("CARGO_BIN_EXE_stewpot"), &own).or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_stewpot"), &own).map(drop)).unwrap();
+    put();
+    let mut t = start_in(dir, json!({"steps": []}), &[]);
+    t.wait("What should Stewpot do?");
+    std::fs::remove_file(&own).unwrap();
+    put();
+    t.press("\x14");
+    t.wait("● Listening");
+    records(&t, 1);
 }
 
 /// A recorder that writes into a file and has a part that does not end when it is asked to. By itself it all ends
@@ -1196,7 +1248,7 @@ fn a_recording_ends_while_the_other_computer_is_silent() {
         service(libc::SIGCONT);
         // Until the words are there, nothing new begins.
         t.wait(if then == "Writing it down" { "the parser is broken" } else { "What should Stewpot do?" });
-        t.wait("shift+tab changes mode");
+        t.wait(if key.is_empty() { "The recording ended by itself" } else { "shift+tab changes mode" });
         t.press("\x15\x14");
     }
     t.wait("● Listening");

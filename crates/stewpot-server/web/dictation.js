@@ -106,6 +106,9 @@ const Dictation = (() => {
     'service-not-allowed': 'This browser or its settings do not let a page turn speech into text. The dictation of your keyboard or system works in the box.',
     'audio-capture': 'No microphone was found.', network: 'The browser could not reach the service that turns speech into text.', 'language-not-supported': 'The browser cannot do that for this language.',
   };
+  /** What to call when somebody did something after a recording that ended by itself. `late`: its words were not
+   *  to be seen before that. */
+  let unseen = null;
   let running = null, round = 0, starting = 0;
   const lang = () => keep.get('dictation.lang', '') || navigator.language || 'en-US';
 
@@ -117,9 +120,18 @@ const Dictation = (() => {
     box.dispatchEvent(new Event('input'));
   }
 
-  function stop() { round++; running?.stop(); }
+  function stop() { round++; if (running) running.asked = true; running?.stop(); }
   /** Ends it and throws away what is not in the box yet. */
-  function drop() { round++; running?.drop(); }
+  function drop() { round++; if (running) running.asked = true; running?.drop(); seen(); }
+  function seen() { const u = unseen; unseen = null; u?.show(null); }
+  /** Whether a press to send means that the person is done speaking. Then it sends nothing: they have not read the
+   *  words yet. Also when the recording ended by itself a moment before. */
+  function done() {
+    if (running?.late) { stop(); return true; }
+    const was = !!unseen?.late;
+    seen();
+    return was;
+  }
   /** Ends it, and waits a little for the last words. */
   function finish() {
     const me = running;
@@ -131,6 +143,8 @@ const Dictation = (() => {
    *  and for how many seconds. */
   async function toggle(box, btn, show, by) {
     if (running) { stop(); return; }
+    // Meant for the recording that ended by itself: the microphone does not go on again.
+    if (unseen) { seen(); return; }
     starting++;
     // Who leaves before it starts is not listened to.
     const mine = ++round;
@@ -169,19 +183,20 @@ const Dictation = (() => {
       btn.setAttribute('aria-pressed', 'false');
       show(null);
       me.done();
+      if (me.heard && !me.asked) { unseen = { show, late: me.late }; show('', 'The recording ended by itself.'); }
       if (failed && !['aborted', 'no-speech', 'dropped'].includes(failed)) toast(WHY[failed] || (me.late ? failed : `Dictation ended: ${failed}`));
       box.focus({ preventScroll: true });
     };
     try {
-      me.stop = by.start(l, !!where.here, { words: (t, sure) => { if (sure) put(box, t); else show(t); }, end, now: (what, s) => { if (running === me) { btn.setAttribute('aria-pressed', String(s !== undefined)); show('', what, s); } } });
+      me.stop = by.start(l, !!where.here, { words: (t, sure) => { me.heard = true; if (sure) put(box, t); else show(t); }, end, now: (what, s) => { if (s !== undefined) me.heard = true; if (running === me) { btn.setAttribute('aria-pressed', String(s !== undefined)); show('', what, s); } } });
       // Its words come at the end, so nobody has read them yet.
       me.late = !!me.stop.drop;
       me.drop = me.stop.drop || me.stop;
     } catch (e) { end(e.message); }
   }
   // Nobody is listened to by a page that nobody looks at.
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { round++; running?.stop(); } });
   window.addEventListener('pagehide', drop);
   window.addEventListener('hashchange', drop);
-  return { toggle, stop, drop, finish, put, usual, own, get late() { return !!running?.late; }, get on() { return !!running; }, get busy() { return !!running || starting > 0; }, browser };
+  return { toggle, stop, drop, done, seen, finish, put, usual, own, get late() { return !!running?.late; }, get on() { return !!running; }, get busy() { return !!running || starting > 0; }, browser };
 })();
